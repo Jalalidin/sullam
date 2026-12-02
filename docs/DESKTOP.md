@@ -304,6 +304,18 @@ Sullam needs only to take a picture of one window. In a chat started in the Sull
 look at an app asks you; a panel at the top of the screen says which app Sullam is using, and Esc or
 Stop ends it. The rules (never, look only, no typing, each step asks) are in `server/screen/rules.ts`.
 
+**Your own Safari and Chrome (stage 16).** Settings → Tools and access → "Your own browser": Look only
+(the default), Ask each step, or Free on sites you allow; raised at the Mac only. The helper reads the
+page's address (`AXURL` on the page's `AXWebArea`) and marks each item as page or browser bar, with its
+frame's address and a link's address. At Free the first step on a site asks once for the task; risky steps
+(pay, send, sign in, delete, grant, merge…), unlabelled buttons, links to other sites, Return and text
+Sullam composed always ask; the bars, menus, most keys, password, card and code fields, frames from other
+sites, and pages that are not web sites, local, banking, payment or account pages are refused
+(`server/screen/web.ts`). Each step carries the page and frame addresses it was weighed on, and the helper
+refuses with `page_changed` when they differ right before acting. Chrome is asked for its page tree
+(`AXEnhancedUserInterface`) only when the page comes back empty, and handed it back when the session ends
+(`screen.release`). Steps on the screen are approved at the Mac only.
+
 ## Known limits and release hardening
 
 The prototype is fine for demos and pilots on managed computers. Before a public release:

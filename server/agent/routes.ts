@@ -14,7 +14,7 @@ import * as S from './store.ts';
 import { listEvents, viewOf } from './transcript.ts';
 import { classRank, type DataClass } from '../config.ts';
 import { macActOn } from '../mac/level.ts';
-import { onPhone } from '../phone/door.ts';
+import { MAC_ONLY_ERROR, onPhone } from '../phone/door.ts';
 import { getTool, listTools } from './tools.ts';
 import { skillsFor } from '../skills/store.ts';
 import { get } from '../db.ts';
@@ -30,6 +30,9 @@ import { openProject } from '../projects/store.ts';
 import { publish } from '../events.ts';
 import { isPersonal } from '../workspace.ts';
 import { removeThreadFiles } from '../attachments/service.ts';
+
+/** Tools that use the screen: their steps are approved at the Mac only. */
+const SCREEN_TOOLS = new Set(['screen_read', 'screen_act']);
 
 
 
@@ -587,6 +590,9 @@ router.get('/approvals', (c) => {
 router.post('/approvals/:id', async (c) => {
   const b = await c.req.json().catch(() => ({}));
   if (b.decision !== 'approve' && b.decision !== 'reject' && b.decision !== 'takeover') return c.json({ error: 'decision must be approve, reject or takeover' }, 400);
+  // Sullam uses the screen only while the person is at the Mac (stage 16): its steps are approved there.
+  // Declining works anywhere.
+  if (b.decision !== 'reject' && onPhone(c) && SCREEN_TOOLS.has(S.getApproval(c.req.param('id'))?.tool || '')) return c.json({ ...MAC_ONLY_ERROR, error: 'Approve this at your Mac: Sullam uses the screen only while you are there. You can decline it here.' }, 403);
   const r = decideApproval(c.get('user'), c.req.param('id'), b.decision, b.note ? String(b.note).slice(0, 500) : undefined, !!b.applySimilar, b.edits, b.always === 'place' ? 'place' : !!b.always);
   return 'error' in r ? err(c, r as any) : c.json(r);
 });

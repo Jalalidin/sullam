@@ -32,6 +32,8 @@ export interface Approval {
   preview: string;
   risk: string;
   reason: string;
+  /** The tool's own reason in Arabic, set only when reason is the tool's own words (stage 16). */
+  reason_ar?: string | null;
   /** taken: the person did the step themselves (stage 9A). */
   status: 'pending' | 'approved' | 'rejected' | 'expired' | 'taken';
   assignee: string;

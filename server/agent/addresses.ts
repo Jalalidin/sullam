@@ -83,6 +83,24 @@ function personWrote(threadId: string | null | undefined, jobId: string | null |
   return texts.map((t) => t.split('<request-context>')[0]).join('\n');
 }
 
+const squash = (t: string) => t.normalize('NFC').toLowerCase().replace(/\s+/g, ' ').trim();
+/**
+ * Whether the person wrote this text themselves in this conversation or this task's request, as whole words
+ * (stage 16: typing their own words on a page needs no card; text Sullam composed does).
+ */
+export function personSaid(threadId: string | null | undefined, jobId: string | null | undefined, text: string) {
+  const want = squash(String(text || ''));
+  if (!want) return false;
+  const hay = squash(personWrote(threadId, jobId));
+  const word = /[\p{L}\p{N}]/u;
+  for (let i = hay.indexOf(want); i >= 0; i = hay.indexOf(want, i + 1)) {
+    const before = hay[i - 1] || ' ';
+    const after = hay[i + want.length] || ' ';
+    if (!word.test(before) && !word.test(after)) return true;
+  }
+  return false;
+}
+
 /** Whether this address came from the person or from what a tool showed in this conversation. */
 export function knownAddress(threadId: string | null | undefined, jobId: string | null | undefined, url: string) {
   const k = addressKey(url);

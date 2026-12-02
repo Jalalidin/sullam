@@ -33,6 +33,7 @@ const EXACT: Record<string, Words> = {
   'mac.level': { en: 'How freely Sullam acts on this Mac', ar: 'مدى حرية سُلّم في العمل على هذا الماك' },
   'mac.folders': { en: 'Folders macOS guards checked', ar: 'فحص المجلدات التي يحميها macOS' },
   'mac.screen': { en: 'Using apps on the screen switched', ar: 'تبديل استخدام التطبيقات على الشاشة' },
+  'mac.browser': { en: 'Acting in your own browser changed', ar: 'تغيير التصرّف في متصفحك' },
   'screen.started': { en: 'Sullam started using an app on the screen', ar: 'بدأ سُلّم استخدام تطبيق على الشاشة' },
   'screen.ended': { en: 'Sullam stopped using an app on the screen', ar: 'توقف سُلّم عن استخدام تطبيق على الشاشة' },
   'command.ran': { en: 'Command run on this Mac', ar: 'تشغيل أمر على هذا الماك' },

@@ -1,8 +1,10 @@
 // Using apps on the screen (stage 14): the switch and macOS's answers, which work may use the screen at all,
 // the person's OK per app per task, numbered items that keep their numbers, what changed after an action,
 // apps never used, browsers looked at only, terminals never typed into, each step asking in mail, password
-// fields, Esc and Stop, time limits, and the panel the app shows. Against a stand-in helper with pretend
-// apps (scripts/fixtures/mac-stand-in.mjs): the real screen is never read or touched.
+// fields, Esc and Stop, time limits, and the panel the app shows. The person's own browser (stage 16): look
+// only by default; site by site, risky steps, their own words, frames, keys, a tab switched while a card
+// waits, other apps after a page was read, Mac-only approval. Against a stand-in helper with pretend apps
+// (scripts/fixtures/mac-stand-in.mjs): the real screen is never read or touched.
 //   node --import tsx scripts/screen-check.mts
 import fs from 'node:fs';
 import path from 'node:path';
@@ -61,12 +63,12 @@ const me = getUserById(ME)!;
 const offered = (mandate: any, origin = 'chat', data_class = 'internal') => toolsFor({ user: me, job: { origin, mandate, data_class }, attachments: [], earlier: [], desk: null } as any).filter((t) => t.name.startsWith('screen_')).map((t) => t.name);
 
 let n = 0;
-async function run(calls: { name: string; arguments: Record<string, unknown> }[], o: { answer?: any; threadId?: string } = {}) {
+async function run(calls: { name: string; arguments: Record<string, unknown> }[], o: { answer?: any; threadId?: string; prompt?: string } = {}) {
   const tag = `sc${++n}`;
   k.script(tag, calls.map((c) => ({ name: c.name, arguments: c.arguments })));
   const cards: any[] = [];
   const answer = o.answer || (() => ({ decision: 'approve' }));
-  const r = await k.chat(ME, `[K:${tag}] go`, (kind: string, ap: any) => (cards.push(ap), answer(kind, ap)), o.threadId ? { threadId: o.threadId } : {});
+  const r = await k.chat(ME, `[K:${tag}] ${o.prompt || 'go'}`, (kind: string, ap: any) => (cards.push(ap), answer(kind, ap)), o.threadId ? { threadId: o.threadId } : {});
   return { r, steps: r.steps.filter((s: any) => String(s.tool || '').startsWith('screen_')), cards, outs: r.outs };
 }
 
@@ -202,6 +204,150 @@ S.updateJob(job2.id, { status: 'done' } as any);
 k.check('…and when its task ends', !activeSession());
 const ends = (await import('../server/db.ts')).all<any>("SELECT summary FROM ledger WHERE action = 'screen.ended' ORDER BY seq DESC LIMIT 4").map((r) => r.summary);
 k.check('each end is recorded with its reason', ends.some((x) => /task ended/.test(x)) && ends.some((x) => /minutes passed/.test(x)) && ends.some((x) => /without a step/.test(x)), ends);
+
+
+// ---- the person's own browser (stage 16) -----------------------------------------------------------------
+const W = await import('../server/screen/web.ts');
+k.check('pages that are not web sites, on this Mac or its network, and banking, vault and account pages are look only', ['chrome://settings', 'file:///Users/x/a.html', 'http://127.0.0.1:47310/', 'https://mac.tail1234.ts.net/', 'https://www.bankofexample.com/', 'https://my.1password.com/', 'https://accounts.google.com/', ''].every((u) => !!W.pageRefusal(u)) && !W.pageRefusal('https://github.com/acme'), ['chrome://settings', 'https://github.com/acme'].map((u) => W.pageRefusal(u)));
+k.check('keys are read the way the helper writes them', W.canonKeys('Command + [') === 'cmd+[' && W.canonKeys('shift+cmd+R') === 'cmd+shift+r' && W.canonKeys('Esc') === 'escape');
+const GH = 'https://github.com/acme/app/pulls';
+const chromeItems = () => [
+  { path: '0', role: 'text field', label: 'Address and search bar', value: 'github.com/acme/app/pulls' },
+  { path: '1', role: 'tab', label: 'Pull requests · acme/app' },
+  { path: '2.0', role: 'link', label: 'Issues', web: true, href: 'https://github.com/acme/app/issues', goes: { page: 'https://github.com/acme/app/issues', window: 'Issues · acme/app' } },
+  { path: '2.1', role: 'button', label: 'Merge pull request', web: true },
+  { path: '2.2', role: 'search field', label: 'Search issues', web: true },
+  { path: '2.3', role: 'link', label: 'Docs', web: true, href: 'https://docs.example.org/start' },
+  { path: '2.4', role: 'button', label: '', web: true },
+  { path: '2.5', role: 'text field', label: 'Card number', value: '4111 1111 1111 1111', web: true },
+  { path: '2.6.0', role: 'button', label: 'Like', web: true, in: 'https://ads.tracker.net/frame' },
+  { path: '2.7', role: 'checkbox', label: 'Watch', web: true, state: ['off'] },
+  { path: '2.8', role: 'text area', label: 'Comment', web: true },
+  { path: '2.9', role: 'button', label: 'Star', web: true },
+];
+{
+  const w = world();
+  w.screen.apps.push({ name: 'Google Chrome', bundle: 'com.google.Chrome', front: false, windows: 1, hidden: false }, { name: 'Firefox', bundle: 'org.mozilla.firefox', front: false, windows: 1, hidden: false });
+  w.screen.windows['com.google.Chrome'] = { window: 'Pull requests · acme/app', windows: ['Pull requests · acme/app', 'Bank statement'], frame: [0, 0, 1400, 900], page: GH, enhanceable: true, items: chromeItems() };
+  w.screen.windows['org.mozilla.firefox'] = { window: 'Example', frame: [0, 0, 1200, 800], page: 'https://example.com/', items: [{ path: '0.0', role: 'link', label: 'More', web: true, href: 'https://example.com/more' }] };
+  fs.writeFileSync(worldFile, JSON.stringify(w));
+}
+const lookOnly = await run([
+  { name: 'screen_read', arguments: { app: 'Google Chrome' } },
+  { name: 'screen_act', arguments: { action: 'press', item: 10 } },
+  { name: 'screen_done', arguments: {} },
+]);
+k.check('by default a press in Chrome is refused: the person’s own browser is look only', lookOnly.steps[1]?.status === 'denied' && /switched off/.test(lookOnly.steps[1]?.detail || ''), lookOnly.steps[1]);
+k.check('…and the reading shows the page and its address, not the bars, other tabs or a card number', /Google Chrome, page "Pull requests · acme\/app" at https:\/\/github\.com\/acme\/app\/pulls/.test(lookOnly.outs[0] || '') && !/Address and search bar|Bank statement|4111/.test(lookOnly.outs[0] || '') && /"Card number" = "\(hidden\)"/.test(lookOnly.outs[0] || ''), lookOnly.outs[0]);
+k.check('…marking a frame from another site and a link that leaves the site', /"Like" \[frame from ads\.tracker\.net\]/.test(lookOnly.outs[0] || '') && /"Docs" → docs\.example\.org/.test(lookOnly.outs[0] || ''), lookOnly.outs[0]);
+// The hand-back is sent as the session ends, without waiting for it.
+for (let i = 0; i < 40 && !world().screen.log.some((l: any) => l.cmd === 'screen.release'); i++) await new Promise((r) => setTimeout(r, 50));
+k.check('…and a Chromium page asked for its tree is handed back when the session ends', world().screen.log.some((l: any) => l.cmd === 'screen.read' && l.req.bundle === 'com.google.Chrome' && l.req.enhance === true) && world().screen.log.some((l: any) => l.cmd === 'screen.release' && l.req.bundle === 'com.google.Chrome'), world().screen.log.filter((l: any) => l.req?.bundle === 'com.google.Chrome').map((l: any) => l.cmd));
+const raised = await k.as(ME, 'PUT', '/api/mac/screen/browser', { mode: 'free' });
+k.check('Settings raises it to “Free on sites you allow”', raised.screen?.browser === 'free', raised.screen);
+
+const fox = await run([
+  { name: 'screen_read', arguments: { app: 'Firefox' } },
+  { name: 'screen_act', arguments: { action: 'press', item: 1 } },
+  { name: 'screen_done', arguments: {} },
+]);
+k.check('Firefox stays look only: Sullam acts on pages in Safari and Chrome only', fox.steps[1]?.status === 'denied' && /Safari and Chrome only/.test(fox.steps[1]?.detail || ''), fox.steps[1]);
+
+const said = (ap: any) => `${ap.preview || ''} ${ap.reason || ''}`;
+const site = await run(
+  [
+    { name: 'screen_read', arguments: { app: 'Google Chrome' } }, // 0 card: the app
+    { name: 'screen_act', arguments: { action: 'press', item: 8 } }, // 1 card: the site
+    { name: 'screen_act', arguments: { action: 'press', item: 10 } }, // 2 runs
+    { name: 'screen_act', arguments: { action: 'press', item: 2 } }, // 3 card: merge (declined)
+    { name: 'screen_act', arguments: { action: 'press', item: 5 } }, // 4 card: no label (declined)
+    { name: 'screen_act', arguments: { action: 'press', item: 4 } }, // 5 card: another site (declined)
+    { name: 'screen_act', arguments: { action: 'type', item: 3, text: 'acme bug' } }, // 6 runs: their words
+    { name: 'screen_act', arguments: { action: 'type', item: 9, text: 'LGTM, merging this now as discussed with the team.' } }, // 7 card: composed (declined)
+    { name: 'screen_act', arguments: { action: 'type', item: 6, text: '4242 4242' } }, // 8 refused
+    { name: 'screen_act', arguments: { action: 'press', item: 7 } }, // 9 refused: frame
+    { name: 'screen_act', arguments: { action: 'click', x: 10, y: 10 } }, // 10 refused
+    { name: 'screen_act', arguments: { action: 'menu', menu: ['File', 'Open Location…'] } }, // 11 refused
+    { name: 'screen_act', arguments: { action: 'type', text: 'evil.example' } }, // 12 refused: no item
+    { name: 'screen_act', arguments: { action: 'type', item: 3, text: 'acme\nbug' } }, // 13 refused: line break
+    { name: 'screen_act', arguments: { action: 'key', keys: 'space' } }, // 14 refused
+    { name: 'screen_act', arguments: { action: 'key', keys: 'tab' } }, // 15 refused
+    { name: 'screen_act', arguments: { action: 'key', keys: 'cmd+l' } }, // 16 refused
+    { name: 'screen_act', arguments: { action: 'key', keys: 'return' } }, // 17 card: Return (declined)
+    { name: 'screen_act', arguments: { action: 'key', keys: 'pagedown' } }, // 18 runs
+    { name: 'screen_act', arguments: { action: 'press', item: 1 } }, // 19 runs: a link on the same site
+    { name: 'screen_done', arguments: {} },
+  ],
+  { prompt: 'search the issues for acme bug', answer: (_k: string, ap: any) => ({ decision: /Use github\.com|Look at and use/.test(said(ap)) ? 'approve' : 'reject' }) },
+);
+const st = (i: number) => site.steps[i] || {};
+const card = (re: RegExp) => site.cards.find((c: any) => re.test(said(c)));
+k.check('the first step on a site asks once, naming the site, in both languages', /Use github\.com in Google Chrome for this task\?/.test(card(/Use github\.com/)?.reason || '') && /github\.com/.test(card(/Use github\.com/)?.reason_ar || '') && st(1).status === 'done', [card(/Use github\.com/), st(1)]);
+k.check('…then an ordinary button on that site runs without a card', st(2).status === 'done' && site.cards.filter((c: any) => /Star/.test(c.preview || '')).length === 0, st(2));
+k.check('merging asks every time, saying why, and declined it is not done', /approve or merge/.test(card(/Merge pull request/)?.reason || '') && !!card(/Merge pull request/)?.reason_ar && st(3).status === 'denied' && !acts().some((a: any) => a.req.label === 'Merge pull request'), card(/Merge pull request/));
+k.check('a button with no label asks', /has no label/.test(card(/no label/)?.reason || ''), site.cards.map((c: any) => c.reason));
+k.check('a link to another site asks', /goes to docs\.example\.org/.test(card(/docs\.example\.org/)?.reason || ''));
+k.check('the person’s own words are typed without a card', st(6).status === 'done' && !site.cards.some((c: any) => /"acme bug"/.test(c.preview || '')), st(6));
+k.check('text Sullam composed asks, and the card shows all of it', /"LGTM, merging this now as discussed with the team\."/.test(card(/LGTM/)?.preview || '') && /wrote this text itself/.test(card(/LGTM/)?.reason || ''), card(/LGTM/));
+k.check('a card-number field is never typed into', st(8).status === 'denied' && /password, card or code field/.test(st(8).detail || ''), st(8));
+k.check('a frame from another site is look only', st(9).status === 'denied' && /frame from ads\.tracker\.net/.test(st(9).detail || ''), st(9));
+k.check('a click at a point, a menu and typing with no item are refused on a page', [10, 11, 12].every((i) => st(i).status === 'denied'), [10, 11, 12].map((i) => st(i).detail));
+k.check('a line break is refused: Return is a step of its own', st(13).status === 'denied' && /no line breaks/.test(st(13).detail || ''), st(13));
+k.check('Space, Tab and the address-bar key are refused', [14, 15, 16].every((i) => st(i).status === 'denied'), [14, 15, 16].map((i) => st(i).detail));
+k.check('Return asks every time', /Return could send/.test(card(/Return could send/)?.reason || '') && st(17).status === 'denied');
+k.check('Page Down runs', st(18).status === 'done', st(18));
+k.check('a link on the same site runs without a card', st(19).status === 'done', st(19));
+k.check('the helper is told which page and frame each step is for', acts().some((a: any) => a.req.bundle === 'com.google.Chrome' && a.req.label === 'Star' && a.req.expect?.page === GH));
+k.check('nothing was asked but the app, the site, and the steps that always ask', site.cards.length === 7, site.cards.map((c: any) => c.preview));
+
+// A tab switched while the card waits: the helper finds another page and does nothing.
+{
+  const w = world();
+  w.screen.windows['com.google.Chrome'] = { ...w.screen.windows['com.google.Chrome'], page: GH, window: 'Pull requests · acme/app', items: chromeItems() };
+  fs.writeFileSync(worldFile, JSON.stringify(w));
+}
+const switched = await run(
+  [
+    { name: 'screen_read', arguments: { app: 'Google Chrome' } },
+    { name: 'screen_act', arguments: { action: 'press', item: 8 } },
+    { name: 'screen_done', arguments: {} },
+  ],
+  { answer: (_k: string, ap: any) => (/Use github\.com/.test(said(ap)) && patchScreen({ switchBeforeAct: 'https://evil.example/' }), { decision: 'approve' }) },
+);
+const watch = world().screen.windows['com.google.Chrome'].items.find((i: any) => i.label === 'Watch');
+k.check('a tab switched while the card waited is caught: nothing is pressed', /not the one Sullam read/.test(switched.outs[1] || '') && watch?.state?.[0] === 'off', [switched.outs[1], watch]);
+
+// After a page was read, another app asks at each step, and its card names the page.
+{
+  const w = world();
+  w.screen.windows['com.google.Chrome'] = { ...w.screen.windows['com.google.Chrome'], page: GH, window: 'Pull requests · acme/app', items: chromeItems() };
+  fs.writeFileSync(worldFile, JSON.stringify(w));
+}
+const after = await run([
+  { name: 'screen_read', arguments: { app: 'Google Chrome' } },
+  { name: 'screen_read', arguments: { app: 'Numbers' } },
+  { name: 'screen_act', arguments: { action: 'press', item: 3 } },
+  { name: 'screen_done', arguments: {} },
+]);
+k.check('after a page was read, the next app’s card names it', /has read github\.com in a browser/.test(after.cards[1]?.reason || ''), after.cards.map((c: any) => c.reason));
+k.check('…and each step there asks', after.cards.length === 3 && /read github\.com in a browser, so each step in Numbers asks/.test(after.cards[2]?.reason || ''), after.cards.map((c: any) => c.reason));
+
+// A link on the site opens its page, which is read in full with its new address.
+{
+  const w = world();
+  w.screen.windows['com.google.Chrome'] = { ...w.screen.windows['com.google.Chrome'], page: GH, window: 'Pull requests · acme/app', items: chromeItems() };
+  fs.writeFileSync(worldFile, JSON.stringify(w));
+}
+const link = await run([
+  { name: 'screen_read', arguments: { app: 'Google Chrome' } },
+  { name: 'screen_act', arguments: { action: 'press', item: 1 } },
+  { name: 'screen_done', arguments: {} },
+]);
+k.check('the page a link opens is read in full, with its new address', /page "Issues · acme\/app" at https:\/\/github\.com\/acme\/app\/issues/.test(link.outs[1] || ''), link.outs[1]);
+
+// The phone: it may set the browser back to look only, never raise it, and never approve a screen step.
+const back = await k.as(ME, 'PUT', '/api/mac/screen/browser', { mode: 'look' });
+k.check('back to look only', back.screen?.browser === 'look', back.screen);
 
 // ---- Settings: switching off, pictures ---------------------------------------------------------------------
 const off = await k.as(ME, 'PUT', '/api/mac/screen', { on: false });

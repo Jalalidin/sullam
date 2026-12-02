@@ -7,6 +7,23 @@ Every finished update gets a version number, an entry here, a `vX.Y.Z` git tag a
 
 ## [Unreleased]
 
+## [0.10.0] - 2026-12-02 (pre-release)
+
+Sullam can press and type in your own Safari and Chrome, where you are signed in, site by site and while you watch.
+
+### Added
+- A "Your own browser" switch under Settings → Tools and access → Using apps on the screen: **Look only** (the default), **Ask each step**, or **Free** on sites you allow. It can be raised only at the Mac, and set back to Look only from anywhere.
+- At Free, Sullam asks once per site per task ("Use github.com in Google Chrome for this task?"). On a site you allowed it follows links on that site, presses ordinary buttons and types your own words from the chat. Paying, buying, sending, posting, signing in or out, deleting, granting access, approving or merging, a button with no label, a link to another site, Return, and text Sullam wrote itself always ask, and the card says why and shows the whole text. Nothing is remembered after the task.
+- Sullam reads the page's address, so it knows which site it is on. Before each step it checks that the tab, the address and the frame are still the ones it read: if you switch tabs while a card waits, nothing is done.
+- Never on a page: the address bar, tabs, menus, extensions and the browser's own settings; password, card, code and PIN fields; frames from another site; keys other than Page Up, Page Down, Home, End, Esc, Back, Forward and Reload. Pages that are not web sites, pages on this Mac or your home network, and password, banking, payment and account pages are look only. A page with a sign-in form waits for you to sign in yourself.
+
+### Changed
+- Approval cards say the real reason for a step ("This would pay or buy something", "This link goes to another site") in English and Arabic. Before, a personal workspace's card always said "Sullam asks you before it changes anything".
+- After Sullam reads a web page in a task, each step in another app (Numbers, Notes, any app it may use freely) asks first, and the card for that app names the page it read.
+- Steps on the screen are approved at the Mac only. They can still be declined from the phone.
+- Readings of a browser show the page alone, with its address, not the tabs and toolbars around it or other windows' titles. Card numbers and codes in any app's fields are hidden from Sullam.
+- The words that make a step ask (pay, send, sign in, delete…) are one list for Sullam's own browser and yours, with more words: sign out, revoke, invite, share, approve, merge, archive. AppleScript refuses every browser Sullam knows, not six of them.
+
 ## [0.9.3] - 2026-12-02 (pre-release)
 
 Smaller requests, a monthly spending limit, no double copies of your files, and a phone that keeps what you write when the Mac is out of reach.

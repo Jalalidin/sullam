@@ -5,6 +5,7 @@
 import { getSetting, setSetting } from '../db.ts';
 import { helperOn, mac } from '../mac/helper.ts';
 import { macActOn, macLevel } from '../mac/level.ts';
+import type { BrowserMode } from './rules.ts';
 
 export interface ScreenMacos {
   accessibility: 'granted' | 'off';
@@ -18,6 +19,14 @@ const key = (userId: string) => `mac.screen.${userId}`;
 export const screenAvailable = () => macActOn() && helperOn();
 export const screenSwitch = (userId: string) => screenAvailable() && getSetting<boolean>(key(userId), false) === true;
 export const setScreenSwitch = (userId: string, on: boolean) => setSetting(key(userId), on);
+
+/** How far Sullam may go in the person's own Safari or Chrome (stage 16). Raised at the Mac only (door.ts). */
+export const BROWSER_MODES: BrowserMode[] = ['look', 'ask', 'free'];
+export function ownBrowserMode(userId: string): BrowserMode {
+  const v = getSetting<string>(`mac.browser.${userId}`, 'look');
+  return BROWSER_MODES.includes(v as BrowserMode) ? (v as BrowserMode) : 'look';
+}
+export const setOwnBrowserMode = (userId: string, mode: BrowserMode) => setSetting(`mac.browser.${userId}`, mode);
 
 let cache: { at: number; s: ScreenMacos } | null = null;
 let asking: Promise<ScreenMacos | null> | null = null;

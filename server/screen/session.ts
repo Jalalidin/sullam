@@ -5,6 +5,7 @@
 // lasts the app shows that panel ("Sullam is using Numbers"); the server tells it over the parent port.
 import { getJob } from '../agent/store.ts';
 import { record } from '../ledger.ts';
+import { mac } from '../mac/helper.ts';
 import { onApp, toApp } from '../parent.ts';
 
 export interface Item {
@@ -14,6 +15,12 @@ export interface Item {
   value?: string;
   state?: string[];
   frame?: number[];
+  /** On a page in a browser (stage 16), not the browser's own bars. */
+  web?: boolean;
+  /** The address of the frame it is in, when that is not the page's own. */
+  in?: string;
+  /** A link's address. */
+  href?: string;
 }
 
 export interface ScreenSession {
@@ -32,7 +39,35 @@ export interface ScreenSession {
   /** The window's frame in points, and the last picture's size in pixels, for a click at a point in it. */
   frame: number[];
   picture: { width: number; height: number } | null;
+  /** In a browser: the address of the page in front at the last reading ('' when it could not be read). */
+  page: string;
+  /** The helper asked a Chromium browser for its page tree, so it is handed back at the end. */
+  enhanced: boolean;
 }
+
+/**
+ * What one task did with web pages (stage 16), kept across its sessions: the sites the person allowed for
+ * acting in their own browser, and the sites Sullam read there. Nothing outlives the task.
+ */
+interface TaskWeb {
+  allowed: Set<string>;
+  read: Set<string>;
+  at: number;
+}
+const tasks = new Map<string, TaskWeb>();
+function taskWeb(jobId: string): TaskWeb {
+  let t = tasks.get(jobId);
+  if (!t) {
+    if (tasks.size > 50) for (const [id, w] of tasks) if (Date.now() - w.at > 86_400_000 || !['queued', 'running', 'waiting'].includes(getJob(id)?.status || '')) tasks.delete(id);
+    tasks.set(jobId, (t = { allowed: new Set(), read: new Set(), at: Date.now() }));
+  }
+  return t;
+}
+export const siteAllowed = (jobId: string, site: string) => !!site && !!tasks.get(jobId)?.allowed.has(site);
+export const allowSite = (jobId: string, site: string) => void (site && taskWeb(jobId).allowed.add(site));
+export const noteSiteRead = (jobId: string, site: string) => void (site && taskWeb(jobId).read.add(site));
+/** The sites this task read in a browser on the screen, newest last. */
+export const sitesRead = (jobId: string | null | undefined) => (jobId ? [...(tasks.get(jobId)?.read || [])] : []);
 
 const IDLE_MS = () => Number(process.env.SULLAM_SCREEN_IDLE_MS || 15 * 60_000);
 const MAX_MS = () => Number(process.env.SULLAM_SCREEN_MAX_MS || 30 * 60_000);
@@ -58,7 +93,7 @@ export function begin(s: { userId: string; jobId: string; threadId: string | nul
   if (current && current.jobId !== s.jobId) throw new Error(`Sullam is using ${current.app} for another task; that ends first.`);
   if (current) end('it moved to another app');
   const now = Date.now();
-  current = { ...s, id: `scr_${++seq}`, started: now, last: now, items: new Map(), next: 1, window: '', frame: [0, 0, 0, 0], picture: null };
+  current = { ...s, id: `scr_${++seq}`, started: now, last: now, items: new Map(), next: 1, window: '', frame: [0, 0, 0, 0], picture: null, page: '', enhanced: false };
   toApp({ t: 'screen', op: 'begin', app: s.app, minutes: Math.round(MAX_MS() / 60_000) });
   record({ actor: s.userId, actorType: 'user', action: 'screen.started', subject: s.bundle, jobId: s.jobId, summary: `Sullam started using ${s.app} on this Mac, allowed by the person`, data: { app: s.app, bundle: s.bundle } });
   return current;
@@ -75,6 +110,8 @@ export function end(why: string, byPerson = false) {
   current = null;
   if (byPerson) stopped.set(s.jobId, why);
   toApp({ t: 'screen', op: 'end' });
+  // A Chromium browser asked for its page tree gets it back: the setting slows every tab while on.
+  if (s.enhanced) void mac('screen.release', { bundle: s.bundle }, 8000).catch(() => {});
   const minutes = Math.max(1, Math.round((Date.now() - s.started) / 60_000));
   record({ actor: s.userId, actorType: 'user', action: 'screen.ended', subject: s.bundle, jobId: s.jobId, summary: `Sullam stopped using ${s.app} after ${minutes} min: ${why}`, data: { app: s.app, bundle: s.bundle, why, byPerson } });
 }

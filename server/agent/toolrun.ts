@@ -237,11 +237,11 @@ export function personName(principal: string) {
   return principal;
 }
 
-export async function requestApproval(rt: Runtime, stepId: string, t: Pick<ToolDef, 'name' | 'risk'>, args: any, preview: string, reason: string, assignee: string, draft: Draft | null = null) {
+export async function requestApproval(rt: Runtime, stepId: string, t: Pick<ToolDef, 'name' | 'risk'>, args: any, preview: string, reason: string, assignee: string, draft: Draft | null = null, reasonAr: string | null = null) {
   alive(rt);
   // After a restart the request may already be waiting on this step: it is picked up, not asked twice.
   const held = S.listApprovals("status = 'pending' AND step_id = ?", stepId)[0];
-  const ap = held || S.insertApproval({ job_id: rt.job.id, step_id: stepId, tool: t.name, args, preview, risk: t.risk, reason, assignee, desk_id: rt.job.desk_id, draft });
+  const ap = held || S.insertApproval({ job_id: rt.job.id, step_id: stepId, tool: t.name, args, preview, risk: t.risk, reason, reason_ar: reasonAr, assignee, desk_id: rt.job.desk_id, draft });
   const who = ap.assignee === `user:${rt.job.user_id}` ? 'you' : personName(ap.assignee);
   editStep(rt, stepId, { status: 'waiting', detail: `Waiting for ${who} to approve` });
   setJob(rt, { status: 'waiting' });
@@ -342,9 +342,12 @@ export async function runTool(rt: Runtime, call: ToolCall, callId: string | null
       ? { decision: 'approve' as const, reason: 'You asked Sullam to ask before it uses the web.' }
       : decide({ risk: t.risk, rung: rt.rung, alwaysApprove: t.alwaysApprove });
   // A tool that decides per call whether to ask (ToolDef.asks): never against a refusal above.
+  // Its reason in both languages is kept only while nothing below replaces it (checked against d.reason).
+  let own: { en: string; ar: string } | null = null;
   if (t.asks && d.decision !== 'deny') {
     const why = t.asks(args, ctx);
-    d = why ? { decision: 'approve' as const, reason: why } : { decision: 'allow' as const, reason: 'Allowed by your own settings.' };
+    if (why && typeof why === 'object') own = why;
+    d = why ? { decision: 'approve' as const, reason: typeof why === 'string' ? why : why.en } : { decision: 'allow' as const, reason: 'Allowed by your own settings.' };
   }
   // An address Sullam built itself, in a conversation that read outside text, waits for the person (stage 13):
   // it could carry what was read to someone else. A site they allowed always still opens.
@@ -395,7 +398,7 @@ export async function runTool(rt: Runtime, call: ToolCall, callId: string | null
       editStep(rt, st.id, { status: 'running', detail: `Approved by ${getUserById(earlier.decided_by || '')?.name || 'you'} before the restart` });
       ctx.personApproved = true;
     } else {
-      const res = await requestApproval(rt, st.id, t, args, preview || t.title.en, d.reason, approverFor(rt, t), draft);
+      const res = await requestApproval(rt, st.id, t, args, preview || t.title.en, d.reason, approverFor(rt, t), draft, own && own.en === d.reason ? own.ar : null);
       const by = getUserById(res.by)?.name || res.by;
       if (res.lapsed) {
         editStep(rt, st.id, { status: 'denied', detail: `Nobody answered within ${res.lapsed} hours` });

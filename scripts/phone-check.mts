@@ -220,6 +220,9 @@ let secret = '';
     ['PUT', '/api/mac/access', { kind: 'notes', on: true }],
     ['POST', '/api/mac/open', { pane: 'calendar' }],
     ['PUT', '/api/mac/level', { level: 'free' }],
+    // The person's own browser (stage 16): letting Sullam act on its pages is raised at the Mac.
+    ['PUT', '/api/mac/screen/browser', { mode: 'free' }],
+    ['PUT', '/api/mac/screen/browser', { mode: 'ask' }],
   ];
   const leaked: string[] = [];
   for (const [method, p, body] of macOnly) {
@@ -237,6 +240,7 @@ let secret = '';
     ['PATCH', '/api/me/prefs', { phoneTest: true }],
     ['PUT', '/api/mac/access', { kind: 'notes', on: false }],
     ['PUT', '/api/mac/level', { level: 'off' }],
+    ['PUT', '/api/mac/screen/browser', { mode: 'look' }],
     ['GET', '/api/mac'],
   ];
   const blocked: string[] = [];
@@ -246,6 +250,14 @@ let secret = '';
     if (r.status === 401) blocked.push(`${method} ${p} → 401`);
   }
   check('…and is not refused the everyday ones: reading, approving, going back to "ask every time"', blocked.length === 0, blocked);
+
+  // A step on the screen is approved at the Mac, where the person watches; declining works from the phone.
+  const S = await import('../server/agent/store.ts');
+  const job = S.insertJob({ user_id: OWNER, title: 'Screen', prompt: 'Screen', origin: 'chat', rung: 'act', mandate: { atMac: true } } as any);
+  const ap = S.insertApproval({ job_id: job.id, step_id: null, tool: 'screen_act', args: { action: 'press', item: 1 }, preview: 'Press 1 on github.com in Google Chrome', risk: 'write', reason: 'x', assignee: `user:${OWNER}`, desk_id: null, draft: null } as any);
+  const yes = await phone(phoneJar, 'POST', `/api/approvals/${ap.id}`, { decision: 'approve' });
+  const nope = await phone(phoneJar, 'POST', `/api/approvals/${ap.id}`, { decision: 'reject' });
+  check('a screen step cannot be approved from the phone, but can be declined there', yes.status === 403 && yes.body?.macOnly === true && !(nope.status === 403 && nope.body?.macOnly), [yes.status, yes.body, nope.status]);
 
   const stop = await phone(phoneJar, 'POST', '/api/admin/emergency', { active: true, reason: 'test from the phone' });
   check('the emergency stop can be turned on from the phone', stop.status === 200 && stop.body?.state?.active === true, stop);

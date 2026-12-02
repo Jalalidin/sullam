@@ -61,6 +61,9 @@ export interface Place {
   label: { en: string; ar: string }; // "on example.com", "in Documents/Reports"
 }
 
+/** A reason for asking: plain English, or both languages when the card should show it to the person. */
+export type Reason = string | { en: string; ar: string };
+
 export interface ToolDef {
   name: string; // snake_case, unique, e.g. search_knowledge or crm_account_create
   title: { en: string; ar?: string }; // plain words for the step log
@@ -110,8 +113,9 @@ export interface ToolDef {
    * (shown on the card) to ask, or null when the person's own settings say it needs none. Reading-only
    * rungs and the emergency stop still refuse it first. Used where the rule depends on what the
    * conversation has read or on a setting (making an agent, server/resident/agent-tools.ts).
+   * Given in both languages, the reason is the card's own line in a personal workspace too (stage 16).
    */
-  asks?: (args: any, ctx: ToolContext) => string | null;
+  asks?: (args: any, ctx: ToolContext) => Reason | null;
   /** Optional extra permission check beyond risk. Return a reason string to deny. */
   guard?: (args: any, ctx: ToolContext) => string | null;
   /**

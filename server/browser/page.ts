@@ -1,6 +1,7 @@
 // One browser page per piece of work (stages 5C and 5D): opened on first use, read as the page really
 // appears after its scripts ran (the visible text in reading order, and the things on it a person could
 // use, numbered), and acted on the way a person would (real mouse and key events). Closed when idle.
+import { SECRET } from '../agent/words.ts';
 import crypto from 'node:crypto';
 import fs from 'node:fs';
 import path from 'node:path';
@@ -48,7 +49,7 @@ const sessions = new Map<string, Session>();
 
 /** The page's own view: visible text, and what can be clicked, typed into or chosen, each with a number. */
 const SNAPSHOT_JS = `(() => {
-  const SECRET = /pass(word|code)?|pwd|card.?(number|no)|cc.?num|cvv|cvc|csc|security.?code|expir|iban|one.?time|otp|pin\\b/i;
+  const SECRET = new RegExp(${JSON.stringify(SECRET.source)}, 'i');
   const visible = (el) => {
     const r = el.getBoundingClientRect();
     if (r.width <= 0 || r.height <= 0) return false;

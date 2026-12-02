@@ -342,7 +342,8 @@ export function ApprovalCard({ a, onDone }: { a: Approval; onDone?: () => void }
   const { me } = useSession();
   const personal = me?.workspace?.kind === 'personal';
   // In a personal workspace the reason is plain; a team keeps the policy's own words for its record.
-  const why = personal ? personalReason(a.risk, t, a.tool) : a.reason;
+  // A tool's own reason, given in both languages (why this step in particular), is shown to both.
+  const why = a.reason_ar ? t(a.reason, a.reason_ar) : personal ? personalReason(a.risk, t, a.tool) : a.reason;
   return (
     <div className={cx('ag-card ag-approval', pending && 'pending', tone)}>
       <div className="ag-card-head">

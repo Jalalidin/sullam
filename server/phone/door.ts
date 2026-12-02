@@ -79,6 +79,8 @@ const MAC_ONLY: Rule[] = [
   // Using apps on the screen (stage 14): macOS asks at the Mac and it is switched on there; off and Stop work anywhere.
   { methods: /^(POST)$/, path: /^\/api\/mac\/screen\/allow$/ },
   { methods: /^(PUT)$/, path: /^\/api\/mac\/screen$/, when: (b) => b?.on !== false },
+  // Acting on pages in the person's own browser (stage 16): raised at the Mac; back to look only anywhere.
+  { methods: /^(PUT)$/, path: /^\/api\/mac\/screen\/browser$/, when: (b) => b?.mode !== 'look' },
   { methods: /^(PUT)$/, path: /^\/api\/mac\/access$/, when: (b) => b?.on !== false },
   // How freely Sullam acts on this Mac: raised at the Mac only; switching it off works anywhere.
   { methods: /^(PUT)$/, path: /^\/api\/mac\/level$/, when: (b) => b?.level !== 'off' },

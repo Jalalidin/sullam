@@ -19,6 +19,7 @@ import { runLimited, warm } from '../code/sandbox.ts';
 import { SECRET_DIRS } from '../folders/access.ts';
 import { macActOn, macLevel } from './level.ts';
 import { findApp } from './open.ts';
+import { BROWSERS } from './browsers.ts';
 
 /** Apps a script may not drive, by bundle id, with the reason the card gives. */
 const REFUSED: Record<string, string> = {
@@ -37,13 +38,9 @@ const REFUSED: Record<string, string> = {
   'com.apple.mail': 'Mail has its own tools, which show who a message goes to',
   'com.apple.MobileSMS': 'Messages sends messages',
   'com.apple.FaceTime': 'FaceTime calls people',
-  'com.apple.Safari': 'a browser acts in your signed-in sites; Sullam’s own browser is for that',
-  'com.google.Chrome': 'a browser acts in your signed-in sites; Sullam’s own browser is for that',
-  'org.mozilla.firefox': 'a browser acts in your signed-in sites; Sullam’s own browser is for that',
-  'company.thebrowser.Browser': 'a browser acts in your signed-in sites; Sullam’s own browser is for that',
-  'com.brave.Browser': 'a browser acts in your signed-in sites; Sullam’s own browser is for that',
-  'com.microsoft.edgemac': 'a browser acts in your signed-in sites; Sullam’s own browser is for that',
   'app.sullam.desktop': 'Sullam does not script itself',
+  // Every browser (server/mac/browsers.ts): a script there acts in your signed-in sites, unseen.
+  ...Object.fromEntries(Object.keys(BROWSERS).map((b) => [b, 'a browser acts in your signed-in sites, so Sullam uses it only on the screen, where you see each step'])),
 };
 /** Document apps: "Always allow" may be offered for scripts to one of these. */
 const DOCUMENT_APPS = new Set(['com.apple.Notes', 'com.apple.iWork.Numbers', 'com.apple.iWork.Pages', 'com.apple.iWork.Keynote', 'com.apple.TextEdit', 'com.apple.Preview', 'com.microsoft.Word', 'com.microsoft.Excel', 'com.microsoft.Powerpoint']);

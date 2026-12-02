@@ -256,7 +256,8 @@ switch (cmd) {
   case 'screen.apps':
   case 'screen.read':
   case 'screen.act':
-  case 'screen.shot': {
+  case 'screen.shot':
+  case 'screen.release': {
     const sc = (world.screen ||= { accessibility: 'off', screen: 'off', locked: false, apps: [], windows: {} });
     const log = (sc.log ||= []);
     log.push({ cmd, req });
@@ -269,13 +270,15 @@ switch (cmd) {
       reply({ ok: true, data: { accessibility: sc.accessibility, screen: sc.screen, locked: sc.locked, front: front() } });
     }
     if (cmd === 'screen.apps') reply({ ok: true, data: { apps: sc.apps } });
+    if (cmd === 'screen.release') reply({ ok: true, data: { released: true } });
     if (sc.accessibility !== 'granted' && cmd !== 'screen.shot') fail('denied', 11, 'screen', 'macOS does not let Sullam use apps yet.');
     if (sc.locked) fail('locked', 31, 'screen', 'The screen is locked.');
     const app = sc.apps.find((a) => a.bundle === req.bundle);
     if (!app) fail('not_running', 20, 'screen', 'That app is not open.');
     const win = sc.windows[req.bundle];
     if (!win) fail('not_found', 20, 'screen', 'That app has no open window.');
-    if (cmd === 'screen.read') reply({ ok: true, data: { app: app.name, bundle: app.bundle, window: win.window, windows: win.windows || [win.window], frame: win.frame, items: win.items, truncated: false, front: app.front } });
+    // A browser's page (stage 16): its address, and enhanced when asked to build an empty page's tree.
+    if (cmd === 'screen.read') reply({ ok: true, data: { app: app.name, bundle: app.bundle, window: win.window, windows: win.windows || [win.window], frame: win.frame, items: win.items, truncated: false, front: app.front, ...(win.page !== undefined ? { page: win.page } : {}), ...(req.enhance && win.enhanceable ? { enhanced: true } : {}) } });
     if (cmd === 'screen.shot') {
       if (sc.screen !== 'granted') fail('denied', 11, 'screen', 'macOS does not let Sullam see the screen yet.');
       reply({ ok: true, data: { jpeg: '/9j/4AAQSkZJRgABAQAAAQABAAD/2wBDAP//////////////////////////////////////////////////////////////////////////////////////wgALCAABAAEBAREA/8QAFBABAAAAAAAAAAAAAAAAAAAAAP/aAAgBAQABPxA=', width: 1280, height: 960, frame: win.frame } });
@@ -289,12 +292,27 @@ switch (cmd) {
       if (!it || (req.role && it.role !== req.role) || (req.label && it.label !== req.label)) fail('changed', 32, 'screen', 'That item is no longer there: the window changed. Read it again.');
       return it;
     };
+    // On a page: the page, and the item's frame, must still have the addresses the server weighed.
+    const bare = (u) => String(u || '').split('#')[0];
+    if (req.expect) {
+      if (sc.switchBeforeAct) ((win.page = sc.switchBeforeAct), delete sc.switchBeforeAct);
+      if (!req.expect.page || bare(win.page) !== bare(req.expect.page)) fail('page_changed', 34, 'screen', 'The page is not the one Sullam read (another tab, address or frame), so nothing was done. Read it again.');
+      if (['click', 'menu'].includes(req.action) || (req.action === 'type' && !req.path)) fail('refused', 33, 'screen', 'On a page Sullam presses and types only into the numbered items.');
+      if (req.path) {
+        const it = item();
+        if (bare(it.in || win.page) !== bare(req.expect.in || req.expect.page)) fail('page_changed', 34, 'screen', 'The page is not the one Sullam read (another tab, address or frame), so nothing was done. Read it again.');
+      }
+      if (req.action === 'type' && /[\r\n]/.test(String(req.text))) fail('refused', 33, 'screen', 'On a page Sullam types no line breaks: Return is a step of its own.');
+      if (req.action === 'type' && item().noFocus) fail('changed', 32, 'screen', 'The field did not take the focus, so nothing was typed. Read the page again.');
+    }
     let did = '';
     if (req.action === 'press') {
       const it = item();
       if (it.role === 'checkbox') it.state = [it.state?.[0] === 'on' ? 'off' : 'on'];
       if (it.adds) win.items.push(...it.adds.splice(0));
       if (it.retitle) win.window = it.retitle;
+      // A link that goes somewhere: the page changes to its address (and its items, when given).
+      if (it.goes) ((win.page = it.goes.page), (win.window = it.goes.window || win.window), it.goes.items && (win.items = it.goes.items));
       did = 'pressed';
     } else if (req.action === 'type') {
       const it = req.path ? item() : win.items.find((i) => i.state?.includes('focused'));

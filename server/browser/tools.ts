@@ -3,6 +3,8 @@
 // type, choose, press a key) asks each time unless the person chose "Always allow on <site>", and always
 // asks, whatever was allowed, before anything that would send, pay, sign in, delete, upload or grant
 // access. Sullam never types into a password, card or one-time-code field: it hands over instead.
+import { ENTER, riskyAr, riskyWhy } from '../agent/words.ts';
+export { riskyWhy };
 import { getSetting, setSetting } from '../db.ts';
 import { classRank } from '../config.ts';
 import { registerTool, type Place, type ToolContext, type ToolResult } from '../agent/tools.ts';
@@ -44,19 +46,6 @@ const result = (ctx: ToolContext, snap: P.Snapshot, s: P.Session, lead: string, 
 };
 const errText = (e: unknown) => (e instanceof Error ? e.message : String(e));
 
-/** What a click, a key or a submit would do that always needs the person, in words, or ''. */
-const RISKY: [RegExp, string][] = [
-  [/\b(pay|payment|checkout|check out|buy|purchase|place (an |the )?order|order now|donate|transfer|top ?up)\b|ادفع|دفع|شراء|اشتر|إتمام الطلب|تحويل/i, 'This would pay or buy something.'],
-  [/\b(sign ?in|log ?in|sign ?up|register|create (an )?account|continue with (google|apple|microsoft|facebook))\b|تسجيل الدخول|دخول|إنشاء حساب|التسجيل/i, 'This would sign in or create an account.'],
-  [/\b(delete|remove|erase|close (my )?account|cancel (my )?(account|subscription|order|booking)|unsubscribe)\b|حذف|إزالة|إلغاء الاشتراك|إغلاق الحساب/i, 'This would delete or cancel something.'],
-  [/\b(upload|attach( a)? file)\b|رفع|إرفاق ملف/i, 'This would upload a file.'],
-  [/\b(allow|grant|authori[sz]e|accept( all)?|agree|give access|connect (my )?account)\b|السماح|منح|أوافق|موافق|قبول/i, 'This would grant access or accept terms.'],
-  [/\b(send|submit|post|publish|share|book( now)?|reserve|confirm|apply|subscribe)\b|إرسال|أرسل|نشر|حجز|تأكيد|تقديم|اشترك/i, 'This would send or submit something.'],
-];
-export function riskyWhy(words: string): string {
-  for (const [re, why] of RISKY) if (re.test(words)) return why;
-  return '';
-}
 
 /** The page and the numbered thing a call acts on, added to its input before any approval card. */
 function target(args: any, ctx: ToolContext, needRef = true) {
@@ -105,7 +94,10 @@ function actTool(def: { name: string; title: { en: string; ar: string }; descrip
     resource: (args) => (args?.risky ? null : sitePlace(String(args?.site || ''))),
     // Always a reason: the engine then skips the card where the person allowed this site
     // (and says so on the step), and only there. A risky step has no place, so it is always asked.
-    asks: (args) => (args?.risky ? `${args.risky} Sullam always asks before that, even on a site you allowed.` : `Sullam asks before it acts on ${args?.site || 'a website'}.`),
+    asks: (args) =>
+      args?.risky
+        ? { en: `${args.risky} Sullam always asks before that, even on a site you allowed.`, ar: `${riskyAr(String(args.risky))} يسألك سُلّم دائمًا قبل ذلك، حتى على موقع سمحت به.` }
+        : { en: `Sullam asks before it acts on ${args?.site || 'a website'}.`, ar: `يسألك سُلّم قبل أن يتصرّف في ${args?.site || 'موقع'}.` },
     preview: (args) => `${def.verb(args)} on ${args?.site || 'the page'}`,
     // "I'll do it myself" on the card (stage 9A): the person does this step in Sullam's window instead.
     takeOver: { can: canShowFor, run: (args, ctx) => handOver(ctx, `${def.verb(args)}, yourself.`) },
@@ -333,7 +325,7 @@ export function registerBrowserTools() {
         : it && !['text box', 'textbox', 'searchbox', 'combobox'].includes(it.kind)
         ? `Number ${it.ref} is a ${it.kind}, not a box to type in.`
         : null,
-    risky: (it, a) => (a?.submit ? 'Pressing Enter would send what is filled in.' : ''),
+    risky: (it, a) => (a?.submit ? ENTER.en : ''),
     run: async (s, a) => {
       const snap = await P.typeInto(s, a.ref, String(a.text ?? ''));
       return a.submit ? P.press(s, 'Enter') : snap;
@@ -356,7 +348,7 @@ export function registerBrowserTools() {
     parameters: { type: 'object', properties: { key: { type: 'string', enum: Object.keys(P.KEYS) } }, required: ['key'] },
     verb: (a) => `Press ${a?.key}`,
     check: (_it, a) => (P.KEYS[String(a?.key)] ? null : `Sullam presses only these keys: ${Object.keys(P.KEYS).join(', ')}.`),
-    risky: (_it, a) => (a?.key === 'Enter' ? 'Pressing Enter could send what is filled in.' : ''),
+    risky: (_it, a) => (a?.key === 'Enter' ? ENTER.en : ''),
     run: (s, a) => P.press(s, String(a.key)),
   });
 

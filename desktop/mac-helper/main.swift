@@ -420,6 +420,7 @@ do {
   case "screen.read": data = try screenRead(req)
   case "screen.act": data = try screenAct(req)
   case "screen.shot": data = try screenShot(req)
+  case "screen.release": data = try screenRelease(req)
   default:
     if cmd.hasPrefix("calendar.") { data = try calendarCommand(cmd, req) }
     else if cmd.hasPrefix("reminders.") { data = try remindersCommand(cmd, req) }

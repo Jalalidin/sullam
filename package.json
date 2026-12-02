@@ -1,6 +1,6 @@
 {
   "name": "sullam",
-  "version": "0.9.3",
+  "version": "0.10.0",
   "private": true,
   "description": "Sullam: an AI-native agent workspace that earns its autonomy. Installed inside the client's own environment.",
   "type": "module",

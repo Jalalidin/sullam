@@ -120,6 +120,9 @@ registerMigration('100_thread_project', 'ALTER TABLE threads ADD COLUMN project_
 // seen_at: when the person last had the conversation open, so the list can mark answers they have not read.
 registerMigration('141_thread_seen', 'ALTER TABLE threads ADD COLUMN seen_at TEXT; UPDATE threads SET seen_at = updated_at;');
 registerMigration('138_lapses', 'ALTER TABLE approvals ADD COLUMN lapses_at TEXT; ALTER TABLE questions ADD COLUMN lapses_at TEXT;');
+// reason_ar: set when the reason is the tool's own (ToolDef.asks with both languages), so a personal
+// workspace's card shows it instead of its plain general line (stage 16).
+registerMigration('151_approval_reason_ar', 'ALTER TABLE approvals ADD COLUMN reason_ar TEXT;');
 registerMigration('136_thread_titles', 'ALTER TABLE threads ADD COLUMN title_auto INTEGER DEFAULT 0; ALTER TABLE threads ADD COLUMN version_of TEXT; CREATE INDEX threads_version ON threads(version_of);');
 
 export type JobStatus = 'queued' | 'running' | 'waiting' | 'done' | 'failed' | 'stopped';
@@ -290,6 +293,8 @@ export interface ApprovalRow {
   preview: string;
   risk: string;
   reason: string;
+  /** The tool's own reason in Arabic: present only when reason is the tool's own words (stage 16). */
+  reason_ar?: string | null;
   /** taken: the person did the step themselves instead (stage 9A). */
   status: 'pending' | 'approved' | 'rejected' | 'expired' | 'taken';
   assignee: string;
@@ -797,8 +802,8 @@ export const listCitations = (jobId: string): (Citation & { n: number })[] =>
 export function insertApproval(a: Omit<ApprovalRow, 'id' | 'status' | 'decided_by' | 'decided_at' | 'note' | 'apply_similar' | 'created_at' | 'edited'>): ApprovalRow {
   const id = uid('ap_');
   run(
-    `INSERT INTO approvals (id, job_id, step_id, tool, args_json, preview, risk, reason, status, assignee, desk_id, created_at, draft_json)
-     VALUES (?, ?, ?, ?, ?, ?, ?, ?, 'pending', ?, ?, ?, ?)`,
+    `INSERT INTO approvals (id, job_id, step_id, tool, args_json, preview, risk, reason, reason_ar, status, assignee, desk_id, created_at, draft_json)
+     VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, 'pending', ?, ?, ?, ?)`,
     id,
     a.job_id,
     a.step_id,
@@ -807,6 +812,7 @@ export function insertApproval(a: Omit<ApprovalRow, 'id' | 'status' | 'decided_b
     a.preview,
     a.risk,
     a.reason,
+    a.reason_ar ?? null,
     a.assignee,
     a.desk_id,
     now(),

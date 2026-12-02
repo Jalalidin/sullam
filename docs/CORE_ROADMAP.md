@@ -95,6 +95,8 @@ opencode, Hermes Agent or any other whole agent.
 | 13 | Commands in a box and "free, asks on risky steps" (0.8.0); the home folder, copy and Trash, opening, AppleScript to one app, where an address came from, the outside-text badge (0.9.0) | Done 30 Nov |
 | 14 | Hardening (no RunAsNode: the server and helpers as utility processes, fuses off), then attended screen control (0.9.1) | Done 1 Dec |
 | 15 | Cost, disk and the phone: smaller requests, the nightly review on the small model, a monthly limit, no copies of files read, a Today card, Share, a send queue (0.9.3; 0.9.2 took Sullam's key out of the keychain) | Done 2 Dec |
+| 16 | The person's own Safari and Chrome through the screen: page addresses, site by site per task, risky steps always asked, the helper re-checking the page before each step, cards with the real reason, screen steps approved at the Mac (0.10.0) | Built 2 Dec; real browsers not yet tried |
+| 17 | Commands that keep running (a local server, a watcher): started with a card, listening on this Mac only, listed with Stop, ended for sure when Sullam quits (0.10.1) | Planned |
 
 Rounds 3 to 5 can change order. After each round the owner sees what changed and how to try it,
 and says go before the next.
@@ -128,7 +130,7 @@ and says go before the next.
 
 - Rebuilding on another agent.
 - A vendor library under the adapters, unless the trial in 1A passes its bar.
-- Controlling other apps or the screen, the person's own Chrome, payments, CAPTCHAs.
+- A browser extension, tabs in the background, payments, CAPTCHAs. (Other apps, the screen and the person's own Safari and Chrome came in stages 14 and 16, attended.)
 - Slides and PDF, pictures, backup (listed in `docs/REVIEW_2026-11.md`).
 
 ## Design notes

@@ -24,7 +24,7 @@ import { probeNotes, removeNote, restoreNote } from './notes.ts';
 import { macActOn, macLevel, setMacLevel, type MacLevel } from './level.ts';
 import { GUARDED, guardedPath, guardedState, setGuardedState, type GuardedId, type GuardedState } from '../folders/access.ts';
 import { scriptedApps } from './script.ts';
-import { screenAvailable, screenMacos, screenSwitch, setScreenSwitch } from '../screen/access.ts';
+import { BROWSER_MODES, ownBrowserMode, screenAvailable, screenMacos, screenSwitch, setOwnBrowserMode, setScreenSwitch } from '../screen/access.ts';
 import { activeSession, end as endScreen } from '../screen/session.ts';
 import { forgetMacToday } from '../resident/remind.ts';
 
@@ -55,8 +55,23 @@ macRouter.get('/', async (c) => {
 async function screenView(userId: string) {
   const m = await screenMacos(true);
   const s = activeSession();
-  return { on: screenSwitch(userId), accessibility: m?.accessibility || 'off', recording: m?.screen || 'off', using: s && s.userId === userId ? s.app : null };
+  return { on: screenSwitch(userId), accessibility: m?.accessibility || 'off', recording: m?.screen || 'off', using: s && s.userId === userId ? s.app : null, browser: ownBrowserMode(userId) };
 }
+
+// The person's own Safari and Chrome (stage 16): look only, ask each step, or free on sites they allow.
+// Raised at the Mac only (door.ts); back to look only from anywhere.
+macRouter.put('/screen/browser', async (c) => {
+  const u = c.get('user');
+  const b = (await c.req.json().catch(() => ({}))) as any;
+  if (!BROWSER_MODES.includes(b?.mode)) return c.json({ error: 'mode must be look, ask or free.' }, 400);
+  if (!screenAvailable()) return c.json({ error: 'This works in the Sullam app on a Mac, for one person.' }, 400);
+  const before = ownBrowserMode(u.id);
+  setOwnBrowserMode(u.id, b.mode);
+  // Back to look only: a browser in use now stops acting at once, since its reach is read at each step.
+  const words = { look: 'let Sullam only look at pages in their own browser', ask: 'let Sullam act on pages in their own browser, asking at each step', free: 'let Sullam act on pages in their own browser, on sites they allow one by one' }[b.mode as 'look' | 'ask' | 'free'];
+  if (before !== b.mode) record({ actor: u.id, actorType: 'user', action: 'mac.browser', subject: u.id, summary: `${u.name} ${words}`, data: { mode: b.mode, before } });
+  return c.json({ ok: true, screen: await screenView(u.id) });
+});
 
 macRouter.post('/screen/allow', async (c) => {
   const u = c.get('user');
