@@ -358,6 +358,41 @@ check('paused memory is not read', memoryBlock(NOURA) === null);
 const off = await ask(NOURA, 'Remember that I park on level 2.');
 check('paused memory saves nothing', (await as(NOURA, 'GET', '/api/memory')).notes.length === beforePause && !/I'll remember that/.test(off.answer), off.answer);
 check('a review cannot run while memory is paused', /switched off/.test(await fails(() => as(NOURA, 'POST', '/api/memory/dreams', {}))));
+// ---- round 15: the nightly review on the smaller model --------------------------------------------
+{
+  // A stand-in for one account with a large and a small model: it notes which model each request went to,
+  // and the small one can be made to answer with something that is not a review.
+  const { registerAdapter, getAdapter, saveConnection, saveAlias } = await import('../server/providers/store.ts');
+  const realAnthropic = getAdapter('anthropic')!;
+  const asked: { model: string; effort?: string }[] = [];
+  let smallSays: 'review' | 'nonsense' = 'review';
+  let noteId = '';
+  registerAdapter({
+    ...realAnthropic,
+    async *chat(_conn: any, req: any) {
+      asked.push({ model: req.model, effort: req.effort });
+      const text = /haiku/.test(req.model) && smallSays === 'nonsense' ? 'I am not sure what you mean.' : JSON.stringify({ changes: [{ op: 'retire', ids: [noteId], reason: 'No longer true.' }] });
+      yield { type: 'text', delta: text };
+      yield { type: 'usage', inputTokens: 200, outputTokens: 40 };
+      yield { type: 'done', stopReason: 'stop' };
+    },
+  } as any);
+  const acct = saveConnection({ kind: 'anthropic', name: 'Own account', baseUrl: 'https://api.anthropic.com', residency: 'global-cloud', maxClass: 'internal', enabled: true, owner: ADMIN, apiKey: 'test-key-not-real' } as any);
+  const big = saveAlias({ name: 'Own · Sonnet 5.5', purpose: 'agent', connectionId: acct.id, model: 'claude-sonnet-5-5', maxClass: 'internal', owner: ADMIN } as any);
+  const small = saveAlias({ name: 'Own · Haiku 5.5', purpose: 'chat', connectionId: acct.id, model: 'claude-haiku-5-5', maxClass: 'internal', owner: ADMIN } as any);
+  noteId = (await as(ADMIN, 'POST', '/api/memory/notes', { text: 'Prefers tea over coffee.' })).note.id;
+  const m1 = await review(ADMIN);
+  check('the nightly review runs on the smaller model of the same account, at its lightest effort', asked.length === 1 && /haiku/.test(asked[0].model) && (asked[0].effort === undefined || asked[0].effort === 'low') && m1.open?.model === small.name, { asked, model: m1.open?.model ?? m1.dreams?.[0]?.model });
+  check('and its suggestion is shown as usual', m1.open?.changes?.length === 1 && m1.open.changes[0].op === 'retire', m1.open?.changes);
+  await as(ADMIN, 'POST', `/api/memory/dreams/${m1.open.id}/discard`, {});
+  smallSays = 'nonsense';
+  asked.length = 0;
+  const m2 = await review(ADMIN);
+  check('when the small model answers with no review, the main model is asked', asked.length === 2 && /haiku/.test(asked[0].model) && /sonnet/.test(asked[1].model) && m2.open?.model === big.name, { asked, model: m2.open?.model ?? m2.dreams?.[0]?.model });
+  await as(ADMIN, 'POST', `/api/memory/dreams/${m2.open.id}/discard`, {});
+  registerAdapter(realAnthropic);
+}
+
 const led = (await as(ADMIN, 'GET', '/api/ledger?limit=200')).entries || (await as(ADMIN, 'GET', '/api/ledger?limit=200')).rows || [];
 const mem = led.filter((e: any) => String(e.action).startsWith('memory.'));
 check('saving, reviewing and forgetting are in the Ledger', ['memory.saved', 'memory.review.applied', 'memory.forgotten', 'memory.switched'].every((a) => mem.some((e: any) => e.action === a)), [...new Set(mem.map((e: any) => e.action))]);

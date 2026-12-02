@@ -80,11 +80,12 @@ export const TOOL_HELP = 'tool_help';
 export const META_TOOLS = new Set([CALL_TOOL, TOOL_HELP]);
 
 /** Sent in full in 'full' mode: what nearly every request needs. */
-const CORE = new Set(['update_plan', 'ask_person', 'web_search', 'read_page', 'search_knowledge', 'read_source', 'remember', 'recall_memory', 'search_chats', 'read_chat', 'create_file', 'load_skill', 'read_attachment', 'save_progress', 'list_folder', 'find_files', 'read_file', 'write_file', 'move_file', 'save_file', 'lookup_record', 'desk_draft']);
+// Round 15: recall_memory, read_chat, move_file and save_file are used now and then and moved to the list.
+const CORE = new Set(['update_plan', 'ask_person', 'web_search', 'read_page', 'search_knowledge', 'read_source', 'remember', 'search_chats', 'create_file', 'load_skill', 'read_attachment', 'save_progress', 'list_folder', 'find_files', 'read_file', 'write_file', 'lookup_record', 'desk_draft']);
 /** Listed only in 'tail' mode: rarely used, or many of them (each connector brings its own). */
 const AGENT_TOOLS = new Set(['create_agent', 'change_agent', 'hand_to_agent', 'list_agents', 'agent_journal', 'search_agent_work']);
 const inTail = (t: ToolDef) => t.name.startsWith('browser_') || AGENT_TOOLS.has(t.name) || t.name === 'schedule_task' || t.name === 'propose_skill' || t.source === 'mcp' || t.source === 'agent' || t.source === 'personal';
-const inCore = (rt: Runtime, t: ToolDef) => CORE.has(t.name) || (t.source === 'module' && t.risk === 'read' && !!rt.desk?.module && t.moduleId === rt.desk.module);
+const inCore = (rt: Runtime, t: ToolDef) => (CORE.has(t.name) && !t.listed?.(rt.user)) || (t.source === 'module' && t.risk === 'read' && !!rt.desk?.module && t.moduleId === rt.desk.module);
 
 /** The tools sent in full and those listed one line each. Helpers and work that names its tools get all in full. */
 export function toolTiers(rt: Runtime): { direct: ToolDef[]; deferred: ToolDef[] } {
@@ -101,7 +102,7 @@ export function toolTiers(rt: Runtime): { direct: ToolDef[]; deferred: ToolDef[]
 const META_SPECS: ToolSpec[] = [
   {
     name: CALL_TOOL,
-    description: 'Runs one of the tools listed under "More tools" in your instructions. The same rules and approvals apply as for any tool. Give the arguments its form asks for; if unsure of them, call tool_help first.',
+    description: 'Runs a tool listed under "More tools" in your instructions, with the same rules and approvals as any tool. If unsure of its arguments, call tool_help first.',
     parameters: {
       type: 'object',
       properties: {
@@ -141,17 +142,25 @@ export function catalogueLines(deferred: ToolDef[]): string[] {
     const at = first.lastIndexOf(' ', 58);
     return first.slice(0, at > 36 ? at : 58).replace(/[,;:]$/, '').trimEnd() + '…';
   };
-  // The person's own apps on this Mac (stage 11) are one line: their names say what each does.
-  const own = deferred.filter((t) => t.source === 'personal');
+  const form = (t: ToolDef) => `${t.name}${Array.isArray(t.parameters?.required) && t.parameters.required.length ? `(${t.parameters.required.join(', ')})` : ''}`;
+  // Families of tools are one line each (round 15): their names say what each does, and tool_help gives
+  // the rest. The person's own apps on this Mac (stage 11), Sullam's browser, the person's agents, and each
+  // connector with more than three tools (a connector brings up to 40, a line each was most of the list).
+  const server = (t: ToolDef) => /^\[[^:\]]+: ([^\]]+)\]/.exec(t.description)?.[1] || t.moduleId || 'a connector';
+  const byServer = new Map<string, ToolDef[]>();
+  for (const t of deferred) if (t.source === 'mcp') byServer.set(t.moduleId || '', [...(byServer.get(t.moduleId || '') || []), t]);
+  const grouped = (t: ToolDef) => t.source === 'personal' || t.name.startsWith('browser_') || AGENT_TOOLS.has(t.name) || (t.source === 'mcp' && (byServer.get(t.moduleId || '')?.length || 0) > 3);
+  const family = (label: string, tools: ToolDef[], show = form) => (tools.length ? [`  - ${label}: ${tools.map(show).join(', ')}`] : []);
+  const browser = deferred.filter((t) => t.name.startsWith('browser_'));
+  const order = ['browser_open', 'browser_read', 'browser_click', 'browser_type', 'browser_select', 'browser_press', 'browser_wait', 'browser_back', 'browser_look', 'browser_screenshot'];
+  browser.sort((a, b) => (order.indexOf(a.name) + 1 || 99) - (order.indexOf(b.name) + 1 || 99));
   return [
     '- More tools (use one with call_tool; tool_help shows its full form):',
-    ...deferred
-      .filter((t) => t.source !== 'personal')
-      .map((t) => {
-        const req = Array.isArray(t.parameters?.required) ? t.parameters.required.join(', ') : '';
-        return `  - ${t.name}(${req}): ${purpose(t.description)}`;
-      }),
-    ...(own.length ? [`  - The person's calendar, reminders, contacts, notes and mail on this Mac: ${own.map((t) => t.name).join(', ')}`] : []),
+    ...deferred.filter((t) => !grouped(t)).map((t) => `  - ${form(t)}: ${purpose(t.description)}`),
+    ...family('Sullam’s own browser, for pages that need clicks or typing (open a page, then act on its numbered items)', browser),
+    ...family("The person's agents (each owns a standing job)", deferred.filter((t) => AGENT_TOOLS.has(t.name))),
+    ...[...byServer.values()].filter((ts) => ts.length > 3).flatMap((ts) => family(`${server(ts[0])}, a connector`, ts)),
+    ...family("The person's calendar, reminders, contacts, notes and mail on this Mac", deferred.filter((t) => t.source === 'personal'), (t) => t.name),
   ];
 }
 

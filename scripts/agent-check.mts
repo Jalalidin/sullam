@@ -1195,7 +1195,7 @@ const liveIn = async (threadId: string) => (await as(ME, 'GET', `/api/threads/${
   const names = toolNames.get(c.jobId) || [];
   check('the listed tools are not sent in full; call_tool and tool_help are', names.includes('call_tool') && names.includes('tool_help') && !names.includes('list_agents') && !names.includes('create_agent') && names.includes('check_write'), names);
   const sys = txt((lastSent.get(c.jobId) || [])[0]);
-  check('the instructions list them one line each', /More tools \(use one with call_tool/.test(sys) && /- list_agents\(\): /.test(sys) && /- create_agent\(/.test(sys), sys.slice(sys.indexOf('More tools'), sys.indexOf('More tools') + 400));
+  check('the instructions list them, a family of tools in one line', /More tools \(use one with call_tool/.test(sys) && /- The person's agents[^\n]*: [^\n]*create_agent\(name, job\)[^\n]*list_agents/.test(sys), sys.slice(sys.indexOf('More tools'), sys.indexOf('More tools') + 400));
   const writesStep = d.steps.filter((x: any) => x.tool === 'check_write');
   check('it ran as the tool, with its own step, and once', writes['via-call'] === 1 && writesStep.length === 1 && writesStep[0].status === 'done', writesStep.map((x: any) => [x.status, x.detail]));
   const msgs = lastSent.get(c.jobId) || [];
@@ -1217,7 +1217,7 @@ const liveIn = async (threadId: string) => (await as(ME, 'GET', `/api/threads/${
   await waitEnd(fu.jobId);
   const fullNames = toolNames.get(fu.jobId) || [];
   const fullSys = txt((lastSent.get(fu.jobId) || [])[0]);
-  check('full (the default): the core set is sent in full and every other tool is one line', fullNames.includes('web_search') && fullNames.includes('create_file') && fullNames.includes('call_tool') && !fullNames.includes('check_write') && /- check_write\(\): Changes a record/.test(fullSys), { fullNames, line: fullSys.match(/- check_write.*$/m)?.[0] });
+  check('full (the default): the core set is sent in full and every other tool is one line', fullNames.includes('web_search') && fullNames.includes('create_file') && fullNames.includes('call_tool') && !fullNames.includes('check_write') && /- check_write(\(\))?: Changes a record/.test(fullSys), { fullNames, line: fullSys.match(/- check_write.*$/m)?.[0] });
   cfg.agentLoop.toolTiers = before;
 }
 

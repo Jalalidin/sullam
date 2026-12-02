@@ -39,9 +39,19 @@ const filesDir = () => path.join(config.dataDir, 'files', 'attachments');
 /** Where the bytes are: the stored copy, or the Library's original for a Library document. */
 export function fileOf(a: A.AttachmentRow) {
   if (a.path) return a.path;
+  // A file read from the person's own folders keeps no copy (round 15): the original, while it is unchanged.
+  const local = originalOf(a);
+  if (local) return local;
   const d = a.library_doc ? docById(a.library_doc) : undefined;
   if (!d?.path) return null;
   return d.source === 'pack' ? path.join(config.packDir, 'library', d.path) : d.path;
+}
+/** The original of a file read from the person's folders, when it is still there and unchanged since it was read. */
+export function originalOf(a: A.AttachmentRow): string | null {
+  const m = a.meta || {};
+  if (a.kind !== 'file' || typeof m.localPath !== 'string') return null;
+  const st = fs.statSync(m.localPath, { throwIfNoEntry: false });
+  return st?.isFile() && st.size === a.size && st.mtimeMs === m.localMtime ? m.localPath : null;
 }
 const sha = (b: Buffer) => crypto.createHash('sha256').update(b).digest('hex');
 const sizeText = (n: number) => (n >= 1024 * 1024 ? `${(n / 1024 / 1024).toFixed(1)} MB` : `${Math.max(1, Math.round(n / 1024))} KB`);
@@ -141,6 +151,9 @@ export async function addFile(u: User, f: { name: string; type?: string; buf: Bu
     fs.rmSync(stored, { force: true });
     throw e;
   }
+  // A file from the person's own folders is not kept twice (round 15): its text stays with the
+  // conversation and the file itself opens from where it is (fileOf), while it is unchanged.
+  if (local) fs.rmSync(stored, { force: true });
   const title = r.meta.pageTitle || r.meta.mail?.subject || null;
   const a = A.insertAttachment({
     user_id: u.id,
@@ -150,7 +163,7 @@ export async function addFile(u: User, f: { name: string; type?: string; buf: Bu
     mime: MIME[ext] || f.type || 'text/plain',
     size: f.buf.length,
     sha256: sha(f.buf),
-    path: stored,
+    path: local ? null : stored,
     url: null,
     final_url: null,
     title,
@@ -310,6 +323,27 @@ export function setAttachmentClass(u: User, a: A.AttachmentRow, c: DataClass) {
   return row;
 }
 
+/**
+ * Copies of files read from the person's folders before 0.9.3, while the original is still there and
+ * unchanged: removed, so the original is what opens (round 15). The text Sullam read stays. Returns how
+ * many copies and bytes it removed. Never touches the original, a copy whose original changed or is gone,
+ * or anything outside Sullam's own folder of attachment files.
+ */
+export function sweepReadCopies(): { removed: number; bytes: number } {
+  const own = path.resolve(filesDir()) + path.sep;
+  let removed = 0;
+  let bytes = 0;
+  for (const a of A.localReadCopies()) {
+    if (!a.path || !path.resolve(a.path).startsWith(own) || !originalOf(a)) continue;
+    const st = fs.statSync(a.path, { throwIfNoEntry: false });
+    fs.rmSync(a.path, { force: true });
+    A.clearPath(a.id);
+    removed++;
+    bytes += st?.size || 0;
+  }
+  return { removed, bytes };
+}
+
 export function removeAttachment(u: User, a: A.AttachmentRow) {
   if (a.user_id !== u.id) throw new AttachError('Only the person who added it can remove it.', 403);
   if (a.message_id) throw new AttachError('This was already sent with a message, so it stays with the conversation.', 409);
@@ -417,7 +451,7 @@ export function attachmentBrief(a: A.AttachmentRow) {
       machineRead: m.ocr?.engine || m.speech?.engine || null,
       truncated: !!m.truncated || !!m.speech?.truncated,
     },
-    previewUrl: a.path ? `/api/attachments/${a.id}/file` : a.library_doc ? `/api/library/file/${a.library_doc}` : null,
+    previewUrl: a.path || originalOf(a) ? `/api/attachments/${a.id}/file` : a.library_doc ? `/api/library/file/${a.library_doc}` : null,
     href: a.library_doc ? `#/library/doc/${a.library_doc}` : null,
     createdAt: a.created_at,
   };

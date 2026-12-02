@@ -302,16 +302,51 @@ export const unreadCount = async () => Number(await run(SCRIPTS.unread, [], 15_0
 export const probeMail = async () => rows(await run(SCRIPTS.accounts, [], 120_000)).map(([name, addr]) => (addr ? `${name} (${addr})` : name));
 export const mailAccounts = async () => rows(await run(SCRIPTS.accounts, [])).map(([name, address]) => ({ name, address: address || '' }));
 
-/** A message's text without quoted earlier messages and long signatures: what the model needs, shorter. */
+/**
+ * A message's text as the model needs it, shorter (round 15): no quoted earlier messages (">" lines, "On …
+ * wrote:", Outlook's "From:/Sent:" block or its line of underscores), no signature after "-- ", no "Sent
+ * from my iPhone" lines, no legal footer in the last part, no pictures from a newsletter, and a long
+ * tracking link cut to its address without the tracking part. What the person wrote stays word for word.
+ */
 export function plainText(text: string, max = 6000): string {
-  const lines = text.replace(/\r\n?/g, '\n').split('\n');
+  const lines = text
+    .replace(/\r\n?/g, '\n')
+    .replace(/[\u200b-\u200d\u2060\ufeff\u00ad]/g, '')
+    .replace(/\u00a0/g, ' ')
+    .split('\n')
+    .map((l) => l.replace(/[ \t]+$/, ''));
   const out: string[] = [];
-  for (const l of lines) {
-    if (/^(On .{6,120} wrote:|في .{4,120} كتب:|-{2,} ?Original Message ?-{2,}|From: .+@.+)$/i.test(l.trim())) break;
-    if (/^>/.test(l)) continue;
+  const quoteHead = (l: string, next: string[]) =>
+    /^(On .{6,160} wrote:|في .{4,160} كتب:|-{2,} ?(Original|Forwarded) Message ?-{2,}|_{20,})$/i.test(l) ||
+    (/^On .{6,160}$/.test(l) && /wrote:$/.test(next[0] || '')) ||
+    (/^(From|من): .+/.test(l) && next.slice(0, 4).some((n) => /^(Sent|Date|To|Subject|أرسل|التاريخ|إلى|الموضوع): /.test(n)));
+  for (let i = 0; i < lines.length; i++) {
+    const l = lines[i].trim();
+    if (quoteHead(l, lines.slice(i + 1, i + 5).map((n) => n.trim()))) break;
     if (/^-- ?$/.test(l)) break;
-    out.push(l);
+    // A legal or confidentiality footer, once past the first third of the message.
+    if (i > lines.length / 3 && /^(\**)?(confidential(ity)?( notice)?|disclaimer|this (e-?mail|message)( and any attachments?)? (is|are|may be) (confidential|intended))/i.test(l)) break;
+    if (/^>/.test(l)) continue;
+    if (/^(Sent from my (iPhone|iPad|phone|Galaxy|mobile)|Get Outlook for (iOS|Android)|Sent from (Mail|Outlook) for|أُرسلت من .{0,20}(iPhone|آيفون))/i.test(l)) continue;
+    out.push(
+      lines[i]
+        // Pictures in a newsletter (from the HTML part): their alt text at most.
+        .replace(/!\[([^\]]{0,80})\]\([^)]*\)/g, (_m, alt: string) => (alt.trim() ? `(picture: ${alt.trim()})` : ''))
+        .replace(/https?:\/\/[^\s)>\]]{100,}/g, shortLink),
+    );
   }
   const t = out.join('\n').replace(/\n{3,}/g, '\n\n').trim();
   return t.length > max ? `${t.slice(0, max - 1)}…` : t;
+}
+
+/** A long link without its tracking part (utm_…, ids and signatures in the query); still long, its start and "…". */
+function shortLink(url: string): string {
+  try {
+    const u = new URL(url);
+    for (const k of [...u.searchParams.keys()]) if (/^(utm_|mc_|_hs|hs|fbclid|gclid|mkt_|trk|tracking|ref|cid|eid|sig|token)/i.test(k)) u.searchParams.delete(k);
+    const s = u.toString();
+    return s.length <= 120 ? s : `${s.slice(0, 100)}…(link cut)`;
+  } catch {
+    return `${url.slice(0, 100)}…(link cut)`;
+  }
 }

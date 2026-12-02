@@ -9,7 +9,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { config, type DataClass } from '../config.ts';
 import { registerTool, type ToolContext } from '../agent/tools.ts';
-import { AttachError, MAX_FILE, addFile, citationFor, partsOf, pickParts } from '../attachments/service.ts';
+import { AttachError, MAX_FILE, addFile, citationFor, fileOf, partsOf, pickParts } from '../attachments/service.ts';
 import { attachToThread, mergeMeta, threadAttachments, type AttachmentRow } from '../attachments/store.ts';
 import { uid } from '../db.ts';
 import { FolderError, dayText, grantsFor, holdsKey, inside, listDir, resolvePath, secretName, shownPath, sizeText, unguarded, walk, type Resolved } from './access.ts';
@@ -85,6 +85,7 @@ export function registerFolderTools() {
     risk: 'read',
     source: 'core',
     available: foldersOn,
+    listed: (u) => !grantsFor(u.id).length,
     promptNote: (u) => {
       const gs = grantsFor(u.id);
       if (!gs.length) return '- No folder on this computer is shared with you. If the person asks about their own files, tell them to add a folder with + → Add a folder.';
@@ -668,18 +669,19 @@ export function plannedCopy(ctx: Pick<ToolContext, 'user'>, a: any): { from: Res
 function plannedSave(ctx: ToolContext, a: any): { att: AttachmentRow; src: string; to: string; toShown: string } | string {
   const key = String(a?.file || '').trim().toLowerCase();
   if (!key) return 'Give file: the id (att_…) or name of a file in this conversation.';
-  const rows = ctx.threadId ? threadAttachments(ctx.threadId).filter((x) => x.user_id === ctx.user.id && x.kind === 'file' && !!x.path) : [];
+  const rows = ctx.threadId ? threadAttachments(ctx.threadId).filter((x) => x.user_id === ctx.user.id && x.kind === 'file' && (!!x.path || !!x.meta?.localPath)) : [];
   // The newest first: a file made again under the same name is the one meant.
   const att = [...rows].reverse().find((x) => x.id.toLowerCase() === key || x.name.toLowerCase() === key);
   if (!att) return `No file "${a?.file}" in this conversation. Files here: ${rows.map((x) => `${x.name} (${x.id})`).join(', ') || 'none'}.`;
-  if (!fs.existsSync(att.path!)) return `Sullam no longer keeps ${att.name}.`;
+  const src = fileOf(att);
+  if (!src || !fs.existsSync(src)) return att.path ? `Sullam no longer keeps ${att.name}.` : `${att.meta?.localShown || att.name} has changed or moved since Sullam read it; read it again first.`;
   let to = resolvePath(ctx.user, a?.to, { write: true });
   // A folder, or a new place without a kind ("Documents/Reports"): the file goes inside under its own name.
   if (to.stat?.isDirectory() || (!to.stat && !path.extname(to.abs))) to = resolvePath(ctx.user, path.join(to.abs, att.name), { write: true });
   const ext = path.extname(att.name).toLowerCase();
   if (to.stat) return `${to.shown} already exists; Sullam does not replace files. Choose another name, e.g. "${path.basename(att.name, ext)} 2${ext}".`;
   if (path.extname(to.abs).toLowerCase() !== ext) return `Keep the kind of file: ${att.name} is a ${ext || 'plain'} file, so the new name must end in ${ext || 'nothing'}.`;
-  return { att, src: att.path!, to: to.abs, toShown: to.shown };
+  return { att, src, to: to.abs, toShown: to.shown };
 }
 
 /** Where a move would land, or why it cannot happen. */

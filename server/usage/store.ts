@@ -3,7 +3,9 @@
 // "you" is what the person asked for (their chats, with their titles and summaries, notes of their
 // meetings); "own" is what Sullam starts by itself (agents' runs and watches, noticing, the nightly memory
 // review, scheduled workflows). Each person can cap Sullam's own work per day (300 to start with), and
-// everything (off to start with). The days are this computer's days.
+// everything (off to start with), and set a monthly spending limit in dollars for priced requests (round
+// 15, off to start with): told once at 80%, and at the limit new chats and Sullam's own work wait for the
+// 1st. The days and months are this computer's.
 import { all, get, getSetting, registerMigration, run, setSetting } from '../db.ts';
 
 registerMigration(
@@ -43,14 +45,24 @@ export interface Limits {
   own: number;
   /** Requests a day for everything; 0: no limit. */
   all: number;
+  /** US dollars a calendar month, estimated at list prices, for priced requests; 0: no limit. */
+  monthUsd: number;
 }
-export const DEFAULT_LIMITS: Limits = { own: 300, all: 0 };
+export const DEFAULT_LIMITS: Limits = { own: 300, all: 0, monthUsd: 0 };
 const limitsKey = (userId: string) => `usage.limits.${userId}`;
 export const getLimits = (userId: string): Limits => ({ ...DEFAULT_LIMITS, ...getSetting<Partial<Limits>>(limitsKey(userId), {}) });
 export const setLimits = (userId: string, l: Limits) => setSetting(limitsKey(userId), l);
 
+/** This month on this computer's clock, as YYYY-MM. */
+export const monthOf = (at = new Date()) => dayOf(at).slice(0, 7);
+/** What this month's priced requests cost so far, in millionths of a US dollar. */
+export const monthCost = (userId: string, at = new Date()) => get<{ c: number }>('SELECT SUM(cost_micro) AS c FROM usage_days WHERE user_id = ? AND day >= ? AND day <= ?', userId, `${monthOf(at)}-01`, `${monthOf(at)}-31`)?.c ?? 0;
+/** The share of the monthly limit at which the person is warned. */
+export const MONTH_WARN = 0.8;
+const monthOver = (userId: string, l: Limits, at: Date) => l.monthUsd > 0 && monthCost(userId, at) >= l.monthUsd * 1e6;
+
 /** Told when a limit is first reached on a day (server/usage/index.ts says so to the person, once). */
-type Reached = (userId: string, which: 'own' | 'all', limit: number) => void;
+type Reached = (userId: string, which: 'own' | 'all' | 'month80' | 'month', limit: number) => void;
 let onReached: Reached | null = null;
 export const setOnReached = (fn: Reached) => void (onReached = fn);
 
@@ -80,6 +92,15 @@ export function recordUse(use: Use, account: string, model: string, t: { in?: nu
   const c = countToday(use.userId, at);
   if (use.source === 'own' && l.own && c.own === l.own) onReached(use.userId, 'own', l.own);
   if (l.all && c.you + c.own === l.all) onReached(use.userId, 'all', l.all);
+  // The monthly limit: crossing 80%, then crossing the limit, each said once (index.ts keeps who was told).
+  const spent = n(t.cost);
+  if (l.monthUsd > 0 && spent > 0) {
+    const after = monthCost(use.userId, at);
+    const before = after - spent;
+    const cap = l.monthUsd * 1e6;
+    if (before < cap * MONTH_WARN && after >= cap * MONTH_WARN && after < cap) onReached(use.userId, 'month80', l.monthUsd);
+    if (before < cap && after >= cap) onReached(use.userId, 'month', l.monthUsd);
+  }
 }
 
 export function countToday(userId: string, at = new Date()) {
@@ -95,12 +116,14 @@ export function ownBlocked(userId: string, at = new Date()): { en: string; ar: s
   const c = countToday(userId, at);
   if (l.own && c.own >= l.own) return { en: `Today's limit for Sullam's own work (${l.own} requests) is reached; it starts again at midnight`, ar: `بلغ عمل سُلّم الذاتي حدّه اليومي (${l.own} طلبًا)؛ يبدأ من جديد عند منتصف الليل` };
   if (l.all && c.total >= l.all) return { en: `Today's limit (${l.all} requests) is reached; it starts again at midnight`, ar: `بلغ الحد اليومي (${l.all} طلبًا)؛ يبدأ من جديد عند منتصف الليل` };
+  if (monthOver(userId, l, at)) return { en: `This month's spending limit (USD ${l.monthUsd}) is reached; it starts again on the 1st`, ar: `بلغ حد الإنفاق لهذا الشهر (${l.monthUsd} دولار أمريكي)؛ يبدأ من جديد في أول الشهر` };
   return null;
 }
 
 /** Why a new chat may not start now (the limit for everything), or null. */
 export function allBlocked(userId: string, at = new Date()): { en: string; ar: string } | null {
   const l = getLimits(userId);
+  if (monthOver(userId, l, at)) return { en: `This month's spending limit of USD ${l.monthUsd} is reached (Settings → Usage). Raise it, or chats start again on the 1st.`, ar: `بلغ حد الإنفاق لهذا الشهر البالغ ${l.monthUsd} دولار أمريكي (الإعدادات ← الاستخدام). ارفعه، أو تبدأ المحادثات من جديد في أول الشهر.` };
   if (!l.all) return null;
   return countToday(userId, at).total >= l.all ? { en: `Today's limit of ${l.all} requests is reached (Settings → Usage). It starts again at midnight.`, ar: `بلغ الحد اليومي البالغ ${l.all} طلبًا (الإعدادات ← الاستخدام). يبدأ من جديد عند منتصف الليل.` } : null;
 }

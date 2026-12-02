@@ -1,5 +1,6 @@
 // Home under the message box (stage 8A on the Mac; the phone had it first): what needs you, with Approve and
-// Decline right there; today's meetings and reminders; what is working now; answers that came while you were
+// Decline right there; today's meetings and reminders, with the Mac's own calendar, reminders and unread mail
+// when they are switched on (round 15); what is working now; answers that came while you were
 // away, with their first words; your agents; and, on a phone, your recent chats (the Mac has them in the
 // sidebar). Only your own things, each section only when it has something: a quiet day shows nothing here.
 // Two columns from 980px. It is a glance, not a feed: everything is elsewhere in the app too.
@@ -37,6 +38,8 @@ interface Today {
   reminders: { id: string; text: string; at: string; status: 'pending' | 'sent' }[];
   running: { id: string; title: string; threadId: string; status: string; at: string }[];
   finished: { id: string; title: string; kind: string; at: string; said: string; failed: boolean }[];
+  /** Today on this Mac (Calendar, Reminders, Mail), when switched on: timed items have at. */
+  mac?: { at?: string; text: string; kind?: 'event' | 'reminder' | 'mail' }[];
 }
 interface Chat {
   id: string;
@@ -79,7 +82,12 @@ export function HomePhone({ wide = false, onContent }: { wide?: boolean; onConte
   const latest = (agentId: string) => d?.tickets.find((x) => x.agent?.id === agentId && x.thread_id)?.thread_id || null;
   const shownThreads = new Set([...(td?.running || []).map((j) => j.threadId), ...(td?.finished || []).map((f) => f.id)]);
   const list = (chats.data?.threads || []).filter((c) => !shownThreads.has(c.id)).slice(0, 5);
-  const dayItems = [...(td?.events || []).map((e) => ({ kind: 'event' as const, at: e.at, e })), ...(td?.reminders || []).map((r) => ({ kind: 'reminder' as const, at: r.at, r }))].sort((a, b) => a.at.localeCompare(b.at));
+  // Sullam's own and the Mac's, in time order; the Mac's items without a time (all day, overdue, unread mail) last.
+  const macItems = td?.mac || [];
+  const dayItems = [
+    ...[...(td?.events || []).map((e) => ({ kind: 'event' as const, at: e.at, e })), ...(td?.reminders || []).map((r) => ({ kind: 'reminder' as const, at: r.at, r })), ...macItems.filter((m) => m.at).map((m, i) => ({ kind: 'mac' as const, at: m.at!, m, key: `mac${i}` }))].sort((a, b) => a.at.localeCompare(b.at)),
+    ...macItems.filter((m) => !m.at).map((m, i) => ({ kind: 'mac' as const, at: '', m, key: `macx${i}` })),
+  ];
   const has = needs.length + dayItems.length + (td?.running.length || 0) + (td?.finished.length || 0) + agents.length + list.length > 0;
   const loaded = !!d && !!td && (wide || !!chats.data);
   useEffect(() => {
@@ -94,6 +102,12 @@ export function HomePhone({ wide = false, onContent }: { wide?: boolean; onConte
   if (!loaded || !has) return null;
 
   const time = (iso: string) => new Date(iso).toLocaleTimeString(lang === 'ar' ? 'ar-AE' : 'en-GB', { hour: '2-digit', minute: '2-digit' });
+  // The Mac's lines come in English; the unread count and "Overdue" are said in the page's language.
+  const macText = (m: NonNullable<Today['mac']>[number]) => {
+    const unread = m.kind === 'mail' ? Number(/^(\d+)/.exec(m.text)?.[1] || 0) : 0;
+    if (unread) return t(unread === 1 ? '1 unread email' : `${num(unread)} unread emails`, unread === 1 ? 'رسالة واحدة غير مقروءة' : `${num(unread)} رسائل غير مقروءة`);
+    return m.text.replace(/^Overdue: /, '').replace(/ \(all day\)$/, '');
+  };
   const done = async (id: string) => {
     try {
       await api(`resident/reminders/${id}/done`, { body: {} });
@@ -148,7 +162,19 @@ export function HomePhone({ wide = false, onContent }: { wide?: boolean; onConte
       </div>
       <div className="hp-list">
         {dayItems.map((x) =>
-          x.kind === 'event' ? (
+          x.kind === 'mac' ? (
+            <div key={x.key} className="hp-row">
+              <span className="hp-ico" aria-hidden>
+                <Icon name={x.m.kind === 'mail' ? 'mail' : x.m.kind === 'reminder' ? 'alarm-clock' : 'calendar-clock'} size={16} />
+              </span>
+              <span className="hp-txt">
+                <b className="ellipsis" dir="auto">
+                  {macText(x.m)}
+                </b>
+                <span>{x.at ? <span dir="ltr">{time(x.at)}</span> : x.m.kind === 'mail' ? t('Mail on this Mac', 'البريد على هذا الـMac') : /^Overdue: /.test(x.m.text) ? t('Overdue', 'متأخر') : / \(all day\)$/.test(x.m.text) ? t('All day', 'طوال اليوم') : t('Today', 'اليوم')}</span>
+              </span>
+            </div>
+          ) : x.kind === 'event' ? (
             <Link key={x.e.id} to={x.e.threadId ? `/chat/${x.e.threadId}` : '/agent?tab=reminders'} className="hp-row">
               <span className="hp-ico" aria-hidden>
                 <Icon name="calendar-clock" size={16} />
@@ -312,8 +338,8 @@ export function HomePhone({ wide = false, onContent }: { wide?: boolean; onConte
   }
   return (
     <div className="hp">
-      {needsSec}
       {todaySec}
+      {needsSec}
       {runningSec}
       {awaySec}
       {agentsSec}

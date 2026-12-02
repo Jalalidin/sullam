@@ -7,6 +7,22 @@ Every finished update gets a version number, an entry here, a `vX.Y.Z` git tag a
 
 ## [Unreleased]
 
+## [0.9.3] - 2026-12-02 (pre-release)
+
+Smaller requests, a monthly spending limit, no double copies of your files, and a phone that keeps what you write when the Mac is out of reach.
+
+### Added
+- A monthly spending limit in dollars (Settings → Usage), for models paid per request. You are told once at 80%; at the limit, new chats and Sullam's own work wait for the 1st of the month, or until you raise it. A "This month" bar shows the estimate against the limit. Plans and models on your Mac do not count.
+- Home's Today card shows your Mac's own calendar for today, the reminders due or overdue in Reminders, and how many emails are unread in Mail, once those are switched on under This Mac. In Arabic too.
+- A Share button on answers, where the device has a share sheet (iPhone, iPad, Safari): the answer goes to Messages, WhatsApp, Mail or Notes as plain text, without source numbers. The Mac app keeps Copy.
+
+### Changed
+- Every request to the model carries less. A connector's tools, Sullam's browser and your agents are one line each in Sullam's list of tools; four tools used now and then (looking up an earlier chat, listing memory, moving and saving files) moved to that list; rules that repeated a tool's own description were taken out; the folder tool is a line until you share a folder. A personal workspace as installed went from about 3,320 to about 2,760 tokens a request, and with everything on (the browser, a 20-tool connector, This Mac and working on the Mac) from about 4,970 to about 3,920.
+- Emails are shorter before the model reads them: besides quoted replies and signatures, Outlook's reply block, "Sent from my iPhone", a legal footer at the end, pictures from newsletters and the tracking part of long links are left out. What the sender wrote stays word for word. Notes lose invisible characters and runs of empty lines.
+- The nightly memory review runs on the smaller model of the same account, at its lightest effort, and asks the main model only when the small one gives no usable answer.
+- A file Sullam reads from your folders is no longer copied into Sullam's data folder: the text it read stays with the conversation, and opening the file opens the original, while it is unchanged. Copies kept by earlier versions are cleared a minute after start (and then once a day) when their original is still there and unchanged.
+- A message written while your Mac cannot be reached is kept on the phone, with any others, and they go in order as soon as the Mac answers, even after the app was closed. Before, only one was kept, and only while the page stayed open.
+
 ## [0.9.2] - 2026-12-02 (pre-release)
 
 No more Mac password questions when Sullam starts, and one Sullam on the Mac after each install.

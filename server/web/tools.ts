@@ -46,8 +46,7 @@ export function registerWebTools() {
     name: 'web_search',
     title: { en: 'Search the web', ar: 'البحث في الويب' },
     description:
-      'Search the public web for current or outside facts (news, prices, products, organisations, people, documentation). ' +
-      'Returns numbered results with an extract and matching passages from the best pages; cite them as [n], and call read_page only when you need more of one page. ' +
+      'Search the public web. Returns numbered results with an extract and matching passages from the best pages; cite them as [n]. ' +
       'Use plain search words, not a question; site searches one site, recency limits to recent pages.',
     parameters: {
       type: 'object',

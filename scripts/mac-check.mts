@@ -154,6 +154,11 @@ setWorld({ notesDenied: false });
 // ---- the agenda, the brief, and "Add to calendar" ---------------------------------------------------
 const agenda = await getTool('my_agenda')!.handler({}, ctx());
 check('the agenda includes today’s events and due reminders on the Mac', /Team sync/.test(agenda.content) && /Board meeting/.test(agenda.content), agenda.content);
+// Round 15: Home's Today card has the same, from the Today route, each item marked with where it came from.
+const todayPage = await call(ADMIN, 'GET', '/api/resident/today');
+const macToday = (todayPage.body?.mac || []) as { at?: string; text: string; kind?: string }[];
+check('Home’s Today card gets today’s events from the Mac, each marked by kind', todayPage.status === 200 && macToday.some((m) => m.kind === 'event' && /Team sync/.test(m.text) && !!m.at) && macToday.every((m) => !!m.kind), macToday);
+check('another person’s Today card has nothing from the administrator’s Mac', ((await call(PERSON, 'GET', '/api/resident/today')).body?.mac || []).length === 0);
 const { place, unplace } = await import('../server/resident/calendar.ts');
 const { setPrefs } = await import('../server/resident/prefs.ts');
 setPrefs(ADMIN, { calendar: 'apple', appleCalendar: 'Work' });

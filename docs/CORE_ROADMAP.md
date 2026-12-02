@@ -94,7 +94,7 @@ opencode, Hermes Agent or any other whole agent.
 | 12 | Mail through the Mac's Mail app, then IMAP accounts; suggested connectors (0.8.0) | Done 30 Nov |
 | 13 | Commands in a box and "free, asks on risky steps" (0.8.0); the home folder, copy and Trash, opening, AppleScript to one app, where an address came from, the outside-text badge (0.9.0) | Done 30 Nov |
 | 14 | Hardening (no RunAsNode: the server and helpers as utility processes, fuses off), then attended screen control (0.9.1) | Done 1 Dec |
-| 15 | Cost, disk and the phone: a monthly limit, a Today card, a send queue (0.9.3; 0.9.2 took Sullam's key out of the keychain) | Planned |
+| 15 | Cost, disk and the phone: smaller requests, the nightly review on the small model, a monthly limit, no copies of files read, a Today card, Share, a send queue (0.9.3; 0.9.2 took Sullam's key out of the keychain) | Done 2 Dec |
 
 Rounds 3 to 5 can change order. After each round the owner sees what changed and how to try it,
 and says go before the next.

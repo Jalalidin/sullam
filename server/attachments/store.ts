@@ -103,4 +103,7 @@ export function mergeMeta(id: string, add: Record<string, any>) {
   const a = getAttachment(id);
   if (a) run('UPDATE attachments SET meta_json = ? WHERE id = ?', J({ ...(a.meta || {}), ...add }), id);
 }
+/** Files read from the person's folders that still have a copy in Sullam's data folder (round 15's sweep). */
+export const localReadCopies = () => all("SELECT * FROM attachments WHERE kind = 'file' AND path IS NOT NULL AND json_extract(meta_json, '$.localPath') IS NOT NULL").map((r) => hydrate<AttachmentRow>(r));
+export const clearPath = (id: string) => run('UPDATE attachments SET path = NULL WHERE id = ?', id);
 export const deleteAttachmentRow =(id: string) => run('DELETE FROM attachments WHERE id = ?', id);

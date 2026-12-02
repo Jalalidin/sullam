@@ -175,7 +175,7 @@ const descOf = (s: Skill) => (s.description.en || s.description.ar || s.name.en)
 export function catalogue(u: User): string | null {
   const list = usableSkills(u);
   if (!list.length) return null;
-  const intro = '- Skills (ways of working set up here). When the request fits one, call load_skill with its name first and follow it within these rules; at most two:';
+  const intro = '- Skills (ways of working set up here): when the request fits one, call load_skill with its name first, then follow it within these rules (at most two):';
   const lines: string[] = [];
   let room = CATALOGUE_CHARS - intro.length - 1;
   let i = 0;

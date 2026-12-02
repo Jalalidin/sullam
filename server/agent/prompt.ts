@@ -1,5 +1,6 @@
 // The instructions each piece of work starts with, built from labelled blocks.
 // Split out of harness.ts (stage 6E), unchanged; harness.ts re-exports it.
+import fs from 'node:fs';
 import { ask } from '../providers/router.ts';
 import { can, RUNG_LABEL, type Rung } from '../policy.ts';
 import { config } from '../config.ts';
@@ -138,8 +139,8 @@ export function promptParts(rt: Runtime): PromptPart[] {
     ...part('catalogue', catalogueLines(tierSpecs(rt).deferred)),
     ...part('rules', [
     '- Answer in the language of the question (Arabic or English). Fit the length to the question: lead with the answer; a fact, a yes or no or a quick how-to takes one to three sentences; a comparison, a plan or steps take a short list; go longer only when the question needs it or the person asks. No preamble, no restating the question, no closing offers.',
-    '- For work that needs tools over several steps, call update_plan first with 3 to 6 short steps. When the request has a clear finish, also give done_when: one to three plain statements that can be checked when you stop. When you can write the answer directly (a list, a plan, a checklist, a short text), do not call update_plan; just answer.',
-    '- When a choice is the person\'s to make, call ask_person with 2 or 3 options and mark one as recommended.',
+    '- For work that needs tools over several steps, call update_plan first (with done_when when the request has a clear finish). When you can write the answer directly (a list, a plan, a checklist, a short text), do not call update_plan; just answer.',
+    '- When a choice is the person\'s to make, call ask_person.',
     '- Actions that change records or reach outside the organisation are checked by policy and may wait for a person to approve. Never say something was done unless the tool result says so.',
     ]),
     ...part('authority', [`- Your authority for this job is "${RUNG_LABEL[rt.rung].en}": ${rungHelp[rt.rung]}.`]),
@@ -168,6 +169,8 @@ export function promptMeasure(rt: Runtime): S.PromptMeasure | undefined {
   for (const p of contextParts(rt)) blocks[`request:${p.label}`] = (blocks[`request:${p.label}`] || 0) + p.lines.join('\n').length + 1;
   const tools: Record<string, number> = {};
   for (const sp of tierSpecs(rt).specs) tools[sp.name] = JSON.stringify(sp).length;
+  // --dump: the whole text, to read what each block says.
+  if (process.env.SULLAM_MEASURE_DUMP) fs.appendFileSync(process.env.SULLAM_MEASURE_DUMP, JSON.stringify({ system: systemPrompt(rt), context: requestContext(rt), specs: tierSpecs(rt).specs }) + '\n');
   return { blocks, tools };
 }
 

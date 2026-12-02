@@ -88,7 +88,7 @@ export function registerAgentTools() {
     // The roster rides with the tool, so whoever may use it already knows who owns what.
     promptNote: (u) => {
       const lines = rosterLines(u.id);
-      if (lines.length < 2) return `The person has one agent so far (${lines.length ? listRoster(u.id)[0].name : 'Sullam'}). When they describe a job that should be done regularly or watched over time, you may offer to make an agent that owns it with create_agent (up to ${agentCap(u.id)} agents).`;
+      if (lines.length < 2) return `The person has one agent so far (${lines.length ? listRoster(u.id)[0].name : 'Sullam'}). For a job to be done regularly or watched over time, you may offer to make an agent that owns it (create_agent, up to ${agentCap(u.id)} agents).`;
       return [
         "The person's agents and the one job each owns:",
         ...lines.slice(0, 12),

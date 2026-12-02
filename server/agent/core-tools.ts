@@ -22,7 +22,7 @@ export function registerCoreTools() {
         done_when: {
           type: 'array',
           items: { type: 'string' },
-          description: 'One to three plain statements that are true when the work is finished and can be checked from what was done, e.g. "The renewal letter is drafted for approval".',
+          description: 'One to three checkable statements, true once the work is finished, e.g. "The renewal letter is drafted for approval".',
         },
       },
       required: ['steps'],
@@ -46,7 +46,7 @@ export function registerCoreTools() {
     name: 'search_chats',
     title: { en: 'Search earlier chats', ar: 'البحث في المحادثات السابقة' },
     description:
-      'Search the text of the person’s earlier conversations with you, when they refer to something discussed before ("what did we decide about…", "the list you made last week"). Returns matching conversations with short excerpts and a link to each.',
+      'Search the text of the person’s earlier conversations with you, when they refer to something discussed before ("what did we decide about…"). Returns matching conversations with short excerpts, their ids and a link to each.',
     parameters: { type: 'object', properties: { query: { type: 'string', description: 'A few words to look for.' } }, required: ['query'] },
     risk: 'read',
     source: 'core',

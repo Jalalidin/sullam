@@ -65,6 +65,12 @@ async function as(user: string, method: string, p: string, body?: any) {
   if (r.status >= 400) throw new Error(`${user} ${method} ${p} → ${r.status} ${JSON.stringify(r.body)}`);
   return r.body;
 }
+/** A request whose answer is not JSON (a file). */
+async function fetchRaw(user: string, p: string) {
+  await as(user, 'GET', '/api/me').catch(() => null);
+  const res = await app.fetch(new Request('http://x' + p, { headers: { cookie: cookies[user] } }));
+  return { status: res.status, text: await res.text() };
+}
 const ME = 'u_noura';
 const OTHER = 'u_aisha';
 async function until(user: string, id: string, ok: (d: any) => boolean, what: string) {
@@ -89,6 +95,21 @@ let callNo = 0;
 const call = (name: string, args: any) => ({ type: 'tool_call' as const, call: { id: `f${++callNo}`, name, arguments: args } });
 const say = (text: string) => [{ type: 'text' as const, delta: text }];
 const systems: Record<string, string> = {};
+/** The tools offered on a model turn: those sent in full and those on the one-line list (round 15). */
+function offeredNames(req: any): string[] {
+  const sys = req.messages[0]?.role === 'system' ? String(typeof req.messages[0].content === 'string' ? req.messages[0].content : JSON.stringify(req.messages[0].content)) : '';
+  const at = sys.indexOf('- More tools');
+  const listed: string[] = [];
+  if (at >= 0)
+    for (const line of sys.slice(at).split('\n').slice(1)) {
+      if (!line.startsWith('  - ')) break;
+      const one = /^  - ([a-z][a-z0-9_]*)(\([^)]*\))?: /.exec(line);
+      if (one) listed.push(one[1]);
+      else for (const m of line.slice(line.indexOf(': ') + 2).matchAll(/(?:^|, )([a-z][a-z0-9_]*)/g)) listed.push(m[1]);
+    }
+  return [...(req.tools || []).map((t: any) => t.name), ...listed];
+}
+
 const toolLists: Record<string, string[]> = {};
 // What each tool call returned to the model, in the order called.
 const results: Record<string, string[]> = {};
@@ -113,7 +134,7 @@ registerAdapter({
     const turn = req.messages.slice(at + 1).filter((m: any) => m.role === 'assistant').length;
     if (turn === 0) {
       systems[tag] = sys;
-      toolLists[tag] = (req.tools || []).map((t: any) => t.name);
+      toolLists[tag] = offeredNames(req);
     } else results[tag] = req.messages.slice(at + 1).filter((m: any) => m.role === 'tool').map(txt);
     const out = turn === 0 ? SCRIPTS[tag] : say('Done.');
     for (const ev of out) yield ev;
@@ -202,6 +223,34 @@ let threadId = '';
   await waitEnd(c2.jobId);
   const att2 = all<any>('SELECT * FROM attachments WHERE thread_id = ?', threadId);
   check('the same unchanged file is not copied again in one conversation', att2.length === 1, att2.length);
+  // Round 15: no second copy of a file from the person's folders; it opens from where it is.
+  const S2 = await import('../server/attachments/service.ts');
+  const A2 = await import('../server/attachments/store.ts');
+  const row = A2.getAttachment(att2[0].id)!;
+  check('a file read from a folder keeps its text but no copy in Sullam’s data folder', row.path === null && (row.chunks || []).length > 0 && fs.readdirSync(path.join(process.env.SULLAM_DATA_DIR!, 'files', 'attachments')).length === 0, row.path);
+  check('it opens from the original while that is unchanged', S2.fileOf(row) === path.join(DOCS, 'notes.md') && !!S2.attachmentBrief(row).previewUrl);
+  const page = await fetchRaw(ME, `/api/attachments/${row.id}/file`);
+  check('the attachment link serves the original', page.status === 200 && /Zorbite costs 12 dirhams/.test(page.text), page.status);
+  const before = fs.readFileSync(path.join(DOCS, 'notes.md'), 'utf8');
+  fs.writeFileSync(path.join(DOCS, 'notes.md'), before + '\nA new line.\n');
+  check('once the original changes, the link says so instead of showing other text', S2.fileOf(row) === null && (await fetchRaw(ME, `/api/attachments/${row.id}/file`)).status !== 200);
+  fs.writeFileSync(path.join(DOCS, 'notes.md'), before);
+  // Copies kept by earlier versions: swept when the original is unchanged, kept when it changed.
+  const mk = (name: string, local: string, mtime: number, size: number) => {
+    const dir = path.join(process.env.SULLAM_DATA_DIR!, 'files', 'attachments');
+    fs.mkdirSync(dir, { recursive: true });
+    const copy = path.join(dir, `old-${name}`);
+    fs.writeFileSync(copy, 'old copy');
+    return A2.insertAttachment({ user_id: ME, kind: 'file', name, ext: '.md', mime: 'text/markdown', size, sha256: 'x', path: copy, url: null, final_url: null, title: null, doc_kind: 'text', chunks: [{ label: 'Part 1', text: 'old' }], meta: { localPath: local, localShown: name, localMtime: mtime }, classification: 'internal', library_doc: null } as any);
+  };
+  const notes = path.join(DOCS, 'notes.md');
+  const st0 = fs.statSync(notes);
+  const same = mk('same.md', notes, st0.mtimeMs, st0.size);
+  const changed = mk('changed.md', notes, st0.mtimeMs - 5000, st0.size);
+  const gone = mk('gone.md', path.join(DOCS, 'no-such-file.md'), 1, 10);
+  const swept = S2.sweepReadCopies();
+  check('the sweep removes the copy of an unchanged original, and only that one', swept.removed === 1 && A2.getAttachment(same.id)!.path === null && !!A2.getAttachment(changed.id)!.path && !!A2.getAttachment(gone.id)!.path && fs.existsSync(A2.getAttachment(changed.id)!.path!), swept);
+  check('the sweep never touches the original', fs.readFileSync(notes, 'utf8') === before);
 }
 {
   plan(

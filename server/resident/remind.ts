@@ -77,9 +77,11 @@ async function deliver(userId: string, list: N.ReminderRow[], at: Date) {
 
 // ---- the morning brief -----------------------------------------------------------------------------------
 const briefKey = (userId: string) => `resident.brief.${userId}`;
-interface BriefItem {
+export interface BriefItem {
   at?: string;
   text: string;
+  /** Where it came from on this Mac (round 15's Today card): an event, a reminder, or the unread mail line. */
+  kind?: 'event' | 'reminder' | 'mail';
 }
 /** Today's meetings and reminders in time order, then replies still owed, then what waits for an OK. */
 export function briefItems(userId: string, at = new Date()): BriefItem[] {
@@ -122,6 +124,22 @@ export async function briefItemsFull(userId: string, at = new Date()): Promise<B
   const timed = [...base.filter((x) => x.at), ...extra.filter((x) => x.at)].sort((a, b) => a.at!.localeCompare(b.at!));
   return [...timed, ...extra.filter((x) => !x.at), ...base.filter((x) => !x.at)];
 }
+/**
+ * Today on this Mac for Home's Today card (round 15): the same items as the brief's, at most three seconds,
+ * kept a minute per person so opening Home again does not ask the Mac's apps again.
+ */
+const macCache = new Map<string, { at: number; items: BriefItem[] }>();
+export async function macToday(userId: string, at = new Date()): Promise<BriefItem[]> {
+  if (!briefSource) return [];
+  const hit = macCache.get(userId);
+  if (hit && at.getTime() - hit.at < 60_000) return hit.items;
+  const start = localToDate(`${localOf(at).date}T00:00`)!;
+  const items = await Promise.race([briefSource(userId, start.toISOString(), new Date(start.getTime() + 86_400_000).toISOString()).catch(() => []), new Promise<BriefItem[]>((r) => setTimeout(() => r([]), 3000))]);
+  macCache.set(userId, { at: at.getTime(), items });
+  return items;
+}
+export const forgetMacToday = (userId?: string) => (userId ? macCache.delete(userId) : macCache.clear());
+
 export function briefText(userId: string, items: BriefItem[]) {
   const top = items.slice(0, 5).map((x) => `• ${x.at ? `${timeText(userId, x.at)} ` : ''}${x.text}`);
   const more = items.length > 5 ? Tx(userId, `\n…and ${items.length - 5} more in Sullam`, `\n…و${items.length - 5} غيرها في سُلّم`) : '';

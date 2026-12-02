@@ -29,6 +29,7 @@ if (process.env.MEASURE_CHILD === 'where') {
   process.env.SULLAM_PACK_DIR = personal ? 'packs/starter' : 'packs/demo-municipal';
   // The desktop app's one-person set-up asks only for a name (no launch token here, so nothing is locked).
   if (personal) process.env.SULLAM_DESKTOP = '1';
+  if (personal) Object.assign(process.env, { SULLAM_MAC_HELPER: process.execPath, SULLAM_OSASCRIPT: process.execPath, SULLAM_MAC_ACT: '1' });
   // Any program that exists stands in for a browser: the tools are offered, nothing is started.
   process.env.SULLAM_BROWSER_PATH = process.execPath;
   const { boot } = await import('../server/boot.ts');
@@ -67,6 +68,17 @@ if (process.env.MEASURE_CHILD === 'where') {
   M.setServerState(srv.id, { enabled: true, tools, status: { ok: true, at: new Date().toISOString(), message: 'Connected.' } });
   refreshServer(srv.id);
   out.push(await first(personal ? 'Personal, browser and a 20-tool connector' : 'Team, browser and a 20-tool connector'));
+  if (personal) {
+    // Everything a personal Mac workspace can switch on (rounds 11 to 13): the five apps on this Mac and
+    // working on the Mac at Free, with stand-ins for the helper and osascript (nothing is run).
+    const me = await call('GET', '/api/me');
+    const uid = me.user?.id ?? me.id;
+    const { setSetting } = await import('../server/db.ts');
+    const { setMacLevel } = await import('../server/mac/level.ts');
+    setSetting('mac.access', { userId: uid, on: ['calendar', 'reminders', 'contacts', 'notes', 'mail'], scripts: { notes: 'granted', mail: 'granted' } });
+    setMacLevel(uid, 'free');
+    out.push(await first('Personal, everything on (browser, connector, this Mac, Mac at Free)'));
+  }
   process.stdout.write('WHERE' + JSON.stringify(out));
   fs.rmSync(dir, { recursive: true, force: true });
   process.exit(0);

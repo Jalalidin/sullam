@@ -11,6 +11,7 @@ import { useSession } from '../lib/session.tsx';
 import { MARK } from '../lib/mark.ts';
 
 export * from './overlays.tsx';
+import { toastError } from './overlays.tsx';
 export * from './markdown.tsx';
 
 export const cx = (...c: any[]) => c.filter(Boolean).join(' ');
@@ -393,6 +394,47 @@ export function Section({ title, extra, children, style }: { title: ReactNode; e
       </div>
       {children}
     </section>
+  );
+}
+
+/** An answer as plain text for another app: no source numbers ([3]), no Markdown marks, links as their words and address. */
+export function shareText(md: string): string {
+  return md
+    .replace(/\s?\[\d+(?:[,–-]\s?\d+)*\]/g, '')
+    .replace(/!\[[^\]]*\]\([^)]*\)/g, '')
+    .replace(/\[([^\]]+)\]\((https?:[^)\s]+)\)/g, '$1 ($2)')
+    .replace(/^#{1,6}\s+/gm, '')
+    .replace(/(\*\*|__)(.+?)\1/g, '$2')
+    .replace(/`{1,3}([^`]*)`{1,3}/g, '$1')
+    .replace(/\n{3,}/g, '\n\n')
+    .trim();
+}
+
+/**
+ * Share button (round 15): the phone's own share sheet (Messages, WhatsApp, Mail, Notes…) with the answer as
+ * plain text. Shown only where the browser has one: iPhone and iPad, Safari on the Mac; the Mac app has Copy.
+ */
+export function ShareButton({ text, title }: { text: string; title?: string }) {
+  const { t } = useI18n();
+  if (typeof navigator === 'undefined' || typeof navigator.share !== 'function') return null;
+  const say = t('Share', 'مشاركة');
+  return (
+    <button
+      type="button"
+      className="btn icon sm ghost"
+      title={say}
+      aria-label={say}
+      onClick={async () => {
+        try {
+          await navigator.share({ text: shareText(text), ...(title ? { title } : {}) });
+        } catch (e) {
+          // Closing the share sheet is not an error.
+          if ((e as Error)?.name !== 'AbortError') toastError(e);
+        }
+      }}
+    >
+      <Icon name="share" />
+    </button>
   );
 }
 

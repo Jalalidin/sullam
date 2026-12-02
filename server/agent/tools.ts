@@ -101,6 +101,11 @@ export interface ToolDef {
    */
   usable?: (u: User) => boolean;
   /**
+   * A core tool that has little to do for this person yet (list_folder with no folder shared): listed in one
+   * line under "More tools" instead of sent in full (round 15). Its note still tells the model why.
+   */
+  listed?: (u: User) => boolean;
+  /**
    * Whether this call needs the person's OK, decided per call instead of by the ladder alone: a reason
    * (shown on the card) to ask, or null when the person's own settings say it needs none. Reading-only
    * rungs and the emergency stop still refuse it first. Used where the rule depends on what the

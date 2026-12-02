@@ -8,7 +8,7 @@ import { publish } from '../events.ts';
 import { record as ledger } from '../ledger.ts';
 import { notify } from '../notify.ts';
 import type { User } from '../policy.ts';
-import { ask, route } from '../providers/router.ts';
+import { ask, route, smallerOf } from '../providers/router.ts';
 import { noteFromSentence } from './phrases.ts';
 import {
   KINDS,
@@ -208,11 +208,31 @@ async function modelReview(user: User, notes: Memory[], convos: Convo[], focus: 
   const noteLines = notes.map((n) => `${n.id} | ${day(n.updated_at)} | ${n.text}`).join('\n') || '(none)';
   const talk = convos.map((c) => `### ${c.id} | ${day(c.at)} | ${c.title}\n${c.lines.map((l) => `${l.role === 'user' ? 'PERSON' : 'ASSISTANT'}: ${l.text}`).join('\n')}`).join('\n\n');
   const prompt = [`Current notes (id | last changed | text):\n${noteLines}`, `Recent conversations:\n${talk || '(none)'}`, focus.trim() ? `The person asked this review to concentrate on: ${focus.trim().slice(0, 500)}` : ''].filter(Boolean).join('\n\n');
-  const r = await ask({ purpose: 'agent', dataClass: 'internal', userId: user.id, system: SYSTEM, prompt, maxTokens: 3000, use: { source: 'own', what: 'memory' } });
-  const start = r.text.indexOf('{');
-  const end = r.text.lastIndexOf('}');
-  if (start < 0 || end <= start) throw new Error('The model did not return a review.');
-  const raw = JSON.parse(r.text.slice(start, end + 1));
+  // Round 15: the smaller model of the same account first (a nightly tidy of short notes needs no more);
+  // the main model only when the small one fails or answers with something that is not a review.
+  const reviewWith = async (aliasId: string | null) => {
+    const r = await ask({ purpose: 'agent', dataClass: 'internal', aliasId, effort: aliasId ? 'low' : undefined, userId: user.id, system: SYSTEM, prompt, maxTokens: 3000, use: { source: 'own', what: 'memory' } });
+    const start = r.text.indexOf('{');
+    const end = r.text.lastIndexOf('}');
+    if (start < 0 || end <= start) throw new Error('The model did not return a review.');
+    const raw = JSON.parse(r.text.slice(start, end + 1));
+    if (!raw || typeof raw !== 'object' || !Array.isArray(raw.changes)) throw new Error('The model did not return a list of changes.');
+    return { r, raw };
+  };
+  let small: string | null = null;
+  try {
+    small = smallerOf(route({ purpose: 'agent', dataClass: 'internal', userId: user.id }), user.id)?.id ?? null;
+  } catch {
+    small = null;
+  }
+  let got: Awaited<ReturnType<typeof reviewWith>> | null = null;
+  if (small)
+    try {
+      got = await reviewWith(small);
+    } catch (e) {
+      console.warn('[memory] the smaller model gave no usable review, asking the main one:', (e as Error).message);
+    }
+  const { r, raw } = got ?? (await reviewWith(null));
   const byId = new Map(notes.map((n) => [n.id, n]));
   const byThread = new Map(convos.map((c) => [c.id, c]));
   const norm = (s: string) => s.toLowerCase().replace(/\s+/g, ' ').trim();

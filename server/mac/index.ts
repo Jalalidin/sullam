@@ -15,20 +15,20 @@ import { registerScreenTools } from '../screen/tools.ts';
 
 /** Today's events and the reminders due today or overdue, for the agenda and the morning brief. */
 async function todayOnMac(userId: string, dayStart: string, dayEnd: string) {
-  const out: { at?: string; text: string }[] = [];
+  const out: { at?: string; text: string; kind: 'event' | 'reminder' | 'mail' }[] = [];
   const [ev, rem] = await Promise.all([
     macFor(userId, 'calendar') ? mac<{ events: { title: string; start: string; allDay: boolean }[] }>('calendar.events', { from: dayStart, to: dayEnd, limit: 30 }, 6000).catch(() => null) : null,
     macFor(userId, 'reminders') ? mac<{ reminders: { title: string; due?: string; dueHasTime?: boolean }[] }>('reminders.list', { show: 'due', dueBefore: dayEnd, limit: 30 }, 6000).catch(() => null) : null,
   ]);
-  for (const e of ev?.events || []) out.push(e.allDay ? { text: `${e.title} (all day)` } : { at: new Date(e.start).toISOString(), text: e.title });
+  for (const e of ev?.events || []) out.push(e.allDay ? { text: `${e.title} (all day)`, kind: 'event' } : { at: new Date(e.start).toISOString(), text: e.title, kind: 'event' });
   for (const r of rem?.reminders || []) {
     const late = r.due && new Date(r.due).toISOString() < dayStart;
-    out.push(r.due && r.dueHasTime && !late ? { at: new Date(r.due).toISOString(), text: r.title } : { text: late ? `Overdue: ${r.title}` : r.title });
+    out.push(r.due && r.dueHasTime && !late ? { at: new Date(r.due).toISOString(), text: r.title, kind: 'reminder' } : { text: late ? `Overdue: ${r.title}` : r.title, kind: 'reminder' });
   }
   // How many unread messages, never what they say; and only when Mail is already open.
   if (macFor(userId, 'mail')) {
     const n = (await mailRunning().catch(() => false)) ? await unreadCount().catch(() => 0) : 0;
-    if (n) out.push({ text: n === 1 ? '1 unread message in your inbox' : `${n} unread messages in your inbox` });
+    if (n) out.push({ text: n === 1 ? '1 unread message in your inbox' : `${n} unread messages in your inbox`, kind: 'mail' });
   }
   return out;
 }

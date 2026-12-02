@@ -409,7 +409,7 @@ export function memoryBlock(userId: string, request?: string, agent?: { id: stri
     ...(lines.length ? lines : ['Nothing saved yet.']),
     '</memory>',
     // How to use memory: the remember tool's own description gives the details (whose note, a changed fact, secrets).
-    '- Call remember when the person asks you to remember something or states a lasting preference or fact about themselves or their work, not for what only matters to this request; with about set to my_work for what you learned about doing your own job.',
+    '- Call remember when the person asks you to remember something or states a lasting preference or fact about themselves or their work, not for what only matters to this request.',
     '- Call forget_memory when they ask you to forget something, and recall_memory when they ask what you remember.',
   ].join('\n');
 }

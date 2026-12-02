@@ -26,6 +26,7 @@ import { GUARDED, guardedPath, guardedState, setGuardedState, type GuardedId, ty
 import { scriptedApps } from './script.ts';
 import { screenAvailable, screenMacos, screenSwitch, setScreenSwitch } from '../screen/access.ts';
 import { activeSession, end as endScreen } from '../screen/session.ts';
+import { forgetMacToday } from '../resident/remind.ts';
 
 export const macRouter = new Hono<AppEnv>();
 macRouter.use('*', requireUser);
@@ -165,6 +166,8 @@ macRouter.put('/access', async (c) => {
   if (b.on && !mayConnect(u)) return c.json({ error: 'An administrator connects the apps on this Mac.' }, 403);
   const r = setOn(u.id, b.kind, b.on);
   if (r.error) return c.json({ error: r.error }, 409);
+  // Home's Today card shows the change at once, not after its minute.
+  forgetMacToday(u.id);
   record({ actor: u.id, actorType: 'user', action: b.on ? 'mac.connected' : 'mac.disconnected', subject: b.kind, summary: `${u.name} ${b.on ? 'let Sullam use' : 'stopped Sullam using'} ${APP_NAME[b.kind as MacKind]} on this Mac`, data: { kind: b.kind } });
   return c.json({ ok: true });
 });

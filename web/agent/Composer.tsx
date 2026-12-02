@@ -5,6 +5,7 @@
 // "/" adds a skill, "@" mentions a record, document, desk or person. The "+" menu stays short: pasting
 // a link or long text and typing "@" or "/" work without it. Unsent text is kept per conversation.
 import { errorText } from '../lib/errors.ts';
+import { newHeld, outboxOf, saveOutbox, type Held } from '../lib/outbox.ts';
 import { useEffect, useImperativeHandle, useRef, useState, type ClipboardEvent, type KeyboardEvent, type Ref, type SyntheticEvent } from 'react';
 import { contextNote } from '../lib/embed.ts';
 import { api, ApiError, hub, useApi, useEvents } from '../lib/api.ts';
@@ -112,6 +113,8 @@ export interface SendOpts {
   attachments?: string[];
   /** A message kept while the Mac could not be reached, tried again: if it fails again it is kept again. */
   retry?: boolean;
+  /** With retry: the kept message itself, so a second failure puts it back where it was. */
+  heldOf?: Held;
 }
 export interface ComposerHandle {
   /** Sends `prompt` as a new turn with the mode and model chosen in the box. What is typed there stays.
@@ -190,6 +193,13 @@ export function Composer({
   const draftKey = threadId || (sideOf ? `side:${sideOf}` : task ? 'task' : projectId ? `project:${projectId}` : 'new');
   const [text, setText] = useState(() => initial || loadDraft(draftKey));
   const [sending, setSending] = useState(false);
+  // Read by the retry of held messages, whose timer outlives a render.
+  const sendingRef = useRef(false);
+  sendingRef.current = sending;
+  // A held message just went through: the next held one goes at once.
+  const sentHeld = useRef(false);
+  const heldTrying = useRef<string | null>(null);
+  const [heldKick, setHeldKick] = useState(0);
   const [stopping, setStopping] = useState(false);
   const ref = useRef<HTMLTextAreaElement>(null);
   const tray = useTray();
@@ -199,9 +209,18 @@ export function Composer({
   const [bg, setBg] = useState(false);
   // "Search the web": the next message is searched before the model starts. Off again once it is sent.
   const [web, setWeb] = useState(false);
-  // A message sent when the Mac could not be reached waits here and goes as soon as it can. One sent
-  // while Sullam works goes at once and waits on the server (`queue`).
-  const [held, setHeld] = useState<{ text: string; why: 'offline' } | null>(null);
+  // Messages sent when the Mac could not be reached wait here, in order, and go as soon as it answers;
+  // they are kept on this device too, so closing the app does not lose them (round 15, lib/outbox.ts).
+  // One sent while Sullam works goes at once and waits on the server (`queue`).
+  const [held, setHeldList] = useState<Held[]>(() => outboxOf(draftKey));
+  const setHeld = (fn: (now: Held[]) => Held[]) =>
+    setHeldList((now) => {
+      const next = fn(now);
+      saveOutbox(draftKey, next);
+      return next;
+    });
+  // Another conversation in the same box: its own held messages.
+  useEffect(() => setHeldList(outboxOf(draftKey)), [draftKey]);
   const canBg = !threadId && !sideOf && !task;
   const [linkHint, setLinkHint] = useState<string | null>(null);
   const [drag, setDrag] = useState(false);
@@ -438,6 +457,13 @@ export function Composer({
           editOf: (threadId && opts?.editOf) || undefined,
         },
       });
+      // A held message leaves the list only once the Mac has it; the next one then goes at once.
+      if (opts?.heldOf) {
+        const id = opts.heldOf.id;
+        setHeld((now) => now.filter((x) => x.id !== id));
+        sentHeld.current = true;
+        setHeldKick((k) => k + 1);
+      }
       if (!r.queued) started(r.jobId);
       if (!threadId) setJustSent(r.threadId, prompt);
       if (!own && prompt === text.trim()) {
@@ -460,11 +486,23 @@ export function Composer({
       return true;
     } catch (e) {
       onSending?.(null);
-      // The Mac could not be reached: the words are kept and sent as soon as it answers again.
-      if (e instanceof ApiError && e.status === 0 && prompt && !ready.length && !skillIds.length && (own || opts?.retry)) {
-        if (own) setText('');
-        setHeld({ text: prompt, why: 'offline' });
+      // The Mac could not be reached: the words are kept and sent as soon as it answers again, in the
+      // order they were written. A held message tried again simply stays where it is.
+      if (e instanceof ApiError && e.status === 0 && prompt && !ready.length && !skillIds.length && (own || opts?.heldOf)) {
+        if (own) {
+          setText('');
+          // Not the box's saved draft as well, or reopening the app would offer it twice.
+          draft.current.text = '';
+          flushDraft();
+          setHeld((now) => [...now, newHeld(prompt)]);
+        }
         return false;
+      }
+      // Refused for another reason: a held message leaves the list and its words come back to the box.
+      if (opts?.heldOf) {
+        const id = opts.heldOf.id;
+        setHeld((now) => now.filter((x) => x.id !== id));
+        setText((now) => (now.trim() ? `${now}\n${prompt}` : prompt));
       }
       if (own) setText((now) => (now.trim() ? now : prompt));
       toastError(e);
@@ -473,6 +511,8 @@ export function Composer({
       setSending(false);
     }
   };
+  const sendRef = useRef(send);
+  sendRef.current = send;
   // A waiting message: taken back into the box, or sent now (the work in hand stops first).
   const takeBack = async (q: QueueItem) => {
     try {
@@ -493,16 +533,26 @@ export function Composer({
   // Kept while the Mac could not be reached: tried again when the network or the live line comes back,
   // and every few seconds meanwhile.
   useEffect(() => {
-    if (held?.why !== 'offline') return;
-    const h = held;
+    if (!held.length) {
+      sentHeld.current = false;
+      return;
+    }
+    const h = held[0];
     let gone = false;
+    // Always the newest send (an older one may still think a message is going), one try at a time.
     const again = () => {
-      if (gone) return;
-      gone = true;
-      setHeld(null);
-      void send(h.text, undefined, { retry: true });
+      if (gone || sendingRef.current || heldTrying.current === h.id) return;
+      heldTrying.current = h.id;
+      void sendRef.current(h.text, undefined, { retry: true, heldOf: h }).finally(() => {
+        if (heldTrying.current === h.id) heldTrying.current = null;
+      });
     };
     const timer = window.setInterval(again, 15_000);
+    // The one before it just went through: the Mac is there, so the next goes at once, in order.
+    if (sentHeld.current) {
+      sentHeld.current = false;
+      window.setTimeout(again, 300);
+    }
     window.addEventListener('online', again);
     const off = hub.onReady(again);
     return () => {
@@ -512,7 +562,7 @@ export function Composer({
       off();
     };
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [held]);
+  }, [held[0]?.id, heldKick]);
 
   useImperativeHandle(control, () => ({
     resend: (prompt, skillIds, opts) => send(prompt, skillIds, opts),
@@ -772,7 +822,7 @@ export function Composer({
   const popUp = !!compact;
   // On a phone the reply box rests as one pill (+, the field, the microphone, Talk or Send) while it is
   // empty and nothing is chosen for it; tapping into the field opens the full box (agent.css).
-  const one = narrow && !!compact && !text && !calling && !skills.length && !tray.items.length && !linkHint && !held && !queue?.length && !web && !(canBg && bg) && prefs.mode !== 'ask' && !(fixedDesk === undefined && desk) && voice.state !== 'recording' && !dict.active;
+  const one = narrow && !!compact && !text && !calling && !skills.length && !tray.items.length && !linkHint && !held.length && !queue?.length && !web && !(canBg && bg) && prefs.mode !== 'ask' && !(fixedDesk === undefined && desk) && voice.state !== 'recording' && !dict.active;
   return (
     <div className={cx('ag-composer', compact && 'compact', one && 'one', prefs.mode === 'ask' && 'ask', drag && 'dragging', voice.state === 'recording' && 'recording', dict.active && 'dictating')}>
       {canTalk && !inQuick && <CallBar />}
@@ -869,19 +919,22 @@ export function Composer({
             )}
           </div>
         ))}
-      {held && (
-        <div className={cx('ag-held', held.why)} role="status">
+      {held.length > 0 && (
+        <div className={cx('ag-held', 'offline')} role="status">
           <Icon name="unplug" size={14} />
           <span className="grow ellipsis" dir="auto">
-            {t(`Not sent yet: your Mac cannot be reached. It goes as soon as it can: “${held.text}”`, `لم يُرسل بعد: لا يمكن الوصول إلى جهازك. يُرسل حالما يمكن: «${held.text}»`)}
+            {held.length === 1
+              ? t(`Not sent yet: your Mac cannot be reached. It goes as soon as it can: “${held[0].text}”`, `لم يُرسل بعد: لا يمكن الوصول إلى جهازك. يُرسل حالما يمكن: «${held[0].text}»`)
+              : t(`${held.length} messages not sent yet: your Mac cannot be reached. They go in order as soon as it can, first “${held[0].text}”`, `${held.length} رسائل لم تُرسل بعد: لا يمكن الوصول إلى جهازك. تُرسل بالترتيب حالما يمكن، أولها «${held[0].text}»`)}
           </span>
           <button
             type="button"
             className="btn icon sm ghost"
-            aria-label={t('Do not send it; put it back in the box', 'لا ترسله؛ أعده إلى المربع')}
+            aria-label={held.length === 1 ? t('Do not send it; put it back in the box', 'لا ترسله؛ أعده إلى المربع') : t('Do not send them; put them back in the box', 'لا ترسلها؛ أعدها إلى المربع')}
             onClick={() => {
-              setText((now) => (now.trim() ? `${now}\n${held.text}` : held.text));
-              setHeld(null);
+              const words = held.map((h) => h.text).join('\n');
+              setText((now) => (now.trim() ? `${now}\n${words}` : words));
+              setHeld(() => []);
             }}
           >
             <Icon name="x" size={13} />

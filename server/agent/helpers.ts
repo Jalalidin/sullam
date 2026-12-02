@@ -224,7 +224,7 @@ export function registerHelperTool() {
     source: 'core',
     available: () => config.agentLoop.helpers > 0,
     promptNote: () =>
-      '- When the request splits into independent parts that each need several look-ups (several products, companies, places or questions to research), call ask_helpers once with one task per part instead of doing them one after another. Then compare their findings and answer, citing [n].',
+      '- When the request splits into independent parts that each need several look-ups (several products, companies or places to research), call ask_helpers once with one task per part, then compare their findings and answer, citing [n].',
     preview: (a) => {
       const ts = tasksOf(a);
       return ts.length ? `Ask ${ts.length} helper${ts.length === 1 ? '' : 's'}: ${cut(ts.map((t) => t.title).join('; '), 200)}` : 'Ask helpers';

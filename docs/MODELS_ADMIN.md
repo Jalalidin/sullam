@@ -207,6 +207,12 @@ The page shows the estimate for today and the last seven days in dollars, with d
 of 3.6725. A plan's requests say "part of your plan"; a model on this computer "no charge per request";
 requests to a model whose price is not known are counted apart and named.
 
+Each person can also set a monthly spending limit in US dollars (none to start with; 10, 25, 50 or 100
+on the page). It counts this calendar month's estimated cost of priced requests only, so plans and
+models on this computer never reach it. Crossing 80% tells the person once; reaching it tells them once
+more, and until the 1st (or until they raise it) new chats and Sullam's own work wait, as at the daily
+limit for everything. Work already running finishes.
+
 ## Claude on the clouds, and its thinking
 
 - **Amazon Bedrock**, interface "Anthropic Messages (Claude)": Sullam calls

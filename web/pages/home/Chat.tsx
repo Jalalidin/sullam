@@ -13,7 +13,7 @@ import { SelectionAsk, quoted } from '../../agent/SelectionAsk.tsx';
 import { openJob, useOpenJob, openDock, closeDock, useDock, setDockThread, releaseDockThread, setSideOpen } from '../../shell/panel.ts';
 import { useNarrow } from '../../lib/viewport.ts';
 import { CallButton } from '../../voice/CallButton.tsx';
-import { cx, Icon, Empty, Loading, Markdown, CopyButton, Badge, Spinner, Elapsed, Dropdown, toast, confirmDialog, type MenuItem, toastError } from '../../ui/index.tsx';
+import { cx, Icon, Empty, Loading, Markdown, CopyButton, ShareButton, Badge, Spinner, Elapsed, Dropdown, toast, confirmDialog, type MenuItem, toastError } from '../../ui/index.tsx';
 import { Composer, type ComposerHandle, type QueueItem } from '../../agent/Composer.tsx';
 import { effortLabel, type AliasOpt, type Effort } from '../../agent/composer-menus.tsx';
 import { useJob, isActive, stopJob, type Approval, type JobBrief, type Question } from '../../agent/useJob.ts';
@@ -1595,6 +1595,7 @@ function Answer({ m, jobId, live, onRetry, onSecond, onBranch, onRate, bare }: {
             <>
               <div className="chat-acts" role="group" aria-label={t('Answer actions', 'إجراءات الإجابة')}>
                 <CopyButton icon text={m.content} />
+                <ShareButton text={m.content} />
                 {onRetry && <RetryButton iconOnly onRetry={onRetry} label={t('Regenerate', 'إعادة الإجابة')} title={t('Regenerate: send the same message again for a new answer', 'إعادة الإجابة: أرسل الرسالة نفسها للحصول على إجابة جديدة')} />}
                 {onBranch && (
                   <button type="button" className="btn icon sm ghost" onClick={() => onBranch(m)} title={t('Branch: start a new conversation from this answer', 'تفريع: ابدأ محادثة جديدة من هذه الإجابة')} aria-label={t('Branch', 'تفريع')}>

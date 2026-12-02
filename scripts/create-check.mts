@@ -153,6 +153,21 @@ const txt = (m: any) => (typeof m?.content === 'string' ? m.content : Array.isAr
 let callNo = 0;
 const call = (name: string, args: any) => ({ type: 'tool_call' as const, call: { id: `c${++callNo}`, name, arguments: args } });
 const asked: Record<string, string> = {};
+/** The tools offered on a model turn: those sent in full and those on the one-line list (round 15). */
+function offeredNames(req: any): string[] {
+  const sys = req.messages[0]?.role === 'system' ? String(typeof req.messages[0].content === 'string' ? req.messages[0].content : JSON.stringify(req.messages[0].content)) : '';
+  const at = sys.indexOf('- More tools');
+  const listed: string[] = [];
+  if (at >= 0)
+    for (const line of sys.slice(at).split('\n').slice(1)) {
+      if (!line.startsWith('  - ')) break;
+      const one = /^  - ([a-z][a-z0-9_]*)(\([^)]*\))?: /.exec(line);
+      if (one) listed.push(one[1]);
+      else for (const m of line.slice(line.indexOf(': ') + 2).matchAll(/(?:^|, )([a-z][a-z0-9_]*)/g)) listed.push(m[1]);
+    }
+  return [...(req.tools || []).map((t: any) => t.name), ...listed];
+}
+
 const toolLists: Record<string, string[]> = {};
 const results: Record<string, string[]> = {};
 const SCRIPTS: Record<string, any[]> = {};
@@ -176,7 +191,7 @@ registerAdapter({
     const turn = req.messages.slice(at + 1).filter((m: any) => m.role === 'assistant').length;
     if (turn === 0) {
       asked[tag] = txt(req.messages[at]);
-      toolLists[tag] = (req.tools || []).map((t: any) => t.name);
+      toolLists[tag] = offeredNames(req);
     } else results[tag] = req.messages.slice(at + 1).filter((m: any) => m.role === 'tool').map(txt);
     const out = TURNS[tag] ? (TURNS[tag][turn] ?? [{ type: 'text' as const, delta: 'Here it is.' }]) : turn === 0 ? SCRIPTS[tag] : [{ type: 'text' as const, delta: 'Here it is.' }];
     for (const ev of out) yield ev;

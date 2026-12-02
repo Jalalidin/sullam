@@ -22,7 +22,7 @@ import { AGENT_CAP, type AgentRow, type GoalRow } from './types.ts';
 import { getNotice, getReminder, insertReminder, recentNotices, setReminder, threadNotices, upcomingReminders, type NoticeRow } from './notices.ts';
 import { addNotice, dismissNotice, editNotice, NoticeError, setAlways, undoNotice } from './notice.ts';
 import { icsOf, targetFor, targets } from './calendar.ts';
-import { snoozeReminder, snoozeUntil } from './remind.ts';
+import { macToday, snoozeReminder, snoozeUntil } from './remind.ts';
 import { LongError, resumeLong, startLong, stopLong, LONG_AT_ONCE } from './long.ts';
 import { getLong, listLong, longPartMinutes } from './long-store.ts';
 import { LONG_MAX_HOURS, OPEN_TICKET, type LongRow } from './types.ts';
@@ -78,7 +78,7 @@ residentRouter.get('/sources', (c) => c.json(sources(c.get('user').id)));
  * The home screen's glance (stage 8A): today's meetings and reminders, what is working now, and answers that
  * came while the person was away, with their first words. Only the person's own things; no model is asked.
  */
-residentRouter.get('/today', (c) => {
+residentRouter.get('/today', async (c) => {
   const u = c.get('user');
   const now = new Date();
   const start = localToDate(`${localOf(now).date}T00:00`)!;
@@ -107,7 +107,9 @@ residentRouter.get('/today', (c) => {
       const said = last?.role === 'assistant' ? last.content.replace(/[#*_`>|[\]]+/g, ' ').replace(/\s+/g, ' ').trim().slice(0, 160) : '';
       return { id: t.id, title: t.title, kind: t.kind, at: t.updated_at, said, failed: t.last_status === 'failed' };
     });
-  return c.json({ events, reminders, running, finished });
+  // Today on this Mac: its calendar, its reminders and how many emails are unread (round 15), when switched on.
+  const mac = await macToday(u.id, now);
+  return c.json({ events, reminders, running, finished, mac });
 });
 
 // ---- goals ---------------------------------------------------------------------------------------------

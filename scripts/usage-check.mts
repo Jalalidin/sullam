@@ -17,7 +17,7 @@ const { boot } = await import('../server/boot.ts');
 const app = await boot({ quiet: true });
 const { getAdapter, registerAdapter, saveConnection, saveAlias } = await import('../server/providers/store.ts');
 const { CHECK_HEAD, SUMMARY_HEAD } = await import('../server/agent/prompts.ts');
-const { recordUse, countToday, ownBlocked, planLimits } = await import('../server/usage/store.ts');
+const { recordUse, countToday, ownBlocked, allBlocked: allBlockedOf, planLimits } = await import('../server/usage/store.ts');
 const { submit } = await import('../server/resident/router.ts');
 const { all } = await import('../server/db.ts');
 const A = await import('../server/agent/store.ts');
@@ -123,6 +123,40 @@ registerAdapter({
   await raw(ME, 'PATCH', '/api/usage/limits', { all: 0 });
   const bad = await raw(ME, 'PATCH', '/api/usage/limits', { own: -1 });
   check('a limit out of range is refused', bad.status === 400);
+}
+
+// 3b. A monthly spending limit in dollars (round 15): told once at 80%, at the limit chats and own work wait.
+{
+  const { monthCost } = await import('../server/usage/store.ts');
+  const base = monthCost(ME);
+  const set = await raw(ME, 'PATCH', '/api/usage/limits', { monthUsd: 10 });
+  check('a monthly spending limit can be set, in dollars', set.status === 200 && set.body.limits.monthUsd === 10 && set.body.limits.own === 0, set.body);
+  const tell = () => all<any>("SELECT * FROM notifications WHERE user_id = ? AND kind = 'usage' ORDER BY created_at", ME);
+  const before = tell().length;
+  // Priced requests, in millionths of a dollar: to 7.50, then past 8.00 (80%), then a little more.
+  recordUse({ userId: ME, source: 'you', what: 'chat' }, 'conn_paid', 'model-x', { in: 1000, out: 100, cost: 7_500_000 - base });
+  check('below 80%, nothing is said', tell().length === before);
+  recordUse({ userId: ME, source: 'you', what: 'chat' }, 'conn_paid', 'model-x', { in: 1000, out: 100, cost: 600_000 });
+  recordUse({ userId: ME, source: 'you', what: 'chat' }, 'conn_paid', 'model-x', { in: 1000, out: 100, cost: 100_000 });
+  const warned = tell().slice(before);
+  check('crossing 80% tells the person once, with where to change it', warned.length === 1 && /80%/.test(warned[0].title) && warned[0].href === '#/settings/usage', warned);
+  check('at 80% chats and own work still go on', allBlockedOf(ME) === null && ownBlocked(ME) === null);
+  const page = (await raw(ME, 'GET', '/api/usage')).body;
+  check('the page shows this month’s cost against the limit', page.month.cost === 8_200_000 && page.month.reached === false && page.month.warnAt === 0.8 && page.limits.monthUsd === 10, page.month);
+  recordUse({ userId: ME, source: 'own', what: 'agent' }, 'conn_paid', 'model-x', { in: 1000, out: 100, cost: 2_000_000 });
+  const reached = tell().slice(before);
+  check('reaching the limit tells the person once more', reached.length === 2 && /spending limit is reached|حد الإنفاق/.test(reached[1].title), reached.map((n: any) => n.title));
+  check('at the limit, Sullam’s own work waits for the 1st', /spending limit|حد الإنفاق/.test(ownBlocked(ME)?.en || ''), ownBlocked(ME));
+  const refused = await raw(ME, 'POST', '/api/chat', { prompt: '[U:over] past the month' });
+  check('and a new chat is refused with the reason', refused.status === 429 && /spending limit|حد الإنفاق/.test(refused.body?.error || ''), refused);
+  recordUse({ userId: ME, source: 'own', what: 'agent' }, 'conn_paid', 'model-x', { in: 10, out: 1, cost: 50_000 });
+  check('nothing more is said this month', tell().slice(before).length === 2);
+  const nextMonth = new Date(Date.now() + 32 * 86_400_000);
+  check('next month starts again', monthCost(ME, nextMonth) === 0 && ownBlocked(ME, nextMonth) === null && allBlockedOf(ME, nextMonth) === null);
+  const bad = await raw(ME, 'PATCH', '/api/usage/limits', { monthUsd: -5 });
+  check('a negative limit is refused', bad.status === 400);
+  await raw(ME, 'PATCH', '/api/usage/limits', { monthUsd: 0 });
+  check('"None" lifts it', ownBlocked(ME) === null && allBlockedOf(ME) === null);
 }
 
 // 4. A plan that says its usage limit is reached.

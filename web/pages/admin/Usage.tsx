@@ -1,5 +1,6 @@
 // Settings → Usage: how much Sullam asked of the AI accounts today and this week, split into what you
-// asked for and what Sullam did by itself, by account and by purpose, with the daily limits (server/usage).
+// asked for and what Sullam did by itself, by account and by purpose, with the daily limits and a monthly
+// spending limit in dollars (server/usage).
 // The counts are Sullam's own; a plan's real allowance is the provider's, and the two can differ. The
 // cost is an estimate at list prices (server/providers/facts.ts), in dollars with the dirham beside it.
 import { api, useApi } from '../../lib/api.ts';
@@ -9,7 +10,7 @@ import { Head } from './shared.tsx';
 
 interface UsageData {
   today: { you: number; own: number; total: number };
-  limits: { own: number; all: number };
+  limits: { own: number; all: number; monthUsd: number };
   ownPaused: boolean;
   resetsAt: string;
   week: { day: string; you: number; own: number }[];
@@ -19,11 +20,14 @@ interface UsageData {
   other: number;
   /** Millionths of a US dollar, estimated at list prices when each request was made. */
   cost: { today: number; week: number; unpricedToday: number; unpricedWeek: number };
+  /** This calendar month's priced requests, in millionths of a dollar, and whether its limit is reached. */
+  month: { cost: number; reached: boolean; warnAt: number };
   aedPerUsd: number;
 }
 
 const OWN = [100, 300, 1000, 0];
 const ALL = [0, 300, 1000, 3000];
+const MONTH_USD = [0, 10, 25, 50, 100];
 
 export function Usage() {
   const { t, num, rel, lang, money } = useI18n();
@@ -83,11 +87,18 @@ export function Usage() {
       <Head id="usage" />
       <div className="set-list">
         <section className="card set-card">
-          {d.ownPaused && (
+          {d.month.reached ? (
             <div className="usage-paused">
               <Icon name="pause" size={14} />
-              {t('Sullam’s own work is paused until midnight. Your chats go on.', 'عمل سُلّم الذاتي متوقف حتى منتصف الليل. محادثاتك مستمرة.')}
+              {t('This month’s spending limit is reached. New chats and Sullam’s own work wait for the 1st, or raise the limit below.', 'بلغت حد الإنفاق لهذا الشهر. تنتظر المحادثات الجديدة وعمل سُلّم الذاتي حتى أول الشهر، أو ارفع الحد أدناه.')}
             </div>
+          ) : (
+            d.ownPaused && (
+              <div className="usage-paused">
+                <Icon name="pause" size={14} />
+                {t('Sullam’s own work is paused until midnight. Your chats go on.', 'عمل سُلّم الذاتي متوقف حتى منتصف الليل. محادثاتك مستمرة.')}
+              </div>
+            )
           )}
           <div className="usage-meter">
             <div className="usage-line">
@@ -147,6 +158,26 @@ export function Usage() {
                 : t('Today’s requests went through your plan or a model on this computer: nothing is charged per request.', 'مرّت طلبات اليوم عبر اشتراكك أو نموذج على هذا الحاسوب: لا رسوم لكل طلب.')}
               {d.cost.unpricedWeek ? t(` ${num(d.cost.unpricedWeek)} requests to models whose price Sullam does not know are not included; set it in Settings → Models.`, ` لا يشمل ذلك ${num(d.cost.unpricedWeek)} طلبًا لنماذج لا يعرف سُلّم سعرها؛ حدّده من الإعدادات ← النماذج.`) : ''}
             </span>
+          </div>
+          {d.limits.monthUsd > 0 && (
+            <div className="usage-meter">
+              <div className="usage-line">
+                <b>{t('This month', 'هذا الشهر')}</b>
+                <span className="usage-num">{t(`${usd(d.month.cost)} of ${money(d.limits.monthUsd, 'USD')}`, `${usd(d.month.cost)} من ${money(d.limits.monthUsd, 'USD')}`)}</span>
+              </div>
+              <Meter value={d.month.cost} max={d.limits.monthUsd * 1e6} tone={d.month.cost >= d.limits.monthUsd * 1e6 * d.month.warnAt ? 'attention' : undefined} label={t('Spending this month', 'الإنفاق هذا الشهر')} />
+            </div>
+          )}
+          <div className="set-row">
+            <div className="set-txt">
+              <b>{t('Monthly spending limit, in US dollars', 'حد الإنفاق الشهري، بالدولار الأمريكي')}</b>
+              <span>{t(`For models paid per request, estimated. You are told at ${Math.round(d.month.warnAt * 100)}%; at the limit, new chats and Sullam’s own work wait for the 1st. Plans and models on this computer do not count.`, `للنماذج المدفوعة لكل طلب، تقديريًا. يصلك تنبيه عند ${Math.round(d.month.warnAt * 100)}%؛ وعند الحد تنتظر المحادثات الجديدة وعمل سُلّم الذاتي حتى أول الشهر. لا تُحتسب الاشتراكات ولا النماذج على هذا الحاسوب.`)}</span>
+            </div>
+            <Seg<string>
+              value={String(d.limits.monthUsd)}
+              onChange={(v) => void save({ monthUsd: Number(v) })}
+              options={[...new Set([...MONTH_USD, d.limits.monthUsd])].sort((a, b) => a - b).map((n) => ({ id: String(n), label: n ? num(n) : t('None', 'بلا حد') }))}
+            />
           </div>
           <div className="usage-list">
             <b>{t('Today, by account', 'اليوم، حسب الحساب')}</b>
