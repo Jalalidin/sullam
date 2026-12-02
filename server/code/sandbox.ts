@@ -300,12 +300,20 @@ export async function runLimited(o: { bin: string; args: string[]; cwd: string; 
   }, 400);
   const onAbort = () => kill('cancelled');
   o.signal?.addEventListener('abort', onAbort, { once: true });
+  // The command's end is its leader's exit; what it left holding the output gets a moment to finish
+  // writing, not until the time limit (a trailing `&` used to hold the call that long).
   const exitCode = await new Promise<number | null>((resolve) => {
+    let code: number | null = null;
+    let done = false;
+    const end = () => {
+      if (!done) (done = true), resolve(code);
+    };
     child.on('error', (e) => {
       stderr += `\n${e.message}`;
-      resolve(null);
+      end();
     });
-    child.on('close', (code) => resolve(code));
+    child.on('close', (c) => ((code = c ?? code), end()));
+    child.on('exit', (c) => ((code = c), setTimeout(end, 300)));
   });
   ended = true;
   clearTimeout(timer);
@@ -329,7 +337,7 @@ export async function runLimited(o: { bin: string; args: string[]; cwd: string; 
  * in the working folder and a temporary folder, terminals, and a few system lookups. No network.
  * Patterned on the base policy the Codex command line publishes for its own macOS sandbox.
  */
-export function commandProfile(o: { work: string; tmp: string; hidden: string[]; hiddenPatterns: string[]; readOnlyInWork: string[] }) {
+export function commandProfile(o: { work: string; tmp: string; hidden: string[]; hiddenPatterns: string[]; readOnlyInWork: string[]; listen?: boolean; ports?: number[] }) {
   const work = real(o.work);
   const tmp = real(o.tmp);
   return [
@@ -354,6 +362,10 @@ export function commandProfile(o: { work: string; tmp: string; hidden: string[];
     ...o.readOnlyInWork.map((p) => `(deny file-write* (subpath ${sb(path.join(work, p))}) (literal ${sb(path.join(work, p))}))`),
     ...o.hiddenPatterns.map((r) => `(deny file-write* file-link (regex #"${r}"))`),
     '(allow file-write-data (literal "/dev/null") (literal "/dev/zero") (literal "/dev/stdout") (literal "/dev/stderr") (literal "/dev/tty") (regex #"^/dev/ttys[0-9]+$"))',
+    // A command that keeps running (stage 17) may listen on this Mac and reach the ports the person saw on
+    // the card. macOS cannot hold a listener to 127.0.0.1 here ("localhost" also lets 0.0.0.0 through), so
+    // server/mac/running.ts reads where it listens and stops one that the network could reach.
+    ...(o.listen ? ['(allow network-bind network-inbound (local ip "localhost:*"))', ...(o.ports || []).map((p) => `(allow network-outbound (remote ip "localhost:${Math.trunc(p)}"))`)] : []),
     '',
   ].join('\n');
 }

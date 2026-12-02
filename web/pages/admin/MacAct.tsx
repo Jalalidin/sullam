@@ -8,18 +8,25 @@
 // switched on here too, with macOS's own questions for Accessibility and Screen Recording, and how far Sullam
 // may go in the person's own Safari and Chrome (stage 16): look only, ask each step, or free on sites they allow.
 import { useState } from 'react';
-import { api, onPhone, useApi } from '../../lib/api.ts';
+import { api, onPhone, useApi, useEvents } from '../../lib/api.ts';
 import { useI18n } from '../../lib/i18n.tsx';
+import { useSession } from '../../lib/session.tsx';
 import { Badge, Icon, Seg, Spinner, toastError } from '../../ui/index.tsx';
 
 type Level = 'off' | 'ask' | 'free';
 type Folder = { id: string; en: string; ar: string; state: 'allowed' | 'denied' | 'unchecked' };
 type Browser = 'look' | 'ask' | 'free';
+type Kept = { id: string; command: string; folder: string; status: 'running' | 'ended'; ports: string[] };
 type Screen = { on: boolean; accessibility: 'granted' | 'off'; recording: 'granted' | 'off'; using: string | null; browser?: Browser };
 
 export function MacActCard() {
   const { t, lang } = useI18n();
-  const v = useApi<{ act: { level: Level; folders?: Folder[]; apps?: { app: string; state: 'allowed' | 'blocked' }[] } | null; screen: Screen | null }>('mac');
+  const v = useApi<{ act: { level: Level; folders?: Folder[]; apps?: { app: string; state: 'allowed' | 'blocked' }[]; running?: Kept[] } | null; screen: Screen | null }>('mac');
+  const { me } = useSession();
+  // Commands kept running start and end on their own: the list follows them (stage 17).
+  useEvents(me?.user?.id ? [`user:${me.user.id}`] : null, (ev) => {
+    if (ev.type === 'commands.changed') v.reload(true);
+  });
   const [checking, setChecking] = useState(false);
   const act = v.data?.act;
   if (!act) return null;
@@ -57,6 +64,7 @@ export function MacActCard() {
   };
   const granted: Record<'granted' | 'off', [string, 'ok' | 'attention']> = { granted: [t('Allowed', 'مسموح'), 'ok'], off: [t('Not allowed yet', 'غير مسموح بعد'), 'attention'] };
   const apps = act.apps || [];
+  const running = (act.running || []).filter((c) => c.status === 'running');
   const phone = onPhone();
   const folders = act.folders || [];
   const unchecked = folders.some((f) => f.state === 'unchecked');
@@ -204,6 +212,23 @@ export function MacActCard() {
                 {t('Turn off', 'إيقاف التشغيل')}
               </button>
             )}
+          </div>
+        </div>
+      )}
+      {running.length > 0 && (
+        <div className="set-row">
+          <div className="set-txt">
+            <b>{t('Running now', 'يعمل الآن')}</b>
+            <span>{t('Commands Sullam keeps running for you, in its closed box: each stops after four hours, when Sullam quits, or with Stop.', 'أوامر يُبقيها سُلّم تعمل لك داخل صندوقه المغلق: يتوقف كلٌّ منها بعد أربع ساعات، أو عند إغلاق سُلّم، أو بزر الإيقاف.')}</span>
+            {running.map((c) => (
+              <span key={c.id} className="row wrap gap-12">
+                <code dir="ltr" className="ellipsis">{c.command}</code>
+                <span className="muted">{c.ports[0] ? `http://${c.ports[0]}` : c.folder}</span>
+                <button type="button" className="btn sm" onClick={() => void screenCall(`mac/commands/${encodeURIComponent(c.id)}/stop`, { method: 'POST' })}>
+                  {t('Stop', 'إيقاف')}
+                </button>
+              </span>
+            ))}
           </div>
         </div>
       )}

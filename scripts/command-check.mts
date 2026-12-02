@@ -1,6 +1,9 @@
 // run_command (stage 13): the command box for real (macOS sandbox) against a pretend home folder, the
 // access level, asking, "Always allow" for a folder and for a command's start, the outside-text rule,
-// and what is refused outright. Nothing in the real home folder is read or written.
+// and what is refused outright. Commands that keep running (stage 17): listening on this Mac only, named
+// ports, asking, check and stop, ended for sure (a process that leaves its group, the server going away,
+// leftovers of an earlier run), limits. Nothing in the real home folder is read or written. Listeners use
+// Apple's own Python, which the Mac's firewall lets through without asking.
 //   node --import tsx scripts/command-check.mts
 import fs from 'node:fs';
 import http from 'node:http';
@@ -117,6 +120,130 @@ const out2 = await runIt('git --version --build-options', { outside: true, why: 
 k.check('…which then covers the same command', !out2.asked);
 const out3 = await runIt('rm -rf /private/tmp/x', { outside: true, why: 'clean' }, () => ({ decision: 'reject' }));
 k.check('“Always allow” is never offered for rm, shells or senders', out3.asked && !!out3.card && !out3.card.place);
+
+
+// ---- commands that keep running (stage 17) ----------------------------------------------------------------
+const PY = '/usr/bin/python3';
+const R = await import('../server/mac/running.ts');
+const { config } = await import('../server/config.ts');
+const { spawn: spawnProc } = await import('node:child_process');
+const crypto = await import('node:crypto');
+const alive = (pid: number) => {
+  try {
+    process.kill(pid, 0);
+    return true;
+  } catch {
+    return false;
+  }
+};
+const until = async (ok: () => boolean, ms = 6000) => {
+  for (let t = 0; t < ms && !ok(); t += 100) await new Promise((r) => setTimeout(r, 100));
+  return ok();
+};
+async function callIt(name: string, args: Record<string, unknown>, answer: any = () => ({ decision: 'approve' }), threadId?: string) {
+  const tag = `c${++n}`;
+  k.script(tag, [{ name: 'call_tool', arguments: { name, arguments: args } }]);
+  const cards: any[] = [];
+  const r = await k.chat(ME, `[K:${tag}] go`, (kind: string, ap: any) => (cards.push(ap), answer(kind, ap)), threadId ? { threadId } : {});
+  return { r, out: r.outs.join('\n'), cards };
+}
+const mine = () => R.listKept(ME).filter((x) => x.status === 'running');
+
+const plainBind = await runIt(`${PY} -c "import socket;s=socket.socket();s.bind(('127.0.0.1',0));s.listen();print('bound')"`);
+k.check('an ordinary command in the box still cannot open a port', !/\bbound\b/.test(plainBind.out.split('--- output ---')[1] || ''), plainBind.out);
+const amp = await runIt('sleep 1 &');
+const noh = await runIt('nohup sleep 1');
+const redirect = await runIt('ls 2>&1 && echo two');
+k.check('leaving something running without keep is refused, pointing to keep: true', amp.step?.status === 'denied' && /keep: true/.test(amp.step?.detail || '') && noh.step?.status === 'denied', [amp.step?.detail, noh.step?.detail]);
+k.check('…but 2>&1 and && are not mistaken for it', redirect.step?.status === 'done' && /two/.test(redirect.out), redirect.out);
+
+const keptCard: any[] = [];
+const served = await runIt(`${PY} -u -m http.server 0 --bind 127.0.0.1`, { cwd: 'site', keep: true }, (_k: string, ap: any) => (keptCard.push(ap), { decision: 'approve' }));
+const web1 = mine()[0];
+k.check('starting a command that keeps running asks even at Free, saying it keeps running, in both languages, with no “Always allow”', served.asked && /keeps running until you or Sullam stop it/.test(keptCard[0]?.reason || '') && !!keptCard[0]?.reason_ar && !keptCard[0]?.place && !keptCard[0]?.remember, keptCard[0]);
+k.check('…it returns an id and the address it listens on, on this Mac', !!web1 && /Started c\d+, listening on http:\/\/127\.0\.0\.1:\d+/.test(served.out), served.out);
+const served1 = web1 ? await fetch(`http://${web1.ports[0]}/index.html`).then((r) => r.text()).catch((e) => String(e)) : '';
+k.check('…and its page can be fetched from this Mac', /Hello/.test(served1), served1);
+const listed = await k.as(ME, 'GET', '/api/mac');
+k.check('Settings lists it with its address', listed.act?.running?.some((c: any) => c.id === web1?.id && c.ports[0] === web1?.ports[0]), listed.act?.running);
+setMacLevel(ME, 'ask');
+const look = await callIt('command_check', { id: web1?.id, path: '/index.html' }, () => ({ decision: 'reject' }));
+k.check('command_check reads it and fetches a page from its own server, without asking even at “Ask”', look.cards.length === 0 && /running/.test(look.out) && /→ 200/.test(look.out) && /Hello/.test(look.out), look.out);
+const stopIt = await callIt('command_stop', { id: web1?.id }, () => ({ decision: 'reject' }));
+setMacLevel(ME, 'free');
+const gone = web1 ? await fetch(`http://${web1.ports[0]}/`).then(() => 'still answers').catch(() => 'closed') : '';
+k.check('command_stop stops it without asking: the process is gone and the port closed', stopIt.cards.length === 0 && /Stopped/.test(stopIt.out) && !!web1 && !alive(web1.pid) && gone === 'closed', [stopIt.out, gone]);
+const keptLed = (await import('../server/db.ts')).all<any>("SELECT action FROM ledger WHERE action IN ('command.started','command.ended')").map((r) => r.action);
+k.check('the record has its start and its end', keptLed.includes('command.started') && keptLed.includes('command.ended'), keptLed);
+
+const wide = await runIt(`${PY} -u -m http.server 0 --bind 0.0.0.0`, { keep: true });
+k.check('a command that listens on every address is stopped at once, saying why', /did not keep running: it listened on every address/.test(wide.out) && mine().length === 0, wide.out);
+
+// Another program on this Mac (outside the box), for reaching a named port.
+const other = spawnProc(PY, ['-u', '-c', "import socket;s=socket.socket();s.bind(('127.0.0.1',0));s.listen();print(s.getsockname()[1],flush=True)\nwhile True:\n  c,_=s.accept();c.sendall(b'db-ok');c.close()"], { stdio: ['ignore', 'pipe', 'ignore'] });
+const otherPort = await new Promise<number>((r) => other.stdout!.once('data', (b) => r(Number(String(b).trim()))));
+const probe = `${PY} -u -c "import socket,time\ntry:\n  print('reached', socket.create_connection(('127.0.0.1',${otherPort}),2).recv(10))\nexcept Exception as e:\n  print('blocked', e)\ntime.sleep(30)"`;
+const noPort = await runIt(probe, { keep: true });
+k.check('a kept command reaches no other program on this Mac', /blocked/.test(noPort.out) && !/reached/.test(noPort.out), noPort.out);
+const portCard: any[] = [];
+const withPort = await runIt(probe, { keep: true, ports: [otherPort] }, (_k: string, ap: any) => (portCard.push(ap), { decision: 'approve' }));
+k.check('…unless its port is named, which the card shows', /reached b'db-ok'/.test(withPort.out) && new RegExp(`port ${otherPort}`).test(portCard[0]?.reason || ''), [withPort.out, portCard[0]?.reason]);
+const ownPort = await runIt('echo x', { keep: true, ports: [port] });
+k.check('a port Sullam itself listens on is refused', ownPort.step?.status === 'denied' && /Sullam’s own/.test(ownPort.step?.detail || ''), ownPort.step?.detail);
+const net2 = await runIt(`${PY} -u -c "import socket,time\nfor h in ['example.com','1.1.1.1']:\n  try:\n    socket.create_connection((h,80),2);print('out',h)\n  except Exception as e:\n    print('no',h)\ntime.sleep(30)"`, { keep: true });
+k.check('the internet stays out of reach for a kept command', !/\bout (example|1\.1)/.test(net2.out) && /no 1\.1\.1\.1/.test(net2.out), net2.out);
+const fourth = await runIt('echo four; sleep 30', { keep: true });
+k.check('three at a time: a fourth is refused', mine().length === 3 && fourth.step?.status === 'denied' && /3 commands are running/.test(fourth.step?.detail || ''), [mine().length, fourth.step?.detail]);
+const before = mine().map((x) => x.pid);
+await k.as(ME, 'PUT', '/api/mac/level', { level: 'off' });
+k.check('switching acting on this Mac off ends them all', before.length === 3 && mine().length === 0 && (await until(() => before.every((p) => !alive(p)))), R.listKept(ME).map((x) => [x.id, x.status, x.why]));
+setMacLevel(ME, 'free');
+other.kill('SIGKILL');
+
+const quick = await runIt('echo bye; exit 3', { keep: true });
+k.check('a kept command that ends at once comes back as an ordinary run, and nothing is listed', /did not keep running: it ended with exit code 3/.test(quick.out) && mine().length === 0, quick.out);
+
+// A process that leaves its group (it calls setsid, twice forked) is still ended by its mark.
+const daemon = await runIt(`${PY} -u -c "import os,time\nif os.fork()==0:\n  os.setsid()\n  if os.fork()==0:\n    open('daemon.pid','w').write(str(os.getpid()));time.sleep(60)\n  os._exit(0)\nprint('parent');time.sleep(60)"`, { keep: true });
+const dk = mine()[0];
+const pidFile = dk ? path.join(dk.cwd, 'daemon.pid') : '';
+await until(() => !!pidFile && fs.existsSync(pidFile));
+const dpid = pidFile && fs.existsSync(pidFile) ? Number(fs.readFileSync(pidFile, 'utf8')) : 0;
+if (dk) R.stopKept(dk, 'test');
+k.check('a process that left the group is ended too, by the mark it carries', !!dpid && (await until(() => !alive(dpid))), { dpid, out: daemon.out });
+
+// The server going away: the watchdog ends the group when its pipe closes.
+await runIt('echo up; sleep 60', { keep: true });
+const wk = mine()[0];
+wk?.child.stdin?.destroy();
+k.check('when the server’s side closes, the command ends within four seconds', !!wk && (await until(() => !alive(wk.pid), 4000)), wk?.pid);
+
+// Leftovers from an earlier run, by this Sullam's mark only.
+const markOf = crypto.createHash('sha256').update(config.dataDir).digest('hex').slice(0, 12);
+// (macOS shows a process's environment for programs like Python or Node, not for its own in /bin.)
+const nap = ['-c', 'import time;time.sleep(60)'];
+const left = spawnProc(PY, nap, { env: { ...process.env, SULLAM_KEEP: `${markOf}:c999` }, stdio: 'ignore', detached: true });
+const stranger = spawnProc(PY, nap, { env: { ...process.env, SULLAM_KEEP: `000000000000:c1` }, stdio: 'ignore', detached: true });
+await new Promise((r) => setTimeout(r, 800));
+R.sweepLeftovers(path.join(root, 'no-runs'), () => []);
+const leftGone = await until(() => !alive(left.pid!), 3000);
+k.check('a start of Sullam ends what an earlier run left, and only its own', leftGone && alive(stranger.pid!), [alive(left.pid!), alive(stranger.pid!)]);
+stranger.kill('SIGKILL');
+
+process.env.SULLAM_KEEP_MAX_MS = '1500';
+await runIt('echo timed; sleep 60', { keep: true });
+const tk = mine()[0];
+k.check('the time limit ends one', !!tk && (await until(() => tk.status === 'ended', 6000)) && /time limit/.test(tk.why), tk?.why);
+delete process.env.SULLAM_KEEP_MAX_MS;
+const flood = await runIt('echo go; yes sullam-flood', { keep: true });
+const fk = R.listKept(ME).find((x) => /yes sullam-flood/.test(x.command));
+const health = await k.as(ME, 'GET', '/api/health');
+k.check('a flood of output is stopped and Sullam keeps answering', !!fk && (await until(() => fk.status === 'ended', 12000)) && /too much output/.test(fk.why) && !!health, [fk?.why, flood.out.slice(0, 200)]);
+
+const made = await runIt('echo kept-note > note.txt && echo ok');
+const later = await runIt('cat note.txt', {}, undefined, made.r.threadId);
+k.check('Sullam’s working folder is one per conversation: a later message finds the file', /kept-note/.test(later.out), later.out);
+R.stopAllKept();
 
 // ---- reading command lines ------------------------------------------------------------------------------
 k.check('a command line splits on ; && || | and keeps quotes', JSON.stringify(parts(`echo "a;b" && ls -la | wc -l; FOO=1 git status`)) === JSON.stringify([['echo', 'a;b'], ['ls', '-la'], ['wc', '-l'], ['FOO=1', 'git', 'status']]));

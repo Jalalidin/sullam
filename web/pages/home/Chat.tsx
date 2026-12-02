@@ -7,6 +7,7 @@ import { useI18n, isArabic } from '../../lib/i18n.tsx';
 import { firstWords, takeJustSent } from '../../lib/speed.ts';
 import { Link, navigate } from '../../lib/router.tsx';
 import { useSession } from '../../lib/session.tsx';
+import { KeptCommands } from './KeptCommands.tsx';
 import type { AttachmentBrief, Citation } from '../../lib/types.ts';
 import { sourceEntries } from '../../lib/sources.ts';
 import { SelectionAsk, quoted } from '../../agent/SelectionAsk.tsx';
@@ -917,6 +918,7 @@ export function ChatPage({ id, variant = 'page' }: { id: string; variant?: 'page
         )}
         <div className="chat-col">
           {!side && running?.plan && running.plan.steps.length > 1 && <PinnedPlan plan={running.plan} />}
+          {mine && !side && <KeptCommands threadId={id} />}
           {mine ? (
             <Composer
               compact

@@ -9,6 +9,7 @@
 //   POST /api/mac/screen/allow   { kind: accessibility | screen }: macOS asks (Mac only); accessibility switches screen use on
 //   PUT  /api/mac/screen         { on }: screen use on (Mac only) or off (anywhere, and ends what is in use)
 //   POST /api/mac/screen/stop    stops the app in use now (anywhere)
+import { keptFor, keptView, listKept, stopAllKept, stopKept } from './running.ts';
 import { execFile } from 'node:child_process';
 import fs from 'node:fs';
 import { Hono } from 'hono';
@@ -46,7 +47,7 @@ macRouter.get('/', async (c) => {
     canConnect: mayConnect(u),
     kinds: KINDS.map((kind) => ({ kind, available: kindOn(kind), on: a.userId === u.id && a.on.includes(kind), macos: macos[kind] })),
     // How freely Sullam acts on this Mac (stage 13): commands, the home folder and the folders macOS guards.
-    act: macActOn() ? { level: macLevel(u.id), folders: guardedView(), apps: scriptedApps().map((a) => ({ app: a.app, state: a.state })) } : null,
+    act: macActOn() ? { level: macLevel(u.id), folders: guardedView(), apps: scriptedApps().map((a) => ({ app: a.app, state: a.state })), running: listKept(u.id).map(keptView) } : null,
     // Using apps on the screen (stage 14): the switch, what macOS says, and the app in use now.
     screen: screenAvailable() ? await screenView(u.id) : null,
   });
@@ -142,8 +143,24 @@ macRouter.put('/level', async (c) => {
   if (!['off', 'ask', 'free'].includes(b?.level)) return c.json({ error: 'Choose off, ask or free.' }, 400);
   if (!macActOn()) return c.json({ error: 'This works in the Sullam app on a Mac, for one person.' }, 400);
   setMacLevel(u.id, b.level as MacLevel);
+  // Off ends the commands kept running too (stage 17).
+  if (b.level === 'off') stopAllKept(u.id, 'acting on this Mac was switched off');
   record({ actor: u.id, actorType: 'user', action: 'mac.level', subject: u.id, summary: `${u.name} set how freely Sullam acts on this Mac: ${b.level}`, data: { level: b.level } });
   return c.json({ ok: true, level: macLevel(u.id) });
+});
+
+// Commands kept running (stage 17): listed with Stop in Settings and the chat; Stop works from the phone too.
+macRouter.get('/commands', (c) => {
+  const u = c.get('user');
+  const thread = c.req.query('thread');
+  return c.json({ commands: listKept(u.id, thread === undefined ? undefined : thread || null).map(keptView) });
+});
+macRouter.post('/commands/:id/stop', (c) => {
+  const u = c.get('user');
+  const k = keptFor(u.id, c.req.param('id'));
+  if (!k) return c.json({ error: 'There is no such command.' }, 404);
+  stopKept(k, 'you stopped it');
+  return c.json({ ok: true, command: keptView(k) });
 });
 
 macRouter.post('/allow', async (c) => {

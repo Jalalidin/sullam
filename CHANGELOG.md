@@ -7,6 +7,23 @@ Every finished update gets a version number, an entry here, a `vX.Y.Z` git tag a
 
 ## [Unreleased]
 
+## [0.10.1] - 2026-12-03 (pre-release)
+
+Sullam can start a command that keeps running, like a local web server, read what it says later, and stop it.
+
+### Added
+- `run_command` with `keep: true` starts a command that keeps running in Sullam's closed box. It always asks first: the card shows the exact command and folder, and says it keeps running until stopped. There is no "Always allow" for it.
+- It may listen on this Mac only, not on your network or the internet. macOS cannot hold a program to that by itself, so Sullam reads every second where each command listens, and stops one that opens to your network, saying why. It reaches another program on this Mac (a local database) only when the card names that port, and never Sullam's own.
+- Sullam reads what a running command wrote since it last looked, and can open a page from the command's own server to check that it answers.
+- "Running now" in Settings → Tools and access, and a small line above the message box in the chat, list each running command with its address and Stop. The phone can see and stop them too.
+- At most three at a time. Each ends when you or Sullam stop it, when Sullam quits, after four hours, or when acting on this Mac is switched off.
+
+### Changed
+- A command that would leave something running in the background (`&`, `nohup`) without `keep` is refused with a plain hint. Before, it held the call until the time limit.
+- An ordinary command now ends as soon as it is done, even when something it started still holds its output.
+- Sullam's working folder for commands is one per conversation, so a later message finds what an earlier one made. Folders older than a week are cleared.
+- What a running command started is ended with it, also after a crash: a small watchdog in the box ends the command when Sullam's server goes away, and the next start of Sullam ends anything an earlier run left behind.
+
 ## [0.10.0] - 2026-12-02 (pre-release)
 
 Sullam can press and type in your own Safari and Chrome, where you are signed in, site by site and while you watch.

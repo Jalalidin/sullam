@@ -170,6 +170,8 @@ button.chat-work-line:focus-visible { outline: none; box-shadow: var(--focus); }
 .chat-plan-at { flex: none; color: var(--ink); font-weight: 550; font-variant-numeric: tabular-nums; }
 .chat-plan-now { min-width: 0; }
 .chat-plan-body { max-height: min(34vh, 240px); overflow-y: auto; padding: 0 12px 10px; }
+.chat-kept .chat-plan-head { cursor: default; }
+.chat-kept .chat-plan-head + .chat-plan-head { border-top: 1px solid var(--edge); border-radius: 0; }
 
 .chat-foot { position: relative; flex: none; padding: 10px 0 14px; background: linear-gradient(to bottom, transparent, var(--paper) 30%); }
 /* "Jump to latest" floats just above the composer while the person reads further up. */

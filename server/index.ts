@@ -8,6 +8,7 @@ import { config, rootDir } from './config.ts';
 import { db, now } from './db.ts';
 import { RESTART_CODE, onRestart } from './backup.ts';
 import { killAllLocal, runningLocal } from './agents/acpClient.ts';
+import { stopAllKept } from './mac/running.ts';
 import { stopModelHelpers } from './kb/modelHost.ts';
 import { stopEngine as stopRoutines } from './routines/engine.ts';
 import { stopEngine as stopProactive } from './proactive/engine.ts';
@@ -48,6 +49,7 @@ async function main() {
     stopProactive();
     stopModelHelpers();
     killAllLocal();
+    stopAllKept(); // commands kept running (stage 17): their groups, and anything carrying their mark
     for (let i = 0; i < 20 && runningLocal() > 0; i++) await new Promise((r) => setTimeout(r, 100));
     try {
       db.exec('PRAGMA wal_checkpoint(TRUNCATE);');

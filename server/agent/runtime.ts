@@ -18,7 +18,7 @@ export const HELPER_CHARS = 11_000;
 /** Never given to a helper, whatever the asking job has: it reads, and does not plan, ask, remember or hand on. */
 // Some of these count as reading for the ladder (they change nothing outside Sullam), yet each makes or
 // sends something: a file, a reminder, a workflow, a draft in a review queue, a hand-over. Helpers only read.
-export const HELPER_NEVER = new Set(['ask_person', 'update_plan', 'ask_helpers', 'remember', 'forget_memory', 'agent_journal', 'set_reminder', 'save_progress', 'hand_to_agent', 'create_agent', 'change_agent', 'read_attachment', 'load_skill', 'read_skill_file', 'propose_skill', 'browser_hand_over', 'create_file', 'schedule_task', 'run_code', 'desk_draft']);
+export const HELPER_NEVER = new Set(['ask_person', 'update_plan', 'ask_helpers', 'remember', 'forget_memory', 'agent_journal', 'set_reminder', 'save_progress', 'hand_to_agent', 'create_agent', 'change_agent', 'read_attachment', 'load_skill', 'read_skill_file', 'propose_skill', 'browser_hand_over', 'create_file', 'schedule_task', 'run_code', 'desk_draft', 'command_check', 'command_stop']);
 
 /** Today's date on this computer's clock, with the weekday and time zone: a morning brief at 01:00 in Dubai
  * is about the Dubai day, not the UTC one. */

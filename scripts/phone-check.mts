@@ -241,6 +241,9 @@ let secret = '';
     ['PUT', '/api/mac/access', { kind: 'notes', on: false }],
     ['PUT', '/api/mac/level', { level: 'off' }],
     ['PUT', '/api/mac/screen/browser', { mode: 'look' }],
+    // Commands kept running (stage 17): seen and stopped from the phone.
+    ['GET', '/api/mac/commands'],
+    ['POST', '/api/mac/commands/c0/stop'],
     ['GET', '/api/mac'],
   ];
   const blocked: string[] = [];

@@ -149,7 +149,8 @@ export function catalogueLines(deferred: ToolDef[]): string[] {
   const server = (t: ToolDef) => /^\[[^:\]]+: ([^\]]+)\]/.exec(t.description)?.[1] || t.moduleId || 'a connector';
   const byServer = new Map<string, ToolDef[]>();
   for (const t of deferred) if (t.source === 'mcp') byServer.set(t.moduleId || '', [...(byServer.get(t.moduleId || '') || []), t]);
-  const grouped = (t: ToolDef) => t.source === 'personal' || t.name.startsWith('browser_') || AGENT_TOOLS.has(t.name) || (t.source === 'mcp' && (byServer.get(t.moduleId || '')?.length || 0) > 3);
+  const COMMANDS = ['run_command', 'command_check', 'command_stop'];
+  const grouped = (t: ToolDef) => t.source === 'personal' || t.name.startsWith('browser_') || AGENT_TOOLS.has(t.name) || COMMANDS.includes(t.name) || (t.source === 'mcp' && (byServer.get(t.moduleId || '')?.length || 0) > 3);
   const family = (label: string, tools: ToolDef[], show = form) => (tools.length ? [`  - ${label}: ${tools.map(show).join(', ')}`] : []);
   const browser = deferred.filter((t) => t.name.startsWith('browser_'));
   const order = ['browser_open', 'browser_read', 'browser_click', 'browser_type', 'browser_select', 'browser_press', 'browser_wait', 'browser_back', 'browser_look', 'browser_screenshot'];
@@ -157,6 +158,7 @@ export function catalogueLines(deferred: ToolDef[]): string[] {
   return [
     '- More tools (use one with call_tool; tool_help shows its full form):',
     ...deferred.filter((t) => !grouped(t)).map((t) => `  - ${form(t)}: ${purpose(t.description)}`),
+    ...family('Commands on this Mac, in a closed box (keep: true leaves a server running, listed for the person)', COMMANDS.map((n) => deferred.find((t) => t.name === n)).filter((t): t is ToolDef => !!t)),
     ...family('Sullam’s own browser, for pages that need clicks or typing (open a page, then act on its numbered items)', browser),
     ...family("The person's agents (each owns a standing job)", deferred.filter((t) => AGENT_TOOLS.has(t.name))),
     ...[...byServer.values()].filter((ts) => ts.length > 3).flatMap((ts) => family(`${server(ts[0])}, a connector`, ts)),

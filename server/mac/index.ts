@@ -8,7 +8,9 @@ import { mac } from './helper.ts';
 import { mailRunning, unreadCount } from '../mail/apple.ts';
 import { macRouter } from './routes.ts';
 import { registerMacTools } from './tools.ts';
-import { registerCommandTool } from './command.ts';
+import { commandRuns, registerCommandTool } from './command.ts';
+import { macActOn } from './level.ts';
+import { allKeptFolders, sweepLeftovers } from './running.ts';
 import { registerOpenTool } from './open.ts';
 import { registerScriptTool } from './script.ts';
 import { registerScreenTools } from '../screen/tools.ts';
@@ -43,5 +45,12 @@ export const feature: Feature = {
     registerScreenTools();
     setBriefSource(todayOnMac);
     api.route('/mac', macRouter);
+  },
+  // Commands an earlier run kept running (a crash, a quit that could not wait) are ended; old working folders go (stage 17).
+  start() {
+    if (!macActOn()) return;
+    sweepLeftovers(commandRuns(), allKeptFolders);
+    const daily = setInterval(() => sweepLeftovers(commandRuns(), allKeptFolders), 86_400_000);
+    daily.unref();
   },
 };

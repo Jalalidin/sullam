@@ -37,6 +37,8 @@ const EXACT: Record<string, Words> = {
   'screen.started': { en: 'Sullam started using an app on the screen', ar: 'بدأ سُلّم استخدام تطبيق على الشاشة' },
   'screen.ended': { en: 'Sullam stopped using an app on the screen', ar: 'توقف سُلّم عن استخدام تطبيق على الشاشة' },
   'command.ran': { en: 'Command run on this Mac', ar: 'تشغيل أمر على هذا الماك' },
+  'command.started': { en: 'A command kept running started', ar: 'بدأ أمر يبقى يعمل' },
+  'command.ended': { en: 'A command kept running ended', ar: 'انتهى أمر كان يبقى يعمل' },
   'mail.account.added': { en: 'Mail account added', ar: 'إضافة حساب بريد' },
   'mail.account.removed': { en: 'Mail account removed', ar: 'إزالة حساب بريد' },
   'voice.models.download': { en: 'Natural voice download started', ar: 'بدء تنزيل الصوت الطبيعي' },
