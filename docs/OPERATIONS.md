@@ -1,0 +1,82 @@
+# Operations: security, speed and memory
+
+What was hardened and measured in November 2026, and what IT should know to run Sullam. All
+numbers come from the development laptop (Node 26, the demo pack, a throwaway database). They
+show the size of each change, not a capacity promise. Each fix has an end-to-end check in
+`npm test` (sections "5e. Reading files" and "5f. Hardening").
+
+## Security hardening
+
+| Area | What Sullam does now | Code |
+|---|---|---|
+| Page headers | Strict content policy on every page (`script-src 'self'`, `object-src 'none'`, `frame-ancestors 'none'`), `X-Content-Type-Options: nosniff`, `X-Frame-Options: DENY`, `Referrer-Policy: same-origin`, a Permissions-Policy, and HSTS when the public address is https | `server/app.ts` (`securityHeaders`) |
+| Cookies and sessions | The session cookie is `Secure` when the public address is https. Expired sessions are cleared at start and every six hours | `server/auth.ts`, `server/boot.ts` |
+| Uploaded active files | Only photos, PDFs, audio, video and plain text open in the browser. Web pages, SVG and everything else download (`Content-Disposition: attachment`), and text types also get a `sandbox` content policy, so nothing uploaded runs inside Sullam | `server/files.ts` |
+| Zip bombs | Word, Excel, PowerPoint and OpenDocument files are checked before unpacking: at most 10,000 parts and 300 MB, first as declared, then by actually counting while streaming | `server/kb/formats.ts` (`zip`) |
+| PDFs | Embedded images larger than 40 megapixels are skipped | `server/kb/ingest.ts` |
+| Live updates | Topics a person may not see are dropped (unknown topics fail closed), at most 16 topics per connection, and a connection that falls 500 events behind is told to reload instead of growing the server's memory | `server/events.ts`, `server/app.ts` |
+| Model addresses | Cloud metadata and link-local addresses are never called, by anyone, unless listed in `SULLAM_EGRESS_ALLOW`. Personal model accounts must use https and a public address, including after DNS lookup; `SULLAM_PERSONAL_HOSTS` adds exceptions | `server/integrations/egress.ts`, `server/providers/routes.ts` |
+| Request sizes | Search results are limited to 1–50, personal preferences to 100 keys and 32 KB | `server/app.ts` |
+| Fair use | One person can have at most `SULLAM_MAX_JOBS_PER_PERSON` (default 3) jobs working at once. Routines and jobs waiting for someone's answer do not count. The next request gets a polite "you already have 3 jobs working" | `server/agent/harness.ts` |
+| Shared models | At most `SULLAM_MAX_MODEL_CALLS` (default 8) model requests run at once; the rest wait in line. A call that fails before writing anything because the model was busy, overloaded or dropped the connection is tried again twice (after 1.5 s and 5 s), with a "The model was busy" step in the job | `server/agent/harness.ts` |
+| Waiting jobs | A job waiting for an approval or an answer is stopped after `SULLAM_WAIT_DAYS` (default 14) days and the person is told, so its working state does not stay in memory for good | `server/agent/harness.ts` |
+| Conversation memory | A request carries the last 16 messages of its conversation (older ones shortened) and, in a longer conversation, its opening message. Source numbers are removed from earlier answers, because numbers start again with every request | `server/agent/harness.ts` |
+| Local agents | Sullam advertises no file or terminal access to them; each job gets its own working folder; every permission they ask for goes to a person; their process groups are stopped on shutdown | `server/agents/acpClient.ts` |
+
+## Speed and memory
+
+| Change | Before | After |
+|---|---|---|
+| Prepared statements reused (500-entry cache) | 10.8 µs per query | 1.3 µs (8.4× faster) |
+| Lookup indexes (`090_lookup_indexes`) plus the cache, median API time | `/api/me` 0.08 ms · Library list 0.30 ms · routines 0.49 ms · search 1.70 ms (p95 3.10) | 0.06 · 0.20 · 0.36 · 1.32 ms (p95 1.53) |
+| Office "zip bomb" (398 KB file that unpacks to 419 million characters) | 629 ms and +1 GB of memory, then indexed | Refused in 5 ms; 280 ms and +91 MB when the file lies about its size |
+| PDF read one page at a time, with clean-up between pages | 1,500 pages: longest pause 1,562 ms, 350 MB | 99 ms, 288 MB |
+| Speech-to-text moved to a helper process | Longest pause 578 ms, main process 1.1 GB | 21 ms, main process 62 MB |
+| Web app: icon set trimmed, admin screens loaded on demand, files pre-compressed | Main script 1,459 KB (427 KB gzip) | 914 KB (281 KB gzip, 229 KB brotli) |
+
+"Longest pause" is the longest time the server could not answer anyone else (event-loop delay)
+while the work ran.
+
+## Model tokens
+
+With `SULLAM_TOKEN_SAVER` on (the default), the agent loop:
+
+- sorts its tool list and keeps the system prompt stable, so vendors can cache the start of every
+  request (Anthropic `cache_control`, OpenAI `prompt_cache_key`);
+- gives a desk's job the search and read tools of every module but only its own module's create
+  and update tools, each of which carries a full record schema;
+- keeps the last four earlier messages whole and shortens older ones;
+- replaces tool results from earlier turns with a one-line note once a job's results pass about
+  24,000 characters (the newest turn stays whole).
+
+Measured on eight questions in one conversation with the offline demo model:
+
+| Conversation | Saver off | Saver on |
+|---|---|---|
+| On the Licensing desk | 100,280 input tokens | 84,645 (−16%) |
+| Not on a desk | 98,025 | 97,225 (−1%) |
+
+The demo's search results are short, so the fourth rule never triggered here; it matters for long
+documents and long jobs. Vendor caching is not counted in these figures. Each job records what it
+sent, what it would have sent without the saver, and what the vendor reported as cached.
+
+## Running it
+
+- **Build.** `npm run build` builds the web app and writes `.br` and `.gz` copies. The server sends
+  them when the browser accepts them; files under `/assets/` are cached for a year, everything else
+  is revalidated.
+- **Stopping.** On `SIGTERM` or `SIGINT` Sullam stops taking requests, closes open connections,
+  stops routines, watches and helper processes, stops local agents (waiting up to two seconds),
+  then closes the database.
+- **Memory.** Plan about 300 MB for the server, plus about 1.5 GB for the speech helper when
+  built-in speech-to-text is on. Text recognition uses one worker thread.
+- **ffmpeg.** Built-in speech-to-text needs ffmpeg (`SULLAM_FFMPEG` if it is not on the path). The
+  Docker image includes it.
+- **Back-ups.** Back up `SULLAM_DATA_DIR`: the database, uploaded files and `.secret.key`.
+
+## Known gaps
+
+- A personal account's address is checked when it is saved, not on every call, so a DNS name
+  that later points inside the network is not caught.
+- Reading a large PDF still pauses the server for about a tenth of a second at the start.
+- Recordings are transcribed while they upload, so a long one keeps the upload open.

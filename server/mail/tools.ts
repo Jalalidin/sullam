@@ -1,0 +1,240 @@
+// Mail tools (stage 12), through the Mac's Mail app: list and search recent mail, read a message, open a
+// draft on the Mac, send or reply, and mark, flag, archive or move. Sending always asks, on a card where
+// the person can edit the subject and text; the recipients are shown and cannot be changed there, and a
+// reply goes only to the people the original came from. Nothing about sending can be set to "always".
+import { registerTool } from '../agent/tools.ts';
+import type { Draft } from '../drafts.ts';
+import { HEAD, day, mk } from '../mac/tools.ts';
+import { blockedText, macFor } from '../mac/access.ts';
+import { change, compose, headers, mailRunning, parseRef, plainText, readMessage, reply, type Change, type Header, type Message } from './apple.ts';
+import { imapChange, imapDraft, imapHeaders, imapRead, imapSearch, imapSend, listAccounts, parseImapRef, type MailAccount } from './imap.ts';
+
+// Two ways to mail: the Mac's Mail app (refs m_…) and accounts signed in inside Sullam (refs i_…).
+const apple = (userId: string) => macFor(userId, 'mail');
+const gate = (userId: string) => apple(userId) || listAccounts(userId).length > 0;
+const isImap = (ref: unknown) => String(ref || '').startsWith('i_');
+/** Every account's newest mail, merged; an account that fails is named rather than stopping the rest. */
+async function newest(userId: string, opts: { account?: string; box?: string; perAccount: number; watch: boolean }): Promise<{ list: Header[]; failed: string[] }> {
+  const failed: string[] = [];
+  const parts: Header[][] = [];
+  const want = (a: MailAccount) => !opts.account || a.name === opts.account || a.address === opts.account.toLowerCase();
+  const signedIn = listAccounts(userId).filter(want);
+  if (apple(userId) && (!opts.watch || (await mailRunning().catch(() => false))))
+    parts.push(
+      await headers({ account: opts.account, box: opts.box, perAccount: opts.perAccount }).catch((e) => {
+        // With no other account, the Mail app's own problem is the answer (it says where to allow it).
+        if (!signedIn.length) throw e;
+        failed.push(`Mail on this Mac: ${blockedText(e, 'mail')}`);
+        return [];
+      }),
+    );
+  for (const a of signedIn) parts.push(await imapHeaders(a, opts.perAccount, opts.box || 'INBOX').catch((e) => (failed.push(`${a.address}: ${(e as Error).message}`), [])));
+  return { list: parts.flat().sort((x, y) => y.date.localeCompare(x.date)), failed };
+}
+const readAny = (ref: string, userId: string): Promise<Message> => (isImap(ref) ? imapRead(ref, userId) : readMessage(ref));
+/** Which signed-in account sends: the one named, else the Mac's Mail app when it is on, else the first. */
+function sender(userId: string, account?: string): MailAccount | null {
+  const accts = listAccounts(userId);
+  if (account) return accts.find((a) => a.address === account.toLowerCase() || a.name === account) || null;
+  return apple(userId) ? null : accts[0] || null;
+}
+
+const clip = (s: string, n: number) => (s.length > n ? `${s.slice(0, n - 1)}…` : s);
+const EMAIL = /^[^\s@,<>"]+@[^\s@,<>"]+\.[^\s@,<>"]+$/;
+/** "Name <a@b.c>, d@e.f" → ["a@b.c", "d@e.f"]; null when one of them is not an address. */
+function addresses(v: unknown): string[] | null {
+  const parts = (Array.isArray(v) ? v : String(v ?? '').split(/[,;]/))
+    .map((x) => String(x).trim())
+    .filter(Boolean)
+    .map((x) => x.match(/<([^>]+)>/)?.[1] || x);
+  return parts.every((x) => EMAIL.test(x)) ? parts.slice(0, 30) : null;
+}
+const addrOf = (from: string) => (from.match(/<([^>]+)>/)?.[1] || from).trim().toLowerCase();
+const line = (h: Header) => `- ${h.unread ? '[unread] ' : ''}${h.flagged ? '[flagged] ' : ''}${h.date ? day(h.date) : '?'} · ${clip(h.from, 60)} · ${clip(h.subject, 120)} · ${h.account} (ref ${h.ref})`;
+/** A watch never starts Mail; a person's request does (Mail starts in the background). */
+const asWatch = (ctx: any) => !ctx.jobId && !ctx.threadId;
+
+function sendDraft(a: any): Draft | null {
+  const to = addresses(a?.to);
+  if (!to?.length) return null;
+  const cc = addresses(a?.cc || []) || [];
+  const bcc = addresses(a?.bcc || []) || [];
+  return {
+    to: `${to.join(', ')}${cc.length ? ` · cc ${cc.join(', ')}` : ''}${bcc.length ? ` · bcc ${bcc.join(', ')}` : ''}`,
+    subject: a?.reply_to ? null : String(a?.subject || '').slice(0, 300),
+    body: String(a?.body || '').slice(0, 20_000),
+    editable: a?.reply_to ? ['body'] : ['subject', 'body'],
+  };
+}
+
+export function registerMailTools() {
+  for (const t of [
+    mk('mail', {
+      name: 'mail_list',
+      title: { en: 'Look at your mail', ar: 'الاطلاع على بريدك' },
+      description: "The person's newest mail in the Mac's Mail app, every account merged (iCloud, Gmail, Outlook, Exchange). Use unread_only for what is new.",
+      parameters: { type: 'object', properties: { unread_only: { type: 'boolean' }, account: { type: 'string' }, mailbox: { type: 'string', description: 'A mailbox name; the inbox when left out.' }, limit: { type: 'number' } } },
+      risk: 'read',
+      preview: (a) => (a?.unread_only ? 'Look at your unread mail' : 'Look at your newest mail'),
+      gate,
+      run: async (a, ctx) => {
+        if (asWatch(ctx) && apple(ctx.user.id) && !listAccounts(ctx.user.id).length && !(await mailRunning())) return { content: 'Mail is closed on this Mac, so nothing was checked.', isError: true };
+        const got = await newest(ctx.user.id, { account: a.account ? String(a.account) : undefined, box: a.mailbox ? String(a.mailbox) : undefined, perAccount: a.unread_only ? 150 : 40, watch: asWatch(ctx) });
+        let list = got.list;
+        if (a.unread_only) list = list.filter((h) => h.unread);
+        if (!list.length && got.failed.length) return { content: `Could not read the mail: ${got.failed.join('; ')}`, isError: true };
+        const top = list.slice(0, Math.min(Number(a.limit) || 20, 40));
+        return {
+          content: `${HEAD('Mail')}\n${top.length ? `${list.length} message${list.length === 1 ? '' : 's'}${list.length > top.length ? ` (newest ${top.length})` : ''}:\n${top.map(line).join('\n')}` : a.unread_only ? 'No unread mail in the inboxes.' : 'No mail found.'}${got.failed.length ? `\n(Not read: ${got.failed.join('; ')})` : ''}`,
+          summary: `${list.length} message${list.length === 1 ? '' : 's'}`,
+          data: { items: top.map((h) => ({ id: h.ref, label: clip(`${h.from}: ${h.subject}`, 80) })) },
+        };
+      },
+    }),
+    mk('mail', {
+      name: 'mail_search',
+      title: { en: 'Search your mail', ar: 'البحث في بريدك' },
+      description: "Searches the person's mail. Accounts signed in inside Sullam are searched by their server, text inside messages included; the Mac's Mail app only by subject and sender of the newest few hundred messages in each inbox.",
+      parameters: { type: 'object', properties: { query: { type: 'string', description: 'Words in the subject or the sender.' }, from: { type: 'string', description: 'A sender name or address.' }, since_days: { type: 'number' }, account: { type: 'string' } } },
+      risk: 'read',
+      preview: (a) => `Search your mail for “${clip(String(a?.query || a?.from || ''), 40)}”`,
+      gate,
+      run: async (a, ctx) => {
+        const q = String(a.query || '').toLowerCase().trim();
+        const from = String(a.from || '').toLowerCase().trim();
+        if (!q && !from) return { content: 'Give words to look for, or a sender.', isError: true };
+        const since = Number(a.since_days) > 0 ? Date.now() - Number(a.since_days) * 86_400_000 : 0;
+        const appleHits = apple(ctx.user.id) && (!a.account || !listAccounts(ctx.user.id).some((x) => x.address === String(a.account).toLowerCase()))
+          ? (await headers({ account: a.account ? String(a.account) : undefined, perAccount: 400 })).filter((h) => (!q || h.subject.toLowerCase().includes(q) || h.from.toLowerCase().includes(q)) && (!from || h.from.toLowerCase().includes(from)) && (!since || new Date(h.date).getTime() >= since))
+          : [];
+        const imapHits = (await Promise.all(listAccounts(ctx.user.id).filter((x) => !a.account || x.address === String(a.account).toLowerCase() || x.name === a.account).map((x) => imapSearch(x, { query: String(a.query || '') || undefined, from: String(a.from || '') || undefined, sinceDays: Number(a.since_days) || undefined }).catch(() => [])))).flat();
+        const hits = [...appleHits, ...imapHits].sort((x, y) => y.date.localeCompare(x.date));
+        const top = hits.slice(0, 20);
+        return {
+          content: `${HEAD('Mail')}\n${top.length ? `${hits.length} match${hits.length === 1 ? '' : 'es'} among the newest messages${hits.length > top.length ? ` (newest ${top.length})` : ''}:\n${top.map(line).join('\n')}` : 'Nothing matches among the newest messages. Older mail and the text inside messages are not searched here.'}`,
+          summary: `${hits.length} match${hits.length === 1 ? '' : 'es'}`,
+          data: { items: top.map((h) => ({ id: h.ref, label: clip(`${h.from}: ${h.subject}`, 80) })) },
+        };
+      },
+    }),
+    mk('mail', {
+      name: 'mail_read',
+      title: { en: 'Read an email', ar: 'قراءة رسالة بريد' },
+      description: 'Reads one message (ref from mail_list or mail_search): who it is from and to, and its text without quoted earlier messages. Attachments are named.',
+      parameters: { type: 'object', properties: { ref: { type: 'string' } }, required: ['ref'] },
+      risk: 'read',
+      preview: () => 'Read an email',
+      gate,
+      run: async (a, ctx) => {
+        const m = await readAny(String(a.ref), ctx.user.id);
+        const text = plainText(m.text);
+        const n = ctx.cite({ title: m.subject, snippet: text.slice(0, 200) });
+        return {
+          content: `${HEAD('Mail')}\n[${n}] ${m.subject}\nFrom: ${m.from}\nTo: ${m.to.join(', ')}${m.cc.length ? `\nCc: ${m.cc.join(', ')}` : ''}\nDate: ${m.date ? day(m.date) : '?'} · ${m.account}${m.attachments.length ? `\nAttachments: ${m.attachments.join(', ')}` : ''}\n\n${text}`,
+          summary: clip(m.subject, 80),
+        };
+      },
+    }),
+    mk('mail', {
+      name: 'mail_draft',
+      title: { en: 'Draft an email', ar: 'صياغة رسالة بريد' },
+      description: 'Prepares a new message, or a reply (reply_to: a ref), for the person to check and send themselves: in an account signed in inside Sullam it goes to that account\'s Drafts (on the iPhone too); otherwise it opens in Mail on the Mac. Nothing is sent.',
+      parameters: { type: 'object', properties: { to: { type: 'string', description: 'Addresses, separated by commas.' }, cc: { type: 'string' }, subject: { type: 'string' }, body: { type: 'string' }, reply_to: { type: 'string' }, reply_all: { type: 'boolean' }, account: { type: 'string' } }, required: ['body'] },
+      risk: 'draft',
+      preview: (a) => (a?.reply_to ? 'Open a reply in Mail for you to send' : `Open a message to ${clip(String(a?.to || ''), 60)} in Mail for you to send`),
+      gate,
+      run: async (a, ctx) => {
+        if (a.reply_to && isImap(a.reply_to)) {
+          const r = parseImapRef(String(a.reply_to), ctx.user.id);
+          const orig = await imapRead(String(a.reply_to), ctx.user.id);
+          const to = a.reply_all ? [orig.from, ...orig.to, ...orig.cc].map(addrOf).filter((x) => x !== r.account.address) : [addrOf(orig.from)];
+          await imapDraft(r.account, { to, subject: /^re:/i.test(orig.subject) ? orig.subject : `Re: ${orig.subject}`, body: String(a.body || ''), inReplyTo: orig.messageId, references: orig.references });
+          return { content: `The reply is in the Drafts of ${r.account.address}, on the iPhone too, for the person to check and send.`, summary: 'Reply in Drafts' };
+        }
+        if (a.reply_to) {
+          await reply(String(a.reply_to), String(a.body || ''), !!a.reply_all, 'draft');
+          return { content: 'The reply is open in Mail on the Mac for the person to check and send.', summary: 'Reply open in Mail' };
+        }
+        const to = addresses(a.to);
+        if (!to?.length) return { content: 'Give at least one email address in to.', isError: true };
+        const acct = sender(ctx.user.id, a.account ? String(a.account) : undefined);
+        if (acct) {
+          await imapDraft(acct, { to, cc: addresses(a.cc || []) || [], subject: String(a.subject || ''), body: String(a.body || '') });
+          return { content: `The message is in the Drafts of ${acct.address}, on the iPhone too, for the person to check and send.`, summary: 'Message in Drafts' };
+        }
+        await compose({ to, cc: addresses(a.cc || []) || [], subject: String(a.subject || ''), body: String(a.body || '') }, 'draft');
+        return { content: 'The message is open in Mail on the Mac for the person to check and send.', summary: 'Message open in Mail' };
+      },
+    }),
+    mk('mail', {
+      name: 'mail_send',
+      title: { en: 'Send an email', ar: 'إرسال رسالة بريد' },
+      description: "Sends an email from the person's Mail on the Mac, or a reply (reply_to: a ref; to must then be who the original came from, and everyone on it with reply_all). Always asks first, showing the message.",
+      parameters: { type: 'object', properties: { to: { type: 'string', description: 'Addresses, separated by commas.' }, cc: { type: 'string' }, bcc: { type: 'string' }, subject: { type: 'string' }, body: { type: 'string' }, reply_to: { type: 'string' }, reply_all: { type: 'boolean' }, account: { type: 'string', description: 'The address to send from; the default account when left out.' } }, required: ['to', 'body'] },
+      risk: 'external',
+      alwaysApprove: true,
+      guard: (a) => {
+        if (!addresses(a?.to)?.length) return 'Give the recipients as email addresses in to.';
+        if ((a?.cc && !addresses(a.cc)) || (a?.bcc && !addresses(a.bcc))) return 'Every address in cc and bcc must be an email address.';
+        if (!String(a?.body || '').trim()) return 'The message needs text.';
+        if (!a?.reply_to && !String(a?.subject || '').trim()) return 'A new message needs a subject.';
+        if (a?.reply_to && !isImap(a.reply_to)) parseRef(String(a.reply_to));
+        return null;
+      },
+      preview: (a) => `${a?.reply_to ? 'Send a reply' : 'Send an email'} to ${clip(String(a?.to || ''), 80)}`,
+      draft: (a) => sendDraft(a),
+      gate,
+      run: async (a, ctx) => {
+        // What the person approved, with their edits; never the model's own arguments.
+        const ok = ctx.approved?.draft;
+        if (!ok) return { content: 'Nothing was sent: a message is sent only after the person approves it.', isError: true };
+        const to = addresses(a.to)!;
+        if (a.reply_to && isImap(a.reply_to)) {
+          const r = parseImapRef(String(a.reply_to), ctx.user.id);
+          const orig = await imapRead(String(a.reply_to), ctx.user.id);
+          const should = new Set([addrOf(orig.from), ...(a.reply_all ? [...orig.to, ...orig.cc].map(addrOf) : [])]);
+          if (!to.every((x) => should.has(x.toLowerCase()))) return { content: `Nothing was sent: a reply goes to who the message came from (${addrOf(orig.from)}${a.reply_all ? ' and everyone on it' : ''}). To write to someone else, send a new message.`, summary: 'Not sent: the reply named someone the message did not come from', isError: true };
+          await imapSend(r.account, { to, cc: addresses(a.cc || []) || [], subject: /^re:/i.test(orig.subject) ? orig.subject : `Re: ${orig.subject}`, body: ok.body, inReplyTo: orig.messageId, references: orig.references });
+          return { content: `Sent a reply to ${orig.from} from ${r.account.address}.`, summary: `Replied to ${clip(orig.from, 60)}${ctx.approved?.edited ? ' (edited)' : ''}` };
+        }
+        if (a.reply_to) {
+          const orig = await readMessage(String(a.reply_to));
+          const should = new Set([addrOf(orig.from), ...(a.reply_all ? [...orig.to, ...orig.cc].map(addrOf) : [])]);
+          if (!to.every((x) => should.has(x.toLowerCase()))) return { content: `Nothing was sent: a reply goes to who the message came from (${addrOf(orig.from)}${a.reply_all ? ' and everyone on it' : ''}). To write to someone else, send a new message.`, summary: 'Not sent: the reply named someone the message did not come from', isError: true };
+          await reply(String(a.reply_to), ok.body, !!a.reply_all, 'send');
+          return { content: `Sent a reply to ${orig.from}${a.reply_all ? ' and everyone on it' : ''}.`, summary: `Replied to ${clip(orig.from, 60)}${ctx.approved?.edited ? ' (edited)' : ''}` };
+        }
+        const acct = sender(ctx.user.id, a.account ? String(a.account) : undefined);
+        if (acct) {
+          await imapSend(acct, { to, cc: addresses(a.cc || []) || [], bcc: addresses(a.bcc || []) || [], subject: ok.subject || String(a.subject || ''), body: ok.body });
+          return { content: `Sent “${ok.subject || a.subject}” to ${to.join(', ')} from ${acct.address}.`, summary: `Sent to ${clip(to.join(', '), 60)}${ctx.approved?.edited ? ' (edited)' : ''}` };
+        }
+        if (!apple(ctx.user.id)) return { content: `Nothing was sent: ${a.account} is not one of the accounts Sullam can send from.`, isError: true };
+        await compose({ to, cc: addresses(a.cc || []) || [], bcc: addresses(a.bcc || []) || [], subject: ok.subject || String(a.subject || ''), body: ok.body, from: a.account ? String(a.account) : undefined }, 'send');
+        return { content: `Sent “${ok.subject || a.subject}” to ${to.join(', ')}.`, summary: `Sent to ${clip(to.join(', '), 60)}${ctx.approved?.edited ? ' (edited)' : ''}` };
+      },
+    }),
+    mk('mail', {
+      name: 'mail_change',
+      title: { en: 'Tidy your mail', ar: 'ترتيب بريدك' },
+      description: 'Marks messages read or unread, flags or unflags them, archives them or moves them to a mailbox (refs from mail_list or mail_search, at most 20). Nothing is deleted.',
+      parameters: { type: 'object', properties: { refs: { type: 'array', items: { type: 'string' } }, action: { type: 'string', enum: ['read', 'unread', 'flag', 'unflag', 'archive', 'move'] }, mailbox: { type: 'string', description: 'For move: the mailbox name.' } }, required: ['refs', 'action'] },
+      risk: 'write',
+      remember: true,
+      preview: (a) => `${({ read: 'Mark read', unread: 'Mark unread', flag: 'Flag', unflag: 'Unflag', archive: 'Archive', move: `Move to ${a?.mailbox || 'a mailbox'}` } as Record<string, string>)[a?.action] || 'Change'}: ${Array.isArray(a?.refs) ? a.refs.length : 0} message${Array.isArray(a?.refs) && a.refs.length === 1 ? '' : 's'}`,
+      gate,
+      run: async (a, ctx) => {
+        const refs = (Array.isArray(a.refs) ? a.refs : []).map(String).slice(0, 20);
+        if (!refs.length) return { content: 'Give the refs of the messages.', isError: true };
+        const action = String(a.action) as Change;
+        if (!['read', 'unread', 'flag', 'unflag', 'archive', 'move'].includes(action)) return { content: 'Choose read, unread, flag, unflag, archive or move.', isError: true };
+        if (action === 'move' && !a.mailbox) return { content: 'Name the mailbox to move them to.', isError: true };
+        const mine = refs.filter(isImap);
+        const theirs = refs.filter((r) => !isImap(r));
+        const n = (theirs.length ? await change(theirs, action, a.mailbox ? String(a.mailbox) : '') : 0) + (mine.length ? await imapChange(ctx.user.id, mine, action, a.mailbox ? String(a.mailbox) : '') : 0);
+        return { content: `Done for ${n} message${n === 1 ? '' : 's'}.${action === 'archive' || action === 'move' ? ' They can be moved back in Mail.' : ''}`, summary: `${action} · ${n}`, data: { refs, action } };
+      },
+    }),
+  ])
+    registerTool(t);
+}

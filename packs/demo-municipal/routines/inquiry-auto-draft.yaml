@@ -1,0 +1,17 @@
+id: inquiry-auto-draft
+name: { en: Draft a reply for every new inquiry, ar: صياغة رد لكل استفسار جديد }
+desk: inquiries
+status: draft
+when: { type: event, event: inquiries.inquiry.created }
+check: []
+do:
+  - type: run_agent
+    task: draft-replies
+    prompt: >-
+      Draft a reply to this inquiry in the citizen's language. Answer only from the FAQ, the Trade Licence
+      Policy v3.0, the Fee Schedule 2026 and circulars valid on the date received, and cite the sections used.
+      If the question is outside these documents or asks for a refund, do not answer it. Draft a short holding
+      reply instead and mark the inquiry for escalation.
+    write_to: draft_reply
+  - { type: set_field, field: status, value: drafted }
+faces: [chat, table, api]

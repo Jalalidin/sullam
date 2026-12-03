@@ -1,0 +1,18 @@
+/* Sullam's presence in a call (web/voice/presence): the app icon's black tile, round, the same in both
+   themes, drawn in white with the tile's own spark (--spark-on-dark) on the top rung. */
+.presence {
+  position: relative; flex: none; display: grid; place-items: center; overflow: hidden;
+  width: var(--size); height: var(--size); padding: 0; border: 0; border-radius: 50%;
+  background: radial-gradient(circle at 32% 22%, color-mix(in oklab, var(--brand-deep-ink) 12%, transparent), transparent 62%), var(--brand-deep);
+  box-shadow: inset 0 0 0 1px color-mix(in oklab, var(--brand-deep-ink) 10%, transparent);
+  color: var(--brand-deep-ink);
+  -webkit-tap-highlight-color: transparent;
+}
+button.presence { cursor: pointer; }
+button.presence:focus-visible { outline-offset: 4px; }
+.presence-svg { width: 100%; height: 100%; display: block; overflow: visible; }
+.presence-rail { fill: var(--brand-deep-ink); }
+.presence-rung { fill: var(--brand-deep-ink); }
+.presence-rung.top { fill: var(--brand-glow); }
+.presence-rung.top.dim { fill: var(--brand-deep-ink); }
+.presence canvas { width: 100%; height: 100%; display: block; }

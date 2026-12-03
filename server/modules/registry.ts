@@ -1,0 +1,609 @@
+// The module registry: which apps exist, which are installed, and the one place record writes go
+// through when a person, the agent or a routine changes module data (validation + ledger).
+import { all, get, getSetting } from '../db.ts';
+import { record as ledger } from '../ledger.ts';
+import { publish } from '../events.ts';
+import { canSee, principals, type User } from '../policy.ts';
+import { createRecord, updateRecord, getRecord, getRecordFor, setEntityMeta, countRecords, type RecordRow } from '../records.ts';
+import { normalizeManifest, getEntity, getField, formatValue, optionOf, pick, isAutomatic, type Bi, type Manifest, type EntityDef, type FieldDef } from './manifest.ts';
+import { enableDerivedFields } from './derive.ts';
+import { matches } from './dashboard-def.ts';
+import { dbModules, dbModule, saveModuleRow, setInstalled, insertNote, type ModuleRow } from './store.ts';
+import { registerModuleTools, unregisterModuleTools } from './tools.ts';
+
+const known = new Map<string, ModuleRow>();
+enableDerivedFields(() => [...known.values()].map((r) => r.manifest));
+
+/** Loads every module row from the database and activates the installed ones. Idempotent. */
+export function loadModules() {
+  known.clear();
+  for (const row of dbModules()) {
+    try {
+      row.manifest = normalizeManifest(row.manifest, { category: row.manifest?.category });
+    } catch (e) {
+      console.warn('[modules] skipped', row.id, (e as Error).message);
+      continue;
+    }
+    known.set(row.id, row);
+    describeEntities(row.manifest);
+    if (row.installed) registerModuleTools(row.manifest);
+    else unregisterModuleTools(row.id);
+  }
+}
+
+export function clearModules() {
+  for (const id of known.keys()) unregisterModuleTools(id);
+  known.clear();
+}
+
+// Entity metadata is set for every known module, installed or not, so archived records keep titles.
+function describeEntities(m: Manifest) {
+  for (const e of m.entities) setEntityMeta(m.id, e.id, { titleField: e.titleField, statusField: e.statusField, classification: e.classification, acl: e.acl ?? undefined });
+}
+
+export const listModules = () => [...known.values()].sort((a, b) => a.sort - b.sort);
+export const getModule = (id: string) => known.get(id);
+export const installedModules = () => listModules().filter((m) => m.installed);
+export const isInstalled = (id: string) => !!known.get(id)?.installed;
+
+export function manifestFor(module: string): Manifest | undefined {
+  return known.get(module)?.manifest;
+}
+export function entityFor(module: string, entity: string): EntityDef | undefined {
+  const m = manifestFor(module);
+  return m ? getEntity(m, entity) : undefined;
+}
+
+/** Registers a manifest (pack, catalogue or builder). Installed modules get their tools at once. */
+export function upsertModule(raw: any, source: ModuleRow['source'], opts: { installed: boolean; by?: string; sort?: number; category?: Manifest['category'] }) {
+  const m = normalizeManifest(raw, opts.category ? { category: opts.category } : {});
+  saveModuleRow(m, source, opts.installed, opts.by, opts.sort ?? 0);
+  const row = dbModule(m.id)!;
+  row.manifest = m;
+  known.set(m.id, row);
+  describeEntities(m);
+  if (row.installed) registerModuleTools(m);
+  return row;
+}
+
+export function install(id: string, by: User, seedRecords?: (m: Manifest) => number) {
+  const row = known.get(id);
+  if (!row) throw new Error('This app is not in the catalogue.');
+  if (row.installed) return { row, seeded: 0, restored: 0 };
+  setInstalled(id, true, by.id);
+  row.installed = true;
+  row.installed_at = new Date().toISOString();
+  row.installed_by = by.id;
+  row.uninstalled_at = null;
+  describeEntities(row.manifest);
+  registerModuleTools(row.manifest);
+  const restored = (get<any>('SELECT COUNT(*) AS n FROM records WHERE module = ?', id)?.n as number) || 0;
+  const seeded = restored ? 0 : seedRecords?.(row.manifest) || 0;
+  const tools = toolNamesFor(row.manifest);
+  ledger({
+    actor: by.id,
+    actorType: 'user',
+    action: 'module.installed',
+    subject: id,
+    summary: `${by.name} installed the ${row.manifest.name.en} app${seeded ? ` with ${seeded} sample records` : restored ? ` and restored ${restored} archived records` : ''}. Sullam gained ${tools.length} tools.`,
+    data: { version: row.manifest.version, source: row.source, seeded, restored, tools },
+  });
+  publish('global', 'modules.changed', { id, installed: true });
+  return { row, seeded, restored };
+}
+
+export function uninstall(id: string, by: User) {
+  const row = known.get(id);
+  if (!row) throw new Error('This app is not in the catalogue.');
+  if (!row.installed) return row;
+  setInstalled(id, false, by.id);
+  row.installed = false;
+  row.uninstalled_at = new Date().toISOString();
+  unregisterModuleTools(id);
+  const kept = (get<any>('SELECT COUNT(*) AS n FROM records WHERE module = ?', id)?.n as number) || 0;
+  ledger({
+    actor: by.id,
+    actorType: 'user',
+    action: 'module.uninstalled',
+    subject: id,
+    summary: `${by.name} uninstalled the ${row.manifest.name.en} app. ${kept} records were archived, not deleted; its agent tools were removed.`,
+    data: { kept },
+  });
+  publish('global', 'modules.changed', { id, installed: false });
+  return row;
+}
+
+export function toolNamesFor(m: Manifest) {
+  const names: string[] = [];
+  for (const e of m.entities) {
+    for (const op of ['search', 'get', 'create', 'update']) names.push(`${m.id}_${e.id}_${op}`);
+    if (e.views.some((v) => v.type === 'dashboard')) names.push(`${m.id}_${e.id}_dashboard`);
+  }
+  for (const t of m.tools) names.push(t.id);
+  return names;
+}
+
+// ---- people -----------------------------------------------------------------------------------
+let peopleCache: { at: number; map: Map<string, { id: string; name: string; name_ar?: string; title?: string; title_ar?: string; service?: boolean }> } | null = null;
+export function people() {
+  if (!peopleCache || Date.now() - peopleCache.at > 10_000) {
+    const map = new Map<string, any>();
+    for (const u of all<any>('SELECT id, name, name_ar, title, title_ar, roles_json FROM users ORDER BY name')) {
+      const { roles_json, ...p } = u;
+      map.set(u.id, { ...p, service: String(roles_json || '').includes('"service"') });
+    }
+    peopleCache = { at: Date.now(), map };
+  }
+  return peopleCache.map;
+}
+export const personName = (id: string, lang: 'en' | 'ar' = 'en') => {
+  const p = people().get(id);
+  return p ? (lang === 'ar' ? p.name_ar || p.name : p.name) : undefined;
+};
+
+/** Names for user and ref fields, used by formatValue(). */
+export function namer(lang: 'en' | 'ar' = 'en') {
+  return (id: string) => personName(id, lang) || getRecord(id)?.title || undefined;
+}
+
+// ---- record helpers ---------------------------------------------------------------------------
+export function subtitleOf(e: EntityDef, r: RecordRow, lang: 'en' | 'ar' = 'en') {
+  if (!e.subtitleField) return '';
+  return formatValue(getField(e, e.subtitleField), r.data[e.subtitleField], lang, namer(lang));
+}
+export function statusLabel(e: EntityDef, r: RecordRow, lang: 'en' | 'ar' = 'en') {
+  if (!e.statusField) return '';
+  return formatValue(getField(e, e.statusField), r.data[e.statusField], lang);
+}
+
+export function canWrite(user: User, cls: string, acl: string[] | null | undefined) {
+  if (!canSee(user, cls, acl)) return false;
+  // Auditors read everything and change nothing.
+  return !(user.roles.length && user.roles.every((r) => r === 'auditor'));
+}
+
+/** Finds a record by id, or by its title/reference inside one entity (or any installed entity). */
+export function resolveRecord(idOrRef: string, scope?: { module: string; entity: string }): RecordRow | undefined {
+  const key = String(idOrRef || '').trim();
+  if (!key) return undefined;
+  const byId = getRecord(key);
+  if (byId && (!scope || (byId.module === scope.module && byId.entity === scope.entity))) return byId;
+  const where = scope ? 'module = ? AND entity = ? AND ' : '';
+  const params = scope ? [scope.module, scope.entity] : [];
+  const row = get<any>(`SELECT id FROM records WHERE ${where}(title = ? COLLATE NOCASE) LIMIT 1`, ...params, key);
+  return row ? getRecord(row.id) : undefined;
+}
+
+// ---- validation -------------------------------------------------------------------------------
+export interface FieldError {
+  field: string;
+  en: string;
+  ar: string;
+}
+
+function coerce(module: string, f: FieldDef, v: any): { value?: any; error?: Omit<FieldError, 'field'> } {
+  if (v === undefined) return {};
+  if (v === null || v === '') return { value: null };
+  const bad = (en: string, ar: string) => ({ error: { en, ar } });
+  switch (f.type) {
+    case 'number':
+    case 'money': {
+      const n = typeof v === 'number' ? v : Number(String(v).replace(/[,\s]|AED|درهم/gi, ''));
+      return Number.isFinite(n) ? { value: n } : bad(`${f.label.en} must be a number.`, `يجب أن تكون قيمة «${f.label.ar || f.label.en}» رقمًا.`);
+    }
+    case 'boolean':
+      if (typeof v === 'boolean') return { value: v };
+      if (/^(true|yes|1|y|نعم)$/i.test(String(v))) return { value: true };
+      if (/^(false|no|0|n|لا)$/i.test(String(v))) return { value: false };
+      return bad(`${f.label.en} must be yes or no.`, `يجب أن تكون قيمة «${f.label.ar || f.label.en}» نعم أو لا.`);
+    case 'select':
+    case 'status': {
+      const s = String(v).trim();
+      const o = optionOf(f, s) || f.options?.find((x) => x.en.toLowerCase() === s.toLowerCase() || x.ar === s);
+      return o ? { value: o.id } : bad(`${f.label.en} cannot be “${s}”.`, `القيمة «${s}» غير متاحة في «${f.label.ar || f.label.en}».`);
+    }
+    case 'multiselect': {
+      const list = Array.isArray(v) ? v : String(v).split(',');
+      const out: string[] = [];
+      for (const x of list) {
+        const r = coerce(module, { ...f, type: 'select' }, x);
+        if (r.error) return r;
+        if (r.value) out.push(r.value);
+      }
+      return { value: out };
+    }
+    case 'date': {
+      const s = String(v).slice(0, 10);
+      return /^\d{4}-\d{2}-\d{2}$/.test(s) && !Number.isNaN(Date.parse(s)) ? { value: s } : bad(`${f.label.en} must be a date (YYYY-MM-DD).`, `يجب أن تكون قيمة «${f.label.ar || f.label.en}» تاريخًا.`);
+    }
+    case 'datetime':
+      return Number.isNaN(Date.parse(String(v))) ? bad(`${f.label.en} must be a date and time.`, `يجب أن تكون قيمة «${f.label.ar || f.label.en}» تاريخًا ووقتًا.`) : { value: String(v) };
+    case 'email':
+      return /^[^@\s]+@[^@\s]+\.[^@\s]+$/.test(String(v).trim()) ? { value: String(v).trim() } : bad(`${f.label.en} is not an email address.`, `«${f.label.ar || f.label.en}» ليس بريدًا إلكترونيًا صحيحًا.`);
+    case 'user':
+    case 'person': {
+      const s = String(v).trim().replace(/^user:/, '');
+      if (people().has(s)) return { value: s };
+      const p = [...people().values()].find((u) => u.name.toLowerCase() === s.toLowerCase() || u.name_ar === s);
+      return p ? { value: p.id } : bad(`No person called “${s}”.`, `لا يوجد شخص باسم «${s}».`);
+    }
+    case 'ref': {
+      const r = resolveRecord(String(v), { module: f.module || module, entity: f.entity! });
+      return r ? { value: r.id } : bad(`${f.label.en}: “${v}” was not found.`, `«${f.label.ar || f.label.en}»: لم يُعثر على «${v}».`);
+    }
+    case 'file':
+      return { value: typeof v === 'object' ? { id: v.id, name: v.name, size: v.size, mime: v.mime } : String(v) };
+    default:
+      return { value: String(v) };
+  }
+}
+
+export function validate(module: string, e: EntityDef, input: Record<string, any>, partial: boolean) {
+  const data: Record<string, any> = {};
+  const errors: FieldError[] = [];
+  for (const [k, v] of Object.entries(input || {})) {
+    const f = getField(e, k);
+    if (!f || isAutomatic(f)) continue; // unknown keys are ignored, never stored; Sullam fills calculated fields
+    const r = coerce(module, f, v);
+    if (r.error) errors.push({ field: k, ...r.error });
+    else if (r.value !== undefined) data[k] = r.value;
+  }
+  for (const f of e.fields) {
+    if (isAutomatic(f)) continue;
+    const missing = data[f.id] == null || data[f.id] === '';
+    if (f.required && missing && (!partial || f.id in data))
+      errors.push({ field: f.id, en: `${f.label.en} is required.`, ar: `حقل «${f.label.ar || f.label.en}» مطلوب.` });
+  }
+  return { data, errors };
+}
+
+/** Values a unique field already holds on another record in the same list. */
+function duplicateErrors(module: string, e: EntityDef, data: Record<string, any>, selfId = '') {
+  const errors: FieldError[] = [];
+  for (const f of e.fields) {
+    const v = data[f.id];
+    if (!f.unique || v === '' || (typeof v !== 'string' && typeof v !== 'number')) continue;
+    const hit = get<any>('SELECT id FROM records WHERE module = ? AND entity = ? AND json_extract(data_json, ?) = ? AND id != ? LIMIT 1', module, e.id, `$.${f.id}`, v, selfId);
+    if (hit) errors.push({ field: f.id, en: `A ${e.label.en.toLowerCase()} with ${f.label.en} “${v}” already exists.`, ar: `يوجد بالفعل سجل «${e.label.ar || e.label.en}» بقيمة «${v}» في حقل «${f.label.ar || f.label.en}».` });
+  }
+  return errors;
+}
+
+/** A status a person may not set by hand (see FlowDef): workflows and connected systems are not limited. */
+function flowErrors(a: Actor, e: EntityDef, data: Record<string, any>, from?: string | null, cur: Record<string, any> = {}) {
+  const sf = e.statusField;
+  if (!e.flow || !sf || (a.kind !== 'user' && a.kind !== 'agent') || !(sf in data)) return [];
+  const to = data[sf];
+  const f = getField(e, sf)!;
+  const name = (id: string, l: 'en' | 'ar') => {
+    const o = f.options?.find((x) => x.id === id);
+    return (l === 'ar' ? o?.ar : undefined) || o?.en || id;
+  };
+  const list = (ids: string[], l: 'en' | 'ar') => ids.map((x) => name(x, l)).join(l === 'ar' ? '، ' : ', ');
+  const lock = to !== from && e.flow.locks?.find((l) => l.to.includes(to) && matches({ ...cur, ...data }, l.when));
+  if (lock) return [{ field: sf, en: `${name(to, 'en')} is set only by its workflow for this ${e.label.en.toLowerCase()}, not by hand.`, ar: `لا تُضبط الحالة «${name(to, 'ar')}» لهذا السجل إلا عبر سير العمل، لا يدويًا.` }];
+  if (from == null) {
+    const start = e.flow.start;
+    if (!start || start.includes(to)) return [];
+    return [{ field: sf, en: `A new ${e.label.en.toLowerCase()} starts as ${list(start, 'en')}, not ${name(to, 'en')}.`, ar: `يبدأ السجل الجديد في «${e.label.ar || e.label.en}» بحالة ${list(start, 'ar')}، لا «${name(to, 'ar')}».` }];
+  }
+  const allowed = e.flow.moves[from];
+  if (to === from || !allowed || allowed.includes(to)) return [];
+  return [
+    allowed.length
+      ? { field: sf, en: `${name(from, 'en')} can move by hand only to ${list(allowed, 'en')}; ${name(to, 'en')} is set by its workflow.`, ar: `لا تنتقل الحالة «${name(from, 'ar')}» يدويًا إلا إلى ${list(allowed, 'ar')}؛ أما «${name(to, 'ar')}» فيضبطها سير العمل.` }
+      : { field: sf, en: `${name(from, 'en')} is moved only by its workflow, not by hand.`, ar: `لا تتغير الحالة «${name(from, 'ar')}» إلا عبر سير العمل، لا يدويًا.` },
+  ];
+}
+
+/** A person, group or role as people read it: "Khalid Al Nuaimi", "Legal Affairs". */
+export function principalName(p: string, lang: 'en' | 'ar' = 'en') {
+  if (p === 'all') return lang === 'ar' ? 'الجميع' : 'everyone';
+  const [kind, id] = [p.slice(0, p.indexOf(':')), p.slice(p.indexOf(':') + 1)];
+  if (kind === 'user') return personName(id, lang) || id;
+  if (kind === 'group') {
+    const g = getSetting<Record<string, Bi>>('groups', {})?.[id];
+    return (g && (lang === 'ar' ? g.ar || g.en : g.en)) || id;
+  }
+  return lang === 'ar' ? `أصحاب دور ${id}` : `the ${id} role`;
+}
+export const principalNames = (list: string[], lang: 'en' | 'ar' = 'en') => {
+  const n = list.map((p) => principalName(p, lang));
+  return lang === 'ar' ? n.join(' أو ') : n.length > 1 ? `${n.slice(0, -1).join(', ')} or ${n[n.length - 1]}` : n[0] || '';
+};
+export const isOneOf = (user: User, list: string[] | undefined) => {
+  if (!list?.length) return true;
+  const mine = new Set(principals(user));
+  return list.some((p) => mine.has(p));
+};
+
+/** A field only named people may change by hand (an archive correction); workflows and systems are not limited. */
+function editorErrors(a: Actor, e: EntityDef, data: Record<string, any>, cur: Record<string, any> | null) {
+  if (a.kind !== 'user' && a.kind !== 'agent') return [];
+  const out: FieldError[] = [];
+  for (const f of e.fields) {
+    if (!f.editors || !(f.id in data)) continue;
+    const after = data[f.id] ?? null;
+    if (cur ? JSON.stringify(cur[f.id] ?? null) === JSON.stringify(after) : after === null || after === '') continue;
+    if (isOneOf(a.user, f.editors)) continue;
+    out.push({ field: f.id, en: `Only ${principalNames(f.editors, 'en')} may change ${f.label.en}.`, ar: `لا يغيّر «${f.label.ar || f.label.en}» إلا ${principalNames(f.editors, 'ar')}.` });
+  }
+  return out;
+}
+
+export class ValidationError extends Error {
+  errors: FieldError[];
+  constructor(errors: FieldError[]) {
+    super(errors.map((e) => e.en).join(' '));
+    this.errors = errors;
+  }
+}
+
+// ---- writes -----------------------------------------------------------------------------------
+/** Who is changing a record. Routines act under their owner's authority but are named as themselves. */
+export interface Actor {
+  kind: 'user' | 'agent' | 'routine' | 'system';
+  user: User; // whose authority
+  jobId?: string | null;
+  runId?: string | null;
+  routineId?: string;
+  routineName?: string;
+  systemId?: string; // kind system: the connected system that sent a message ("tamm")
+  systemName?: string;
+}
+
+/** Who a write is recorded as: a person, Sullam for a person, a workflow or an outside system. */
+export function actorBy(a: Actor) {
+  if (a.kind === 'routine') return { by: `routine:${a.routineId}`, byType: 'system' as const };
+  if (a.kind === 'system') return { by: `system:${a.systemId}`, byType: 'system' as const };
+  return { by: a.user.id, byType: a.kind === 'agent' ? ('agent' as const) : ('user' as const) };
+}
+
+function writeMeta(a: Actor, note?: string) {
+  return {
+    ...actorBy(a),
+    jobId: a.jobId ?? null,
+    note,
+  };
+}
+function ledgerActor(a: Actor) {
+  const { by, byType } = actorBy(a);
+  return { actor: by, actorType: byType };
+}
+function who(a: Actor) {
+  if (a.kind === 'routine') return `Workflow “${a.routineName || a.routineId}” (authority: ${a.user.name})`;
+  if (a.kind === 'system') return `${a.systemName || a.systemId} (message received; authority: ${a.user.name})`;
+  if (a.kind === 'agent') return `Sullam for ${a.user.name}`;
+  return a.user.name;
+}
+
+export function createRecordAs(a: Actor, module: string, entity: string, input: Record<string, any>, opts: { note?: string } = {}) {
+  const m = manifestFor(module);
+  const e = m && getEntity(m, entity);
+  if (!m || !e || !isInstalled(module)) throw new Error('This app is not installed.');
+  if (!canWrite(a.user, e.classification, e.acl)) throw new Error(`${a.user.name} cannot add ${e.plural.en.toLowerCase()}.`);
+  const { data, errors } = validate(module, e, input, false);
+  if (!errors.length) errors.push(...editorErrors(a, e, data, null), ...flowErrors(a, e, data), ...duplicateErrors(module, e, data));
+  if (errors.length) throw new ValidationError(errors);
+  const rec = createRecord({ module, entity, data }, writeMeta(a, opts.note));
+  ledger({
+    ...ledgerActor(a),
+    action: 'record.created',
+    subject: rec.id,
+    jobId: a.jobId,
+    summary: `${who(a)} created ${e.label.en} ${rec.title}.`,
+    data: { module, entity, runId: a.runId ?? undefined, authority: a.user.id },
+  });
+  return rec;
+}
+
+export function updateRecordAs(a: Actor, id: string, input: Record<string, any>, opts: { note?: string } = {}) {
+  const cur = getRecord(id);
+  if (!cur) throw new Error('Record not found.');
+  const e = entityFor(cur.module, cur.entity);
+  if (!e || !isInstalled(cur.module)) throw new Error('This app is not installed, so its records are read-only.');
+  if (!canWrite(a.user, cur.classification, cur.acl)) throw new Error(`${a.user.name} cannot change this record.`);
+  const { data, errors } = validate(cur.module, e, input, true);
+  if (cur.data._merged_into && (a.kind === 'user' || a.kind === 'agent')) throw new Error(`${cur.title} was merged into another record; change that record instead.`);
+  if (!errors.length) errors.push(...editorErrors(a, e, data, cur.data), ...flowErrors(a, e, data, e.statusField ? (cur.data[e.statusField] ?? '') : '', cur.data), ...duplicateErrors(cur.module, e, data, id));
+  if (errors.length) throw new ValidationError(errors);
+  const { record, diff } = updateRecord(id, data, writeMeta(a, opts.note));
+  const keys = Object.keys(diff);
+  if (keys.length) {
+    const parts = keys.map((k) => {
+      const f = getField(e, k);
+      const to = formatValue(f, diff[k].to, 'en', namer('en'));
+      return `${f?.label.en || k} → ${to.length > 40 ? to.slice(0, 40) + '…' : to || 'empty'}`;
+    });
+    ledger({
+      ...ledgerActor(a),
+      action: 'record.updated',
+      subject: id,
+      jobId: a.jobId,
+      summary: `${who(a)} updated ${record.title}: ${parts.join('; ')}.`,
+      data: { module: cur.module, entity: cur.entity, fields: keys, runId: a.runId ?? undefined, authority: a.user.id },
+    });
+  }
+  return { record, diff };
+}
+
+export function addNoteAs(a: Actor, recordId: string, body: string, bodyAr?: string | null) {
+  const cur = getRecord(recordId);
+  if (!cur) throw new Error('Record not found.');
+  if (!canSee(a.user, cur.classification, cur.acl)) throw new Error(`${a.user.name} cannot open this record.`);
+  const text = String(body || '').trim();
+  if (!text) throw new Error('The note is empty.');
+  const meta = writeMeta(a);
+  const note = insertNote({ recordId, body: text, bodyAr: bodyAr || null, by: meta.by, byType: meta.byType, runId: a.runId, jobId: a.jobId });
+  ledger({
+    ...ledgerActor(a),
+    action: 'record.note_added',
+    subject: recordId,
+    jobId: a.jobId,
+    summary: `${who(a)} added a note to ${cur.title}.`,
+    data: { noteId: note.id, runId: a.runId ?? undefined },
+  });
+  return note;
+}
+
+export function countsFor(m: Manifest) {
+  return Object.fromEntries(m.entities.map((e) => [e.id, countRecords(m.id, e.id)]));
+}
+
+// ---- hooks other areas use to enrich the record page ------------------------------------------
+type ActorNamer = (by: string, lang: 'en' | 'ar') => string | undefined;
+const actorNamers: ActorNamer[] = [];
+/** Routines register a namer so "routine:<id>" shows as the routine's name in history and notes. */
+export function registerActorNamer(fn: ActorNamer) {
+  actorNamers.push(fn);
+}
+export function actorName(by: string | null | undefined, lang: 'en' | 'ar' = 'en') {
+  if (!by) return '';
+  for (const fn of actorNamers) {
+    const n = fn(by, lang);
+    if (n) return n;
+  }
+  if (by === 'system') return lang === 'ar' ? 'النظام' : 'System';
+  return personName(by, lang) || by;
+}
+
+type RecordExtra = (user: User, record: RecordRow) => any;
+const extras = new Map<string, RecordExtra>();
+/** Adds a named section to GET /api/records/:id (e.g. routines adds "runs"). */
+export function registerRecordExtra(key: string, fn: RecordExtra) {
+  extras.set(key, fn);
+}
+export function recordExtras(user: User, record: RecordRow) {
+  const out: Record<string, any> = {};
+  for (const [k, fn] of extras) {
+    try {
+      out[k] = fn(user, record);
+    } catch (e) {
+      console.warn('[modules] record extra', k, (e as Error).message);
+    }
+  }
+  return out;
+}
+
+export { pick };
+
+// ---- remarks (CMN-010 style): shown, never blocking --------------------------------------------
+/** The remarks on a record and on the records it links to (a plot's and a party's remarks on a contract). */
+export function noticesFor(user: User, r: RecordRow) {
+  const out: { from: { id: string; title: string; entity: Bi } | null; field: Bi; text: string }[] = [];
+  const add = (rec: RecordRow, e: EntityDef, from: boolean) => {
+    for (const f of e.fields) {
+      const v = rec.data[f.id];
+      if (f.notice && typeof v === 'string' && v.trim()) out.push({ from: from ? { id: rec.id, title: rec.title, entity: e.label } : null, field: f.label, text: v.trim() });
+    }
+  };
+  const e = entityFor(r.module, r.entity);
+  if (!e) return out;
+  add(r, e, false);
+  const seen = new Set([r.id]);
+  for (const f of e.fields) {
+    const id = f.type === 'ref' ? r.data[f.id] : null;
+    if (!id || seen.has(String(id))) continue;
+    seen.add(String(id));
+    const t = getRecordFor(user, String(id));
+    const te = t && entityFor(t.module, t.entity);
+    if (t && te?.fields.some((x) => x.notice)) add(t, te, true);
+  }
+  return out;
+}
+registerRecordExtra('notices', noticesFor);
+
+// ---- merging duplicates (CMN-003/004 style) ----------------------------------------------------
+const norm = (v: any) => (v == null ? '' : String(v).trim().toLowerCase().replace(/[\s-]+/g, ''));
+
+/** Records in the same list that share a match value with this one (an Emirates ID, a trade licence). */
+export function duplicatesOf(user: User, r: RecordRow) {
+  const e = entityFor(r.module, r.entity);
+  if (!e?.merge || r.data._merged_into) return [];
+  const mine = e.merge.match.map((k) => [k, norm(r.data[k])] as const).filter(([, v]) => v);
+  if (!mine.length) return [];
+  const others = all<any>('SELECT id FROM records WHERE module = ? AND entity = ? AND id != ?', r.module, r.entity, r.id);
+  const out: { id: string; title: string; matched: { field: string; label: Bi; value: string }[] }[] = [];
+  for (const { id } of others) {
+    const o = getRecordFor(user, id);
+    if (!o || o.data._merged_into) continue;
+    const matched = mine.filter(([k, v]) => norm(o.data[k]) === v).map(([k]) => ({ field: k, label: getField(e, k)!.label, value: String(o.data[k]) }));
+    if (matched.length) out.push({ id: o.id, title: o.title, matched });
+  }
+  return out;
+}
+
+export class MergeError extends Error {
+  ar: string;
+  constructor(en: string, ar: string) {
+    super(en);
+    this.ar = ar;
+  }
+}
+
+/**
+ * Merges a duplicate into the surviving record: every stored link to the duplicate, in any installed app,
+ * moves to the survivor; the duplicate is kept, marked "merged into" (and Merged when its list has that
+ * status) and read-only; both ids stay on the survivor's trail. Only the people the list names may merge.
+ */
+export function mergeRecords(a: Actor, dupId: string, intoId: string, basis: string) {
+  const dup = getRecordFor(a.user, dupId);
+  const into = getRecordFor(a.user, intoId);
+  if (!dup || !into) throw new MergeError('Both records must exist and be open to you.', 'يجب أن يكون السجلان موجودين ومتاحين لك.');
+  const e = entityFor(dup.module, dup.entity);
+  if (!e?.merge) throw new MergeError(`${e?.plural.en || 'These records'} cannot be merged.`, 'لا يمكن دمج سجلات هذه القائمة.');
+  if (dup.id === into.id || dup.module !== into.module || dup.entity !== into.entity) throw new MergeError('Pick another record of the same kind to keep.', 'اختر سجلًا آخر من النوع نفسه للإبقاء عليه.');
+  if (dup.data._merged_into || into.data._merged_into) throw new MergeError('One of these records was already merged.', 'سبق دمج أحد هذين السجلين.');
+  if (!isOneOf(a.user, e.merge.by)) throw new MergeError(`Only ${principalNames(e.merge.by, 'en')} may merge ${e.plural.en.toLowerCase()}.`, `لا يدمج «${e.plural.ar || e.plural.en}» إلا ${principalNames(e.merge.by, 'ar')}.`);
+  const why = String(basis || '').trim();
+  if (why.length < 5) throw new MergeError('Say why these are the same (the basis is kept with the merge).', 'اذكر سبب اعتبارهما سجلًا واحدًا (يُحفظ السبب مع الدمج).');
+  const meta = { ...actorBy(a), jobId: a.jobId ?? null, note: `Merged ${dup.title} into ${into.title}: ${why}` };
+  const moved: { module: string; entity: string; field: string; ids: string[] }[] = [];
+  const follow: string[] = [];
+  for (const row of known.values()) {
+    if (!row.installed) continue;
+    for (const oe of row.manifest.entities)
+      for (const f of oe.fields) {
+        if (f.type !== 'ref' || f.entity !== e.id || (f.module || row.id) !== dup.module) continue;
+        const hits = all<any>('SELECT id FROM records WHERE module = ? AND entity = ? AND json_extract(data_json, ?) = ?', row.id, oe.id, `$.${f.id}`, dup.id).map((x) => x.id as string);
+        if (!hits.length) continue;
+        // A calculated link follows its source once that source has moved.
+        if (f.compute) follow.push(...hits);
+        else {
+          for (const id of hits) updateRecord(id, { [f.id]: into.id }, meta);
+          moved.push({ module: row.id, entity: oe.id, field: f.id, ids: hits });
+        }
+      }
+  }
+  for (const id of new Set(follow)) if (getRecord(id)) updateRecord(id, {}, meta);
+  const at = new Date().toISOString();
+  const sf = e.statusField ? getField(e, e.statusField) : undefined;
+  const status = sf?.options?.some((o) => o.id === 'merged') ? { [sf.id]: 'merged' } : {};
+  updateRecord(dup.id, { ...status, _merged_into: into.id }, meta);
+  const trail = Array.isArray(into.data._merged_from) ? into.data._merged_from : [];
+  updateRecord(into.id, { _merged_from: [...trail, { id: dup.id, title: dup.title, at, by: actorBy(a).by, basis: why }] }, meta);
+  const count = moved.reduce((n, m) => n + m.ids.length, 0);
+  const lists = moved.map((m) => `${m.ids.length} ${entityFor(m.module, m.entity)?.plural.en.toLowerCase() || m.entity}`).join(', ');
+  insertNote({ recordId: into.id, body: `Merged ${dup.title} into this record (${count ? lists : 'nothing linked to it'}). Basis: ${why}`, bodyAr: `دُمج ${dup.title} في هذا السجل (نُقل ${count} من السجلات المرتبطة). السبب: ${why}`, by: meta.by, byType: meta.byType, runId: a.runId, jobId: a.jobId });
+  insertNote({ recordId: dup.id, body: `Merged into ${into.title}. Everything linked here now links there. Basis: ${why}`, bodyAr: `دُمج في ${into.title}، ونُقلت إليه كل السجلات المرتبطة. السبب: ${why}`, by: meta.by, byType: meta.byType, runId: a.runId, jobId: a.jobId });
+  ledger({
+    ...ledgerActor(a),
+    action: 'record.merged',
+    subject: into.id,
+    jobId: a.jobId,
+    summary: `${who(a)} merged ${e.label.en} ${dup.title} into ${into.title}${count ? `, moving ${lists}` : ''}. Basis: ${why}`,
+    data: { module: dup.module, entity: dup.entity, duplicate: dup.id, survivor: into.id, moved: moved.map((m) => ({ ...m, ids: m.ids.slice(0, 50) })), basis: why },
+  });
+  return { survivor: getRecord(into.id)!, duplicate: getRecord(dup.id)!, moved, count };
+}
+
+/** On a merged duplicate: the record it went into. On a survivor: the duplicates folded into it. */
+registerRecordExtra('merge', (user, r) => {
+  const into = r.data._merged_into ? getRecordFor(user, String(r.data._merged_into)) : null;
+  const from = Array.isArray(r.data._merged_from) ? r.data._merged_from : [];
+  if (!r.data._merged_into && !from.length) return null;
+  return {
+    into: r.data._merged_into ? { id: String(r.data._merged_into), title: into?.title ?? String(r.data._merged_into) } : null,
+    from: from.map((x: any) => ({ id: x.id, title: x.title, at: x.at, basis: x.basis, byName: { en: actorName(x.by, 'en'), ar: actorName(x.by, 'ar') } })),
+  };
+});

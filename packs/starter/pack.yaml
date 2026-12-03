@@ -1,0 +1,39 @@
+# Starter pack: an empty installation for a real organisation. No people, records or documents.
+# The first person to open the app creates the first administrator, names the organisation and
+# connects a model. Copy this folder to start a client pack (see docs/PACK_FORMAT.md).
+id: starter
+version: 1.0.0
+tenant: { name: Your organisation, name_ar: مؤسستك }
+terms:
+  desk: { en: Desk, ar: مكتب }
+  job: { en: Job, ar: مهمة }
+examples:
+  # Each works with nothing attached. action: call starts a voice call; file opens the file picker first.
+  ask:
+    - { en: What can you do for me on this computer?, ar: ماذا يمكنك أن تفعل لي على هذا الحاسوب؟ }
+    - { en: Plan my week with me, ar: خطّط أسبوعي معي }
+    - { en: Make a monthly budget spreadsheet, ar: أنشئ جدول ميزانية شهرية }
+    - { en: Talk to me, ar: تحدّث معي, action: call }
+    - { en: Summarise a file…, ar: لخّص ملفًا…, action: file }
+  # A routine with cron and prompt is a ready template: "Use it" saves it as a draft that asks Sullam
+  # on that schedule and sends you the answer. Without them, the sentence is drafted into steps.
+  routines:
+    - en: "Every Friday at 16:00, summarise my week's chats and send it to me"
+      ar: "كل جمعة الساعة 4 مساءً، لخّص محادثات أسبوعي وأرسل الملخص إليّ"
+      short: { en: Friday summary of my week, ar: ملخص أسبوعي يوم الجمعة }
+      cron: "0 16 * * 5"
+      prompt: "Read my chats from the last 7 days. Write a short summary in bullets: what I worked on, what was decided, and what is still open. Answer in the language I used most."
+    - en: "Every weekday at 8:00, list what is waiting for me"
+      ar: "كل يوم عمل الساعة 8 صباحًا، اعرض ما ينتظرني"
+      short: { en: Morning list of what is waiting, ar: قائمة الصباح لما ينتظرني }
+      cron: "0 8 * * 1-5"
+      prompt: "List what is waiting for me this morning, at most 7 lines: questions I left open in recent chats, tasks that need my OK or did not finish, and anything I asked you to remember to do. Put the most urgent first."
+    - en: "Every Sunday at 9:00, review what Sullam remembers and suggest what to tidy"
+      ar: "كل أحد الساعة 9 صباحًا، راجع ما يتذكره سُلّم واقترح ما ينبغي ترتيبه"
+      short: { en: Weekly memory tidy, ar: ترتيب الذاكرة أسبوعيًا }
+      cron: "0 9 * * 0"
+      prompt: "Read what you remember about me. List memories that look out of date, repeated or contradictory, and say which to merge or remove and why. Change nothing; I decide."
+  routine_hint: { en: "For example: every Monday at 9:00, list the files I changed last week", ar: "مثال: كل اثنين الساعة 9 صباحًا، اعرض الملفات التي غيّرتها الأسبوع الماضي" }
+  step_prompt: { en: "For example: summarise what changed and list anything that needs my answer.", ar: "مثال: لخّص ما تغيّر واذكر كل ما يحتاج إلى ردّي." }
+groups: {}
+personas: []

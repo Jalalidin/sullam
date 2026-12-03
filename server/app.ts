@@ -1,0 +1,291 @@
+// The HTTP app. Each feature area exports register(app) and owns its own /api/<area> routes.
+import { Hono, type MiddlewareHandler } from 'hono';
+import { compress } from 'hono/compress';
+import { getCookie, setCookie } from 'hono/cookie';
+import { streamSSE } from 'hono/streaming';
+import { bodyLimit } from 'hono/body-limit';
+import { loadUser, requireUser, destroySession, getUserById, type AppEnv } from './auth.ts';
+import { registerSignIn, signInInfo, signInWays, workspaceKind } from './signin.ts';
+import { examples } from './workspace.ts';
+import { subscribe, topicAllowed, registerTopicGuard } from './events.ts';
+import { config, APP_VERSION } from './config.ts';
+import { get, getSetting, setSetting, uid } from './db.ts';
+import { listLedger, verifyChain, record } from './ledger.ts';
+import { can, canSee, ROLE_INFO, RUNG_LABEL } from './policy.ts';
+import { searchAll } from './search.ts';
+import { listNotifications, unreadCount, markRead } from './notify.ts';
+import { mePayload } from './me.ts';
+import './records.ts';
+
+// Record events carry the whole record; the stream itself filters them per person (below).
+registerTopicGuard('records', () => true);
+
+import { embedOrigins, embedRouter, frameAncestors } from './embed.ts';
+import { launchToken, onPhone, phoneDoor, phoneGate, phoneHostName, sameToken } from './phone/door.ts';
+import { liveConnectSrc } from './voice/call.ts';
+export const app = new Hono<AppEnv>();
+export const api = new Hono<AppEnv>();
+
+// The web app loads nothing from elsewhere: scripts, styles, fonts and data all come from this server.
+// One exception: while a realtime voice call is switched on, the page may open that one speech
+// service's address (server/voice/call.ts). Sound goes there directly, so a call has no extra delay.
+const pageCsp = () =>
+  [
+    "default-src 'self'",
+    "script-src 'self'",
+    "style-src 'self' 'unsafe-inline'",
+    "img-src 'self' data: blob:",
+    "media-src 'self' blob:",
+    "font-src 'self' data:",
+    `connect-src ${["'self'", ...liveConnectSrc()].join(' ')}`,
+    "object-src 'none'",
+    "base-uri 'self'",
+    "form-action 'self'",
+  ].join('; ');
+const HTTPS = config.server.publicUrl.startsWith('https:');
+export const securityHeaders: MiddlewareHandler = async (c, next) => {
+  await next();
+  const h = c.res.headers;
+  h.set('x-content-type-options', 'nosniff');
+  h.set('referrer-policy', 'same-origin');
+  // Sullam is framed only by the systems named in SULLAM_EMBED_ORIGINS (see server/embed.ts).
+  // A route that sets its own (a made web page shown in Sullam's own frame) keeps it.
+  if (!embedOrigins().length && !h.has('x-frame-options')) h.set('x-frame-options', 'DENY');
+  h.set('permissions-policy', 'camera=(), geolocation=(), payment=(), usb=(), microphone=(self)');
+  // The phone door is always https (Tailscale's certificate for this computer's own name).
+  if (HTTPS || onPhone(c)) h.set('strict-transport-security', 'max-age=31536000');
+  if ((h.get('content-type') || '').startsWith('text/html') && !h.has('content-security-policy')) {
+    h.set('content-security-policy', `${pageCsp()}; ${frameAncestors()}`);
+    h.set('cross-origin-opener-policy', 'same-origin');
+  }
+};
+app.use('*', securityHeaders);
+app.route('/', embedRouter);
+
+// Desktop app: the server listens on this computer only, and only the Sullam window may use it. The
+// app passes a fresh token on each launch; the first page load turns it into a cookie. The Host check
+// stops web pages that point their own name at 127.0.0.1 (DNS rebinding). The ChatGPT sign-in return
+// page, the return from a connector's sign-in and the health check are open because the system browser and the
+// app's start-up probe have no cookie.
+// Outside agents on this computer reach the library over MCP or A2A with their own bearer token; those
+// routes check it. Everything else needs the launch token, whatever other header the caller sends.
+// One more Host is answered while the owner has phone access on: this computer's own name on their
+// tailnet. That is the phone door (server/phone/door.ts); it never sees or accepts the launch token.
+const LAUNCH = launchToken();
+export const launchGuard: MiddlewareHandler<AppEnv> = async (c, next) => {
+  if (!LAUNCH) return next();
+  const host = (c.req.header('host') || '').toLowerCase();
+  if (phoneHostName() && host === phoneHostName()) return phoneDoor(c) ?? next();
+  if (host !== `127.0.0.1:${config.server.port}`) return c.text('Sullam only answers on this computer.', 403);
+  c.set('door', 'local');
+  if (c.req.path === '/api/health' || c.req.path === '/auth/callback' || c.req.path === '/oauth/mcp/callback') return next();
+  if (/^\/(mcp|a2a|\.well-known)(\/|$)/.test(c.req.path) && /^Bearer\s/i.test(c.req.header('authorization') || '')) return next();
+  if (sameToken(getCookie(c, 'sullam_launch')) || sameToken(c.req.header('x-sullam-launch'))) return next();
+  const url = new URL(c.req.url);
+  if (sameToken(url.searchParams.get('launch'))) {
+    setCookie(c, 'sullam_launch', LAUNCH, { httpOnly: true, sameSite: 'Strict', path: '/' });
+    url.searchParams.delete('launch');
+    return c.redirect(url.pathname + url.search + url.hash, 302);
+  }
+  return c.text('Open Sullam from its app.', 403);
+};
+app.use('*', launchGuard);
+
+// A request body larger than this is refused before it is read. Uploads (files, recordings, imports) get
+// more room; everything else is JSON and has no reason to be large.
+const MB = 1024 * 1024;
+const UPLOAD_PATHS = /\/(upload|uploads|files|attachments|import|imports|transcribe|voice|audio|documents|library|kb|records)(\/|$)/;
+const tooLarge = (c: any) => c.json({ error: 'That is too large to send.' }, 413);
+const smallBody = bodyLimit({ maxSize: 2 * MB, onError: tooLarge });
+const largeBody = bodyLimit({ maxSize: Number(process.env.SULLAM_MAX_UPLOAD_MB || 200) * MB, onError: tooLarge });
+app.use('*', (c, next) => {
+  if (c.req.method === 'GET' || c.req.method === 'HEAD') return next();
+  const multipart = (c.req.header('content-type') || '').startsWith('multipart/');
+  return (multipart || UPLOAD_PATHS.test(c.req.path) ? largeBody : smallBody)(c, next);
+});
+
+// One place for anything a route did not handle itself: the person gets a plain message, the log gets the cause.
+app.onError((err, c) => {
+  console.error(`[sullam] ${c.req.method} ${c.req.path} failed:`, err);
+  if (c.req.path.startsWith('/api/')) return c.json({ error: 'Something went wrong on the server. Try again.' }, 500);
+  return c.text('Something went wrong.', 500);
+});
+api.onError((err, c) => {
+  console.error(`[sullam] ${c.req.method} ${c.req.path} failed:`, err);
+  return c.json({ error: 'Something went wrong on the server. Try again.' }, 500);
+});
+
+api.use('*', loadUser);
+// On the phone door: an unpaired phone can only pair, and a paired one cannot widen what Sullam may do.
+api.use('*', phoneGate);
+// JSON answers (library passages, ledger pages) shrink 5–10× on the wire; streams and files are left alone.
+api.use('*', compress({ contentTypeFilter: /^application\/json/ }));
+
+api.get('/health', (c) => c.json({ ok: true, tenant: config.tenant, version: APP_VERSION }));
+
+// ---- session -------------------------------------------------------------
+// The origins whose pages may show Sullam in a frame; the panel only accepts context from them.
+api.get('/embed/config', (c) => c.json({ origins: embedOrigins() }));
+api.get('/me', (c) => {
+  const u = c.get('user');
+  // An unpaired phone learns what this is called and nothing else: no people, no sign-in ways, no examples.
+  if (onPhone(c) && !u) {
+    const b = getSetting<Record<string, any>>('branding', {});
+    return c.json({ user: null, door: 'phone', desktop: true, branding: { productName: b.productName, productName_ar: b.productName_ar } });
+  }
+  return c.json(mePayload(u || null, c.get('door') || null));
+});
+
+registerSignIn(api);
+
+api.post('/auth/logout', (c) => {
+  destroySession(c);
+  return c.json({ ok: true });
+});
+
+api.get('/me/prefs', requireUser, (c) => c.json(getSetting<Record<string, any>>(`prefs:${c.get('user').id}`, {})));
+
+api.patch('/me/prefs', requireUser, async (c) => {
+  const body = await c.req.json().catch(() => null);
+  if (!body || typeof body !== 'object' || Array.isArray(body)) return c.json({ error: 'Send the preferences as an object.' }, 400);
+  const u = c.get('user');
+  if ('answerLength' in body && !['short', 'balanced', 'detailed'].includes(body.answerLength)) return c.json({ error: 'Answer length is short, balanced or detailed.' }, 400);
+  const next = { ...getSetting<Record<string, any>>(`prefs:${u.id}`, {}), ...body };
+  // Preferences are a few switches and recent choices; refuse anything that looks like storage.
+  if (Object.keys(next).length > 100 || JSON.stringify(next).length > 32_000) return c.json({ error: 'Too many preferences.' }, 413);
+  setSetting(`prefs:${u.id}`, next);
+  return c.json({ ok: true });
+});
+
+// ---- live events (SSE) ---------------------------------------------------
+const MAX_TOPICS = 16;
+const MAX_QUEUED = 500;
+// Each open stream can take more topics without being opened again (POST /events/:id/topics): a page
+// that starts following a job adds it to the line it already has, instead of a second connection.
+const MAX_ADDED = 48;
+const streams = new Map<string, { userId: string; topics: Set<string>; add: (t: string) => boolean }>();
+
+api.get('/events', requireUser, (c) => {
+  const u = c.get('user');
+  const asked = [...new Set((c.req.query('topics') || '').split(',').filter(Boolean))].slice(0, MAX_TOPICS);
+  const topics = new Set(['global', `user:${u.id}`, ...asked.filter((t) => topicAllowed(u, t))]);
+  const id = uid('ev_');
+  return streamSSE(c, async (stream) => {
+    const queue: any[] = [];
+    let behind = false;
+    let wake: (() => void) | null = null;
+    const deliver = (ev: any) => {
+      // Record events carry the whole record; pass them only to people allowed to see it.
+      const rec = ev.topic === 'records' ? ev.data?.record : null;
+      if (rec && !canSee(u, rec.classification, rec.acl)) return;
+      // A tab that stops reading (asleep, slow network) must not hold events forever: drop them and
+      // tell it to reload what it shows once it catches up.
+      if (queue.length >= MAX_QUEUED) behind = true;
+      else queue.push(ev);
+      wake?.();
+    };
+    const offs = [subscribe([...topics], deliver)];
+    streams.set(id, {
+      userId: u.id,
+      topics,
+      add: (t) => {
+        if (topics.has(t)) return true;
+        if (topics.size >= MAX_TOPICS + 2 + MAX_ADDED || !topicAllowed(u, t)) return false;
+        topics.add(t);
+        offs.push(subscribe([t], deliver));
+        return true;
+      },
+    });
+    const off = () => {
+      streams.delete(id);
+      for (const f of offs.splice(0)) f();
+    };
+    stream.onAbort(() => {
+      off();
+      wake?.();
+    });
+    await stream.writeSSE({ event: 'ready', data: JSON.stringify({ topics: [...topics], id }) });
+    while (!stream.aborted) {
+      if (!queue.length && !behind) {
+        let timer: ReturnType<typeof setTimeout> | undefined;
+        await new Promise<void>((r) => {
+          wake = r;
+          timer = setTimeout(r, 15000);
+        });
+        clearTimeout(timer);
+        wake = null;
+        if (stream.aborted) break;
+        if (!queue.length && !behind) {
+          await stream.writeSSE({ event: 'ping', data: '{}' });
+          continue;
+        }
+      }
+      if (behind && !queue.length) {
+        behind = false;
+        await stream.writeSSE({ event: 'resync', data: '{}' });
+        continue;
+      }
+      const ev = queue.shift();
+      await stream.writeSSE({ event: 'bus', data: JSON.stringify(ev) });
+    }
+    off();
+  });
+});
+
+/** More topics on a stream this person already has open. Answers with every topic it now carries. */
+api.post('/events/:id/topics', requireUser, async (c) => {
+  const u = c.get('user');
+  const s = streams.get(c.req.param('id'));
+  if (!s || s.userId !== u.id) return c.json({ error: 'That live connection is closed.' }, 404);
+  const b = await c.req.json().catch(() => ({}));
+  const want: string[] = Array.isArray(b.topics) ? [...new Set<string>(b.topics.map(String))].slice(0, MAX_TOPICS) : [];
+  for (const t of want) s.add(t);
+  return c.json({ topics: [...s.topics] });
+});
+
+// ---- ledger ------------------------------------------------------------
+// Auditors and admins read the whole ledger; everyone else sees their own actions and their jobs.
+const readsAll = (u: any) => can(u, 'ledger.read') || can(u, 'admin');
+registerTopicGuard('ledger', (u) => readsAll(u));
+api.get('/ledger', requireUser, (c) => {
+  const u = c.get('user');
+  const q = c.req.query();
+  const all = readsAll(u);
+  const entries = listLedger({ jobId: q.job, deskId: q.desk, action: q.action, q: q.q, before: q.before ? Number(q.before) : undefined, limit: Math.min(q.limit ? Number(q.limit) : 200, 500), forUser: all ? undefined : u.id });
+  const names = new Map<string, any>();
+  const named = (entries as any[]).map((e) => {
+    if (e.actor_type !== 'system' && !names.has(e.actor)) names.set(e.actor, getUserById(e.actor) || null);
+    const who = names.get(e.actor);
+    return { ...e, actor_name: who?.name || null, actor_name_ar: who?.name_ar || null };
+  });
+  return c.json({ entries: named, scope: all ? 'all' : 'mine', canExport: can(u, 'ledger.export') || can(u, 'admin') });
+});
+api.get('/ledger/verify', requireUser, (c) => c.json(verifyChain()));
+
+// Only settings meant for every signed-in person are readable here; the rest go through admin routes.
+const PUBLIC_SETTINGS = new Set(['branding', 'terms', 'emergency_stop', 'sso_public', 'models_policy']);
+api.get('/settings/:key', requireUser, (c) => {
+  const key = c.req.param('key');
+  if (!PUBLIC_SETTINGS.has(key)) return c.json({ error: 'This setting is not available here.' }, 403);
+  return c.json({ value: getSetting(key, null) });
+});
+
+// ---- notifications --------------------------------------------------------
+api.get('/notifications', requireUser, (c) => {
+  const u = c.get('user');
+  return c.json({ items: listNotifications(u.id), unread: unreadCount(u.id) });
+});
+api.post('/notifications/read', requireUser, async (c) => {
+  const body = await c.req.json().catch(() => ({}));
+  markRead(c.get('user').id, body.id);
+  return c.json({ ok: true });
+});
+
+// ---- global search (⌘K) ---------------------------------------------------
+api.get('/search', requireUser, async (c) => {
+  const q = (c.req.query('q') || '').trim();
+  const limit = Math.min(50, Math.max(1, Number(c.req.query('limit')) || 8));
+  return c.json({ hits: await searchAll(c.get('user'), q, limit) });
+});
+
+export { can };

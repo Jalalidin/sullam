@@ -1,0 +1,67 @@
+/* ---- sign-off card (record page, run history) ---------------------------------------------------- */
+.so-card { margin-bottom: 16px; padding: 16px 18px; display: flex; flex-direction: column; gap: 14px; border-color: var(--line-2); position: relative; overflow: hidden; animation: rise 180ms var(--ease) both; }
+.so-card::before { content: ""; position: absolute; inset-block: 0; inset-inline-start: 0; width: 3px; background: var(--line-3); }
+.so-card.mine { border-color: var(--attention-line); background: linear-gradient(180deg, color-mix(in oklab, var(--attention-soft) 70%, var(--surface)) 0, var(--surface) 120px); box-shadow: var(--shadow-2); }
+.so-card.mine::before { background: var(--attention); }
+.so-card.escalated::before { background: var(--danger); }
+.so-card.compact { margin: 0 0 12px; padding: 12px 14px; gap: 10px; box-shadow: none; }
+.so-head { display: flex; gap: 12px; align-items: flex-start; }
+.so-stamp { display: inline-grid; place-items: center; width: 38px; height: 38px; border-radius: var(--r-s); flex: none; background: var(--attention-soft); color: var(--attention-ink); box-shadow: inset 0 0 0 1px var(--attention-line); }
+.so-card:not(.mine) .so-stamp { background: var(--surface-3); color: var(--ink-3); box-shadow: none; }
+.so-card.compact .so-stamp { width: 30px; height: 30px; border-radius: var(--r-xs); }
+.so-eyebrow { color: var(--attention-ink); }
+.so-card:not(.mine) .so-eyebrow { color: var(--ink-3); }
+.so-title { font-family: var(--display); font-size: var(--fs-title); font-weight: 600; letter-spacing: var(--display-track); margin: 2px 0 3px; line-height: 1.2; }
+:root[lang="ar"] .so-title { font-family: var(--arabic); }
+.so-card.compact .so-title { font-size: var(--fs-read); }
+.so-mode { display: inline-flex; align-items: center; gap: 5px; height: 24px; padding: 0 9px; border-radius: var(--r-pill); border: 1px solid var(--line-2); color: var(--ink-2); font-weight: 600; white-space: nowrap; flex: none; }
+.so-facts { margin: 0; display: flex; flex-wrap: wrap; gap: 1px; border-radius: var(--r-s); overflow: hidden; border: 1px solid var(--line); background: var(--line); }
+.so-facts > div { flex: 1 1 150px; background: var(--surface); padding: 9px 12px; min-width: 0; }
+.so-facts > div.wide { flex-basis: 100%; order: 9; }
+.so-facts > div.wide dd { font-weight: 500; line-height: 1.5; }
+.so-why { display: flex; gap: 6px; align-items: flex-start; margin: -4px 0 0; color: var(--ink-2); }
+.so-why svg { margin-top: 2px; flex: none; color: var(--ink-3); }
+.so-facts dt { font-size: var(--fs-small); color: var(--ink-3); margin-bottom: 2px; }
+.so-facts dd { margin: 0; font-size: var(--fs-body); font-weight: 600; overflow-wrap: anywhere; font-variant-numeric: tabular-nums; }
+.so-mid { display: flex; flex-wrap: wrap; align-items: center; gap: 10px 24px; }
+.so-chain { list-style: none; margin: 0; padding: 0; display: flex; flex-wrap: wrap; align-items: center; gap: 6px 8px; flex: 1 1 260px; }
+.so-chain li { display: inline-flex; align-items: center; gap: 8px; }
+.so-chain-arrow { color: var(--ink-4); }
+.so-person { position: relative; display: inline-flex; align-items: center; gap: 7px; height: 32px; padding: 0 11px 0 4px; border-radius: var(--r-pill); border: 1px solid var(--line); background: var(--surface); }
+.so-chain li.now .so-person { border-color: var(--attention-line); box-shadow: 0 0 0 3px color-mix(in oklab, var(--attention) 14%, transparent); }
+.so-chain li.later .so-person { opacity: .6; border-style: dashed; }
+.so-chain li.ok .so-person { border-color: var(--ok-line); }
+.so-chain li.no .so-person { border-color: var(--danger-line); }
+.so-person-mark { position: absolute; inset-inline-start: 20px; top: 18px; display: none; place-items: center; width: 14px; height: 14px; border-radius: 50%; color: var(--on-solid); box-shadow: 0 0 0 2px var(--surface); }
+.so-chain li.ok .so-person-mark { display: inline-grid; background: var(--ok); }
+.so-chain li.no .so-person-mark { display: inline-grid; background: var(--danger); }
+.so-esc-tag { padding: 1px 6px; border-radius: var(--r-pill); background: var(--danger-soft); color: var(--danger); font-weight: 600; }
+.so-sla { flex: 0 1 300px; min-width: 200px; display: flex; flex-direction: column; gap: 6px; }
+.so-sla-track { position: relative; height: 6px; border-radius: var(--r-pill); background: var(--surface-3); overflow: hidden; }
+.so-sla-track > span { position: absolute; inset-block: 0; inset-inline-start: 0; border-radius: inherit; background: var(--ok); transition: width 200ms var(--ease); }
+.so-sla.attention .so-sla-track > span { background: var(--attention); }
+.so-sla.danger .so-sla-track > span { background: var(--danger); }
+.so-sla-track > i { position: absolute; top: 0; bottom: 0; width: 2px; background: var(--surface); }
+.so-sla-text { display: inline-flex; flex-wrap: wrap; align-items: center; gap: 5px; color: var(--ink-2); font-weight: 600; }
+.so-sla.attention .so-sla-text { color: var(--attention-ink); }
+.so-sla.danger .so-sla-text { color: var(--danger); }
+.so-sla-text .muted { font-weight: 400; }
+.so-note { display: flex; gap: 6px; align-items: flex-start; margin: 0; padding: 8px 10px; border-radius: var(--r-xs); background: var(--attention-soft); color: var(--attention-ink); }
+.so-note svg { margin-top: 2px; flex: none; }
+.so-votes { list-style: none; margin: 0; padding: 0; display: flex; flex-direction: column; gap: 6px; }
+.so-votes li { display: flex; gap: 8px; align-items: flex-start; }
+.so-votes li > svg { margin-top: 2px; flex: none; }
+.so-votes svg.ok { color: var(--ok); }
+.so-votes svg.danger { color: var(--danger); }
+.so-vote-c { display: block; margin-top: 2px; color: var(--ink-2); font-style: italic; }
+.so-act { display: flex; flex-direction: column; gap: 10px; padding-top: 12px; border-top: 1px solid var(--line); }
+.so-reason { min-height: 64px; }
+.so-reason.need { border-color: var(--danger-line); }
+.so-wait { display: flex; align-items: center; gap: 6px; margin: 0; padding-top: 10px; border-top: 1px solid var(--line); }
+@media (max-width: 720px) {
+  .so-card { padding: 14px; }
+  .so-mode { display: none; }
+  .so-sla { flex-basis: 100%; }
+  .so-act .row > .btn { flex: 1 1 auto; justify-content: center; }
+  .so-act .row > .grow { display: none; }
+}

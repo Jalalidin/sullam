@@ -1,0 +1,86 @@
+id: weekly-backlog-digest
+name: { en: Weekly licensing backlog digest, ar: الملخص الأسبوعي للمعاملات المتراكمة في الترخيص }
+desk: licensing
+status: live
+when: { type: schedule, cron: "0 7 * * 0" }   # Sundays at 07:00, Asia/Dubai
+check: []
+do:
+  - type: run_agent
+    prompt: >-
+      Summarise the licensing backlog for the week ahead: open applications by status and kind,
+      files that will pass the 5-working-day service level (Policy 7.1) this week, files waiting
+      for applicant information for more than 10 working days (Policy 7.2), and conditional approvals
+      waiting for Section Head approval (Policy 5.1 and 5.2). Keep it to one page, cite record
+      references, and write in English with an Arabic summary paragraph.
+    output: digest
+  - { type: notify, to: role:section_head, content: digest }
+faces: [chat, table]
+published: 2026-10-13T14:10:00+04:00
+# Past runs shown on a fresh install (see docs/PACK_FORMAT.md). Nothing here runs again.
+runs:
+  - id: run_h_wbd_1018
+    at: 2026-10-18T07:00:00+04:00
+    digest: |-
+      Licensing backlog for the week of 19 October 2026
+
+      Open: 6 applications, 3 new and 3 renewals. 1 is waiting for the applicant.
+
+      Due this week (Policy 7.1, a decision within 5 working days):
+      - Mon 19 Oct: TL-2026-0377 Cafe Mocha Lane
+      - Tue 20 Oct: TL-2026-0381 Barakat Spices
+      - Wed 21 Oct: TL-2026-0383 Kitchen Corner Shawarma, TL-2026-0385 Al Hadaba Furniture Workshop
+      - Thu 22 Oct: TL-2026-0387 Karak & Co.
+
+      Waiting for the applicant (Policy 7.2): TL-2026-0389 Pixel Phone Repairs, site plan requested on 16 Oct. The 5-day clock is paused until it arrives.
+
+      Waiting for the Section Head (Policy 5.1 and 5.2): none.
+
+      ملخص: ستة طلبات مفتوحة، ويحل موعد البت في خمسة منها هذا الأسبوع من الاثنين إلى الخميس. الطلب TL-2026-0389 بانتظار مخطط الموقع من مقدم الطلب، ولا توجد موافقات مشروطة بانتظار رئيس القسم.
+    steps:
+      - summary: { en: Sullam answered, ar: أجاب سُلّم }
+        at: 2026-10-18T07:00:21+04:00
+      - summary: { en: Notified Khalid Al Nuaimi, ar: جرى إشعار خالد النعيمي }
+  - id: run_h_wbd_1025
+    at: 2026-10-25T07:00:00+04:00
+    digest: |-
+      Licensing backlog for the week of 26 October 2026
+
+      Open: 13 applications, 8 renewals, 3 new and 2 amendments.
+
+      Due this week (Policy 7.1, a decision within 5 working days):
+      - Mon 26 Oct: TL-2026-0398, 0400, 0402
+      - Tue 27 Oct: TL-2026-0404, 0405
+      - Wed 28 Oct: TL-2026-0391, 0393, 0406
+      - Thu 29 Oct: TL-2026-0396, 0408
+      - Fri 30 Oct: TL-2026-0409, 0410
+
+      Waiting for the applicant (Policy 7.2): TL-2026-0389 Pixel Phone Repairs. Site plan requested on 16 Oct, reminder sent on 21 Oct. The 15-working-day reply period ends on 6 November.
+
+      Waiting for the Section Head (Policy 5.1 and 5.2): none yet. TL-2026-0408 Al Majlis Grill has a lease ending on 5 November and may need a conditional approval (Policy 5.1).
+
+      ملخص: 13 طلبًا مفتوحًا، ويحل موعد البت في 12 منها هذا الأسبوع. ما زال الطلب TL-2026-0389 بانتظار مخطط الموقع، وتنتهي مهلة الرد في 6 نوفمبر. وقد يحتاج الطلب TL-2026-0408 إلى موافقة مشروطة لقرب انتهاء عقد الإيجار.
+    steps:
+      - summary: { en: Sullam answered, ar: أجاب سُلّم }
+        at: 2026-10-25T07:00:26+04:00
+      - summary: { en: Notified Khalid Al Nuaimi, ar: جرى إشعار خالد النعيمي }
+  - id: run_h_wbd_1101
+    at: 2026-11-01T07:00:00+04:00
+    digest: |-
+      Licensing backlog for the week of 2 November 2026
+
+      Open: 25 applications. 16 new (14 renewals, 1 new licence, 1 amendment), 3 in review, 4 waiting for the applicant and 2 with a drafted decision.
+
+      Due this week (Policy 7.1, a decision within 5 working days):
+      - Mon 2 Nov: TL-2026-0411, 0412, 0413 (renewals filed on 26 Oct)
+      - Tue 3 Nov to Fri 6 Nov: the other 11 renewals (TL-2026-0414 to 0424), TL-2026-0425 Saffron Table and TL-2026-0426 Al Waha Optics
+      - Already past 5 working days: TL-2026-0393, 0404, 0409 (in review)
+
+      Waiting for the applicant (Policy 7.2): TL-2026-0389 Pixel Phone Repairs, 10 working days since the site plan was requested on 16 Oct; reminder sent on 21 Oct. If nothing arrives, the file closes on 6 November.
+
+      Waiting for the Section Head (Policy 5.1 and 5.2): TL-2026-0408 Al Majlis Grill, a conditional approval with a 30-day lease grace, sent for sign-off on 30 Oct.
+
+      ملخص: 25 طلبًا مفتوحًا، منها 16 طلبًا لم تبدأ مراجعتها (14 منها طلبات تجديد)، ويحل موعد البت فيها جميعًا هذا الأسبوع، أولها ثلاثة طلبات يوم الاثنين. وتجاوزت ثلاثة طلبات قيد المراجعة مدة الأيام الخمسة. الطلب TL-2026-0408 بانتظار اعتماد رئيس القسم لموافقة مشروطة، والطلب TL-2026-0389 يُغلق في 6 نوفمبر إذا لم يصل مخطط الموقع.
+    steps:
+      - summary: { en: Sullam answered, ar: أجاب سُلّم }
+        at: 2026-11-01T07:00:24+04:00
+      - summary: { en: Notified Khalid Al Nuaimi, ar: جرى إشعار خالد النعيمي }

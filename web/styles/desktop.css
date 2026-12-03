@@ -1,0 +1,89 @@
+/* Desktop app (Electron) only: html.desktop is set by lib/desktop.ts when the window bridge exists.
+   - A title-bar row (--titlebar) runs across every column; it is where the window is dragged and,
+     on macOS, where the traffic lights sit (main.mjs places them at 16,19).
+   - On macOS the sidebar is translucent over the system "sidebar" material, like the ChatGPT and
+     Claude apps; content columns stay opaque so documents read as paper.
+   - Interactive things inside a drag region opt out with no-drag, or they would not take clicks.
+   - How the window reads those two values: it walks the page in document order; a drag box adds its
+     rectangle, a no-drag box takes its rectangle away, and the later box wins. Stacking (z-index)
+     plays no part, and a box with neither value changes nothing. So a control on a title strip must
+     come after that strip in the document as well as carry no-drag (Shell.tsx places the buttons
+     shown while the sidebar is away after the page for this reason), and every layer drawn over a
+     strip (menu, dialog, sheet, scrim) carries no-drag, or the strip under it would still move the
+     window and swallow the click. */
+html.desktop { --titlebar: 44px; }
+
+/* Layers that open over the window: nothing under them drags it while they are up. */
+html.desktop :is(.overlay, .sheet-overlay, .palette-overlay, .side-scrim, .prs-scrim, .popover, .menu, [role="dialog"], [role="menu"], [role="listbox"]) { -webkit-app-region: no-drag; }
+
+html.desktop .side { padding-top: calc(var(--titlebar) - 6px); }
+html.desktop .panel { padding-top: calc(var(--titlebar) - 10px); }
+@media (min-width: 981px) { html.desktop .panel { position: relative; } }
+html.desktop .side-top { padding-top: 0; }
+/* The sidebar button sits in the title strip, as in the ChatGPT and Claude apps. */
+html.desktop .side-top > .side-toggle { position: absolute; z-index: 2; top: 6px; inset-inline-end: 10px; -webkit-app-region: no-drag; }
+html.desktop .side-reveal { margin-top: 6px; -webkit-app-region: no-drag; background: transparent; backdrop-filter: none; }
+html.desktop .side::before,
+html.desktop .panel::before { content: ""; position: absolute; inset: 0 0 auto 0; height: var(--titlebar); -webkit-app-region: drag; }
+/* The panel's tab row reaches into the title strip: its controls take clicks, the gaps still drag the window. */
+html.desktop .dock-head { position: relative; z-index: 1; }
+html.desktop .dock-head :is(button, .seg) { -webkit-app-region: no-drag; }
+/* The first row of the sidebar starts a few pixels inside the title strip. */
+html.desktop .side-top :is(button, a) { -webkit-app-region: no-drag; }
+html.desktop .popover.prs-pop { --prs-top: calc(var(--titlebar) + 40px); }
+/* macOS keeps its window buttons at the top left: with the sidebar away (or on the right, in Arabic)
+   whatever starts there moves past them. */
+html.desktop-darwin:not([dir="rtl"]) .app { --reveal-x: 84px; }
+html.desktop-darwin[dir="rtl"] .main.flush .topbar { padding-left: 88px; }
+/* In Arabic a sheet opens at the left edge of the window, so its Close button moves past them too. */
+html.desktop-darwin[dir="rtl"] .sheet-head { padding-left: 88px; }
+
+/* Scrolling pages get a frosted title strip; full-height pages (conversations, editors) use their own
+   top bar as the title bar. */
+html.desktop .main:not(.flush)::before {
+  content: ""; display: block; position: sticky; top: 0; z-index: 6; height: var(--titlebar); -webkit-app-region: drag;
+  background: color-mix(in oklab, var(--paper) 78%, transparent); backdrop-filter: blur(14px) saturate(1.4);
+  border-bottom: 1px solid transparent;
+}
+html.desktop .main.flush .topbar { -webkit-app-region: drag; min-height: 52px; }
+html.desktop .main.flush .topbar :is(button, a, input, select, textarea, label, [role="button"], [role="tab"], .btn, .dropdown) { -webkit-app-region: no-drag; }
+
+/* The emergency banner spans the window top: leave room for the traffic lights, keep it draggable. */
+html.desktop-darwin .estop { padding-left: 88px; -webkit-app-region: drag; }
+html.desktop .estop .btn { -webkit-app-region: no-drag; }
+
+/* Sign-in screen: the brand panel is the window's handle. */
+html.desktop .signin-art { -webkit-app-region: drag; padding-top: 64px; }
+html.desktop .signin-art :is(a, button) { -webkit-app-region: no-drag; }
+html.desktop .signin-panel { padding-top: 64px; }
+
+/* Window chrome is not text. */
+html.desktop :is(.side-top, .side-nav, .side-foot, .side-head, .topbar h1, .estop) { -webkit-user-select: none; user-select: none; }
+
+/* macOS translucency. The page background is cleared so the window material shows through the
+   sidebar; everything that holds content keeps an opaque surface. */
+html.desktop-darwin,
+html.desktop-darwin body { background: transparent; }
+html.desktop-darwin #root { background: var(--paper); }
+html.desktop-darwin #root:has(.app) { background: transparent; }
+html.desktop-darwin .app > .main { background: var(--paper); }
+html.desktop-darwin .side { background: var(--glass); border-inline-end-color: var(--glass-line); }
+html.desktop-darwin .side-foot { border-top-color: var(--glass-line); }
+html.desktop-darwin .side :is(.pip, .orb-dot) { box-shadow: none; }
+html.desktop-darwin .app.side-open > .side { background: var(--paper-2); }
+
+/* Windows and Linux draw their caption buttons over the top-right corner (titleBarOverlay). */
+html.desktop:not(.desktop-darwin) .main.flush .topbar { padding-inline-end: 150px; }
+
+/* A narrow window (or a zoomed-in one: View > Zoom In) uses the phone layout, where the bar with the
+   menu button is the first row of the page. In the desktop window that bar is the title bar: it
+   moves the window, its buttons take clicks, and on macOS it starts past the window buttons. */
+@media (max-width: 980px) {
+  html.desktop .main:not(.flush)::before { display: none; }
+  html.desktop .mobile-bar { -webkit-app-region: drag; -webkit-user-select: none; user-select: none; }
+  html.desktop .mobile-bar :is(button, a) { -webkit-app-region: no-drag; }
+  html.desktop-darwin .mobile-bar { padding-left: 84px; }
+  html.desktop-darwin[dir="rtl"] .main.flush .topbar { padding-left: 18px; }
+  html.desktop:not(.desktop-darwin) .mobile-bar { padding-right: 150px; }
+  html.desktop:not(.desktop-darwin) .main.flush .topbar { padding-inline-end: 18px; }
+}

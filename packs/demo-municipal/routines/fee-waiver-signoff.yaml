@@ -1,0 +1,34 @@
+id: fee-waiver-signoff
+name: { en: Fee waiver sign-off, ar: اعتماد الإعفاء من الرسوم }
+description:
+  en: "A requested fee waiver needs the Head of Licensing's sign-off within 8 hours, or it goes to the Director. Waivers over AED 5,000 also need the Director."
+  ar: "يحتاج طلب الإعفاء من الرسوم إلى اعتماد رئيس قسم الترخيص خلال 8 ساعات، وإلا يُحال إلى المديرة. والإعفاءات التي تتجاوز 5,000 درهم تحتاج أيضًا إلى اعتماد المديرة."
+desk: licensing
+status: live
+when: { type: event, event: licensing.application.updated, field: fee_waiver_requested }
+check: [ { field: fee_waiver_requested, op: eq, value: true } ]
+do:
+  - type: approval
+    approvers: [role:section_head]
+    mode: any
+    sla_hours: 8
+    escalate_to: role:director
+    show: [waiver_reason, fee_aed, applicant_age, kind]
+  - type: approval
+    when: [ { field: fee_aed, op: gt, value: 5000 } ]
+    approvers: [role:director]
+    mode: any
+    show: [waiver_reason, fee_aed, applicant_age, kind]
+  - type: add_note
+    text:
+      en: "Fee waiver approved ({{waiver_reason}}). The fee of {{fee_aed}} is waived."
+      ar: "اعتُمد الإعفاء من الرسوم ({{waiver_reason}}). أُعفي الطلب من رسوم قدرها {{fee_aed}}."
+  - type: notify
+    to: assignee
+    text:
+      en: "The fee waiver for {{ref}} is approved. You can issue the licence without the fee."
+      ar: "اعتُمد الإعفاء من الرسوم للطلب {{ref}}. يمكنك إصدار الرخصة دون رسوم."
+faces: [chat, form, table, api]
+published: 2026-11-01T10:30:00+04:00
+# Applications already waiting for this sign-off on a fresh install (the run starts when the server does).
+start: [app_0412, app_0410]

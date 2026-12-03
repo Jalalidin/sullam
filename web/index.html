@@ -1,0 +1,24 @@
+<!doctype html>
+<html lang="en" dir="ltr">
+  <head>
+    <meta charset="UTF-8" />
+    <!-- viewport-fit: the page runs under a phone's notch and home bar and insets itself (safe-area tokens).
+         interactive-widget: the on-screen keyboard resizes the page, so the message box stays in view. -->
+    <meta name="viewport" content="width=device-width, initial-scale=1.0, viewport-fit=cover, interactive-widget=resizes-content" />
+    <meta name="theme-color" content="#fbfbfb" />
+    <title>Sullam</title>
+    <link rel="icon" href="/favicon.svg" type="image/svg+xml" />
+    <!-- On a phone, "Add to Home Screen" makes Sullam an app of its own: full screen, with the black icon. -->
+    <link rel="manifest" href="/manifest.json" crossorigin="use-credentials" />
+    <link rel="apple-touch-icon" href="/apple-touch-icon.png" />
+    <meta name="apple-mobile-web-app-capable" content="yes" />
+    <meta name="mobile-web-app-capable" content="yes" />
+    <meta name="apple-mobile-web-app-title" content="Sullam" />
+    <meta name="apple-mobile-web-app-status-bar-style" content="default" />
+    <script src="/theme.js"></script>
+  </head>
+  <body>
+    <div id="root"></div>
+    <script type="module" src="/main.tsx"></script>
+  </body>
+</html>

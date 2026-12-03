@@ -1,0 +1,104 @@
+// What a piece of work read from outside: the web, a connected app or system, and (from round 11) the
+// calendar, reminders, notes and mail on this Mac, and links the person attached. Text from there can
+// carry instructions meant for Sullam, so once a conversation has read some, what would stand after it
+// (a memory note, an agent, a skill, a reminder) waits for the person, and later rounds make approvals
+// stricter there too.
+//
+// The mark is stored when the reading happens (stage 11), not worked out later from tool names: it then
+// holds after a connector is removed or renamed, after a restart, and for the work that asked a helper
+// (a helper's reading counts for its parent). Conversations from before the table still answer from
+// their steps, as before.
+import { all, get, registerMigration, run } from '../db.ts';
+import * as S from './store.ts';
+import { getTool, type ToolDef, type ToolResult } from './tools.ts';
+
+registerMigration(
+  '142_outside_marks',
+  `CREATE TABLE outside_marks (job_id TEXT NOT NULL, thread_id TEXT, source TEXT NOT NULL, at TEXT NOT NULL, PRIMARY KEY (job_id, source));
+CREATE INDEX outside_marks_thread ON outside_marks(thread_id);`,
+);
+
+/** Reading tools of Sullam's own that bring in outside text: the web and Sullam's browser. */
+const OUTSIDE_TOOLS = new Set(['web_search', 'read_page', 'browser_open', 'browser_read', 'browser_back', 'browser_wait', 'browser_look', 'browser_click', 'browser_type', 'browser_select', 'browser_press', 'browser_hand_over']);
+/** Tools whose results always come from outside Sullam: connectors, connected systems, the person's apps. */
+const OUTSIDE_SOURCES = new Set<ToolDef['source']>(['mcp', 'system', 'personal']);
+
+const hostOf = (u: unknown) => {
+  try {
+    return new URL(String(u)).hostname.replace(/^www\./, '') || null;
+  } catch {
+    return null;
+  }
+};
+
+/** Where a finished call's text came from, in a few words, or null when it brought in nothing from outside. */
+export function outsideOf(t: ToolDef, args: any, res: ToolResult): string | null {
+  if (res.isError) return null;
+  if (typeof t.outside === 'function') return t.outside(args, res);
+  if (t.outside === false) return null;
+  if (t.outside === true || OUTSIDE_SOURCES.has(t.source)) return t.title.en;
+  if (!OUTSIDE_TOOLS.has(t.name)) return null;
+  if (t.name === 'web_search') return 'a web search';
+  return hostOf(args?.url) || 'a web page';
+}
+
+/** Records that this work read outside text; a helper's reading also counts for the work that asked it. */
+export function markOutside(job: { id: string; thread_id?: string | null; parent_job_id?: string | null }, source: string, depth = 0) {
+  const src = source.replace(/\s+/g, ' ').trim().slice(0, 120) || 'outside text';
+  run('INSERT OR IGNORE INTO outside_marks (job_id, thread_id, source, at) VALUES (?, ?, ?, ?)', job.id, job.thread_id ?? null, src, new Date().toISOString());
+  if (job.parent_job_id && depth < 3) {
+    const parent = S.getJob(job.parent_job_id);
+    if (parent) markOutside(parent, src, depth + 1);
+  }
+}
+
+/** Steps from before the stored mark: the same test as before, from the tools' names and kinds. */
+const legacy = (tool: string) => {
+  if (OUTSIDE_TOOLS.has(tool)) return true;
+  const t = getTool(tool);
+  return !!t && t.outside !== false && OUTSIDE_SOURCES.has(t.source);
+};
+
+/** Read from outside earlier in this piece of work. */
+export function readOutside(jobId?: string | null) {
+  if (!jobId) return false;
+  if (get('SELECT 1 AS x FROM outside_marks WHERE job_id = ? LIMIT 1', jobId)) return true;
+  // Only finished steps: the step being decided is not yet something the work read.
+  return S.listSteps(jobId).some((s: any) => !!s.tool && s.status === 'done' && legacy(s.tool));
+}
+
+/** A conversation and the ones it was branched from (their messages come along into it). */
+function threadLine(threadId: string) {
+  const ids = [threadId];
+  for (let i = 0; i < 4; i++) {
+    const up = get<{ parent_id: string | null }>('SELECT parent_id FROM threads WHERE id = ?', ids[ids.length - 1])?.parent_id;
+    if (!up || ids.includes(up)) break;
+    ids.push(up);
+  }
+  return ids;
+}
+
+/**
+ * The same, for the whole conversation: once outside content has been read anywhere in it, what is
+ * written to memory or made to stand (an agent) waits for the person. A check of the current turn alone
+ * is not enough: a planted instruction can be left to fire on the person's next "yes".
+ */
+export function outsideInThread(threadId?: string | null, jobId?: string | null) {
+  return outsideSources(threadId, jobId).length > 0;
+}
+
+/** What the conversation read from outside, newest first (at most 6, for an approval card's reason). */
+export function outsideSources(threadId?: string | null, jobId?: string | null): string[] {
+  const found = new Set<string>();
+  if (jobId) for (const r of all<{ source: string }>('SELECT source FROM outside_marks WHERE job_id = ? ORDER BY at DESC', jobId)) found.add(r.source);
+  if (threadId) {
+    const ids = threadLine(threadId);
+    const marks = ids.map(() => '?').join(',');
+    for (const r of all<{ source: string }>(`SELECT source FROM outside_marks WHERE thread_id IN (${marks}) ORDER BY at DESC LIMIT 12`, ...ids)) found.add(r.source);
+    if (!found.size) {
+      const used = all<{ tool: string }>(`SELECT DISTINCT s.tool AS tool FROM job_steps s JOIN jobs j ON j.id = s.job_id WHERE j.thread_id IN (${marks}) AND s.tool IS NOT NULL AND s.status = 'done'`, ...ids);
+      for (const r of used) if (legacy(r.tool)) found.add(getTool(r.tool)?.title.en || r.tool);
+    }
+  } else if (!found.size && jobId && readOutside(jobId)) found.add('outside text');
+  return [...found].slice(0, 6);
+}

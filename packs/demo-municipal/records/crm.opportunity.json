@@ -1,0 +1,167 @@
+[
+  {
+    "_id": "opp_01",
+    "name": "Cold storage hub, Al Hadaba Logistics Zone",
+    "account": "acc_falconcoldchain",
+    "stage": "negotiation",
+    "value_aed": 85000000,
+    "expected_close": "2026-12-15",
+    "sector": "logistics",
+    "next_step": "Agree lease term sheet for plot H-14 and confirm the rent-free construction period",
+    "owner": "u_yousef"
+  },
+  {
+    "_id": "opp_02",
+    "name": "Last-mile depot, Al Rimal Business Park",
+    "account": "acc_falconcoldchain",
+    "stage": "qualified",
+    "value_aed": 12000000,
+    "expected_close": "2027-03-31",
+    "sector": "logistics",
+    "next_step": "Site visit to Al Rimal Business Park with Anna Kowalski",
+    "owner": "u_yousef"
+  },
+  {
+    "_id": "opp_03",
+    "name": "Car-park solar canopies on municipal car parks",
+    "account": "acc_sunstead",
+    "stage": "proposal",
+    "value_aed": 28000000,
+    "expected_close": "2027-01-31",
+    "sector": "energy",
+    "next_step": "Municipal facilities team to review the proposal by 20 November",
+    "owner": "u_yousef"
+  },
+  {
+    "_id": "opp_04",
+    "name": "Outpatient diagnostics centre",
+    "account": "acc_medora",
+    "stage": "qualified",
+    "value_aed": 40000000,
+    "expected_close": "2027-04-30",
+    "sector": "healthcare",
+    "next_step": "Send the incentives guide in Arabic and propose a meeting with the Director",
+    "owner": "u_yousef"
+  },
+  {
+    "_id": "opp_05",
+    "name": "Date processing line expansion",
+    "account": "acc_baytaltamr",
+    "stage": "won",
+    "value_aed": 22000000,
+    "expected_close": "2026-09-28",
+    "sector": "food_processing",
+    "next_step": "Track construction milestones in the offer letter",
+    "owner": "u_yousef"
+  },
+  {
+    "_id": "opp_06",
+    "name": "Controlled-environment farm pilot",
+    "account": "acc_greenrow",
+    "stage": "lead",
+    "value_aed": 9500000,
+    "expected_close": "2027-05-31",
+    "sector": "agritech",
+    "next_step": "Confirm treated-water availability with the utilities team",
+    "owner": "u_yousef"
+  },
+  {
+    "_id": "opp_07",
+    "name": "Family resort, Al Waha",
+    "account": "acc_qafilah",
+    "stage": "proposal",
+    "value_aed": 150000000,
+    "expected_close": "2027-02-28",
+    "sector": "hospitality",
+    "next_step": "Prepare the incentive proposal for the Director of Economic Services",
+    "owner": "u_yousef"
+  },
+  {
+    "_id": "opp_08",
+    "name": "K-12 school campus",
+    "account": "acc_manarat",
+    "stage": "lead",
+    "value_aed": 60000000,
+    "expected_close": "2027-06-30",
+    "sector": "education",
+    "next_step": "Shortlist two plots that meet the education land-use rules",
+    "owner": "u_yousef"
+  },
+  {
+    "_id": "opp_09",
+    "name": "EV fast-charging network, 40 sites",
+    "account": "acc_voltpath",
+    "stage": "negotiation",
+    "value_aed": 14000000,
+    "expected_close": "2026-11-30",
+    "sector": "mobility",
+    "next_step": "Finalise the site list and the revenue-share clause",
+    "owner": "u_yousef"
+  },
+  {
+    "_id": "opp_10",
+    "name": "Edge data centre",
+    "account": "acc_lumenbay",
+    "stage": "qualified",
+    "value_aed": 210000000,
+    "expected_close": "2027-06-30",
+    "sector": "technology",
+    "next_step": "Confirm 20 MW grid capacity with the utility before the next call",
+    "owner": "u_yousef"
+  },
+  {
+    "_id": "opp_11",
+    "name": "Regional distribution warehouse",
+    "account": "acc_harbourline",
+    "stage": "lost",
+    "value_aed": 18000000,
+    "expected_close": "2026-08-15",
+    "sector": "logistics",
+    "next_step": "Lost to another location on land price. Check in again in Q2 2027",
+    "owner": "u_yousef"
+  },
+  {
+    "_id": "opp_12",
+    "name": "Neighbourhood retail centre, Al Sidra",
+    "account": "acc_wadigate",
+    "stage": "negotiation",
+    "value_aed": 75000000,
+    "expected_close": "2026-12-20",
+    "sector": "real_estate",
+    "next_step": "Resolve parking ratio comments from planning, then issue the offer letter",
+    "owner": "u_yousef"
+  },
+  {
+    "_id": "opp_13",
+    "name": "Seed testing laboratory",
+    "account": "acc_saharaseed",
+    "stage": "won",
+    "value_aed": 6500000,
+    "expected_close": "2026-10-12",
+    "sector": "agritech",
+    "next_step": "Apply for the local hiring training grant (Incentives Guide 4.5)",
+    "owner": "u_yousef"
+  },
+  {
+    "_id": "opp_14",
+    "name": "Rooftop solar for municipal buildings",
+    "account": "acc_sunstead",
+    "stage": "lead",
+    "value_aed": 11000000,
+    "expected_close": "2027-03-15",
+    "sector": "energy",
+    "next_step": "Collect roof survey data for six municipal buildings",
+    "owner": "u_yousef"
+  },
+  {
+    "_id": "opp_15",
+    "name": "Physiotherapy clinic network",
+    "account": "acc_medora",
+    "stage": "lost",
+    "value_aed": 7800000,
+    "expected_close": "2026-07-30",
+    "sector": "healthcare",
+    "next_step": "Closed: the investor paused clinic expansion in 2026",
+    "owner": "u_yousef"
+  }
+]

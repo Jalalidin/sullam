@@ -1,0 +1,24 @@
+/* A drafted letter, read or edited before it is approved. */
+.dl { display: flex; flex-direction: column; gap: 8px; min-width: 0; }
+.dl-meta { display: flex; align-items: center; gap: 6px; padding-bottom: 7px; border-bottom: 1px dashed var(--line-2); font-size: var(--fs-small); color: var(--ink-2); min-width: 0; }
+.dl-to { min-width: 0; }
+.dl-lock { display: inline-flex; align-items: center; gap: 3px; flex: none; padding: 1px 7px; border-radius: var(--r-pill); background: var(--surface-3); color: var(--ink-3); font-size: var(--fs-micro); font-weight: 600; }
+.dl-langs { display: inline-flex; flex: none; padding: 2px; border-radius: var(--r-xs); background: var(--surface-3); }
+.dl-langs button { position: relative; min-width: 28px; padding: 1px 7px; border: 0; border-radius: var(--r-xs); background: none; color: var(--ink-3); font: inherit; font-size: var(--fs-micro); font-weight: 650; cursor: pointer; }
+.dl-langs button.on { background: var(--surface); color: var(--ink); box-shadow: var(--shadow-1); }
+.dl-dot { position: absolute; top: 2px; inset-inline-end: 2px; width: 5px; height: 5px; border-radius: 50%; background: var(--attention); }
+.dl-subj { font-size: var(--fs-body); font-weight: 620; line-height: 1.35; overflow-wrap: anywhere; }
+.dl-body { font-size: var(--fs-body); line-height: 1.55; color: var(--ink-2); overflow-wrap: anywhere; }
+.dl-body p { margin: 0 0 4px; }
+.dl-body:not(.all) { -webkit-mask: linear-gradient(180deg, #000 55%, transparent); mask: linear-gradient(180deg, #000 55%, transparent); }
+.dl-foot { display: flex; align-items: center; gap: 8px; min-width: 0; }
+.dl-more, .dl-undo { display: inline-flex; align-items: center; gap: 4px; padding: 0; border: 0; background: none; color: var(--accent-text); font: inherit; font-size: var(--fs-small); font-weight: 600; cursor: pointer; }
+.dl-edited { display: inline-flex; align-items: center; gap: 4px; font-size: var(--fs-small); color: var(--attention-ink); }
+.dl-form { display: flex; flex-direction: column; gap: 8px; }
+.dl-subj-in { font-weight: 600; }
+.dl-body-in { font-size: var(--fs-body); line-height: 1.6; min-height: 150px; max-height: 52vh; }
+.dl-ro { margin: 0; }
+.dl-hint { display: flex; align-items: center; gap: 6px; font-size: var(--fs-small); color: var(--ink-3); }
+.dl.editing { animation: dl-in 0.18s ease-out; }
+@keyframes dl-in { from { opacity: 0.6; transform: translateY(2px); } }
+@media (prefers-reduced-motion: reduce) { .dl.editing { animation: none; } }

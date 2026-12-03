@@ -1,0 +1,40 @@
+id: food-truck-relief-check
+name: { en: Flag the food truck fee relief at intake, ar: التنبيه إلى تخفيض رسوم عربات الطعام عند الاستلام }
+desk: licensing
+status: live
+when: { type: event, event: licensing.application.created }
+check: [ { field: activity, op: eq, value: food_truck } ]
+do:
+  - type: add_note
+    text:
+      en: >-
+        Circular 07/2026 may apply: food truck applications submitted between 1 July and 31 December 2026
+        get 25% off the issuance or renewal fee. Check the submission date, apply the relief in the fee line
+        and cite "Circular 07/2026" in the letter. It does not combine with policy waivers; the more
+        favourable applies (Policy 4.5).
+      ar: >-
+        قد يسري التعميم رقم 07/2026: تُخفَّض رسوم إصدار رخص عربات الطعام المتنقلة أو تجديدها بنسبة 25% للطلبات المقدمة
+        من 1 يوليو إلى 31 ديسمبر 2026. يُرجى التحقق من تاريخ التقديم، وتطبيق التخفيض في بند الرسوم، والإشارة إلى
+        "التعميم رقم 07/2026" في الخطاب. ولا يُجمع التخفيض مع إعفاءات السياسة، ويُطبَّق الأكثر فائدة (البند 4.5).
+faces: [chat, table]
+published: 2026-08-12T13:20:00+04:00
+# Past runs shown on a fresh install (see docs/PACK_FORMAT.md). Nothing here runs again.
+runs:
+  - id: run_h_ftr_0387
+    at: 2026-10-15T13:06:00+04:00
+    record: app_0387
+    steps:
+      - summary: { en: Added a note to TL-2026-0387, ar: أُضيفت ملاحظة إلى TL-2026-0387 }
+        at: 2026-10-15T13:06:01+04:00
+  - id: run_h_ftr_0409
+    at: 2026-10-23T08:47:00+04:00
+    record: app_0409
+    steps:
+      - summary: { en: Added a note to TL-2026-0409, ar: أُضيفت ملاحظة إلى TL-2026-0409 }
+        at: 2026-10-23T08:47:01+04:00
+  - id: run_h_ftr_0420
+    at: 2026-10-29T11:31:00+04:00
+    record: app_0420
+    steps:
+      - summary: { en: Added a note to TL-2026-0420, ar: أُضيفت ملاحظة إلى TL-2026-0420 }
+        at: 2026-10-29T11:31:01+04:00

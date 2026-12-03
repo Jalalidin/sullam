@@ -1,0 +1,157 @@
+// The tool registry. Every capability the agent has (search, module records, routines,
+// outside MCP servers) is registered here with a risk level. The harness never calls a
+// handler without asking policy.decide() first.
+import type { Risk } from '../policy.ts';
+import type { User } from '../policy.ts';
+import type { DataClass } from '../config.ts';
+import type { Draft } from '../drafts.ts';
+
+export interface ToolContext {
+  user: User;
+  deskId?: string | null;
+  jobId?: string | null;
+  threadId?: string | null;
+  /** Raise the data class of the conversation (e.g. after reading a confidential document). */
+  touchClass: (c: DataClass) => void;
+  /** Add a citation the final answer can refer to. Returns its number, e.g. 1 for [1]. */
+  cite: (c: Citation) => number;
+  signal?: AbortSignal;
+  /** Set when a person approved this call: the letter exactly as they approved it, with their edits. */
+  approved?: { draft: Draft; edited: boolean };
+  /** A person approved this very call on its card (stage 14): what starts only with their OK checks it. */
+  personApproved?: boolean;
+}
+
+export interface Citation {
+  docId?: string;
+  chunkId?: string;
+  recordId?: string;
+  title: string;
+  locator?: string; // "p. 4 · §4.2" or "00:12:31"
+  snippet?: string;
+  version?: string;
+  classification?: string;
+  url?: string; // in-app link, e.g. #/library/doc/<id>?chunk=<chunkId>
+  attachmentId?: string; // a file, link or pasted text attached to the conversation
+  part?: number; // which part of that attachment
+  external?: string; // the web page an attached link came from
+  local?: string; // the file in a shared folder it was read from, as "Folder/path/file.ext"
+}
+
+export interface ToolResult {
+  /** What the model sees. Keep it compact. */
+  content: string;
+  /** What the UI shows on the step card. */
+  summary?: string;
+  data?: any;
+  isError?: boolean;
+  /**
+   * Pictures for the model to look at with the text (stage 9B: browser_look). They reach only a model that
+   * sees pictures; another is told one was taken. They are not kept in the record of what the model saw.
+   */
+  images?: { mime: string; data: string }[];
+}
+
+/** A place a tool call touches: what it touches (`value`) and what "Always allow" there would cover (`scope`). */
+export interface Place {
+  /** command (stage 13): a command line run outside the box; "Always allow" covers that command's start. app: one app's scripts, by its bundle id. */
+  kind: 'site' | 'folder' | 'command' | 'app';
+  value: string; // the site's host, or <grant id>/<path of the file>, or the command's words
+  scope: string; // the site's host, or <grant id>/<the file's folder>, or the start of the command
+  label: { en: string; ar: string }; // "on example.com", "in Documents/Reports"
+}
+
+export interface ToolDef {
+  name: string; // snake_case, unique, e.g. search_knowledge or crm_account_create
+  title: { en: string; ar?: string }; // plain words for the step log
+  description: string; // for the model
+  parameters: any; // JSON Schema object
+  risk: Risk;
+  alwaysApprove?: boolean;
+  /** The approval card offers "Always allow": once chosen, this person is not asked for this tool again. */
+  remember?: boolean;
+  /**
+   * The place this call touches (a folder, a web site), so "Always allow" can cover that place only and
+   * an organisation rule can name it (server/agent/always.ts). Null when the call names no place.
+   */
+  resource?: (args: any, ctx: Pick<ToolContext, 'user'>) => Place | null;
+  /** personal: the person's own apps on this Mac (calendar, reminders, notes, contacts, mail), stage 11. */
+  source: 'core' | 'knowledge' | 'module' | 'routine' | 'mcp' | 'desk' | 'agent' | 'system' | 'personal';
+  /**
+   * Whether a finished call brought in outside text (server/agent/outside.ts): true names the tool, a
+   * function names where (a site, an account), false says never. Left out, connectors, connected systems
+   * and the person's apps count, and so do the web and browser tools; other tools do not.
+   */
+  outside?: boolean | ((args: any, res: ToolResult) => string | null);
+  /**
+   * The web address this call opens (stage 13). After outside text, an address that came from neither the
+   * person nor a tool's answer waits for them (server/agent/addresses.ts), unless they allowed that site always.
+   */
+  address?: (args: any) => string | null;
+  moduleId?: string;
+  /**
+   * Whether this workspace has what the tool works on. A tool that answers false is left out of every
+   * list (the model, outside agents, counts), so a personal workspace is never offered a desk's work.
+   */
+  available?: () => boolean;
+  /**
+   * Whether this person has anything for the tool to work on yet (a shared folder, a library document,
+   * a record). A tool that answers false is left out of their model turns, which saves its description on
+   * every turn; it comes back on the next request once there is something.
+   */
+  usable?: (u: User) => boolean;
+  /**
+   * Whether this call needs the person's OK, decided per call instead of by the ladder alone: a reason
+   * (shown on the card) to ask, or null when the person's own settings say it needs none. Reading-only
+   * rungs and the emergency stop still refuse it first. Used where the rule depends on what the
+   * conversation has read or on a setting (making an agent, server/resident/agent-tools.ts).
+   */
+  asks?: (args: any, ctx: ToolContext) => string | null;
+  /** Optional extra permission check beyond risk. Return a reason string to deny. */
+  guard?: (args: any, ctx: ToolContext) => string | null;
+  /**
+   * Adds to a call's input what the person approves along with it, before the step and any approval
+   * card are made (stage 4C: the text and fingerprint of a skill's script, so the card shows the program
+   * that will run and a later change to the skill stops it). Throwing refuses the call with the message.
+   */
+  fix?: (args: any, ctx: ToolContext) => any;
+  /** A line for the instructions when this tool is offered, e.g. which folders this person shared. */
+  promptNote?: (u: User) => string | null;
+  /** Plain sentence describing what will happen, shown on approval cards. */
+  preview?: (args: any, ctx: ToolContext) => string;
+  /**
+   * For tools that send a letter or message: the text the approval card shows in full and lets the
+   * person edit. The handler must then send ctx.approved.draft, not its own arguments.
+   */
+  draft?: (args: any, ctx: ToolContext) => Draft | null;
+  /**
+   * The person may do this step themselves instead of approving it (stage 9A: "I'll do it myself" on a browser
+   * action). `can` says whether that is possible for this work now; `run` hands the step over, waits for the
+   * person and returns what the tool would have returned.
+   */
+  takeOver?: { can(jobId: string): boolean; run(args: any, ctx: ToolContext): Promise<ToolResult> };
+  handler: (args: any, ctx: ToolContext) => Promise<ToolResult>;
+}
+
+const tools = new Map<string, ToolDef>();
+
+export function registerTool(def: ToolDef) {
+  tools.set(def.name, def);
+}
+export function unregisterTools(predicate: (t: ToolDef) => boolean) {
+  for (const [k, t] of tools) if (predicate(t)) tools.delete(k);
+}
+export function getTool(name: string) {
+  return tools.get(name);
+}
+const offered = (t: ToolDef) => {
+  try {
+    return !t.available || t.available();
+  } catch {
+    return false;
+  }
+};
+/** The tools this workspace can use right now. */
+export function listTools(filter?: (t: ToolDef) => boolean) {
+  return [...tools.values()].filter((t) => offered(t) && (filter ? filter(t) : true));
+}

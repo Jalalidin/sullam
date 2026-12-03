@@ -1,0 +1,91 @@
+{
+  "source": "https://cdn.agentclientprotocol.com/registry/v1/latest/registry.json",
+  "fetched": "2026-11-26",
+  "agents": {
+    "claude": {
+      "registryId": "claude-acp",
+      "name": "Claude Agent",
+      "version": "0.113.0",
+      "license": "proprietary",
+      "tool": "claude",
+      "args": [],
+      "adapter": {
+        "bin": "claude-agent-acp",
+        "package": "@agentclientprotocol/claude-agent-acp",
+        "version": "0.113.0",
+        "args": []
+      }
+    },
+    "codex": {
+      "registryId": "codex-acp",
+      "name": "Codex",
+      "version": "2.12.1",
+      "license": "Apache-2.0",
+      "tool": "codex",
+      "args": [],
+      "adapter": {
+        "bin": "codex-acp",
+        "package": "@agentclientprotocol/codex-acp",
+        "version": "2.12.1",
+        "args": []
+      }
+    },
+    "gemini": {
+      "registryId": "gemini",
+      "name": "Gemini CLI",
+      "version": "0.71.1",
+      "license": "Apache-2.0",
+      "tool": "gemini",
+      "args": [
+        "--acp"
+      ],
+      "adapter": null
+    },
+    "goose": {
+      "registryId": "goose",
+      "name": "goose",
+      "version": "1.61.1",
+      "license": "Apache-2.0",
+      "tool": "goose",
+      "args": [
+        "acp"
+      ],
+      "adapter": null
+    },
+    "opencode": {
+      "registryId": "opencode",
+      "name": "OpenCode",
+      "version": "2.4.2",
+      "license": "MIT",
+      "tool": "opencode",
+      "args": [
+        "acp"
+      ],
+      "adapter": null
+    },
+    "grok": {
+      "registryId": "grok-build",
+      "name": "Grok Build",
+      "version": "1.0.94",
+      "license": "proprietary",
+      "tool": "grok",
+      "args": [
+        "agent",
+        "stdio"
+      ],
+      "adapter": null
+    },
+    "hermes": {
+      "registryId": null,
+      "name": "Hermes Agent",
+      "tool": "hermes",
+      "args": [
+        "acp"
+      ],
+      "version": null,
+      "license": "MIT",
+      "source": "https://hermes-agent.nousresearch.com/docs/user-guide/features/acp",
+      "adapter": null
+    }
+  }
+}

@@ -1,0 +1,500 @@
+// Reach on the phone through a Telegram bot the person made themselves. They paste its token here (it is
+// sealed like every other key), then send the bot a one-time code so only their own chat is listened to.
+// From then on: a message to the bot is a question to Sullam, answered in the same chat; the agent's
+// reports, approvals and questions come to the phone, with buttons for approve, decline and the answers.
+// Everything else that reaches the bot is ignored. Telegram carries these messages, so the page says so.
+import crypto from 'node:crypto';
+import { getSetting, setSetting } from '../db.ts';
+import { seal, unseal } from '../config.ts';
+import { getUserById } from '../auth.ts';
+import { subscribe } from '../events.ts';
+import { record } from '../ledger.ts';
+import { startJob } from '../agent/api.ts';
+import { answerQuestion, decideApproval, BusyError } from '../agent/harness.ts';
+import * as A from '../agent/store.ts';
+import { keepRef, onPush, refsOf, type NoticeRow } from '../notify.ts';
+import { hasPushSubs } from '../push/store.ts';
+import { get } from '../db.ts';
+import { pause } from './router.ts';
+import * as R from './store.ts';
+import { stateOf } from './status.ts';
+import { changed } from './store.ts';
+import { defaultAgent, journalBrief, listAgents } from './agents.ts';
+
+const API = () => (process.env.SULLAM_TELEGRAM_API || 'https://api.telegram.org').replace(/\/+$/, '');
+const POLL_SECONDS = () => Math.max(0, Number(process.env.SULLAM_TELEGRAM_POLL_SECONDS ?? 25));
+const TOKEN = /^\d{5,}:[A-Za-z0-9_-]{30,}$/;
+const LIMIT = 4000; // Telegram allows 4096 characters a message
+const PAIR_MINUTES = 10;
+
+interface Stored {
+  token: string; // sealed
+  bot: { id: number; username: string; name: string };
+  chatId?: number | null;
+  chatName?: string | null;
+  pair?: { code: string; until: string } | null;
+  offset?: number;
+  threadId?: string | null;
+  forward?: boolean;
+  connectedAt: string;
+}
+const key = (userId: string) => `resident.telegram.${userId}`;
+const load = (userId: string) => getSetting<Stored | null>(key(userId), null);
+/** The conversation the phone's messages go to, so what is noticed there is marked as from the phone. */
+export const phoneThreadId = (userId: string) => load(userId)?.threadId ?? null;
+/** Paired, and the person still wants things sent to the phone. */
+export const phoneReady = (userId: string) => {
+  const s = load(userId);
+  return !!s?.chatId && s.forward !== false;
+};
+/** Saves, and tells the page unless it is only the poll's own bookkeeping (offset, conversation id). */
+const save = (userId: string, s: Stored | null, quiet = false) => {
+  setSetting(key(userId), s);
+  if (!quiet) changed(userId);
+};
+
+export class ReachError extends Error {
+  constructor(
+    public status: number,
+    msg: string,
+  ) {
+    super(msg);
+  }
+}
+
+async function call<T = any>(token: string, method: string, body: Record<string, unknown> = {}, signal?: AbortSignal): Promise<T> {
+  const res = await fetch(`${API()}/bot${token}/${method}`, { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify(body), signal });
+  const j: any = await res.json().catch(() => ({}));
+  if (!j.ok) throw new ReachError(res.status === 401 ? 400 : 502, res.status === 401 ? 'Telegram did not accept that token' : `Telegram: ${j.description || res.status}`);
+  return j.result as T;
+}
+
+/** What the page shows. Never the token. */
+export function reachView(userId: string) {
+  const s = load(userId);
+  if (!s) return { telegram: null };
+  const pairing = s.pair && Date.parse(s.pair.until) > Date.now() ? s.pair : null;
+  return {
+    telegram: {
+      bot: s.bot.username,
+      name: s.bot.name,
+      paired: !!s.chatId,
+      chatName: s.chatName || null,
+      pairCode: s.chatId ? null : pairing?.code || null,
+      pairUntil: s.chatId ? null : pairing?.until || null,
+      forward: s.forward !== false,
+      connectedAt: s.connectedAt,
+      listening: pollers.has(userId),
+    },
+  };
+}
+
+const newCode = () => String(crypto.randomInt(100000, 1000000));
+
+/** Checks the token with Telegram, seals it and starts listening for the pairing code. */
+export async function connectTelegram(userId: string, raw: string) {
+  const token = String(raw || '').trim();
+  if (!TOKEN.test(token)) throw new ReachError(400, T(userId, 'That does not look like a bot token. It looks like 123456789:ABC…', 'لا يبدو هذا رمز بوت. شكله هكذا: 123456789:ABC…'));
+  const me = await call<{ id: number; username: string; first_name: string }>(token, 'getMe').catch((e) => {
+    throw e instanceof ReachError && e.status === 400 ? new ReachError(400, T(userId, 'Telegram did not accept that token', 'لم يقبل تيليجرام هذا الرمز')) : e;
+  });
+  stopPoller(userId);
+  save(userId, { token: seal(token)!, bot: { id: me.id, username: me.username, name: me.first_name }, chatId: null, pair: { code: newCode(), until: new Date(Date.now() + PAIR_MINUTES * 60_000).toISOString() }, offset: 0, forward: true, connectedAt: new Date().toISOString() });
+  record({ actor: userId, actorType: 'user', action: 'reach.telegram.connected', summary: `Connected the Telegram bot @${me.username}` });
+  startPoller(userId);
+  return reachView(userId);
+}
+
+export function newPairCode(userId: string) {
+  const s = load(userId);
+  if (!s) throw new ReachError(404, T(userId, 'Connect a bot first', 'اربط بوتًا أولًا'));
+  save(userId, { ...s, chatId: null, chatName: null, pair: { code: newCode(), until: new Date(Date.now() + PAIR_MINUTES * 60_000).toISOString() } });
+  startPoller(userId);
+  return reachView(userId);
+}
+
+export function setForward(userId: string, on: boolean) {
+  const s = load(userId);
+  if (!s) throw new ReachError(404, T(userId, 'Connect a bot first', 'اربط بوتًا أولًا'));
+  save(userId, { ...s, forward: on });
+  return reachView(userId);
+}
+
+/** Stops listening and forgets the token. The bot itself stays the person's, in Telegram. */
+export function disconnectTelegram(userId: string) {
+  const s = load(userId);
+  stopPoller(userId);
+  save(userId, null);
+  if (s) record({ actor: userId, actorType: 'user', action: 'reach.telegram.disconnected', summary: `Disconnected the Telegram bot @${s.bot.username}` });
+  return reachView(userId);
+}
+
+// ---- sending -------------------------------------------------------------------------------------------
+const chunks = (text: string) => {
+  const out: string[] = [];
+  let s = text.trim() || '(no text)';
+  while (s.length > LIMIT) {
+    const cut = s.lastIndexOf('\n', LIMIT) > LIMIT / 2 ? s.lastIndexOf('\n', LIMIT) : LIMIT;
+    out.push(s.slice(0, cut));
+    s = s.slice(cut).trimStart();
+  }
+  out.push(s);
+  return out;
+};
+
+type Button = { text: string; data: string };
+/** Sends text to the paired chat (plain text: no formatting that could fail to parse). Returns the last message's id, or false. */
+export async function sendToPhone(userId: string, text: string, buttons?: Button[][], opts: { silent?: boolean } = {}): Promise<number | false> {
+  const s = load(userId);
+  const token = s && unseal(s.token);
+  if (!s?.chatId || !token) return false;
+  const parts = chunks(text);
+  let id = 0;
+  for (let i = 0; i < parts.length; i++) {
+    const last = i === parts.length - 1;
+    const m = await call<{ message_id: number }>(token, 'sendMessage', { chat_id: s.chatId, text: parts[i], ...(opts.silent ? { disable_notification: true } : {}), ...(last && buttons?.length ? { reply_markup: { inline_keyboard: buttons.map((row) => row.map((b) => ({ text: b.text, callback_data: b.data }))) } } : {}) });
+    id = m?.message_id || id;
+  }
+  return id || false;
+}
+
+const ar = (userId: string) => getUserById(userId)?.locale === 'ar';
+const T = (userId: string, en: string, arText: string) => (ar(userId) ? arText : en);
+
+// ---- what reaches out --------------------------------------------------------------------------------
+// The one rule (reach.ts) decides what reaches out and when; whatever it lets through comes here.
+const hhmm = (userId: string, iso: string) => new Intl.DateTimeFormat(ar(userId) ? 'ar-AE-u-nu-latn' : 'en-GB', { weekday: 'short', hour: '2-digit', minute: '2-digit' }).format(new Date(iso));
+const waits = (userId: string, iso?: string | null) => (iso ? `\n\n${T(userId, `Waits until ${hhmm(userId, iso)}; not done if nobody answers by then.`, `ينتظر حتى ${hhmm(userId, iso)}؛ ولا يُنفَّذ إن لم يجب أحد.`)}` : '');
+
+/** What a notification says on the phone, with its buttons. Null when it no longer needs saying. */
+export function phoneMessage(n: NoticeRow): { text: string; buttons?: Button[][] } | null {
+  const u = n.user_id;
+  const plain = `${n.title}${n.body ? `\n\n${n.body}` : ''}`;
+  switch (n.kind) {
+    case 'approval': {
+      const ap = n.data?.approvalId ? A.getApproval(n.data.approvalId) : undefined;
+      if (!ap || ap.status !== 'pending') return null;
+      return {
+        text: `${T(u, 'Needs your OK', 'يحتاج موافقتك')}\n\n${ap.preview}${ap.reason ? `\n\n${ap.reason}` : ''}${waits(u, ap.lapses_at)}`,
+        buttons: [
+          [
+            { text: T(u, 'Approve', 'موافقة'), data: `ap:${ap.id}:y` },
+            { text: T(u, 'Decline', 'رفض'), data: `ap:${ap.id}:n` },
+          ],
+        ],
+      };
+    }
+    case 'question': {
+      const q = n.data?.questionId ? A.getQuestion(n.data.questionId) : undefined;
+      if (!q || q.status !== 'pending') return null;
+      return { text: `${T(u, 'A question for you', 'سؤال لك')}\n\n${q.question}${q.why ? `\n\n${q.why}` : ''}${waits(u, q.lapses_at)}`, buttons: q.options.slice(0, 8).map((o, i) => [{ text: o.label.slice(0, 60), data: `q:${q.id}:${i}` }]) };
+    }
+    case 'reminder': {
+      const id = n.data?.reminderId;
+      return {
+        text: `${T(u, 'Reminder', 'تذكير')}: ${n.body || n.title}`,
+        buttons: id
+          ? [
+              [
+                { text: T(u, 'Done', 'تم'), data: `rm:${id}:done` },
+                { text: T(u, 'In 1 hour', 'بعد ساعة'), data: `rm:${id}:hour` },
+                { text: T(u, 'Tomorrow', 'غدًا'), data: `rm:${id}:tomorrow` },
+              ],
+            ]
+          : undefined,
+      };
+    }
+    case 'agent.long':
+      return {
+        text: plain,
+        buttons: n.data?.longId
+          ? [
+              [
+                { text: T(u, 'Carry on', 'استمر'), data: `lw:${n.data.longId}:go` },
+                { text: T(u, 'Stop', 'أوقف'), data: `lw:${n.data.longId}:stop` },
+              ],
+            ]
+          : undefined,
+      };
+    case 'agent.report': {
+      // The phone gets the report in full; the bell keeps its first lines.
+      const full = (typeof n.data?.text === 'string' && n.data.text) || (n.data?.ticketId && R.getTicket(n.data.ticketId)?.report) || n.body || '';
+      return { text: `${n.title}${full ? `\n\n${full}` : ''}` };
+    }
+    default:
+      return { text: plain };
+  }
+}
+
+onPush(async (n) => {
+  const s = load(n.user_id);
+  if (!s?.chatId || s.forward === false) return;
+  // With notifications on a phone, they carry it; Telegram keeps what was asked there (ask() answers it).
+  if (hasPushSubs(n.user_id)) return;
+  const msg = phoneMessage(n);
+  if (!msg) return;
+  const id = await sendToPhone(n.user_id, msg.text, msg.buttons).catch(() => false as const);
+  if (id && msg.buttons && !n.id.startsWith('push_')) {
+    keepRef(n.id, 'telegram', { chat: s.chatId, message: id, text: msg.text });
+    // Answered in Sullam while the message was on its way: the read came before there was a message to
+    // change, so it is changed now.
+    if (get<{ read_at: string | null }>('SELECT read_at FROM notifications WHERE id = ?', n.id)?.read_at) void clearOnPhone(n.user_id, n.id);
+  }
+});
+
+/** Answered in Sullam (or anywhere else): the phone's message loses its buttons and says what happened. */
+async function clearOnPhone(userId: string, id: string) {
+  const ref = refsOf(id).telegram;
+  if (!ref?.message || ref.cleared) return;
+  const s = load(userId);
+  const token = s && unseal(s.token);
+  if (!token || s?.chatId !== ref.chat) return;
+  keepRef(id, 'telegram', { ...ref, cleared: true });
+  const row = get<{ kind: string; data_json: string | null }>('SELECT kind, data_json FROM notifications WHERE id = ?', id);
+  const data = row?.data_json ? JSON.parse(row.data_json) : {};
+  let line = T(userId, 'Done in Sullam.', 'تم في سُلّم.');
+  if (row?.kind === 'approval') {
+    const st = A.getApproval(data.approvalId)?.status;
+    line = st === 'approved' ? T(userId, 'Approved.', 'تمت الموافقة.') : st === 'rejected' ? T(userId, 'Declined.', 'تم الرفض.') : T(userId, 'Not done: nobody answered in time, or the work ended.', 'لم يُنفَّذ: لم يجب أحد في الوقت، أو انتهى العمل.');
+  } else if (row?.kind === 'question') {
+    const q = A.getQuestion(data.questionId);
+    line = q?.status === 'answered' ? `${T(userId, 'Answered', 'تمت الإجابة')}: ${q.answer}` : T(userId, 'No longer asked.', 'لم يعد مطلوبًا.');
+  }
+  await call(token, 'editMessageText', { chat_id: ref.chat, message_id: ref.message, text: `${ref.text}\n\n— ${line}`.slice(0, LIMIT), reply_markup: { inline_keyboard: [] } }).catch(() => {});
+}
+
+function watchReads(userId: string) {
+  return subscribe([`user:${userId}`], (ev) => {
+    if (ev.type === 'notification.read' && ev.data?.id) void clearOnPhone(userId, ev.data.id);
+    // Work asked from the phone that the app carried on after a restart: nobody here was waiting for its
+    // answer any more, so it is sent when it comes.
+    if (ev.type === 'job.done' && ev.data?.id) void answerResumed(userId, ev.data.id);
+  });
+}
+
+async function answerResumed(userId: string, jobId: string) {
+  const s = load(userId);
+  const job = A.getJob(jobId);
+  if (!s?.threadId || !job || job.thread_id !== s.threadId || !A.listSteps(job.id).some((st) => st.verb === 'resume')) return;
+  if (job.status === 'done' && job.final_text) await sendToPhone(userId, job.final_text);
+  else if (job.status === 'failed') await sendToPhone(userId, T(userId, `That did not finish (${job.status}).`, `لم يكتمل ذلك (${job.status}).`));
+}
+
+// ---- listening -----------------------------------------------------------------------------------------
+interface Poller {
+  abort: AbortController;
+  unsubscribe: () => void;
+}
+const pollers = new Map<string, Poller>();
+
+export function startPoller(userId: string) {
+  if (pollers.has(userId)) return;
+  const s = load(userId);
+  if (!s || !unseal(s.token)) return;
+  const p: Poller = { abort: new AbortController(), unsubscribe: watchReads(userId) };
+  pollers.set(userId, p);
+  void loop(userId, p);
+}
+
+export function stopPoller(userId: string) {
+  const p = pollers.get(userId);
+  if (!p) return;
+  pollers.delete(userId);
+  troubles.delete(userId);
+  p.abort.abort();
+  p.unsubscribe();
+}
+export const stopAllPollers = () => [...pollers.keys()].forEach(stopPoller);
+
+/** Starts listening for everyone who connected a bot (at start-up). */
+export function startAllPollers(userIds: string[]) {
+  for (const id of userIds) if (load(id)) startPoller(id);
+}
+
+const nap = (ms: number, signal: AbortSignal) => new Promise<void>((r) => {
+  const t = setTimeout(r, ms);
+  signal.addEventListener('abort', () => (clearTimeout(t), r()), { once: true });
+});
+
+// Failures to reach Telegram in a row, per person, for the Concerns card. Cleared by the next success.
+const troubles = new Map<string, { n: number; since: string; message: string }>();
+/** The phone link has failed five times in a row or for ten minutes; null while it works. */
+export function phoneTrouble(userId: string) {
+  const t = troubles.get(userId);
+  return t && (t.n >= 5 || Date.now() - Date.parse(t.since) > 10 * 60_000) ? t : null;
+}
+
+async function loop(userId: string, p: Poller) {
+  let wait = 2000;
+  while (!p.abort.signal.aborted) {
+    const s = load(userId);
+    const token = s && unseal(s.token);
+    if (!s || !token) break;
+    try {
+      const updates = await call<any[]>(token, 'getUpdates', { offset: (s.offset || 0) + (s.offset ? 1 : 0), timeout: POLL_SECONDS(), allowed_updates: ['message', 'callback_query'] }, p.abort.signal);
+      wait = 2000;
+      troubles.delete(userId);
+      for (const u of updates) {
+        save(userId, { ...load(userId)!, offset: u.update_id }, true);
+        await handle(userId, u).catch((e) => console.warn('[agent] telegram', (e as Error).message));
+      }
+      if (!POLL_SECONDS()) await nap(300, p.abort.signal);
+    } catch (e) {
+      if (p.abort.signal.aborted) break;
+      const was = troubles.get(userId);
+      troubles.set(userId, { n: (was?.n || 0) + 1, since: was?.since || new Date().toISOString(), message: (e as Error).message });
+      console.warn('[agent] telegram', (e as Error).message);
+      await nap(wait, p.abort.signal);
+      wait = Math.min(60_000, wait * 2);
+    }
+  }
+}
+
+/** Buttons other parts put on phone messages, as "<prefix>:<id>:<choice>"; each answers with a short line. */
+type PhoneAction = (userId: string, id: string, choice: string) => string | Promise<string>;
+const phoneActions = new Map<string, PhoneAction>();
+export const registerPhoneAction = (prefix: string, fn: PhoneAction) => void phoneActions.set(prefix, fn);
+
+async function handle(userId: string, u: any) {
+  const s = load(userId)!;
+  const token = unseal(s.token)!;
+  const user = getUserById(userId);
+  if (!user) return;
+  if (u.callback_query) {
+    const cq = u.callback_query;
+    if (!s.chatId || cq.message?.chat?.id !== s.chatId) return;
+    const [kind, id, choice] = String(cq.data || '').split(':');
+    let said = '';
+    if (kind === 'ap') {
+      const r: any = decideApproval(user, id, choice === 'y' ? 'approve' : 'reject', 'From Telegram');
+      said = r.error ? r.error : choice === 'y' ? T(userId, 'Approved', 'تمت الموافقة') : T(userId, 'Declined', 'تم الرفض');
+    } else if (kind === 'q') {
+      const q = A.getQuestion(id);
+      const opt = q?.options[Number(choice)];
+      const r: any = q && opt ? answerQuestion(user, id, opt.label) : { error: 'No such question' };
+      said = r.error ? r.error : `${T(userId, 'Answered', 'تمت الإجابة')}: ${opt!.label}`;
+    } else if (phoneActions.has(kind)) {
+      said = await Promise.resolve(phoneActions.get(kind)!(userId, id, choice)).catch((e) => (e as Error).message);
+    }
+    await call(token, 'answerCallbackQuery', { callback_query_id: cq.id, text: said.slice(0, 190) }).catch(() => {});
+    if (cq.message?.message_id) await call(token, 'editMessageReplyMarkup', { chat_id: s.chatId, message_id: cq.message.message_id, reply_markup: { inline_keyboard: [] } }).catch(() => {});
+    if (said) await sendToPhone(userId, said).catch(() => {});
+    return;
+  }
+  const m = u.message;
+  if (!m?.chat || m.chat.type !== 'private' || typeof m.text !== 'string') return;
+  const text = m.text.trim();
+  // Pairing: the code from the page, sent from the person's own chat, while it is still valid.
+  if (!s.chatId) {
+    const code = text.replace(/^\/start\s*/, '').trim();
+    if (s.pair && code === s.pair.code && Date.parse(s.pair.until) > Date.now()) {
+      const name = [m.from?.first_name, m.from?.last_name].filter(Boolean).join(' ') || m.chat.username || 'Telegram';
+      save(userId, { ...s, chatId: m.chat.id, chatName: name, pair: null });
+      record({ actor: userId, actorType: 'user', action: 'reach.telegram.paired', summary: `Paired a Telegram chat with @${s.bot.username}` });
+      await call(token, 'sendMessage', { chat_id: m.chat.id, text: T(userId, 'Connected. Ask me anything here. /status shows what I am doing, /pause and /resume switch my own work off and on.', 'تم الاتصال. اسألني أي شيء هنا. ‎/status يعرض ما أفعله، و‎/pause و‎/resume يوقفان عملي الذاتي ويستأنفانه.') });
+    }
+    return;
+  }
+  if (m.chat.id !== s.chatId) return; // anyone else who finds the bot is ignored
+  if (text === '/status') {
+    const st = stateOf(user);
+    const line = st.paused ? T(userId, 'Paused.', 'متوقف مؤقتًا.') : st.working ? T(userId, `Working on ${st.working}: ${st.current || ''}`, `يعمل على ${st.working}: ${st.current || ''}`) : T(userId, 'Idle.', 'لا عمل الآن.');
+    const at = st.next ? new Date(st.next.at).toLocaleString(ar(userId) ? 'ar' : 'en-GB', { weekday: 'short', hour: '2-digit', minute: '2-digit' }) : '';
+    const next = st.next && !st.paused ? `\n${T(userId, `Next: ${st.next.title}, ${at}`, `التالي: ${st.next.title}، ${at}`)}` : '';
+    await sendToPhone(userId, `${line}\n${T(userId, `Needs you: ${st.needsYou}. Goals: ${st.goals}.`, `يحتاجك: ${st.needsYou}. الأهداف: ${st.goals}.`)}${next}`);
+    return;
+  }
+  if (text === '/pause' || text === '/resume') {
+    pause(userId, text === '/pause');
+    await sendToPhone(userId, text === '/pause' ? T(userId, 'Paused. I will not start anything on my own.', 'توقفت مؤقتًا. لن أبدأ أي عمل بنفسي.') : T(userId, 'Back at work.', 'عدت إلى العمل.'));
+    return;
+  }
+  if (text.startsWith('/')) return;
+  // Not awaited: the answer may wait for an approval, which arrives on this same line as a button press.
+  void ask(userId, text).catch((e) => console.warn('[agent] telegram', (e as Error).message));
+}
+
+/** A message from the phone: a question in the person's Telegram conversation, answered back there. */
+/** "@Name …" (names may have spaces): the longest name that matches, then the rest of the message. */
+function addressed(userId: string, raw: string) {
+  if (!raw.startsWith('@')) return undefined;
+  const low = raw.slice(1).toLowerCase();
+  for (const a of listAgents(userId).sort((x, y) => y.name.length - x.name.length)) {
+    const n = a.name.toLowerCase();
+    if (low.startsWith(n) && /^[\s,:،]/.test(low.slice(n.length))) {
+      const text = raw.slice(1 + n.length).replace(/^[\s,:،]+/, '').trim();
+      if (text) return { agent: a, text };
+    }
+  }
+  return undefined;
+}
+
+/**
+ * One quiet message while the work runs, changed in place as its steps change (at most every few
+ * seconds) and taken away when the answer comes as its own message. Returns what ends it.
+ */
+async function followOnPhone(userId: string, jobId: string): Promise<() => void> {
+  const s = load(userId);
+  const token = s && unseal(s.token);
+  if (!s?.chatId || !token) return () => {};
+  const first = T(userId, 'Working on it…', 'أعمل على ذلك…');
+  const id = await sendToPhone(userId, first, undefined, { silent: true }).catch(() => false as const);
+  if (!id) return () => {};
+  let shown = first;
+  let next = '';
+  let timer: ReturnType<typeof setTimeout> | null = null;
+  const show = () => {
+    timer = null;
+    if (!next || next === shown) return;
+    shown = next;
+    void call(token, 'editMessageText', { chat_id: s.chatId, message_id: id, text: shown }).catch(() => {});
+  };
+  const off = subscribe([`job:${jobId}`], (ev) => {
+    if (ev.type !== 'job.step' || ev.data?.kind === 'model') return;
+    const title = String((ar(userId) && ev.data?.title_ar) || ev.data?.title || '').slice(0, 200);
+    if (!title) return;
+    next = `${T(userId, 'Working on it', 'أعمل على ذلك')}: ${title}`;
+    if (!timer) timer = setTimeout(show, 2500);
+  });
+  return () => {
+    off();
+    if (timer) clearTimeout(timer);
+    void call(token, 'deleteMessage', { chat_id: s.chatId, message_id: id }).catch(() => {});
+  };
+}
+
+async function ask(userId: string, raw: string) {
+  const s = load(userId)!;
+  const thread = s.threadId ? A.getThread(s.threadId) : undefined;
+  const threadId = thread && thread.user_id === userId && !thread.archived ? thread.id : null;
+  // "@Name …" goes to that agent; anything else to the default one. Each brings its model and instructions.
+  const named = addressed(userId, raw);
+  const ag = named?.agent ?? defaultAgent(userId);
+  const text = named ? named.text : raw;
+  try {
+    const started = await startJob({
+      title: 'Telegram',
+      prompt: text.slice(0, 8000),
+      userId,
+      threadId,
+      origin: 'chat',
+      aliasId: ag.alias_id,
+      mandate: { agent: { id: ag.id, name: ag.name, instructions: ag.instructions, journal: journalBrief(ag.id) } },
+    });
+    if (!threadId) save(userId, { ...load(userId)!, threadId: started.threadId }, true);
+    // Sent while Sullam was still working: it joins that work (whose answer comes once), or waits its turn.
+    if (started.queued) {
+      await sendToPhone(userId, T(userId, 'Added to what I am working on.', 'أضفته إلى ما أعمل عليه.'));
+      const r = await started.done;
+      if (r.status === 'done') await sendToPhone(userId, named ? `${ag.name}: ${r.text}` : r.text);
+      else if (r.status === 'failed' && r.text) await sendToPhone(userId, r.text);
+      return;
+    }
+    const progress = await followOnPhone(userId, started.jobId);
+    const r = await started.done.finally(progress);
+    if (r.status === 'done') await sendToPhone(userId, named ? `${ag.name}: ${r.text}` : r.text);
+    else if (r.status !== 'waiting') await sendToPhone(userId, T(userId, `That did not finish (${r.status}).`, `لم يكتمل ذلك (${r.status}).`));
+  } catch (e) {
+    await sendToPhone(userId, e instanceof BusyError ? (e as Error).message : T(userId, `Could not start: ${(e as Error).message}`, `تعذّر البدء: ${(e as Error).message}`));
+  }
+}

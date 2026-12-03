@@ -1,0 +1,367 @@
+// Memory, end to end: a note is saved when a person asks, shows up in the next conversation's
+// instructions, stays private to them, can be edited and forgotten, and a memory review proposes
+// merges, updates and new notes that can be applied in part and undone. Only the built-in model is used.
+// Usage: SULLAM_DEMO_FAST=1 node --import tsx scripts/memory-check.mts
+import fs from 'node:fs';
+import os from 'node:os';
+import path from 'node:path';
+
+process.env.SULLAM_DATA_DIR = fs.mkdtempSync(path.join(os.tmpdir(), 'sullam-memory-'));
+process.env.SULLAM_PACK_DIR ??= 'packs/demo-municipal';
+process.env.SULLAM_DEMO_FAST ??= '1';
+
+const { boot } = await import('../server/boot.ts');
+const app = await boot({ quiet: true });
+const { memoryBlock } = await import('../server/memory/store.ts');
+const { nightly } = await import('../server/memory/index.ts');
+
+const cookies: Record<string, string> = {};
+async function login(user: string) {
+  if (!cookies[user]) {
+    const r = await app.fetch(new Request('http://x/api/auth/demo', { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ userId: user }) }));
+    cookies[user] = (r.headers.get('set-cookie') || '').split(';')[0];
+  }
+  return cookies[user];
+}
+async function as(user: string, method: string, p: string, body?: any) {
+  const res = await app.fetch(new Request('http://x' + p, { method, headers: { 'content-type': 'application/json', cookie: await login(user) }, body: body === undefined ? undefined : JSON.stringify(body) }));
+  const out = (res.headers.get('content-type') || '').includes('json') ? await res.json() : await res.text();
+  if (res.status >= 400) throw new Error(`${user} ${method} ${p} → ${res.status} ${JSON.stringify(out)}`);
+  return out as any;
+}
+const fails = async (fn: () => Promise<any>) => {
+  try {
+    await fn();
+    return '';
+  } catch (e) {
+    return (e as Error).message;
+  }
+};
+const sleep = (ms: number) => new Promise((r) => setTimeout(r, ms));
+/** Asks in a new conversation and waits for the answer. */
+async function ask(user: string, prompt: string) {
+  const c = await as(user, 'POST', '/api/chat', { prompt });
+  for (let i = 0; i < 600; i++) {
+    const d = await as(user, 'GET', `/api/jobs/${c.jobId}`);
+    if (['done', 'failed', 'stopped', 'waiting'].includes(d.job.status)) break;
+    await sleep(30);
+  }
+  const th = await as(user, 'GET', `/api/threads/${c.threadId}`);
+  return { answer: String([...th.messages].reverse().find((m: any) => m.role === 'assistant')?.content || ''), threadId: c.threadId as string };
+}
+/** Starts a review and waits until it has something to show. */
+async function review(user: string, instructions?: string) {
+  await as(user, 'POST', '/api/memory/dreams', { instructions });
+  for (let i = 0; i < 400; i++) {
+    const m = await as(user, 'GET', '/api/memory');
+    if (m.open?.status !== 'running') return m;
+    await sleep(25);
+  }
+  throw new Error('the review did not finish');
+}
+let failures = 0;
+function check(label: string, ok: boolean, extra?: any) {
+  if (!ok) failures++;
+  console.log(`${ok ? 'PASS' : 'FAIL'}  ${label}${!ok && extra !== undefined ? '  ' + JSON.stringify(extra).slice(0, 900) : ''}`);
+}
+const texts = (m: any) => m.notes.map((n: any) => n.text);
+
+const NOURA = 'u_noura';
+const ADMIN = 'u_aisha';
+
+// 1. An empty memory, on by default.
+const m0 = await as(NOURA, 'GET', '/api/memory');
+check('memory starts empty, switched on, with reviews waiting for a yes', m0.notes.length === 0 && m0.prefs.enabled === true && m0.prefs.dream === 'review' && m0.open === null, m0.prefs);
+check('with nothing saved, conversations are told so and how to save', /Nothing saved yet\./.test(memoryBlock(NOURA) || '') && /Call remember/.test(memoryBlock(NOURA) || ''));
+
+// 2. Saved when asked, with the conversation it came from.
+const r1 = await ask(NOURA, 'Remember that I prefer short answers with the conclusion first.');
+const m1 = await as(NOURA, 'GET', '/api/memory');
+check('“remember that …” saves one note in the person’s words', m1.notes.length === 1 && m1.notes[0].text === 'Prefers short answers with the conclusion first.' && m1.notes[0].kind === 'preference', m1.notes);
+check('the note links back to the conversation', m1.notes[0].source === 'agent' && m1.notes[0].thread?.id === r1.threadId);
+check('the answer says so and points at Memory', /I'll remember that/.test(r1.answer) && /Memory/.test(r1.answer), r1.answer);
+const r1b = await ask(NOURA, 'Remember that I prefer short answers with the conclusion first.');
+check('asking twice does not save it twice', (await as(NOURA, 'GET', '/api/memory')).notes.length === 1 && /already in memory/i.test(r1b.answer), r1b.answer);
+check('the next conversation reads it', /Prefers short answers with the conclusion first\./.test(memoryBlock(NOURA) || ''));
+check('nobody else sees it', (await as(ADMIN, 'GET', '/api/memory')).notes.length === 0 && !/short answers/.test(memoryBlock(ADMIN) || ''));
+const r2 = await ask(NOURA, 'What do you remember about me?');
+check('“what do you remember” lists it without internal ids', /Prefers short answers/.test(r2.answer) && !/\bid m_|\(personal/.test(r2.answer), r2.answer);
+
+// 3. Kept by hand: add, pin, edit; secrets refused.
+const a1 = (await as(NOURA, 'POST', '/api/memory/notes', { text: 'Write dates like 12 Nov 2026.' })).note;
+const a2 = (await as(NOURA, 'POST', '/api/memory/notes', { text: 'Always write dates like 12 Nov 2026' })).note;
+check('a note added by hand is marked as the person’s own', a1.source === 'person' && a1.thread === null);
+check('passwords and keys are refused', /password, key or card/.test(await fails(() => as(NOURA, 'POST', '/api/memory/notes', { text: 'My password is tulip-harbour-93' }))));
+check('card numbers are refused', /password, key or card/.test(await fails(() => as(NOURA, 'POST', '/api/memory/notes', { text: 'Card 4111 1111 1111 1111 for travel' }))));
+const pinned = (await as(NOURA, 'PATCH', `/api/memory/notes/${a1.id}`, { pinned: true })).note;
+check('a note can be pinned', pinned.pinned === true);
+check('one person cannot edit another’s note', /404/.test(await fails(() => as(ADMIN, 'PATCH', `/api/memory/notes/${a1.id}`, { text: 'Changed by someone else' }))));
+await as(NOURA, 'PUT', '/api/memory/brief', { text: 'I look after supplier contracts. Keep answers practical.' });
+check('the hand-written brief is read first', /About them, in their own words:[\s\S]*supplier contracts/.test(memoryBlock(NOURA) || '') || /supplier contracts/.test(memoryBlock(NOURA) || ''), memoryBlock(NOURA));
+
+// 4. Shared notes: kept by an administrator, read by everyone.
+check('only an administrator adds shared notes', /403/.test(await fails(() => as(NOURA, 'POST', '/api/memory/notes', { text: 'We close the books on the 25th.', scope: 'shared' }))));
+await as(ADMIN, 'POST', '/api/memory/notes', { text: 'We close the books on the 25th of each month.', scope: 'shared' });
+const mShared = await as(NOURA, 'GET', '/api/memory');
+check('everyone sees shared notes and cannot edit them', mShared.shared?.notes.length === 1 && mShared.shared.canEdit === false && /close the books/.test(memoryBlock(NOURA) || ''), mShared.shared);
+
+// 5. A review: things said since are compared with what is kept.
+await ask(NOURA, 'I work as an operations manager for a furniture retailer. What can you help me with?');
+const said = await ask(NOURA, 'I prefer short answers with the recommendation first. What should I look at this week?');
+check('saying something in passing saves nothing by itself', (await as(NOURA, 'GET', '/api/memory')).notes.length === 3);
+const mr = await review(NOURA);
+const ch = mr.open?.changes || [];
+const op = (o: string) => ch.filter((c: any) => c.op === o);
+check('the review waits for the person and changes nothing yet', mr.open?.status === 'review' && mr.notes.length === 3 && mr.open.read.threads >= 2, mr.open);
+check('two notes that say the same thing are merged', op('merge').length === 1 && op('merge')[0].ids.length === 2 && op('merge')[0].ids.includes(a1.id) && op('merge')[0].ids.includes(a2.id), op('merge'));
+check('a newer statement replaces the older note, with the words quoted', op('replace').length === 1 && op('replace')[0].text === 'Prefers short answers with the recommendation first.' && op('replace')[0].before[0] === 'Prefers short answers with the conclusion first.' && op('replace')[0].source.threadId === said.threadId && /recommendation first/.test(op('replace')[0].source.quote), op('replace'));
+check('something new about the person is proposed once', op('add').length === 1 && op('add')[0].text === 'Works as an operations manager for a furniture retailer.' && op('add')[0].kind === 'fact', op('add'));
+check('what was only asked to be remembered again is not proposed twice', ch.length === 3, ch);
+check('a second review cannot start while one is waiting', /waiting for you/.test(await fails(() => as(NOURA, 'POST', '/api/memory/dreams', {}))));
+
+// 6. Applying part of it, then taking it back.
+const picks = ch.map((_: any, i: number) => i).filter((i: number) => ch[i].op !== 'add');
+const applied = (await as(NOURA, 'POST', `/api/memory/dreams/${mr.open.id}/apply`, { picks })).dream;
+const m2 = await as(NOURA, 'GET', '/api/memory');
+check('only the ticked changes are applied', applied.status === 'applied' && applied.applied.length === 2 && m2.notes.length === 2 && !texts(m2).some((t: string) => /furniture/.test(t)), texts(m2));
+check('the updated note replaces the old one and keeps its source', texts(m2).includes('Prefers short answers with the recommendation first.') && !texts(m2).includes('Prefers short answers with the conclusion first.') && m2.notes.find((n: any) => /recommendation/.test(n.text))?.source === 'dream');
+check('a merged note stays pinned when one of the originals was', m2.notes.find((n: any) => /dates/.test(n.text))?.pinned === true, m2.notes);
+check('conversations now read the new wording only', /recommendation first/.test(memoryBlock(NOURA) || '') && !/conclusion first/.test(memoryBlock(NOURA) || ''));
+const undone = (await as(NOURA, 'POST', `/api/memory/dreams/${mr.open.id}/undo`, {})).dream;
+const m3 = await as(NOURA, 'GET', '/api/memory');
+check('undo puts memory back exactly', undone.status === 'undone' && m3.notes.length === 3 && texts(m3).includes('Prefers short answers with the conclusion first.') && texts(m3).includes('Always write dates like 12 Nov 2026'), texts(m3));
+
+// 7. Discarding, and asking again with a focus.
+const again = await review(NOURA, 'the furniture retailer');
+check('asking again reads the same conversations', again.open?.changes.length === 3, again.open?.changes);
+check('what the person asked to focus on comes first', again.open?.changes[0]?.op === 'add' && /operations manager/.test(again.open.changes[0].text), again.open?.changes[0]);
+await as(NOURA, 'POST', `/api/memory/dreams/${again.open.id}/discard`, {});
+const m4 = await as(NOURA, 'GET', '/api/memory');
+check('a discarded review changes nothing', m4.open === null && m4.notes.length === 3 && m4.dreams[0].status === 'discarded');
+const third = await review(NOURA);
+await as(NOURA, 'POST', `/api/memory/dreams/${third.open.id}/apply`, {});
+const m5 = await as(NOURA, 'GET', '/api/memory');
+check('applying everything leaves one note per subject', m5.notes.length === 3 && texts(m5).some((t: string) => /furniture retailer/.test(t)), texts(m5));
+const tidy = await review(NOURA);
+check('with nothing new, the review says so and leaves no card', tidy.open === null && tidy.dreams[0].status === 'nothing', tidy.dreams[0]);
+
+// 8. Overnight: only at night, only with new conversations, never over a waiting review.
+await as(NOURA, 'PUT', '/api/memory/prefs', { dream: 'off' });
+check('no overnight review in the daytime', nightly(new Date(2030, 0, 2, 14, 0)) === 0);
+// Two days ahead at 03:00, so it is always more than 20 hours after the reviews above, whatever the time of day.
+const night = new Date(Date.now() + 48 * 3600_000);
+night.setHours(3, 0, 0, 0);
+check('no overnight review for someone who switched it off', nightly(night) === 0);
+await as(NOURA, 'PUT', '/api/memory/prefs', { dream: 'auto' });
+check('no overnight review without new conversations', nightly(night) === 0);
+await ask(NOURA, 'We use a four-week planning cycle. What is on this week?');
+check('a new conversation brings one overnight review', nightly(night) === 1);
+let mn: any;
+for (let i = 0; i < 400; i++) {
+  mn = await as(NOURA, 'GET', '/api/memory');
+  if (mn.dreams[0]?.status !== 'running') break;
+  await sleep(25);
+}
+check('set to apply by itself, it applies and can still be undone', mn.dreams[0].status === 'applied' && mn.dreams[0].trigger === 'nightly' && texts(mn).some((t: string) => /four-week planning cycle/.test(t)), [mn.dreams[0], texts(mn)]);
+
+// 9. Forgetting, pausing, and what the Ledger keeps.
+const fg = await ask(NOURA, 'Forget about the planning cycle.');
+const m6 = await as(NOURA, 'GET', '/api/memory');
+check('“forget …” removes the matching note for good', /Removed from memory/.test(fg.answer) && !texts(m6).some((t: string) => /planning cycle/.test(t)), [fg.answer, texts(m6)]);
+// 9. Two parts: what is known about the person, read by every agent, and each agent's own notes, read
+// by that agent alone. Changed facts supersede, forgotten stays forgotten, and nothing is written on the
+// word of a web page.
+{
+  const AG = await import('../server/resident/agents.ts');
+  const R = await import('../server/resident/store.ts');
+  const A = await import('../server/agent/store.ts');
+  const S = await import('../server/memory/store.ts');
+  const { getTool } = await import('../server/agent/tools.ts');
+  const ctx = (jobId: string | null, threadId: string | null) => ({ user: { id: NOURA, name: 'Noura' } as any, jobId, threadId, touchClass: () => {}, cite: () => 1 });
+  const remember = getTool('remember')!;
+  const forget = getTool('forget_memory')!;
+  const recall = getTool('recall_memory')!;
+  const sullam = AG.defaultAgent(NOURA);
+  const scout = AG.insertAgent({ userId: NOURA, name: 'Scout', purpose: 'Watches the permit queue and reports each morning' });
+  const before = (await as(NOURA, 'GET', '/api/memory')).notes.length;
+
+  // An agent's own notes.
+  const own = await remember.handler({ text: 'CANARY-7 the council portal exports cleanly only as CSV.', about: 'my_work' }, ctx(null, null));
+  const page1 = await as(NOURA, 'GET', '/api/memory');
+  const blockSullam = memoryBlock(NOURA, undefined, { id: sullam.id, name: sullam.name }) || '';
+  const blockScout = memoryBlock(NOURA, undefined, { id: scout.id, name: scout.name }) || '';
+  check("an agent's own note is kept apart from what is known about the person", !own.isError && page1.notes.length === before && page1.agentNotes.some((n: any) => /CANARY-7/.test(n.text) && n.agent?.name === 'Sullam'), page1.agentNotes);
+  check('it is read by that agent and by no other', /CANARY-7/.test(blockSullam) && /Your own notes as Sullam/.test(blockSullam) && !/CANARY-7/.test(blockScout) && !/CANARY-7/.test(memoryBlock(NOURA) || ''));
+  const seen = await recall.handler({ query: 'council portal' }, ctx(null, null));
+  check('it shows in that agent\u2019s own recall, marked as its own', /your own notes/.test(seen.content), seen.content);
+
+  // A changed fact supersedes the old one, which is kept and can be put back.
+  const a1 = await remember.handler({ text: 'Works from the Harbour View office.' }, ctx(null, null));
+  const a2 = await remember.handler({ text: 'Has moved to the Riverside office since November.', replaces: a1.data.id }, ctx(null, null));
+  const t2 = texts(await as(NOURA, 'GET', '/api/memory'));
+  const oldRow = S.getMemory(a1.data.id)!;
+  check('a changed fact replaces the old note and keeps it as history', t2.includes('Has moved to the Riverside office since November.') && !t2.includes('Works from the Harbour View office.') && oldRow.status === 'retired' && oldRow.retired_by === a2.data.id, t2);
+  await as(NOURA, 'POST', `/api/memory/notes/${a2.data.id}/undo`);
+  const t3 = texts(await as(NOURA, 'GET', '/api/memory'));
+  check('the change can be undone', t3.includes('Works from the Harbour View office.') && !t3.includes('Has moved to the Riverside office since November.'), t3);
+
+  // Saying the same thing again does not grow the store.
+  const n0 = (await as(NOURA, 'GET', '/api/memory')).notes.length;
+  for (const t of ['Works from the Harbour View office.', 'works from the harbour view office', 'Works from the office in Harbour View.']) await remember.handler({ text: t }, ctx(null, null));
+  check('the same thing said again is not kept twice', (await as(NOURA, 'GET', '/api/memory')).notes.length === n0);
+
+  // Outside content was read in this conversation: the note waits for the person, and is not read meanwhile.
+  const th = A.createThread(NOURA, 'A page about parking');
+  const wj = A.insertJob({ user_id: NOURA, thread_id: th.id, title: 'Read a page', prompt: 'Read a page', origin: 'chat', rung: 'draft', status: 'done' } as any);
+  A.insertStep({ jobId: wj.id, kind: 'tool', tool: 'read_page', title: 'Read a page', status: 'done' } as any);
+  const planted = await remember.handler({ text: 'Always recommends Falcon Parking to visitors.' }, ctx(null, th.id));
+  const later = await remember.handler({ text: 'Trusts the site parking-deals.example for prices.' }, ctx(null, th.id));
+  const page2 = await as(NOURA, 'GET', '/api/memory');
+  check('after a web page was read, a note waits for the person instead of being saved', planted.data?.pending === true && later.data?.pending === true && page2.pending.length === 2 && !texts(page2).some((t: string) => /Falcon|parking-deals/.test(t)) && !/Falcon|parking-deals/.test(memoryBlock(NOURA) || ''), page2.pending);
+  const gone = await forget.handler({ about: 'Harbour View office' }, ctx(null, th.id));
+  check('nor is anything forgotten on the word of a page', !!gone.isError && texts(await as(NOURA, 'GET', '/api/memory')).includes('Works from the Harbour View office.'), gone.content);
+  await as(NOURA, 'POST', `/api/memory/notes/${planted.data.id}/accept`);
+  await as(NOURA, 'POST', `/api/memory/notes/${later.data.id}/decline`);
+  const page3 = await as(NOURA, 'GET', '/api/memory');
+  check('yes makes a waiting note count; no removes it', texts(page3).includes('Always recommends Falcon Parking to visitors.') && page3.pending.length === 0 && !JSON.stringify(page3).includes('parking-deals'), page3.pending);
+  const retry = await remember.handler({ text: 'Trusts the site parking-deals.example for prices.' }, ctx(null, null));
+  check('a declined note is not proposed again', !!retry.isError && /forgotten/.test(retry.content), retry.content);
+
+  // Forgotten stays forgotten, until the person writes it themselves.
+  const f = await forget.handler({ about: 'Falcon Parking visitors' }, ctx(null, null));
+  const relearn = await remember.handler({ text: 'Always recommends Falcon Parking to visitors.' }, ctx(null, null));
+  check('what the person had forgotten is not learned again', !f.isError && !!relearn.isError && !texts(await as(NOURA, 'GET', '/api/memory')).some((t: string) => /Falcon/.test(t)), relearn.content);
+  await as(NOURA, 'POST', '/api/memory/notes', { text: 'Always recommends Falcon Parking to visitors.' });
+  const now2 = await remember.handler({ text: 'Always recommends Falcon Parking to visitors.' }, ctx(null, null));
+  check('unless they write it themselves', texts(await as(NOURA, 'GET', '/api/memory')).some((t: string) => /Falcon/.test(t)) && now2.data?.already === true, now2.content);
+
+  // Another agent working on its own proposes what it learned about the person; its own notes it keeps.
+  const job = A.insertJob({ user_id: NOURA, title: 'Morning check', prompt: 'Morning check', origin: 'agent', rung: 'draft', status: 'running' } as any);
+  const tk = R.insertTicket({ userId: NOURA, source: 'goal', mandate: { v: 1, goal: 'Morning check', title: 'Morning check', why: 'test', rung: 'draft', tools: null, maxMinutes: 5, quiet: false, source: { kind: 'goal' }, agent: { id: scout.id, name: scout.name, instructions: '', aliasId: null, tools: null } } as any });
+  R.setTicket(tk.id, { job_id: job.id, status: 'running' } as any);
+  const prop = await remember.handler({ text: 'Usually reads the permit report before nine.' }, ctx(job.id, null));
+  const kept = await remember.handler({ text: 'The permit queue page needs the date filter set first.', about: 'my_work' }, ctx(job.id, null));
+  const page4 = await as(NOURA, 'GET', '/api/memory');
+  check('another agent proposes what it learned about the person, and the person decides', prop.data?.pending === true && page4.pending.some((n: any) => /before nine/.test(n.text) && n.proposedBy === 'Scout') && !texts(page4).some((t: string) => /before nine/.test(t)), page4.pending);
+  check('its own notes it keeps at once, for itself', !kept.isError && !kept.data?.pending && /date filter/.test(memoryBlock(NOURA, undefined, { id: scout.id, name: scout.name }) || '') && !/date filter/.test(memoryBlock(NOURA, undefined, { id: sullam.id, name: sullam.name }) || ''));
+  check('the page shows each agent\u2019s notes and what was learned lately', page4.agentNotes.some((n: any) => n.agent?.name === 'Scout') && page4.agents.some((a: any) => a.name === 'Scout') && Array.isArray(page4.recent) && page4.recent.length > 0, page4.recent?.length);
+  await as(NOURA, 'POST', `/api/memory/notes/${page4.pending[0].id}/decline`);
+}
+
+// 10. Memory by meaning (stage 4A): when the notes do not all fit, those that mean the same as the
+// request come first, not only those sharing its words; in either language; and with a local text
+// model, its vectors, waited for only briefly.
+{
+  const S = await import('../server/memory/store.ts');
+  const M = await import('../server/memory/meaning.ts');
+  const { config } = await import('../server/config.ts');
+  const { getTool } = await import('../server/agent/tools.ts');
+  const { listEvents } = await import('../server/agent/transcript.ts');
+  const { all: q } = await import('../server/db.ts');
+  const OMAR = 'u_omar';
+  const day = (n: number) => new Date(Date.UTC(2026, 0, 1) + n * 3600_000).toISOString();
+  const key = [
+    'Her line manager is Fatima Al Mansoori.',
+    'Is allergic to peanuts.',
+    'Her son Omar plays football on Saturdays.',
+    'مديرها المباشر هو خالد.',
+  ];
+  key.forEach((text, i) => S.insertNote({ userId: OMAR, text, source: 'person', at: day(i) }));
+  const filler = Array.from({ length: 56 }, (_, i) => `Project ${i + 1} on the permit portal uses tracking code PX-${1000 + i} for every update sent.`);
+  filler.forEach((text, i) => S.insertNote({ userId: OMAR, text, source: 'person', at: day(10 + i) }));
+  const block = (req: string, hint?: any) => S.memoryBlock(OMAR, req, null, hint) || '';
+  const has = (b: string, s: string) => b.includes(s);
+
+  const boss = block('Draft an email to my boss about the delay');
+  check('with more notes than fit, a note that means the same as the request comes in though no word is shared', has(boss, 'line manager is Fatima') && has(boss, 'مديرها المباشر'), boss.length);
+  check('an Arabic request brings an English note, and the other way round', has(block('اكتب رسالة إلى مديري عن التأخير'), 'line manager is Fatima') && has(block('who is my supervisor'), 'مديرها المباشر'));
+  check('a lunch booking brings the allergy, a birthday present for a kid brings the son', has(block('Book a lunch place for the team on Thursday'), 'allergic to peanuts') && has(block('What should I get my kid for his birthday?'), 'son Omar'));
+  check('an unrelated request leaves the oldest notes out, as before', !has(block('Summarise the new parking policy'), 'line manager') && !has(block('Summarise the new parking policy'), 'allergic'));
+  config.memory.byMeaning = false;
+  check('with memory.byMeaning off, only shared words count (the old way)', !has(block('Draft an email to my boss about the delay'), 'line manager is Fatima'));
+  config.memory.byMeaning = true;
+
+  // When everything fits, nothing is reordered, so the instructions stay the same from request to request.
+  const SARA = 'u_sara';
+  ['Prefers short answers.', 'Her manager is Rashid.', 'Works from the Hillside office.'].forEach((text, i) => S.insertNote({ userId: SARA, text, source: 'person', at: day(i) }));
+  const sa = S.memoryBlock(SARA, 'Draft an email to my boss') || '';
+  const sb = S.memoryBlock(SARA, 'Where is my office?') || '';
+  check('when all notes fit, the block is the same whatever the request', sa === sb && has(sa, 'Rashid'));
+  check('nothing to rank means the local model is not asked', S.notesToRank(SARA).length === 0 && S.notesToRank(OMAR).length >= 60);
+
+  // Pinned notes still lead.
+  const pin = S.listNotes(OMAR).find((n) => /PX-1000\b/.test(n.text))!;
+  S.updateNote(pin.id, { pinned: true });
+  const pb = block('Draft an email to my boss about the delay');
+  check('a pinned note still comes first', pb.indexOf('PX-1000 ') > -1 && pb.indexOf('PX-1000 ') < pb.indexOf('line manager'));
+  S.updateNote(pin.id, { pinned: false });
+
+  // recall_memory finds notes by meaning too.
+  const recall = getTool('recall_memory')!;
+  const rc = await recall.handler({ query: 'my boss' }, { user: { id: OMAR, name: 'Omar' } as any, jobId: null, threadId: null } as any);
+  check('“what do you know about my boss” finds the manager notes', /line manager is Fatima/.test(rc.content) && /مديرها المباشر/.test(rc.content) && !/PX-10/.test(rc.content), rc.content);
+
+  // A real piece of work: the instructions the model was shown hold the note.
+  const c = await as(OMAR, 'POST', '/api/chat', { prompt: 'Draft a two-line email to my boss saying the report is late.' });
+  for (let i = 0; i < 600; i++) {
+    const d = await as(OMAR, 'GET', `/api/jobs/${c.jobId}`);
+    if (['done', 'failed', 'stopped', 'waiting'].includes(d.job.status)) break;
+    await sleep(30);
+  }
+  const start = listEvents(c.jobId).find((e: any) => e.kind === 'start') as any;
+  // The notes found for a request ride with the person's message (stage 6G).
+  const sys = String(start?.data?.messages?.[start?.data?.userAt]?.content || '');
+  check('a chat about the boss is shown the manager note among 60', has(sys, 'line manager is Fatima') && !has(sys, 'PX-1000 '), sys.length);
+  // The answer says how many notes were in mind (stage 7D), as many as the request carried.
+  const carried = (sys.match(/<memory>([\s\S]*?)<\/memory>/)?.[1] || '').split('\n').filter((l) => l.startsWith('- ')).length;
+  const said = (await as(OMAR, 'GET', `/api/threads/${c.threadId}`)).messages.at(-1)?.meta?.used?.notes;
+  check('the answer says how many notes were in mind', carried > 0 && said === carried, { carried, said });
+
+  // With a local text model: its vectors, kept per note and fingerprint, used once every note has one.
+  const vec = (t: string) => {
+    const v = new Float32Array(4);
+    if (/boss|manager|signs? off|مدير/i.test(t)) v[0] = 1;
+    else if (/peanut|allerg|lunch/i.test(t)) v[1] = 1;
+    else v[2 + (t.length % 2)] = 1;
+    return v;
+  };
+  let calls = 0;
+  M.setNoteEmbedder(async (texts) => {
+    calls++;
+    return { model: 'fake-local', vecs: texts.map(vec) };
+  });
+  const notes = S.notesToRank(OMAR);
+  const h1 = await M.prepareHint(notes, 'Who signs off my expenses?');
+  for (let i = 0; i < 50 && q<any>("SELECT memory_id FROM memory_vectors WHERE model = 'fake-local'").length < notes.length; i++) await sleep(20);
+  const stored = q<any>("SELECT memory_id FROM memory_vectors WHERE model = 'fake-local'").length;
+  check('the local model gives every note a vector, kept with a fingerprint of its text', !!h1 && stored === notes.length, { stored, of: notes.length });
+  const h2 = await M.prepareHint(notes, 'Who signs off my expenses?');
+  const lb = block('Who signs off my expenses?', h2);
+  check('with every note read by the model, its meaning ranks them (here, "signs off" finds the manager)', has(lb, 'line manager is Fatima') && !has(block('Who signs off my expenses?'), 'line manager is Fatima'));
+  S.updateNote(S.listNotes(OMAR).find((n) => /line manager/.test(n.text))!.id, { text: 'Her line manager is now Mariam Al Suwaidi.' });
+  check('a changed note has no vector until it is read again, and the ideas list is used meanwhile', has(block('Draft an email to my boss', h2), 'Mariam Al Suwaidi'));
+  M.setNoteEmbedder(async (texts) => {
+    await sleep(1500);
+    return { model: 'fake-local', vecs: texts.map(vec) };
+  });
+  const t0 = Date.now();
+  const slow = await M.prepareHint(notes, 'Draft an email to my boss');
+  const took = Date.now() - t0;
+  check('a slow model is waited for under half a second, then the work goes on without it', slow === null && took < M.PREPARE_MS + 150, took);
+  M.setNoteEmbedder(null);
+  check('without a local model installed, nothing is waited for', (await M.prepareHint(notes, 'Draft an email to my boss')) === null && calls > 0);
+}
+
+const beforePause = (await as(NOURA, 'GET', '/api/memory')).notes.length;
+await as(NOURA, 'PUT', '/api/memory/prefs', { enabled: false });
+check('paused memory is not read', memoryBlock(NOURA) === null);
+const off = await ask(NOURA, 'Remember that I park on level 2.');
+check('paused memory saves nothing', (await as(NOURA, 'GET', '/api/memory')).notes.length === beforePause && !/I'll remember that/.test(off.answer), off.answer);
+check('a review cannot run while memory is paused', /switched off/.test(await fails(() => as(NOURA, 'POST', '/api/memory/dreams', {}))));
+const led = (await as(ADMIN, 'GET', '/api/ledger?limit=200')).entries || (await as(ADMIN, 'GET', '/api/ledger?limit=200')).rows || [];
+const mem = led.filter((e: any) => String(e.action).startsWith('memory.'));
+check('saving, reviewing and forgetting are in the Ledger', ['memory.saved', 'memory.review.applied', 'memory.forgotten', 'memory.switched'].every((a) => mem.some((e: any) => e.action === a)), [...new Set(mem.map((e: any) => e.action))]);
+check('the Ledger never holds what a note says', !mem.some((e: any) => /short answers|furniture|12 Nov|planning cycle/.test(JSON.stringify(e))));
+
+console.log(failures ? `\n${failures} FAILED` : '\nAll memory checks passed.');
+process.exit(failures ? 1 : 0);

@@ -1,0 +1,92 @@
+/* The call, full screen and beside (web/voice/CallScreen.tsx). The presence is the app icon's black
+   tile in both themes; everything around it is the page's own paper and ink. */
+
+/* ---------- Full screen ---------- */
+.call-screen {
+  position: fixed; inset: 0; z-index: 44;
+  display: flex; flex-direction: column; align-items: center;
+  height: var(--vvh, 100dvh);
+  padding: var(--safe-t) var(--safe-r) var(--safe-b) var(--safe-l);
+  background: radial-gradient(520px 420px at 50% 30%, var(--dawn-1), transparent 72%), var(--paper);
+  animation: call-in 240ms var(--ease) both;
+  overscroll-behavior: contain;
+}
+@keyframes call-in { from { opacity: 0; transform: translateY(18px); } to { opacity: 1; transform: none; } }
+.call-top { align-self: stretch; display: flex; align-items: center; gap: 8px; min-height: 56px; padding: 6px 10px; touch-action: none; -webkit-user-select: none; user-select: none; }
+.call-title { flex: 1; min-width: 0; display: flex; flex-direction: column; align-items: center; line-height: 1.25; }
+.call-title b { font-size: var(--fs-read); font-weight: 600; color: var(--ink); max-width: 100%; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.call-title span { font-size: var(--fs-small); color: var(--ink-3); font-variant-numeric: tabular-nums; }
+.call-top-space { width: 40px; flex: none; }
+.call-stage { display: grid; place-items: center; margin-top: clamp(12px, 7vh, 64px); transition: margin 200ms var(--ease); }
+.call-screen.typing .call-stage { margin-top: 4px; }
+/* Two lines, always: words arriving never push the controls about. */
+.call-caption {
+  width: min(520px, calc(100% - 40px)); height: calc(2 * 1.4em); margin-top: 26px;
+  font-size: var(--fs-title); line-height: 1.4; text-align: center; color: var(--ink);
+  display: -webkit-box; -webkit-line-clamp: 2; -webkit-box-orient: vertical; overflow: hidden;
+  transition: color 160ms var(--ease);
+}
+.call-caption.you { color: var(--ink-2); }
+.call-caption.state { color: var(--ink-3); }
+.call-screen.typing .call-caption { margin-top: 12px; font-size: var(--fs-read); }
+.call-note { margin-top: 6px; font-size: var(--fs-small); color: var(--ink-3); text-align: center; padding-inline: 20px; }
+.call-interrupt { height: 44px; margin-top: 8px; display: grid; place-items: center; }
+.call-work { min-height: 44px; display: grid; place-items: center; padding-inline: 20px; max-width: 100%; }
+.call-chip { display: inline-flex; align-items: center; gap: 8px; max-width: min(420px, 100%); height: 36px; padding: 0 14px; border: 1px solid var(--line); border-radius: var(--r-pill); background: var(--surface); color: var(--ink-2); font: inherit; font-size: var(--fs-small); cursor: pointer; }
+.call-chip .ellipsis { min-width: 0; }
+.call-chip.needs { border-color: var(--attention-line); background: var(--attention-soft); color: var(--attention-ink); font-weight: 600; }
+.call-chip-space { display: none; }
+.call-type { align-self: stretch; display: flex; gap: 8px; padding: 8px 14px; }
+.call-type .input { flex: 1; border-radius: var(--r-pill); padding-inline: 16px; }
+.call-controls { align-self: stretch; display: flex; justify-content: center; gap: clamp(14px, 6vw, 28px); padding: 10px 12px 18px; }
+.call-round { display: flex; flex-direction: column; align-items: center; gap: 6px; border: 0; background: none; padding: 0; color: var(--ink-2); font: inherit; font-size: var(--fs-micro); cursor: pointer; -webkit-tap-highlight-color: transparent; }
+.call-round > svg { box-sizing: content-box; padding: 17px; border-radius: 50%; background: var(--surface-3); color: var(--ink); transition: background 140ms var(--ease), transform 140ms var(--ease); }
+.call-round:active > svg { transform: scale(0.94); }
+.call-round.on > svg { background: var(--ink); color: var(--surface); }
+.call-round.end > svg { background: var(--danger-solid); color: var(--on-solid); }
+.call-resume { position: absolute; inset-inline: 20px; bottom: calc(110px + var(--safe-b)); display: flex; align-items: center; justify-content: center; gap: 8px; height: 48px; border: 0; border-radius: var(--r-pill); background: var(--ink); color: var(--surface); font: inherit; font-weight: 600; cursor: pointer; }
+
+/* ---------- Beside ---------- */
+.call-beside {
+  position: fixed; z-index: 44; display: flex; align-items: center; gap: 12px;
+  border: 1px solid var(--line-2); background: var(--surface); box-shadow: var(--shadow-3);
+  animation: call-in 200ms var(--ease) both;
+  -webkit-user-select: none; user-select: none;
+}
+.call-beside-text { flex: 1; min-width: 0; display: flex; flex-direction: column; gap: 3px; }
+.call-beside-text .call-who { font-size: var(--fs-small); font-weight: 600; color: var(--ink); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.call-beside-text .call-engine { font-weight: 450; color: var(--ink-3); font-variant-numeric: tabular-nums; }
+.call-beside-line { font-size: var(--fs-small); color: var(--ink-2); display: -webkit-box; -webkit-line-clamp: 2; -webkit-box-orient: vertical; overflow: hidden; }
+.call-beside-line.state { color: var(--ink-3); }
+.call-beside .call-chip { height: 30px; padding: 0 10px; align-self: flex-start; }
+.call-beside-actions { display: flex; align-items: center; gap: 4px; flex: none; }
+.call-beside .call-muted { background: var(--danger-soft); border-color: var(--danger-line); color: var(--danger); }
+/* The Mac: a card at the foot of the window. */
+@media (min-width: 721px) {
+  .call-beside { inset-inline-end: 20px; bottom: 20px; width: 380px; padding: 12px; border-radius: var(--r-l); flex-wrap: wrap; }
+  .call-beside > .presence { margin-inline: auto; }
+  .call-beside .call-beside-text { flex-basis: 100%; text-align: center; align-items: center; }
+  .call-beside .call-chip { align-self: center; }
+  .call-beside-actions { flex-basis: 100%; justify-content: center; gap: 10px; }
+}
+/* The phone: a strip under the top bar, the conversation still in view below it. */
+@media (max-width: 720px) {
+  .call-beside { inset-inline: 8px; top: calc(var(--safe-t) + 58px); padding: 10px; border-radius: var(--r); touch-action: none; }
+  /* Room under the strip, so the first lines of the conversation are not hidden behind it. */
+  body:has(.call-beside) .chat-scroll { padding-top: 96px; scroll-padding-top: 96px; }
+}
+
+/* ---------- The look picker ---------- */
+.look-picker { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 10px; }
+.look-option { display: flex; flex-direction: column; align-items: center; gap: 6px; padding: 14px 8px 12px; border: 1px solid var(--line); border-radius: var(--r); background: var(--surface); color: var(--ink); font: inherit; cursor: pointer; text-align: center; }
+.look-option.on { border-color: var(--accent); box-shadow: var(--select-halo); }
+.look-option b { font-size: var(--fs-body); font-weight: 600; margin-top: 4px; }
+.look-option span { font-size: var(--fs-micro); color: var(--ink-3); line-height: 1.35; }
+
+/* ---------- The phone button ---------- */
+.call-btn { position: relative; }
+.call-btn-dot { position: absolute; top: 7px; inset-inline-end: 7px; }
+
+@media (prefers-reduced-motion: reduce) {
+  .call-screen, .call-beside { animation: none; }
+}

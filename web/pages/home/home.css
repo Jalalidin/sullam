@@ -1,0 +1,318 @@
+/* Home and conversations. */
+
+/* ---------- home: a new chat ----------
+   Centred like a desktop assistant: the orb and greeting, one composer, a few suggestions.
+   Nothing else is on the page, so the box is where the eye lands. */
+.main:has(> .home) {
+  background:
+    radial-gradient(900px 440px at 22% -120px, var(--dawn-1), transparent 70%),
+    var(--paper);
+  background-attachment: local;
+}
+.main:has(> .home) { display: flex; flex-direction: column; }
+.home { flex: 1; display: flex; flex-direction: column; justify-content: center; max-width: 1120px; position: relative; padding-bottom: max(60px, 16vh); }
+.home-hero { position: relative; width: 100%; max-width: 760px; margin: 0 auto; display: flex; flex-direction: column; align-items: stretch; gap: 14px; }
+.home-hello { display: flex; align-items: center; justify-content: center; gap: 14px; margin-bottom: 10px; font-family: var(--display); font-weight: 600; font-size: var(--fs-display); line-height: 1.05; letter-spacing: var(--display-track); text-align: center; color: var(--ink-3); animation: none; }
+.home-hello em { font-style: normal; color: var(--ink); }
+.home-orb { flex: none; }
+:root[lang="ar"] .home-hello { font-family: var(--arabic); font-weight: 600; font-size: var(--fs-display); line-height: 1.3; }
+/* The one quiet line: something needs this person, or Sullam is at work. */
+.home-status { align-self: center; display: inline-flex; align-items: center; gap: 8px; height: 30px; margin: -8px 0 6px; padding: 0 12px; border-radius: var(--r-pill); color: var(--ink-2); font-size: var(--fs-body); font-weight: 550; text-decoration: none; animation: none; transition: background 140ms, color 140ms; }
+.home-status:hover { background: var(--side-hover); color: var(--ink); text-decoration: none; }
+.home-status.attn { color: var(--accent-text); }
+.home-status svg { color: currentColor; opacity: 0.7; }
+/* z-index: the entrance animation makes the composer its own layer; keep it (and its menus) above what follows. */
+.home-hero .ag-composer { animation: none; z-index: 3; border-radius: var(--r-l); padding: 14px 14px 10px; }
+/* The box is drawn again once a model is connected; it stays where it is instead of rising a second time. */
+.home-hero.settled .ag-composer { animation: none; }
+@keyframes home-rise { from { opacity: 0; transform: translateY(10px); } to { opacity: 1; transform: none; } }
+
+.home-pills { display: flex; flex-wrap: wrap; justify-content: center; gap: 8px; margin-top: 2px; }
+.home-pill { display: inline-flex; align-items: center; gap: 7px; max-width: 100%; height: 34px; padding: 0 14px; border-radius: var(--r-pill); border: 1px solid transparent; background: var(--fill); color: var(--ink-2); font: inherit; font-size: var(--fs-body); cursor: pointer; text-decoration: none; backdrop-filter: blur(6px); -webkit-backdrop-filter: blur(6px); transition: border-color 140ms, background 140ms, color 140ms, transform 140ms var(--ease); }
+.home-pill:hover { background: var(--fill-2); color: var(--ink); text-decoration: none; }
+.home-pill:active { transform: scale(0.97); }
+.home-pill > svg { flex: none; color: var(--ink-3); }
+.home-pill .ellipsis { min-width: 0; max-width: 300px; }
+.home-pill.live > svg { color: var(--spark-text); }
+.home-pill.skill > svg { color: var(--sullam-text); }
+.home-pill.skill b { font-family: var(--mono); font-size: var(--fs-small); font-weight: 600; color: var(--sullam-text); }
+.home-hint { display: flex; flex-wrap: wrap; align-items: center; justify-content: center; gap: 6px 8px; margin: 14px 0 0; color: var(--ink-3); font-size: var(--fs-small); text-align: center; animation: none; }
+.home-hint > svg { flex: none; }
+.home-hint a { display: inline-flex; align-items: center; gap: 4px; font-weight: 600; color: var(--accent-text); }
+/* The one-step offer while no model is connected: the tools already signed in on this computer. */
+.home-connect { display: flex; align-items: center; gap: 12px; width: min(620px, 100%); margin: 16px auto 0; padding: 12px 14px; border: 1px solid var(--edge); border-radius: var(--r); background: var(--surface); text-align: start; animation: none; }
+.home-connect-ico { flex: none; display: grid; place-items: center; width: 36px; height: 36px; border-radius: var(--r-s); background: var(--sullam-soft); color: var(--sullam-text); }
+.home-connect-txt { display: flex; flex-direction: column; gap: 2px; min-width: 0; flex: 1; }
+.home-connect-txt b { font-size: var(--fs-body); font-weight: 600; color: var(--ink); }
+.home-connect-txt span { font-size: var(--fs-small); line-height: 1.45; color: var(--ink-3); }
+.home-connect-txt .home-connect-err { color: var(--danger); }
+.home-connect-act { flex: none; display: flex; flex-direction: column; align-items: center; gap: 6px; }
+.home-connect-more { display: inline-flex; align-items: center; gap: 4px; font-size: var(--fs-small); font-weight: 550; color: var(--ink-3); }
+.home-connect-more:hover { color: var(--ink); text-decoration: none; }
+@media (max-width: 560px) {
+  .home-connect { flex-wrap: wrap; }
+  .home-connect-act { flex-direction: row; width: 100%; justify-content: space-between; }
+}
+
+/* ---------- conversation ---------- */
+.chat { display: flex; flex-direction: column; height: 100%; min-height: 0; }
+.chat-top { flex: none; }
+/* No smooth scrolling here: the view follows a streaming answer frame by frame (Chat.tsx). */
+.chat-scroll { flex: 1; min-height: 0; overflow-y: auto; }
+.chat-col { max-width: 768px; margin: 0 auto; padding: 0 24px; width: 100%; }
+.chat-scroll .chat-col { padding-top: 22px; padding-bottom: 24px; display: flex; flex-direction: column; gap: 26px; }
+.chat-block { display: flex; flex-direction: column; gap: 10px; }
+.chat-user { display: flex; flex-direction: column; align-items: flex-end; animation: ag-in 180ms var(--ease) both; }
+/* Shown the moment it is sent, before Sullam has it: the same bubble, a little fainter. */
+.chat-user.sending .chat-bubble { opacity: 0.7; }
+.chat-onscreen { display: inline-flex; align-items: center; gap: 5px; max-width: min(560px, 86%); margin-top: 4px; }
+.chat-onscreen > span { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.chat-onscreen svg { flex: none; }
+.chat-bubble { max-width: min(560px, 82%); padding: 10px 16px; border-radius: var(--r-l); background: var(--surface-3); color: var(--ink); font-size: var(--fs-read); line-height: 1.55; white-space: pre-wrap; overflow-wrap: anywhere; }
+/* What a person can do with a message: quiet icons with their names as tooltips. The newest answer
+   keeps them in view; earlier messages show them on hover or focus, and touch screens always. */
+.chat-acts { display: inline-flex; align-items: center; gap: 1px; opacity: 0; transition: opacity 160ms var(--ease); }
+.chat-acts .btn { color: var(--ink-3); }
+.chat-acts .btn:hover, .chat-acts .btn.on { color: var(--ink); }
+.chat-user:hover .chat-acts, .chat-answer:hover .chat-acts, .chat-block.last .chat-answer .chat-acts, .chat-acts:focus-within, .chat-acts:has([aria-expanded="true"]) { opacity: 1; }
+@media (hover: none) { .chat-acts { opacity: 1; } }
+/* Under a sent message the row takes little room of its own, so the answer stays close. */
+.chat-user-acts { margin-top: 2px; margin-bottom: -12px; margin-inline-end: -5px; }
+/* A sent message being changed in place: the box takes the bubble's spot, with what will happen said under it. */
+.chat-edit { width: min(560px, 100%); display: flex; flex-direction: column; gap: 8px; }
+.chat-edit-box { width: 100%; height: auto; min-height: 64px; padding: 10px 16px; border-radius: var(--r-l); font-size: var(--fs-read); line-height: 1.55; resize: none; }
+.chat-edit-note { margin: 0; text-align: start; }
+.chat-edit-acts { display: flex; justify-content: flex-end; gap: 8px; }
+.chat-edited { display: inline-flex; align-items: center; gap: 5px; margin-top: 4px; color: var(--ink-3); text-decoration: none; }
+.chat-edited:hover { color: var(--ink); text-decoration: underline; }
+/* Thumbs up and down: the chosen one is filled in. The line that asks why sits under the row. */
+.chat-rate.on svg { fill: currentColor; fill-opacity: 0.2; }
+.chat-rate-why { flex-basis: 100%; display: flex; gap: 6px; max-width: 520px; margin-top: 2px; }
+.chat-rate-why .input { flex: 1; min-width: 0; height: 32px; }
+.btn .chat-stop-ico { fill: currentColor; width: 10px; height: 10px; }
+.chat-answer { animation: ag-in 180ms var(--ease) both; }
+.chat-answer-body { min-width: 0; }
+.chat-answer-body .md { font-size: var(--fs-read); line-height: 1.7; }
+.chat-answer-body .md blockquote { background: var(--surface); border: 1px solid var(--edge); border-inline-start: 3px solid var(--accent); border-radius: var(--r-s); padding: 10px 14px; color: var(--ink); font-size: var(--fs-body); }
+/* The foot keeps its height while the answer is written, so the actions arrive without a jump. */
+.chat-answer-foot { display: flex; align-items: center; gap: 8px; min-height: 28px; margin-top: 6px; flex-wrap: wrap; }
+.chat-answer-foot > .chat-acts:first-child { margin-inline-start: -6px; }
+/* An answer's sources (Chat.tsx SourceRow): a few sites or documents, then how many in all. */
+.src-row { display: flex; flex-wrap: wrap; align-items: center; gap: 6px; margin-top: 12px; }
+.src-chip, .src-all { display: inline-flex; align-items: center; gap: 7px; max-width: 220px; height: 28px; padding: 0 10px 0 5px; border: 1px solid var(--line); border-radius: var(--r-pill); background: var(--paper); color: var(--ink-2); font: inherit; font-size: var(--fs-small); cursor: pointer; transition: background 140ms, border-color 140ms, color 140ms; }
+[dir="rtl"] .src-chip { padding: 0 5px 0 10px; }
+.src-chip > svg { flex: none; margin-inline-start: 4px; color: var(--ink-3); }
+.src-all { padding: 0 11px; border-color: transparent; background: var(--fill); }
+.src-chip:hover, .src-all:hover { background: var(--fill-2); border-color: var(--line-2); color: var(--ink); }
+.src-chip:focus-visible, .src-all:focus-visible { outline: none; box-shadow: var(--focus); }
+.src-initial { display: inline-grid; place-items: center; flex: none; width: 19px; height: 19px; border-radius: 50%; background: var(--fill-2); color: var(--ink-2); font-size: var(--fs-micro); font-weight: 700; line-height: 1; }
+.chat-model { display: inline-flex; gap: 4px; align-items: center; }
+/* Second opinion: the same question asked of another AI plan. The button stays in view on the
+   newest answer; the request shows as a quiet line, not as a new message. */
+.chat-second-btn { display: inline-flex; align-items: center; gap: 6px; height: 30px; padding: 0 12px; border: 0; border-radius: var(--r-pill); background: var(--fill); color: var(--ink-2); font: inherit; font-size: var(--fs-small); cursor: pointer; transition: background 140ms, border-color 140ms, color 140ms; }
+.chat-second-btn:hover, .chat-second-btn[aria-expanded="true"] { background: var(--fill-2); color: var(--ink); }
+.chat-second-btn:focus-visible { outline: none; box-shadow: var(--focus); }
+.chat-second-btn svg { flex: none; color: var(--ink-3); }
+.chat-second { display: flex; align-items: center; justify-content: center; gap: 6px; color: var(--ink-3); font-size: var(--fs-small); animation: ag-in 180ms var(--ease) both; }
+.chat-second b { font-weight: 600; color: var(--ink-2); }
+.chat-second svg { flex: none; }
+.chat-writing { display: inline-flex; align-items: center; gap: 4px; height: 28px; padding-inline-start: 2px; }
+.chat-writing i { width: 5px; height: 5px; border-radius: 50%; background: var(--ink-4); animation: chat-dot 1.2s ease-in-out infinite; }
+.chat-writing i:nth-child(2) { animation-delay: 150ms; }
+.chat-writing i:nth-child(3) { animation-delay: 300ms; }
+@keyframes chat-dot { 0%, 60%, 100% { opacity: 0.4; transform: none; } 30% { opacity: 1; transform: translateY(-2px); } }
+
+/* a turn that failed */
+.chat-error { display: flex; align-items: flex-start; gap: 10px; padding: 10px 12px; border: 1px solid var(--danger-line); border-radius: var(--r); background: color-mix(in oklab, var(--danger-soft) 45%, var(--surface)); font-size: var(--fs-body); line-height: 1.45; animation: ag-in 180ms var(--ease) both; }
+.chat-error > svg { flex: none; margin-top: 2px; color: var(--danger); }
+.chat-error-cause { margin-top: 2px; color: var(--ink-2); overflow-wrap: anywhere; }
+.chat-error .btn { flex: none; }
+
+/* The work behind an answer: one quiet line. A click opens the steps. */
+.chat-work { display: flex; flex-direction: column; gap: 8px; animation: ag-in 180ms var(--ease) both; }
+.chat-work-head { display: flex; align-items: center; gap: 2px; min-height: 28px; }
+.chat-work-line { min-width: 0; max-width: 100%; display: inline-flex; align-items: center; gap: 6px; height: 28px; padding: 0 8px; margin-inline-start: -8px; border: 0; border-radius: var(--r-xs); background: transparent; color: var(--ink-3); font: inherit; font-size: var(--fs-body); font-variant-numeric: tabular-nums; text-align: start; }
+/* Done, the work line is a soft pill that opens the steps. */
+button.chat-work-line { cursor: pointer; height: 30px; padding: 0 12px; margin-inline-start: 0; border-radius: var(--r-pill); background: var(--fill); transition: background 140ms, color 140ms; }
+button.chat-work-line:hover { background: var(--fill-2); color: var(--ink-2); }
+button.chat-work-line:focus-visible { outline: none; box-shadow: var(--focus); }
+.chat-work-line > svg { flex: none; }
+.chat-work-label { min-width: 0; }
+/* The model's own thinking, as it comes: quieter than a step, no shimmer, so it reads as passing thought. */
+.chat-work:is(.running, .queued) .chat-work-label.thought { animation: none; background: none; color: var(--ink-3); font-style: italic; }
+.chat-work-more { flex: none; white-space: nowrap; }
+.chat-work.waiting .chat-work-line { color: var(--attention-ink); }
+/* While it works, a soft light passes over the name of the step in hand. */
+.chat-work:is(.running, .queued) .chat-work-label { background: linear-gradient(100deg, var(--ink-3) 40%, var(--ink) 50%, var(--ink-3) 60%) 100% 0 / 250% 100%; -webkit-background-clip: text; background-clip: text; color: transparent; animation: chat-shimmer 2.4s linear infinite; }
+@keyframes chat-shimmer { to { background-position: 0% 0; } }
+/* Closed, the arrow points along the line; open, it points down at the steps. */
+.chat-work-chev { flex: none; color: var(--ink-4); transform: rotate(-90deg); transition: transform 160ms var(--ease); }
+[dir="rtl"] .chat-work-chev { transform: rotate(90deg); }
+.chat-work-chev.open, [dir="rtl"] .chat-work-chev.open { transform: none; }
+.chat-work-panel { opacity: 0; transition: opacity 160ms var(--ease); }
+.chat-work-head:hover .chat-work-panel, .chat-work-panel:focus-visible, .chat-work-panel.on, .chat-work.active .chat-work-panel { opacity: 1; }
+@media (hover: none) { .chat-work-panel { opacity: 1; } }
+/* A phone opens the steps in place; the work panel is in the conversation's menu. */
+@media (max-width: 720px) { .chat-work-panel { display: none; } }
+.chat-work .btn.on { background: var(--surface-2); color: var(--accent); }
+.chat-work-body { display: flex; flex-direction: column; gap: 10px; margin-inline-start: 2px; padding-block: 2px; padding-inline-start: 14px; border-inline-start: 1px solid var(--line-2); animation: ag-in 180ms var(--ease) both; }
+.chat-decided { display: flex; flex-direction: column; gap: 4px; color: var(--ink-3); }
+.chat-continue { display: flex; align-items: center; gap: 10px; margin-top: 4px; padding: 10px 14px; border: 1px solid var(--edge); border-radius: var(--r); background: var(--surface-2); color: var(--ink-2); font-size: var(--fs-small); }
+.chat-continue > svg { flex: none; color: var(--ink-3); }
+.chat-decided > span { display: inline-flex; gap: 5px; align-items: center; min-width: 0; }
+.chat-decided-what { flex: 1; min-width: 0; color: var(--ink-3); }
+
+/* The running task's checklist, kept in view above the box. */
+.chat-plan { margin-bottom: 8px; border: 1px solid var(--edge); border-radius: var(--r); background: var(--surface); animation: ag-in 200ms var(--ease) both; }
+.chat-plan-head { width: 100%; display: flex; align-items: center; gap: 8px; height: 36px; padding: 0 12px; border: 0; border-radius: inherit; background: transparent; color: var(--ink-2); font: inherit; font-size: var(--fs-body); cursor: pointer; text-align: start; }
+.chat-plan-head:focus-visible { outline: none; box-shadow: var(--focus); }
+.chat-plan-head > svg { flex: none; color: var(--ink-3); }
+.chat-plan-at { flex: none; color: var(--ink); font-weight: 550; font-variant-numeric: tabular-nums; }
+.chat-plan-now { min-width: 0; }
+.chat-plan-body { max-height: min(34vh, 240px); overflow-y: auto; padding: 0 12px 10px; }
+
+.chat-foot { position: relative; flex: none; padding: 10px 0 14px; background: linear-gradient(to bottom, transparent, var(--paper) 30%); }
+/* "Jump to latest" floats just above the composer while the person reads further up. */
+.chat-jump-wrap { position: absolute; inset-inline: 0; bottom: calc(100% + 4px); z-index: 2; display: flex; justify-content: center; pointer-events: none; }
+.chat-jump { pointer-events: auto; display: inline-flex; align-items: center; gap: 6px; height: 30px; padding-inline: 10px 13px; border: 1px solid var(--line-2); border-radius: var(--r-pill); background: var(--surface); color: var(--ink-2); font: inherit; font-size: var(--fs-small); font-weight: 550; box-shadow: var(--shadow-2); cursor: pointer; animation: ag-in 180ms var(--ease) both; transition: border-color 140ms, color 140ms; }
+.chat-jump:hover { border-color: var(--line-3); color: var(--ink); }
+.chat-jump:focus-visible { outline: none; box-shadow: var(--shadow-2), var(--focus); }
+.chat-jump.live > svg { color: var(--spark-text); animation: pulse 1.6s ease-in-out infinite; }
+.chat-note { display: flex; gap: 5px; align-items: center; justify-content: center; margin-top: 8px; text-align: center; }
+.chat-readonly { display: flex; gap: 6px; align-items: center; padding: 12px; border: 1px dashed var(--line-2); border-radius: var(--r); }
+
+@media (max-width: 720px) {
+  .chat-col { padding: 0 12px; }
+  .chat-hide-sm { display: none; }
+  .chat-note { display: none; }
+}
+
+/* conversation options and what shaped a message */
+.chat-top h1 { display: flex; align-items: center; gap: 6px; cursor: default; }
+.chat-kind { flex: none; color: var(--ink-3); }
+.chat-about { min-width: 0; max-width: 220px; }
+.chat-side-btn { position: relative; }
+.chat-side-btn .pip { position: absolute; top: -1px; inset-inline-end: -3px; min-width: 14px; height: 14px; padding: 0 3px; border-radius: var(--r-pill); background: var(--surface-3); border: 1px solid var(--line-2); color: var(--ink-2); font-size: 9.5px; font-weight: 700; display: grid; place-items: center; }
+/* In a branch: where the copied messages end and its own begin. */
+.chat-branch-mark { display: flex; align-items: center; gap: 12px; color: var(--ink-3); font-size: var(--fs-small); }
+.chat-branch-mark::before, .chat-branch-mark::after { content: ""; flex: 1; height: 1px; background: var(--line); }
+.chat-branch-mark > span { display: inline-flex; align-items: center; gap: 6px; min-width: 0; }
+.chat-branch-mark a { max-width: 320px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; color: var(--ink-2); font-weight: 550; }
+/* A side chat in the right-hand panel: the same conversation view, narrower and without its own bar. */
+.chat-side .chat-col { max-width: none; padding-inline: 14px; }
+.chat-side .chat-scroll .chat-col { padding-top: 14px; gap: 16px; }
+.chat-side .chat-bubble { max-width: 92%; }
+.chat-side .chat-foot { padding: 6px 0 12px; background: none; }
+.chat-pinned { flex: none; color: var(--accent-text); }
+.chat-rename { height: 32px; font-size: var(--fs-read); font-weight: 600; max-width: 520px; }
+.menu.chat-menu { min-width: 230px; }
+.chat-user-meta { display: flex; flex-wrap: wrap; justify-content: flex-end; align-items: center; gap: 6px; margin-bottom: 6px; }
+.cm-skill.static { height: 24px; padding-inline: 8px; font-size: var(--fs-small); animation: none; }
+.chat-effort { display: inline-flex; align-items: center; gap: 4px; }
+
+@media (prefers-reduced-motion: reduce) {
+  .chat-writing i, .chat-jump.live > svg { animation: none; }
+  .chat-work:is(.running, .queued) .chat-work-label { animation: none; background: none; color: var(--ink-2); }
+}
+
+/* What the agent noticed in a message: one short card each, under the answer. */
+.notice-stack { display: flex; flex-direction: column; gap: 6px; margin: 2px 0 14px; }
+.notice-card { border: 1px solid var(--line); border-radius: var(--r); background: var(--surface-2); color: var(--ink-2); font-size: var(--fs-small); }
+.notice-card.settled { background: transparent; }
+.notice-card.undone { color: var(--ink-3); }
+.notice-card.undone b { font-weight: 500; text-decoration: line-through; }
+.notice-card.failed { border-color: color-mix(in srgb, var(--danger) 40%, var(--line)); }
+.notice-row { display: flex; align-items: center; gap: 10px; padding-block: 8px; padding-inline: 12px 10px; flex-wrap: wrap; }
+.notice-icon { flex: none; color: var(--ink-3); }
+.notice-card:not(.settled) .notice-icon { color: var(--accent); }
+.notice-txt { min-width: 0; line-height: 1.45; }
+.notice-txt b { color: var(--ink); font-weight: 600; }
+.notice-lead { color: var(--ink-2); }
+.notice-when { color: var(--ink-3); }
+.notice-note { display: block; color: var(--danger); margin-top: 2px; }
+.notice-acts { display: flex; gap: 4px; flex: none; margin-inline-start: auto; }
+.notice-always { display: flex; align-items: center; gap: 6px; padding-block: 6px 8px; padding-inline: 37px 10px; border-top: 1px solid var(--line); color: var(--ink-2); flex-wrap: wrap; }
+.notice-edit { display: flex; flex-direction: column; gap: 8px; padding-block: 4px 12px; padding-inline: 37px 12px; }
+.notice-edit-row { display: flex; gap: 8px; flex-wrap: wrap; }
+.notice-edit-row > .input, .notice-edit-row > .select { flex: 1 1 140px; width: auto; }
+.notice-edit-acts { display: flex; justify-content: flex-end; gap: 6px; }
+
+/* Once, on the phone: an offer to turn notifications on. */
+.home-push { display: flex; align-items: center; gap: 10px; margin-top: 14px; padding: 10px 10px 10px 14px; border: 1px solid var(--line); border-radius: var(--r); background: var(--surface); color: var(--ink-2); font-size: var(--fs-small); }
+.home-push > svg { flex: none; color: var(--ink-3); }
+
+/* Home on a phone: what needs you, your agents, recent chats. */
+.hp { display: flex; flex-direction: column; gap: 26px; width: 100%; max-width: 640px; margin: 24px auto 0; padding-bottom: calc(24px + var(--safe-b)); }
+.hp-sec { display: flex; flex-direction: column; gap: 10px; }
+.hp-head { display: flex; align-items: center; justify-content: space-between; gap: 12px; padding-inline: 4px; }
+.hp-head h2 { display: inline-flex; align-items: center; gap: 8px; margin: 0; font-size: var(--fs-read); font-weight: 650; color: var(--ink); }
+.hp-count { min-width: 22px; height: 22px; padding: 0 7px; border-radius: var(--r-pill); background: var(--fill-2); color: var(--ink-2); font-size: var(--fs-small); font-weight: 600; line-height: 22px; text-align: center; }
+.hp-all { font-size: var(--fs-body); font-weight: 550; color: var(--ink-2); }
+.hp-need { display: flex; flex-direction: column; gap: 6px; }
+.hp-from { padding-inline: 4px; font-size: var(--fs-small); color: var(--ink-3); }
+/* One filled card per section; the rows inside are divided by a line that starts after the icon. */
+.hp-list { display: flex; flex-direction: column; border: 1px solid var(--edge); border-radius: var(--r-l); background: var(--surface); overflow: hidden; }
+.hp-row { position: relative; display: flex; align-items: center; gap: 12px; min-height: 62px; padding: 10px 16px; color: var(--ink); text-decoration: none; transition: background 120ms; }
+.hp-row:hover { text-decoration: none; }
+.hp-row + .hp-row::before { content: ""; position: absolute; top: 0; inset-inline: 64px 0; height: 1px; background: var(--edge); }
+.hp-row:active { background: var(--fill); }
+/* An agent's face: its initials on its own tone; while it works, a ring turns slowly around it. */
+.hp-av { position: relative; flex: none; display: grid; place-items: center; }
+.hp-av .avatar { width: 36px; height: 36px; font-size: var(--fs-small); }
+.hp-av.live::after { content: ""; position: absolute; inset: -4px; border-radius: 50%; border: 2px solid transparent; border-top-color: var(--spark); animation: spin 1.6s linear infinite; }
+@media (prefers-reduced-motion: reduce) { .hp-av.live::after { animation: none; } }
+.hp-ico { flex: none; display: grid; place-items: center; width: 36px; height: 36px; border-radius: 50%; background: var(--fill); color: var(--ink-2); }
+.hp-txt { flex: 1; min-width: 0; display: flex; flex-direction: column; gap: 2px; }
+.hp-txt b { font-weight: 600; font-size: var(--fs-body); }
+.hp-txt b.hp-bold { font-weight: 700; }
+.hp-txt > span { font-size: var(--fs-small); color: var(--ink-3); }
+.hp-txt > span.hp-live { color: var(--ink-2); }
+.hp-time { font-variant-numeric: tabular-nums; }
+.hp-ico.due { background: var(--accent-soft); color: var(--accent-text); }
+.hp-ico.bad { background: var(--danger-soft); color: var(--danger); }
+.hp-row > .btn.sm { flex: none; }
+/* Home on the Mac (stage 8A): the box sits higher when there is a glance under it, then two columns. */
+.home.has-glance { justify-content: flex-start; padding-top: clamp(32px, 12vh, 140px); }
+.hp.wide { display: grid; grid-template-columns: minmax(0, 1.25fr) minmax(0, 1fr); gap: 28px; max-width: 1000px; margin-top: 40px; animation: rise 220ms var(--ease) both; }
+.hp.wide.one { grid-template-columns: minmax(0, 1fr); max-width: 760px; }
+.hp-col { display: flex; flex-direction: column; gap: 26px; min-width: 0; }
+@media (max-width: 980px) { .hp.wide { grid-template-columns: minmax(0, 1fr); max-width: 640px; } }
+@media (prefers-reduced-motion: reduce) { .hp.wide { animation: none; } }
+/* Home on a phone: a smaller greeting, so the box and the lists come into view. */
+@media (max-width: 720px) {
+  .home-hello { justify-content: flex-start; gap: 12px; margin: 6px 4px 6px; font-size: var(--fs-title); }
+  :root[lang="ar"] .home-hello { font-size: var(--fs-title); }
+  .home-orb { zoom: 0.8; }
+}
+/* The top of a long conversation's page (Chat.tsx EarlierMessages). */
+.chat-earlier { display: flex; justify-content: center; padding: 8px 0 18px; }
+/* Questions to ask next, under the newest answer (Chat.tsx FollowUps): quiet lines, each a click to send. */
+.chat-next { display: flex; flex-direction: column; align-items: flex-start; gap: 2px; margin: 4px 0 8px; animation: rise 200ms var(--ease) both; }
+.chat-next-q { display: inline-flex; align-items: flex-start; gap: 10px; max-width: 100%; padding: 7px 12px 7px 8px; border: 0; border-radius: var(--r-s); background: transparent; color: var(--ink-2); font: inherit; font-size: var(--fs-body); text-align: start; cursor: pointer; transition: background 140ms, color 140ms; }
+.chat-next-q.rtl { padding: 7px 8px 7px 12px; }
+.chat-next-q.rtl > svg { transform: scaleX(-1); }
+.chat-next-q > svg { flex: none; margin-top: 3px; color: var(--ink-3); }
+.chat-next-q:hover { background: var(--fill); color: var(--ink); }
+.chat-next-q:focus-visible { outline: none; box-shadow: var(--focus); }
+/* What shaped an answer (Chat.tsx ShapedLine): one quiet line of links. */
+.chat-shaped { display: flex; flex-wrap: wrap; align-items: center; gap: 4px 12px; margin-top: 10px; font-size: var(--fs-small); color: var(--ink-3); }
+.chat-shaped-head { font-weight: 500; }
+.chat-shaped-item { display: inline-flex; align-items: center; gap: 5px; max-width: 260px; color: var(--ink-2); text-decoration: none; }
+.chat-shaped-item > svg { flex: none; color: var(--ink-3); }
+a.chat-shaped-item:hover { color: var(--ink); text-decoration: underline; text-underline-offset: 3px; text-decoration-color: var(--line-3); }
+a.chat-shaped-item:focus-visible { outline: none; box-shadow: var(--focus); border-radius: var(--r-xs); }
+/* Printing a conversation (Chat.tsx print): the messages only, in the page's flow, on light paper. */
+.chat-print-head { display: none; }
+@media print {
+  @page { margin: 14mm; }
+  :root:has(body.printing-chat), body.printing-chat { height: auto !important; overflow: visible !important; color-scheme: light; }
+  body.printing-chat :is(#root, .app, .main, .chat, .chat-scroll) { display: block !important; height: auto !important; overflow: visible !important; position: static !important; background: none !important; }
+  body.printing-chat :is(.side, .panel, .side-reveal, .side-scrim, .mobile-bar, .chat-top, .chat-foot, .tabbar, .toasts, .conn-bar, .banner-slot, .chat-acts, .chat-next, .chat-earlier, .chat-jump-wrap, .chat-shaped, .src-row, .chat-work, .notice-stack) { display: none !important; }
+  body.printing-chat .chat { --ink: CanvasText; --ink-2: CanvasText; --ink-3: GrayText; --paper: Canvas; --fill: Canvas; color: CanvasText; }
+  body.printing-chat .chat-col { max-width: none; padding: 0; }
+  body.printing-chat .chat-print-head { display: flex; justify-content: space-between; align-items: baseline; gap: 16px; margin-bottom: 18px; padding-bottom: 10px; border-bottom: 1px solid GrayText; }
+  body.printing-chat .chat-print-head h1 { margin: 0; font-size: var(--fs-title); }
+  body.printing-chat .chat-print-head span { color: GrayText; font-size: var(--fs-small); }
+  body.printing-chat .chat-bubble { border: 1px solid GrayText; background: none; }
+  body.printing-chat .chat-block { break-inside: avoid-page; }
+}

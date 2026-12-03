@@ -1,0 +1,77 @@
+// The agent feature: conversations, jobs, the harness loop, approvals and questions.
+import type { Feature } from '../feature.ts';
+import { registerSearchProvider } from '../search.ts';
+import { registerTopicGuard } from '../events.ts';
+import { getUserById } from '../auth.ts';
+import { can } from '../policy.ts';
+import { all } from '../db.ts';
+import { router } from './routes.ts';
+import { registerCoreTools } from './core-tools.ts';
+import { registerHelperTool } from './helpers.ts';
+import { resetHarness, canViewJob, planResume, resumePlanned } from './harness.ts';
+import { getJob, getThread, searchMessages } from './store.ts';
+import './store.ts';
+
+// Live job and conversation events follow the same access rules as the REST endpoints.
+registerTopicGuard('job:', (u, id) => {
+  const j = getJob(id);
+  const user = getUserById(u.id);
+  return !!(j && user && canViewJob(user, j));
+});
+registerTopicGuard('thread:', (u, id) => {
+  const t = getThread(id);
+  const user = getUserById(u.id);
+  return !!(t && user && (t.user_id === u.id || can(user, 'admin')));
+});
+
+registerSearchProvider('chats', (user, q, limit) => {
+  const like = `%${q.replace(/[%_]/g, '')}%`;
+  // Side chats belong to the conversation they were asked beside, so they are found there, not here.
+  const rows = q
+    ? all<any>("SELECT id, title, updated_at, kind FROM threads WHERE user_id = ? AND archived = 0 AND kind != 'side' AND title LIKE ? ORDER BY updated_at DESC LIMIT ?", user.id, like, limit)
+    : all<any>("SELECT id, title, updated_at, kind FROM threads WHERE user_id = ? AND archived = 0 AND kind != 'side' ORDER BY updated_at DESC LIMIT ?", user.id, Math.min(limit, 5));
+  const icon = (kind: string) => (kind === 'task' || kind === 'agent' ? 'bot' : kind === 'branch' ? 'git-branch' : kind === 'meeting' ? 'users' : 'message-square');
+  // A meeting opens on its own page: the transcript beside the conversation.
+  const href = (id: string, kind: string) => (kind === 'meeting' ? `#/meeting/${id}` : `#/chat/${id}`);
+  const found = rows.map((r) => ({ kind: 'chat' as const, id: r.id, title: r.title, subtitle: r.updated_at.slice(0, 10), href: href(r.id, r.kind), icon: icon(r.kind) }));
+  // Then conversations whose messages mention it, with the words around the match.
+  if (q.trim().length >= 2 && found.length < limit) {
+    const have = new Set(found.map((f) => f.id));
+    for (const h of searchMessages(user.id, q, { limit, prefix: true })) {
+      if (found.length >= limit) break;
+      if (have.has(h.thread_id)) continue;
+      found.push({ kind: 'chat' as const, id: h.thread_id, title: h.title, subtitle: h.snippets[0]?.text || h.updated_at.slice(0, 10), href: href(h.thread_id, h.kind), icon: icon(h.kind) });
+    }
+  }
+  return found;
+});
+
+registerSearchProvider('jobs', (user, q, limit) => {
+  if (!q) return [];
+  const like = `%${q.replace(/[%_]/g, '')}%`;
+  const rows = all<any>("SELECT id FROM jobs WHERE title LIKE ? AND origin != 'chat' ORDER BY created_at DESC LIMIT ?", like, limit * 3);
+  return rows
+    .map((r) => getJob(r.id)!)
+    .filter((j) => j && canViewJob(user, j))
+    .slice(0, limit)
+    .map((j) => ({ kind: 'job' as const, id: j.id, title: j.title, subtitle: `${j.status} · ${j.created_at.slice(0, 10)}`, href: j.thread_id && j.user_id === user.id ? `#/chat/${j.thread_id}` : `#/activity?job=${j.id}`, icon: 'activity' }));
+});
+
+export const feature: Feature = {
+  id: 'agent',
+  register(api) {
+    registerCoreTools();
+    registerHelperTool();
+    api.route('/', router);
+  },
+  start() {
+    // Interrupted work that can carry on is kept; the rest is stopped so nobody waits on it.
+    planResume();
+  },
+  ready() {
+    resumePlanned();
+  },
+  reset() {
+    resetHarness();
+  },
+};

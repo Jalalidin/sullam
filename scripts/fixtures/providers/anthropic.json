@@ -1,0 +1,71 @@
+{
+  "_about": "Anthropic Messages streams in the documented shape (docs.anthropic.com, streaming). Written by hand from the documentation, not recorded from an account; replace with recorded streams when a key is at hand.",
+  "text": [
+    { "event": "message_start", "data": { "type": "message_start", "message": { "id": "msg_1", "type": "message", "role": "assistant", "model": "claude-test", "content": [], "stop_reason": null, "usage": { "input_tokens": 12, "output_tokens": 1 } } } },
+    { "event": "content_block_start", "data": { "type": "content_block_start", "index": 0, "content_block": { "type": "text", "text": "" } } },
+    { "event": "ping", "data": { "type": "ping" } },
+    { "event": "content_block_delta", "data": { "type": "content_block_delta", "index": 0, "delta": { "type": "text_delta", "text": "Hel" } } },
+    { "event": "content_block_delta", "data": { "type": "content_block_delta", "index": 0, "delta": { "type": "text_delta", "text": "lo" } } },
+    { "event": "content_block_stop", "data": { "type": "content_block_stop", "index": 0 } },
+    { "event": "message_delta", "data": { "type": "message_delta", "delta": { "stop_reason": "end_turn", "stop_sequence": null }, "usage": { "output_tokens": 3 } } },
+    { "event": "message_stop", "data": { "type": "message_stop" } }
+  ],
+  "thinking_tool": [
+    { "event": "message_start", "data": { "type": "message_start", "message": { "id": "msg_2", "type": "message", "role": "assistant", "model": "claude-test", "content": [], "stop_reason": null, "usage": { "input_tokens": 40, "output_tokens": 1 } } } },
+    { "event": "content_block_start", "data": { "type": "content_block_start", "index": 0, "content_block": { "type": "thinking", "thinking": "", "signature": "" } } },
+    { "event": "content_block_delta", "data": { "type": "content_block_delta", "index": 0, "delta": { "type": "thinking_delta", "thinking": "The fee is in the library; " } } },
+    { "event": "content_block_delta", "data": { "type": "content_block_delta", "index": 0, "delta": { "type": "thinking_delta", "thinking": "search it." } } },
+    { "event": "content_block_delta", "data": { "type": "content_block_delta", "index": 0, "delta": { "type": "signature_delta", "signature": "sig-abc-123" } } },
+    { "event": "content_block_stop", "data": { "type": "content_block_stop", "index": 0 } },
+    { "event": "content_block_start", "data": { "type": "content_block_start", "index": 1, "content_block": { "type": "text", "text": "" } } },
+    { "event": "content_block_delta", "data": { "type": "content_block_delta", "index": 1, "delta": { "type": "text_delta", "text": "Let me look that up." } } },
+    { "event": "content_block_stop", "data": { "type": "content_block_stop", "index": 1 } },
+    { "event": "content_block_start", "data": { "type": "content_block_start", "index": 2, "content_block": { "type": "tool_use", "id": "toolu_01", "name": "search_knowledge", "input": {} } } },
+    { "event": "content_block_delta", "data": { "type": "content_block_delta", "index": 2, "delta": { "type": "input_json_delta", "partial_json": "{\"query\": \"restaurant" } } },
+    { "event": "content_block_delta", "data": { "type": "content_block_delta", "index": 2, "delta": { "type": "input_json_delta", "partial_json": " licence fee\"}" } } },
+    { "event": "content_block_stop", "data": { "type": "content_block_stop", "index": 2 } },
+    { "event": "message_delta", "data": { "type": "message_delta", "delta": { "stop_reason": "tool_use", "stop_sequence": null }, "usage": { "output_tokens": 30 } } },
+    { "event": "message_stop", "data": { "type": "message_stop" } }
+  ],
+  "redacted_tool": [
+    { "event": "message_start", "data": { "type": "message_start", "message": { "id": "msg_3", "type": "message", "role": "assistant", "model": "claude-test", "content": [], "stop_reason": null, "usage": { "input_tokens": 40, "output_tokens": 1 } } } },
+    { "event": "content_block_start", "data": { "type": "content_block_start", "index": 0, "content_block": { "type": "redacted_thinking", "data": "EmwKAhgBEgy3va3pzix" } } },
+    { "event": "content_block_stop", "data": { "type": "content_block_stop", "index": 0 } },
+    { "event": "content_block_start", "data": { "type": "content_block_start", "index": 1, "content_block": { "type": "tool_use", "id": "toolu_02", "name": "search_knowledge", "input": {} } } },
+    { "event": "content_block_delta", "data": { "type": "content_block_delta", "index": 1, "delta": { "type": "input_json_delta", "partial_json": "{\"query\": \"permit\"}" } } },
+    { "event": "content_block_stop", "data": { "type": "content_block_stop", "index": 1 } },
+    { "event": "message_delta", "data": { "type": "message_delta", "delta": { "stop_reason": "tool_use", "stop_sequence": null }, "usage": { "output_tokens": 12 } } },
+    { "event": "message_stop", "data": { "type": "message_stop" } }
+  ],
+  "two_tools": [
+    { "event": "message_start", "data": { "type": "message_start", "message": { "id": "msg_4", "type": "message", "role": "assistant", "model": "claude-test", "content": [], "stop_reason": null, "usage": { "input_tokens": 50, "output_tokens": 1 } } } },
+    { "event": "content_block_start", "data": { "type": "content_block_start", "index": 0, "content_block": { "type": "tool_use", "id": "toolu_a", "name": "search_knowledge", "input": {} } } },
+    { "event": "content_block_delta", "data": { "type": "content_block_delta", "index": 0, "delta": { "type": "input_json_delta", "partial_json": "{\"query\": \"fee\"}" } } },
+    { "event": "content_block_stop", "data": { "type": "content_block_stop", "index": 0 } },
+    { "event": "content_block_start", "data": { "type": "content_block_start", "index": 1, "content_block": { "type": "tool_use", "id": "toolu_b", "name": "lookup_record", "input": {} } } },
+    { "event": "content_block_delta", "data": { "type": "content_block_delta", "index": 1, "delta": { "type": "input_json_delta", "partial_json": "{\"id\": \"LIC-7\"}" } } },
+    { "event": "content_block_stop", "data": { "type": "content_block_stop", "index": 1 } },
+    { "event": "message_delta", "data": { "type": "message_delta", "delta": { "stop_reason": "tool_use", "stop_sequence": null }, "usage": { "output_tokens": 20 } } },
+    { "event": "message_stop", "data": { "type": "message_stop" } }
+  ],
+  "cached_usage": [
+    { "event": "message_start", "data": { "type": "message_start", "message": { "id": "msg_5", "type": "message", "role": "assistant", "model": "claude-test", "content": [], "stop_reason": null, "usage": { "input_tokens": 10, "cache_read_input_tokens": 100, "cache_creation_input_tokens": 50, "output_tokens": 1 } } } },
+    { "event": "content_block_start", "data": { "type": "content_block_start", "index": 0, "content_block": { "type": "text", "text": "" } } },
+    { "event": "content_block_delta", "data": { "type": "content_block_delta", "index": 0, "delta": { "type": "text_delta", "text": "Done." } } },
+    { "event": "content_block_stop", "data": { "type": "content_block_stop", "index": 0 } },
+    { "event": "message_delta", "data": { "type": "message_delta", "delta": { "stop_reason": "end_turn", "stop_sequence": null }, "usage": { "output_tokens": 2 } } },
+    { "event": "message_stop", "data": { "type": "message_stop" } }
+  ],
+  "max_tokens": [
+    { "event": "message_start", "data": { "type": "message_start", "message": { "id": "msg_6", "type": "message", "role": "assistant", "model": "claude-test", "content": [], "stop_reason": null, "usage": { "input_tokens": 12, "output_tokens": 1 } } } },
+    { "event": "content_block_start", "data": { "type": "content_block_start", "index": 0, "content_block": { "type": "text", "text": "" } } },
+    { "event": "content_block_delta", "data": { "type": "content_block_delta", "index": 0, "delta": { "type": "text_delta", "text": "The first half of a long answer" } } },
+    { "event": "content_block_stop", "data": { "type": "content_block_stop", "index": 0 } },
+    { "event": "message_delta", "data": { "type": "message_delta", "delta": { "stop_reason": "max_tokens", "stop_sequence": null }, "usage": { "output_tokens": 4096 } } },
+    { "event": "message_stop", "data": { "type": "message_stop" } }
+  ],
+  "overloaded_mid": [
+    { "event": "message_start", "data": { "type": "message_start", "message": { "id": "msg_7", "type": "message", "role": "assistant", "model": "claude-test", "content": [], "stop_reason": null, "usage": { "input_tokens": 12, "output_tokens": 1 } } } },
+    { "event": "error", "data": { "type": "error", "error": { "type": "overloaded_error", "message": "Overloaded" } } }
+  ]
+}

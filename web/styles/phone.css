@@ -1,0 +1,218 @@
+/* Sullam on a phone. Everything a phone changes is in this file, under three questions:
+   - How wide is it?  Layout. Those breakpoints are in shell.css (the drawer at 980px, one column at 720px).
+   - Is the pointer a finger?  Sizes: (pointer: coarse). A narrow window on a Mac keeps mouse sizes.
+   - Is it running as an app?  The screen's own edges: the safe-area tokens in tokens.css, which are
+     zero everywhere but on a phone's notch, rounded corners and home bar.
+   See docs/PHONE.md. */
+
+/* ---------- The screen's edges ---------- */
+/* The page runs edge to edge (viewport-fit=cover). The frame keeps clear of the notch and the sides;
+   the bottom is left to each page, so a list scrolls under the home bar and the message box sits above it. */
+.app { padding: var(--safe-t) var(--safe-r) 0 var(--safe-l); }
+/* Things fixed to the screen are outside the frame and keep clear themselves. */
+.app.side-open > .side { padding-top: var(--safe-t); padding-bottom: var(--safe-b); padding-left: var(--safe-l); padding-right: var(--safe-r); }
+.toasts { bottom: calc(18px + var(--safe-b)); }
+.overlay { padding: calc(20px + var(--safe-t)) calc(20px + var(--safe-r)) calc(20px + var(--safe-b)) calc(20px + var(--safe-l)); }
+.sheet { padding-top: var(--safe-t); padding-bottom: var(--safe-b); }
+/* (:root lifts these over the page's own stylesheet, which loads later, with the page.) */
+:root .chat-foot { padding-bottom: calc(14px + var(--safe-b)); }
+:root .chat-side .chat-foot { padding-bottom: calc(12px + var(--safe-b)); }
+/* While the keyboard is up the home bar is behind it. */
+html.kb-open { --safe-b: 0px; }
+@media (max-width: 1120px) {
+  .app > .panel { padding-top: var(--safe-t); padding-bottom: var(--safe-b); }
+}
+@media (max-width: 720px) {
+  /* The model menu opens from the message box's end, not from the chip in the middle, so it stays on the screen. */
+  :root .ag-composer-bar { position: relative; gap: 4px; }
+  :root .ag-composer-bar > .mp { position: static; }
+  /* A chip that is on ("Web", "Answer only") and the model button share one row with mic and send. */
+  :root .ag-composer-bar .ag-desk { gap: 4px; padding-inline-start: 8px; }
+  :root .ag-composer-bar .mp-trigger { padding: 0 8px; gap: 4px; }
+}
+@media (max-width: 980px) {
+  .ntf-pop { top: calc(56px + var(--safe-t)); }
+  .signin-art { padding-top: calc(22px + var(--safe-t)); }
+  .signin-panel { padding-bottom: calc(36px + var(--safe-b)); }
+  /* One bar at the top, not two: a page with its own bar (a conversation) carries the menu button itself. */
+  .main.flush:has(.topbar) > .mobile-bar { display: none; }
+  .topbar-menu { display: inline-flex !important; }
+  .topbar { padding-inline: 8px 10px; }
+}
+@media (max-width: 720px) {
+  .page { padding-bottom: calc(90px + var(--safe-b)); }
+  .popover.prs-pop { top: calc(58px + var(--safe-t)); bottom: calc(12px + var(--safe-b)); }
+  /* Suggestions under the message box: one row to swipe, not a stack that pushes the box up. */
+  :root .home-pills { flex-wrap: nowrap; justify-content: flex-start; overflow-x: auto; scrollbar-width: none; margin-inline: -14px; padding-inline: 14px; }
+  :root .home-pills::-webkit-scrollbar { display: none; }
+  :root .home-pills > * { flex: none; }
+  /* A settings row with a field or a list in it: the words on top, the control full width under them. */
+  :root .set-row:has(> .select, > .input, > select, > input, > .set-name, > .seg) { flex-wrap: wrap; }
+  :root .set-row:has(> .select, > .input, > select, > input, > .set-name, > .seg) > .set-txt { flex-basis: 100%; }
+  :root .set-row > :is(.select, .input, .set-name) { width: 100%; flex: 1 1 100%; }
+  /* Quiet hours: from and to stay on one row. */
+  :root .set-row.reach-times { flex-wrap: nowrap; }
+  :root .set-row.reach-times > .input { flex: 1 1 0; width: auto; min-width: 0; }
+  :root .set-row.reach-times > svg { display: none; }
+
+  /* What Sullam remembers: the words get the full width; pin, edit and delete sit under them
+     instead of squeezing them into a narrow column. */
+  :root .mem-note { flex-wrap: wrap; row-gap: 2px; }
+  :root .mem-note-body { flex-basis: calc(100% - 42px); }
+  :root .mem-acts { flex-basis: 100%; padding-inline-start: 36px; }
+  :root .mem-meta { gap: 2px 12px; }
+  :root .mem-meta i { display: none; }
+  :root .mem-sec { flex-wrap: wrap; row-gap: 4px; }
+
+  /* The Agent page: its state may take two lines, and the ready-made goals are one row to swipe
+     so "Your agents" is not a long scroll away. */
+  :root .ag2-head { gap: 12px; align-items: flex-start; }
+  :root .ag2-line { white-space: normal; display: -webkit-box; -webkit-line-clamp: 2; -webkit-box-orient: vertical; }
+  :root .ag2-starters { display: flex; grid-template-columns: none; overflow-x: auto; scroll-snap-type: x proximity; scrollbar-width: none; margin-inline: -14px; padding-inline: 14px; }
+  :root .ag2-starters::-webkit-scrollbar { display: none; }
+  :root .ag2-starter { flex: none; width: min(240px, 72vw); scroll-snap-align: start; }
+
+  /* Tabs that fit need no scrollbar beside them. */
+  .tabs { scrollbar-width: none; }
+  .tabs::-webkit-scrollbar { display: none; }
+}
+.topbar-menu { display: none; }
+
+/* ---------- A finger, not a mouse ---------- */
+@media (pointer: coarse) {
+  /* The app is one screen: it does not scroll or bounce as a whole; its lists do, each on its own. */
+  html, body { overflow: hidden; overscroll-behavior: none; }
+  html { -webkit-text-size-adjust: 100%; text-size-adjust: 100%; -webkit-tap-highlight-color: transparent; }
+  .app { height: var(--vvh, 100dvh); }
+  .main, .chat-scroll, .side-body, .modal, .sheet-body, .popover-body, .cm-pop-list { overscroll-behavior: contain; }
+
+  /* A field set smaller than 16px makes an iPhone zoom the whole page when it is tapped. */
+  input, textarea, select, [contenteditable="true"] { font-size: max(16px, 1em) !important; }
+
+  /* No wait for a second tap, and no long-press sheet on the app's own controls. What Sullam wrote and
+     what you typed can still be selected and copied. */
+  a, button, label, summary, input, select, textarea, [role="button"], [role="switch"], [role="tab"] { touch-action: manipulation; }
+  .side, .mobile-bar, .topbar, .btn, .tabs, .seg, .badge, .menu, .side-item, .dock-row, .home-pill { -webkit-user-select: none; user-select: none; -webkit-touch-callout: none; }
+
+  /* Things to press are at least as tall as a fingertip. */
+  .btn { min-height: 40px; }
+  .btn.sm { min-height: 34px; }
+  .btn.lg { min-height: 48px; }
+  .btn.icon { min-width: 40px; }
+  .btn.icon.sm { min-width: 34px; }
+  .input, .select { min-height: 44px; }
+  .side-item, .dock-row, .cm-row { min-height: 44px; }
+  .menu button { min-height: 44px; padding-block: 10px; }
+  /* Sending or cancelling an edit, restoring an archived chat, and the line after a thumbs down: full-size targets. */
+  .chat-edit-acts .btn, .arch-row .btn, .chat-rate-why .btn { min-height: 44px; padding-inline: 16px; }
+  .arch-row .btn.icon { min-width: 44px; padding-inline: 0; }
+  .arch-open { min-height: 44px; }
+  .seg button { min-height: 36px; }
+  .tabs > * { min-height: 44px; }
+  .mobile-bar { min-height: 52px; }
+
+  /* Small controls keep their look and get a fingertip of room around them: the switch, the rows of
+     the message box's menu, suggestion chips, colour swatches and the short links beside a sentence. */
+  .switch::before { inset: -12px -6px; }
+  .pm-row { height: auto; min-height: 44px; }
+  .agent-chip { height: 36px; padding-inline: 13px; }
+  .admin-swatches { gap: 14px; }
+  .admin-swatches button { position: relative; width: 30px; height: 30px; }
+  .admin-swatches button::after { content: ""; position: absolute; inset: -7px; }
+  .home-connect-more, .subs-link { padding-block: 10px; margin-block: -10px; }
+  .set-txt a, .admin-callout a { padding-block: 10px; }
+  .mem-acts .btn { min-width: 40px; }
+
+  /* A hint about a key means nothing without a keyboard. */
+  .kbd, .side-kbd, .pm-kbd, .cm-keys, .cm-dict-key, .palette-foot, .ap-kbd { display: none !important; }
+}
+
+/* A press that lifts on hover stays lifted after a tap on a touch screen: only where there is a real hover. */
+@media (hover: none) {
+  .btn:hover { background: var(--fill); border-color: transparent; }
+  .btn.primary:hover { background: var(--accent); border-color: var(--accent); }
+  .btn.ghost:hover { background: transparent; color: var(--ink-2); }
+  .btn.danger:hover { background: var(--fill); border-color: transparent; }
+  .btn.danger.solid:hover { background: var(--danger-solid); border-color: var(--danger-solid); }
+  .side-item:hover { background: transparent; color: var(--ink-2); }
+  .side-item.on:hover { background: var(--side-on-bg); color: var(--ink); }
+  .tab:hover { background: transparent; color: var(--ink-3); }
+  .tab.on:hover { background: var(--fill-2); color: var(--ink); }
+}
+
+/* ---------- Bottom sheets ---------- */
+/* On a narrow screen a dialog and a side sheet both come up from the bottom, where the thumb is. On a
+   phone they can also be dragged away by the grip or the title (ui/phone-sheet.tsx). */
+.sheet-grip { display: none; }
+@keyframes sheet-up { from { transform: translateY(100%); } to { transform: none; } }
+@media (max-width: 720px) {
+  .overlay { place-items: end stretch; padding: calc(12px + var(--safe-t)) 0 0; }
+  .modal, .modal.wide { width: 100%; max-height: 100%; border-radius: var(--r-l) var(--r-l) 0 0; border-width: 1px 0 0; padding-bottom: var(--safe-b); animation: sheet-up 280ms var(--ease-spring) both; }
+  .modal-foot { border-radius: 0; flex-wrap: wrap; }
+  .modal-foot .btn { flex: 1 1 auto; }
+  .sheet-overlay { align-items: flex-end; padding-top: calc(12px + var(--safe-t)); }
+  .sheet { width: 100% !important; height: auto; max-height: 100%; padding-top: 0; border-radius: var(--r-l) var(--r-l) 0 0; border-inline-start: 0; border-top: 1px solid var(--edge); animation: sheet-up 280ms var(--ease-spring) both; }
+  /* Driven by the finger instead of the stylesheet. */
+  .sheet-drag { animation: none !important; touch-action: none; }
+  .sheet-drag .modal-body, .sheet-drag .sheet-body { touch-action: pan-y; }
+  .sheet-drag .sheet-grip { display: grid; place-items: center; height: 18px; margin-bottom: -6px; flex: none; cursor: grab; }
+  .sheet-grip i { width: 36px; height: 4px; border-radius: var(--r-2xs); background: var(--line-3); }
+  .sheet-drag .modal-head, .sheet-drag .sheet-head { cursor: grab; }
+  /* A menu is an action sheet: big rows for a thumb, from the bottom edge (ui/overlays.tsx Dropdown). */
+  .menu.menu-sheet { position: relative; inset: auto; width: 100%; min-width: 0; max-height: 82%; overflow-y: auto; padding: 0 10px calc(10px + var(--safe-b)); border-radius: var(--r-l) var(--r-l) 0 0; border-width: 1px 0 0; animation: sheet-up 280ms var(--ease-spring) both; }
+  .menu.menu-sheet .sheet-grip { display: grid; place-items: center; height: 22px; }
+  .menu.menu-sheet button { min-height: 52px; padding: 12px; gap: 14px; border-radius: var(--r-s); font-size: var(--fs-read); }
+  .menu.menu-sheet button svg { width: 20px; height: 20px; }
+  .menu.menu-sheet hr { margin: 4px 12px; }
+  .menu.menu-sheet .menu-label { padding: 10px 12px 4px; }
+}
+@media (pointer: coarse) {
+  /* A sheet with a field in it ends at the top of the keyboard, not under it. */
+  .overlay, .sheet-overlay { bottom: auto; height: var(--vvh, 100dvh); }
+}
+/* The menu slides in from its side. */
+@media (max-width: 980px) {
+  .app.side-open > .side { animation: drawer-in 220ms var(--ease) both; }
+}
+@keyframes drawer-in { from { transform: translateX(-24px); opacity: 0; } to { transform: none; opacity: 1; } }
+:root[dir="rtl"] .app.side-open > .side { animation-name: drawer-in-rtl; }
+@keyframes drawer-in-rtl { from { transform: translateX(24px); opacity: 0; } to { transform: none; opacity: 1; } }
+
+/* ---------- A conversation's bar on a phone ---------- */
+/* Round floating buttons in the corners and the title in a pill (a tap opens the conversation's
+   options); the conversation scrolls under them behind a fade from the page (Chat.tsx). */
+@media (max-width: 720px) {
+  :root .chat:not(.chat-side) { position: relative; }
+  :root .chat:not(.chat-side) > .chat-top { position: absolute; top: 0; inset-inline: 0; gap: 6px; min-height: 0; padding: 8px 10px 22px; border-bottom: 0; background: linear-gradient(to bottom, var(--paper) 42%, transparent); -webkit-backdrop-filter: none; backdrop-filter: none; pointer-events: none; }
+  :root .chat:not(.chat-side) > .chat-top > *, :root .chat:not(.chat-side) > .chat-top .btn { pointer-events: auto; }
+  :root .chat:not(.chat-side) > .chat-top .btn.icon { width: 40px; height: 40px; min-width: 40px; color: var(--ink); background: var(--glass-bar); -webkit-backdrop-filter: blur(16px) saturate(1.5); backdrop-filter: blur(16px) saturate(1.5); box-shadow: var(--shadow-1), 0 0 0 1px var(--edge); }
+  :root .chat:not(.chat-side) > .chat-top > h1 { flex: 0 1 auto; margin-inline: auto; height: 36px; line-height: 36px; padding: 0 14px; border-radius: var(--r-pill); font-size: var(--fs-body); cursor: pointer; background: var(--glass-bar); -webkit-backdrop-filter: blur(16px) saturate(1.5); backdrop-filter: blur(16px) saturate(1.5); box-shadow: var(--shadow-1), 0 0 0 1px var(--edge); }
+  :root .chat:not(.chat-side) > .chat-top > .chat-rename { height: 40px; border-radius: var(--r-pill); }
+  :root .chat:not(.chat-side) > .chat-top > .badge { width: 36px; height: 36px; padding: 0; gap: 0; justify-content: center; font-size: 0; border: 0; background: var(--glass-bar); box-shadow: var(--shadow-1), 0 0 0 1px var(--edge); }
+  :root .chat:not(.chat-side) > .chat-top > .badge > .ellipsis { display: none; }
+  :root .chat:not(.chat-side) .chat-scroll .chat-col { padding-top: 66px; }
+}
+
+/* ---------- The tab bar (shell/TabBar.tsx) ---------- */
+/* A floating pill over the bottom edge of the four main pages on a phone. Nothing moves on load. */
+.tabbar { position: fixed; z-index: 20; bottom: calc(10px + var(--safe-b)); left: 50%; transform: translateX(-50%); display: flex; gap: 2px; padding: 5px; border-radius: var(--r-pill); background: var(--glass-bar); -webkit-backdrop-filter: blur(20px) saturate(1.6); backdrop-filter: blur(20px) saturate(1.6); box-shadow: var(--shadow-2), 0 0 0 1px var(--edge); }
+.tabbar-item { display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 1px; width: 74px; height: 50px; border-radius: var(--r-pill); color: var(--ink-3); text-decoration: none; transition: background 140ms, color 140ms, transform 140ms var(--ease); -webkit-tap-highlight-color: transparent; }
+.tabbar-item:hover { color: var(--ink); text-decoration: none; }
+.tabbar-item.on { background: var(--fill-2); color: var(--ink); }
+.tabbar-item:active { transform: scale(0.95); }
+.tabbar-ico { position: relative; display: grid; place-items: center; }
+.tabbar-count { position: absolute; top: -6px; inset-inline-start: 12px; min-width: 17px; height: 17px; padding: 0 4px; border-radius: var(--r-pill); background: var(--accent); color: var(--accent-ink); font-size: var(--fs-micro); font-weight: 700; line-height: 17px; text-align: center; }
+.tabbar-label { font-size: var(--fs-micro); font-weight: 600; }
+html.kb-open .tabbar, .app.side-open > .tabbar { display: none; }
+/* What scrolls under it can still be reached: the last row clears the bar. */
+.app.with-tabs .page, .app.with-tabs .hp { padding-bottom: calc(96px + var(--safe-b)); }
+body:has(.tabbar) .toasts { bottom: calc(86px + var(--safe-b)); }
+
+/* ---------- The menu (drawer) on a phone ---------- */
+/* Search is a pill at the top, New chat the ink pill under it, then the places and the chats. */
+@media (max-width: 720px) {
+  :root .side-nav .side-new, :root .side-nav .side-new:hover { min-height: 44px; justify-content: center; background: var(--accent); color: var(--accent-ink); }
+  :root .side-nav .side-new svg, :root .side-nav .side-new .label { color: var(--accent-ink); }
+  :root .side-nav .side-search, :root .side-nav .side-search:hover { order: -1; min-height: 44px; margin-bottom: 6px; border-radius: var(--r-pill); background: var(--fill); color: var(--ink-3); }
+  :root .side-nav .side-search svg, :root .side-nav .side-search .label { color: var(--ink-3); }
+}

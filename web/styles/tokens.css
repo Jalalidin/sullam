@@ -1,0 +1,135 @@
+/* Sullam design tokens, layer 3: component tokens, type, shape, elevation and motion.
+   Colour comes from palette.css (generated; primitives + roles). Rules of thumb:
+   - The frame is neutral: white and near-white surfaces, soft fills and faint edges, ink for controls.
+     Output (documents, drafts, answers) is the hero, not the chrome.
+   - Identity (--sullam-*) is ink too: the logo, Sullam's drafts and actions, citations and the
+     autonomy ladder. Clients change it in Admin → Branding.
+   - One warm accent, the spark (--spark-*), marks what is alive: the top rung of the ladder,
+     Sullam's presence, what is running now and keyboard focus. It is a rung, a ring or something
+     moving; never a button, a badge or a fill with words on it.
+   - Status colours never change with branding and travel as a small dot or icon plus a word:
+     green done, violet (iris) time-sensitive or waiting, red only for stop, failure and overdue,
+     blue for learning and information.
+   See docs/DESIGN_SYSTEM.md. */
+:root {
+  /* Type: one scale for the whole product. Nothing is set in any other size, except the sign-in
+     headline and the two-letter marks inside the smallest badges. Two things are sized relative to
+     the text around them instead: code (a little smaller, so it sits level with the words beside
+     it) and headings inside a written answer or a library document. */
+  --fs-micro: 11px; /* capital labels, badges, counts, keys */
+  --fs-small: 12.5px; /* secondary text */
+  --fs-body: 14px; /* controls, lists, tables, everyday text */
+  --fs-read: 15.5px; /* answers, documents, card and section titles */
+  --fs-title: 20px; /* titles inside a page and on sheets */
+  --fs-display: 28px; /* page titles and big numbers */
+
+  /* A phone's notch, rounded corners and home bar. Zero on a computer. Anything fixed to an edge of
+     the screen adds these to its own padding (the page itself runs edge to edge: viewport-fit=cover). */
+  --safe-t: env(safe-area-inset-top, 0px);
+  --safe-b: env(safe-area-inset-bottom, 0px);
+  --safe-l: env(safe-area-inset-left, 0px);
+  --safe-r: env(safe-area-inset-right, 0px);
+}
+:root, .theme-light, .theme-dark {
+  /* Focus: a soft halo for the field being typed in, a crisp double ring for keyboard focus. A
+     selected option is a choice, not focus, so its halo is neutral. */
+  --focus: 0 0 0 3px color-mix(in oklab, var(--spark) 24%, transparent);
+  --focus-ring: 0 0 0 2px var(--surface), 0 0 0 4px var(--spark);
+  --select-halo: 0 0 0 3px color-mix(in oklab, var(--ink) 12%, transparent);
+
+  /* Sidebar: one quiet neutral, a white pill for the current place. */
+  --side-bg: var(--paper-2);
+  --side-hover: color-mix(in oklab, var(--ink) 5%, transparent);
+  --side-on-bg: color-mix(in oklab, var(--ink) 9%, transparent); /* selected: a step firmer than hover */
+
+  /* Brand moments (sign-in, the logo, the orb): the black tile of the app icon, light text, and the
+     spark at full strength for the top rung. */
+  --brand-deep: color-mix(in oklab, var(--brand-12) 78%, #000000);
+  --brand-deep-ink: #ffffff;
+  --brand-deep-ink-2: color-mix(in oklab, #ffffff 74%, var(--brand-deep));
+  --brand-deep-ink-3: color-mix(in oklab, #ffffff 60%, var(--brand-deep));
+  --brand-glow: var(--spark-on-dark);
+  /* The top rung of the ladder mark. A black tile sets it to --spark-on-dark. */
+  --mark-top: var(--spark);
+
+  /* Sullam's presence: the spark. Used by the orb, the morning briefing and the "thinking" line,
+     nowhere else. */
+  --presence: var(--spark);
+  --highlight: rgb(255 255 255 / 0.14);
+
+  /* Home's dawn: one pale warm wash, top left. */
+  --dawn-1: color-mix(in oklab, var(--spark-soft) 70%, transparent);
+
+  /* Desktop window (Electron): translucent sidebar over the system material. */
+  --glass: color-mix(in oklab, var(--paper-2) 72%, transparent);
+  --glass-line: color-mix(in oklab, var(--ink) 8%, transparent);
+
+  /* Soft fills: a quiet button, the chosen tab, a pressed row. Ink at a low strength, so they read
+     the same on paper, on a card and on glass. */
+  --fill: color-mix(in oklab, var(--ink) 6%, transparent);
+  --fill-2: color-mix(in oklab, var(--ink) 10%, transparent);
+  /* A card's edge: barely there; the fill and the space around it do the separating. */
+  --edge: color-mix(in oklab, var(--ink) 7%, transparent);
+  /* Bars that float over the content on a phone (the tab bar, a conversation's corner buttons). */
+  --glass-bar: color-mix(in oklab, var(--surface) 78%, transparent);
+}
+:root[data-theme="dark"], .theme-dark {
+  --side-hover: color-mix(in oklab, var(--ink) 7%, transparent);
+  --side-on-bg: color-mix(in oklab, var(--ink) 12%, transparent);
+  --brand-deep: color-mix(in oklab, var(--brand-1) 70%, #000000);
+  --highlight: rgb(255 255 255 / 0.06);
+  --glass: color-mix(in oklab, var(--paper-2) 62%, transparent);
+  --dawn-1: color-mix(in oklab, var(--spark) 8%, transparent);
+  --fill: color-mix(in oklab, var(--ink) 9%, transparent);
+  --fill-2: color-mix(in oklab, var(--ink) 14%, transparent);
+  --edge: color-mix(in oklab, var(--ink) 9%, transparent);
+  --glass-bar: color-mix(in oklab, var(--surface) 72%, transparent);
+}
+
+:root {
+  /* One family for everything. Headings are Geist semibold with tight tracking; Arabic is
+     IBM Plex Sans Arabic. No serif display face: it reads as the generic "AI aesthetic". */
+  --display: "Geist", "IBM Plex Sans Arabic", system-ui, sans-serif;
+  --display-track: -0.025em;
+  --body: "Geist", "IBM Plex Sans Arabic", system-ui, sans-serif;
+  --arabic: "IBM Plex Sans Arabic", "Geist", sans-serif;
+  --mono: "Geist Mono", ui-monospace, Menlo, monospace;
+
+  /* Shape: soft and round. Buttons, chips and the message box are pills; cards and sheets are
+     generous rounded rectangles. */
+  /* Five corner sizes and the pill; check-style holds every corner to them (stage 9D). */
+  --r-2xs: 4px;
+  --r-xs: 8px;
+  --r-s: 12px;
+  --r: 16px;
+  --r-l: 24px;
+  --r-pill: 999px;
+  /* Spacing: one step scale for gaps, padding and margins (stage 9D). New rules use these. */
+  --sp-1: 4px;
+  --sp-2: 8px;
+  --sp-3: 12px;
+  --sp-4: 16px;
+  --sp-5: 24px;
+  --sp-6: 32px;
+  --sp-7: 48px;
+  /* Shadows are neutral, soft and wide: filled surfaces and space do most of the separating. */
+  --shadow-1: 0 1px 2px rgb(0 0 0 / 0.03);
+  --shadow-2: 0 1px 3px rgb(0 0 0 / 0.04), 0 12px 32px -16px rgb(0 0 0 / 0.16);
+  --shadow-3: 0 28px 70px -24px rgb(0 0 0 / 0.26), 0 4px 14px rgb(0 0 0 / 0.05);
+  --ease: cubic-bezier(0.2, 0.7, 0.2, 1);
+  /* Sheets, menus and bars that arrive: quick out, long settle, no bounce. */
+  --ease-spring: cubic-bezier(0.32, 0.72, 0, 1);
+  --side-w: 268px;
+  --panel-w: 372px;
+  color-scheme: light;
+}
+:root[data-theme="dark"] {
+  --shadow-1: 0 1px 2px rgb(0 0 0 / 0.3);
+  --shadow-2: 0 12px 32px -16px rgb(0 0 0 / 0.6);
+  --shadow-3: 0 28px 70px -24px rgb(0 0 0 / 0.72);
+  color-scheme: dark;
+}
+
+:root[lang="ar"] {
+  --body: "IBM Plex Sans Arabic", "Geist", system-ui, sans-serif;
+}

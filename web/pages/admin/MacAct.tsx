@@ -1,0 +1,205 @@
+// Settings → Tools and access, one person's Sullam on a Mac (stage 13): how freely Sullam acts on this Mac.
+// Off: no commands. Ask every time: every command and change waits for you. Free: reads, edits Sullam can put
+// back and commands in its box run without asking; deleting, sending, installing, system settings and
+// anything outside the box still ask, and in a conversation that read outside text (a web page, an email)
+// Sullam asks again. Raised on the Mac only; off works from the phone too. While it is on, the home folder
+// is open to Sullam; the folders macOS guards (Desktop, Documents, Downloads, iCloud Drive) are checked
+// here at the Mac, so macOS asks now and not in the middle of a task. Using apps on the screen (stage 14) is
+// switched on here too, with macOS's own questions for Accessibility and Screen Recording.
+import { useState } from 'react';
+import { api, onPhone, useApi } from '../../lib/api.ts';
+import { useI18n } from '../../lib/i18n.tsx';
+import { Badge, Icon, Seg, Spinner, toastError } from '../../ui/index.tsx';
+
+type Level = 'off' | 'ask' | 'free';
+type Folder = { id: string; en: string; ar: string; state: 'allowed' | 'denied' | 'unchecked' };
+type Screen = { on: boolean; accessibility: 'granted' | 'off'; recording: 'granted' | 'off'; using: string | null };
+
+export function MacActCard() {
+  const { t, lang } = useI18n();
+  const v = useApi<{ act: { level: Level; folders?: Folder[]; apps?: { app: string; state: 'allowed' | 'blocked' }[] } | null; screen: Screen | null }>('mac');
+  const [checking, setChecking] = useState(false);
+  const act = v.data?.act;
+  if (!act) return null;
+  const set = async (level: Level) => {
+    try {
+      await api('mac/level', { method: 'PUT', body: { level } });
+      v.reload(true);
+      window.dispatchEvent(new Event('sullam:ladder'));
+    } catch (e) {
+      toastError(e);
+    }
+  };
+  const check = async () => {
+    setChecking(true);
+    try {
+      await api('mac/folders/check', { method: 'POST' });
+      v.reload(true);
+    } catch (e) {
+      toastError(e);
+    } finally {
+      setChecking(false);
+    }
+  };
+  const openFiles = () => void api('mac/open', { method: 'POST', body: { pane: 'files' } }).catch(toastError);
+  const openAutomation = () => void api('mac/open', { method: 'POST', body: { pane: 'automation' } }).catch(toastError);
+  const openPane = (pane: 'accessibility' | 'screen') => void api('mac/open', { method: 'POST', body: { pane } }).catch(toastError);
+  const screen = v.data?.screen;
+  const screenCall = async (path: string, init: { method: string; body?: unknown }) => {
+    try {
+      await api(path, init);
+      v.reload(true);
+    } catch (e) {
+      toastError(e);
+    }
+  };
+  const granted: Record<'granted' | 'off', [string, 'ok' | 'attention']> = { granted: [t('Allowed', 'مسموح'), 'ok'], off: [t('Not allowed yet', 'غير مسموح بعد'), 'attention'] };
+  const apps = act.apps || [];
+  const phone = onPhone();
+  const folders = act.folders || [];
+  const unchecked = folders.some((f) => f.state === 'unchecked');
+  const denied = folders.some((f) => f.state === 'denied');
+  const stateWord: Record<Folder['state'], [string, 'ok' | 'danger' | 'attention']> = {
+    allowed: [t('Allowed', 'مسموح'), 'ok'],
+    denied: [t('Blocked', 'محظور'), 'danger'],
+    unchecked: [t('Not checked', 'لم يُفحص'), 'attention'],
+  };
+  const lines: Record<Level, string> = {
+    off: t('Sullam runs no commands on this Mac and reaches only the folders you shared.', 'لا يشغّل سُلّم أوامر على هذا الماك ولا يصل إلا إلى المجلدات التي شاركتها.'),
+    ask: t('Sullam may run commands and reach your home folder; each command and each change waits for your OK, showing exactly what happens.', 'يمكن لسُلّم تشغيل الأوامر والوصول إلى مجلد المنزل؛ وكلّ أمر وكلّ تغيير ينتظر موافقتك ويعرض ما سيحدث بالضبط.'),
+    free: t('Sullam works on its own: reading your files, editing what it can put back, and commands in its closed box (no internet, no other apps, no secret files). It asks before deleting, sending, installing, changing system settings or leaving the box, and asks again in a conversation that read a web page or an email.', 'يعمل سُلّم وحده: قراءة ملفاتك، وتعديل ما يستطيع إرجاعه، والأوامر داخل صندوقه المغلق (بلا إنترنت ولا تطبيقات أخرى ولا ملفات سرية). ويسأل قبل الحذف أو الإرسال أو التثبيت أو تغيير إعدادات النظام أو الخروج من الصندوق، ويسأل من جديد في محادثة قرأت صفحة ويب أو رسالة بريد.'),
+  };
+  return (
+    <section className="card set-card">
+      <div className="set-row">
+        <div className="set-txt">
+          <b>{t('How freely Sullam acts on this Mac', 'مدى حرية سُلّم في العمل على هذا الماك')}</b>
+          <span>{lines[act.level]}</span>
+        </div>
+        <Seg<Level>
+          value={act.level}
+          onChange={(l) => void set(l)}
+          options={[
+            { id: 'off', label: t('Off', 'متوقف') },
+            ...(!phone || act.level !== 'off' ? [{ id: 'ask' as Level, label: t('Ask every time', 'اسأل كل مرة') }, { id: 'free' as Level, label: t('Free', 'حر') }] : []),
+          ]}
+        />
+      </div>
+      {act.level !== 'off' && folders.length > 0 && (
+        <div className="set-row">
+          <div className="set-txt">
+            <b>{t('Your home folder', 'مجلد المنزل')}</b>
+            <span>
+              {t(
+                'Sullam can find and read your files, and change them as set above. Keys, passwords, shell history, your Library and apps stay closed. macOS guards these folders and asks once for each:',
+                'يستطيع سُلّم إيجاد ملفاتك وقراءتها وتغييرها كما حُدّد أعلاه. تبقى المفاتيح وكلمات المرور وسجل الأوامر ومكتبتك والتطبيقات مغلقة. يحمي macOS هذه المجلدات ويسأل مرة واحدة لكلٍّ منها:',
+              )}
+            </span>
+            <span className="row wrap gap-12">
+              {folders.map((f) => (
+                <span key={f.id} className="row gap-4">
+                  {lang === 'ar' ? f.ar : f.en} <Badge tone={stateWord[f.state][1]}>{stateWord[f.state][0]}</Badge>
+                </span>
+              ))}
+            </span>
+          </div>
+          {!phone && (
+            <div className="row wrap justify-end set-keys">
+              {checking && <Spinner />}
+              {denied && (
+                <button type="button" className="btn sm" onClick={openFiles}>
+                  <Icon name="external-link" size={14} />
+                  {t('Open settings', 'فتح الإعدادات')}
+                </button>
+              )}
+              {unchecked && (
+                <button type="button" className="btn sm primary" disabled={checking} onClick={() => void check()}>
+                  {t('Check folders', 'افحص المجلدات')}
+                </button>
+              )}
+            </div>
+          )}
+        </div>
+      )}
+      {act.level !== 'off' && apps.length > 0 && (
+        <div className="set-row">
+          <div className="set-txt">
+            <b>{t('Apps Sullam scripted', 'التطبيقات التي شغّل فيها سُلّم سكربتات')}</b>
+            <span>{t('macOS asks once for each app Sullam sends AppleScript to. What it said last:', 'يسأل macOS مرة واحدة عن كل تطبيق يرسل إليه سُلّم AppleScript. آخر ما قاله:')}</span>
+            <span className="row wrap gap-12">
+              {apps.map((a) => (
+                <span key={a.app} className="row gap-4">
+                  {a.app} <Badge tone={a.state === 'allowed' ? 'ok' : 'danger'}>{a.state === 'allowed' ? t('Allowed', 'مسموح') : t('Blocked', 'محظور')}</Badge>
+                </span>
+              ))}
+            </span>
+          </div>
+          {!phone && apps.some((a) => a.state === 'blocked') && (
+            <div className="row wrap justify-end set-keys">
+              <button type="button" className="btn sm" onClick={openAutomation}>
+                <Icon name="external-link" size={14} />
+                {t('Open settings', 'فتح الإعدادات')}
+              </button>
+            </div>
+          )}
+        </div>
+      )}
+      {act.level !== 'off' && screen && (
+        <div className="set-row">
+          <div className="set-txt">
+            <b>{t('Using apps on the screen', 'استخدام التطبيقات على الشاشة')}</b>
+            <span>
+              {t(
+                'In a chat you start here, Sullam can look at an app and press, type and scroll in it, after you allow that app for the task. A panel on top says which app; Esc or Stop ends it. Never System Settings, password managers, banking apps or password fields; browsers it only looks at.',
+                'في محادثة تبدؤها هنا، يستطيع سُلّم النظر إلى تطبيق والضغط والكتابة والتمرير فيه بعد أن تسمح بذلك التطبيق للمهمة. تُظهر لوحة في الأعلى اسم التطبيق، وينهيها Esc أو زر الإيقاف. لا يستخدم أبداً إعدادات النظام ولا مديري كلمات المرور ولا تطبيقات البنوك ولا حقول كلمات المرور، ويكتفي بالنظر في المتصفحات.',
+              )}
+            </span>
+            {screen.on && (
+              <span className="row wrap gap-12">
+                <span className="row gap-4">
+                  {t('Accessibility', 'تسهيلات الاستخدام')} <Badge tone={granted[screen.accessibility][1]}>{granted[screen.accessibility][0]}</Badge>
+                </span>
+                <span className="row gap-4">
+                  {t('Screen Recording (pictures)', 'تسجيل الشاشة (الصور)')} <Badge tone={granted[screen.recording][1]}>{granted[screen.recording][0]}</Badge>
+                </span>
+                {screen.using && (
+                  <span className="row gap-4">
+                    {t('In use now:', 'قيد الاستخدام الآن:')} <b>{screen.using}</b>
+                  </span>
+                )}
+              </span>
+            )}
+          </div>
+          <div className="row wrap justify-end set-keys">
+            {screen.using && (
+              <button type="button" className="btn sm" onClick={() => void screenCall('mac/screen/stop', { method: 'POST' })}>
+                {t('Stop', 'إيقاف')}
+              </button>
+            )}
+            {!phone && !screen.on && (
+              <button type="button" className="btn sm primary" onClick={() => void screenCall('mac/screen/allow', { method: 'POST', body: { kind: 'accessibility' } })}>
+                {t('Allow', 'السماح')}
+              </button>
+            )}
+            {!phone && screen.on && screen.accessibility !== 'granted' && (
+              <button type="button" className="btn sm" onClick={() => openPane('accessibility')}>
+                <Icon name="external-link" size={14} />
+                {t('Open settings', 'فتح الإعدادات')}
+              </button>
+            )}
+            {!phone && screen.on && screen.accessibility === 'granted' && screen.recording !== 'granted' && (
+              <button type="button" className="btn sm" onClick={() => void screenCall('mac/screen/allow', { method: 'POST', body: { kind: 'screen' } })}>
+                {t('Allow pictures', 'السماح بالصور')}
+              </button>
+            )}
+            {screen.on && (
+              <button type="button" className="btn sm" onClick={() => void screenCall('mac/screen', { method: 'PUT', body: { on: false } })}>
+                {t('Turn off', 'إيقاف التشغيل')}
+              </button>
+            )}
+          </div>
+        </div>
+      )}
+    </section>
+  );
+}

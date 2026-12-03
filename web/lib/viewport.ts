@@ -1,0 +1,45 @@
+// On a phone the on-screen keyboard covers the bottom of the page without telling the layout (iOS
+// keeps the page its full height and scrolls it instead). This keeps the app exactly as tall as what
+// can be seen, so the message box sits on top of the keyboard and the conversation stays above it.
+//   --vvh       the visible height, in pixels (styles/phone.css sizes the app with it)
+//   html.kb-open  the keyboard is up (the home bar's inset is dropped while it is)
+// Only where a finger is the pointer; a computer's window is left alone.
+import { useSyncExternalStore } from 'react';
+
+/** Starts watching once; safe to call anywhere. */
+export function watchViewport() {
+  const vv = window.visualViewport;
+  if (!vv || !window.matchMedia?.('(pointer: coarse)').matches) return;
+  const root = document.documentElement;
+  let frame = 0;
+  const apply = () => {
+    frame = 0;
+    root.style.setProperty('--vvh', `${Math.round(vv.height)}px`);
+    // A keyboard takes a third of the screen or more; a browser's own bars coming and going do not.
+    root.classList.toggle('kb-open', window.innerHeight - vv.height > 120);
+    // iOS scrolls the page to bring the field into view. The app already fits what is visible, so put it back.
+    if (window.scrollY || vv.offsetTop) window.scrollTo(0, 0);
+  };
+  const soon = () => {
+    frame ||= requestAnimationFrame(apply);
+  };
+  vv.addEventListener('resize', soon);
+  vv.addEventListener('scroll', soon);
+  window.addEventListener('orientationchange', soon);
+  apply();
+}
+
+/** True while a media query matches, kept up to date (e.g. the phone layout: '(max-width: 720px)'). */
+export function useMedia(query: string) {
+  return useSyncExternalStore(
+    (fn) => {
+      const m = window.matchMedia(query);
+      m.addEventListener('change', fn);
+      return () => m.removeEventListener('change', fn);
+    },
+    () => window.matchMedia(query).matches,
+    () => false,
+  );
+}
+/** The phone layout: one column, the message box at the bottom (styles/phone.css). */
+export const useNarrow = () => useMedia('(max-width: 720px)');

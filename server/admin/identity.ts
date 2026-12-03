@@ -1,0 +1,445 @@
+// Client SSO with OpenID Connect: authorization code flow with PKCE (S256), state and nonce,
+// ID token checked against the issuer's published keys (jose). People are matched by
+// issuer+subject, then by verified email; otherwise created when the admin allows it.
+// Group-to-role rules give new SSO users their roles and clearance.
+import { plainError } from '../errors.ts';
+import crypto from 'node:crypto';
+import { Hono, type Context } from 'hono';
+import { createRemoteJWKSet, customFetch, jwtVerify } from 'jose';
+import { config, DATA_CLASSES, classRank, type DataClass } from '../config.ts';
+import { all, get, run, now, J, P, setSetting } from '../db.ts';
+import { createSession, getUserById, requirePerm, upsertUser, type AppEnv } from '../auth.ts';
+import { ROLE_INFO } from '../policy.ts';
+import { record } from '../ledger.ts';
+import { publish } from '../events.ts';
+import { assertEgress } from '../integrations/egress.ts';
+import { fetchJson, describeError, trimSlash } from '../providers/http.ts';
+import { getKv, setKv, getKvSecret, secretHint } from './store.ts';
+
+export interface RoleRule {
+  group: string; // exact group name, case-insensitive; a trailing * matches a prefix
+  roles: string[];
+  clearance?: DataClass | null;
+}
+
+export interface Discovery {
+  ok: boolean;
+  at: string;
+  error?: string;
+  issuer?: string;
+  authorization_endpoint?: string;
+  token_endpoint?: string;
+  jwks_uri?: string;
+  userinfo_endpoint?: string;
+  end_session_endpoint?: string;
+  pkce?: boolean;
+}
+
+export interface OidcConfig {
+  enabled: boolean;
+  label: string;
+  label_ar: string;
+  issuer: string;
+  clientId: string;
+  scopes: string;
+  authMethod: 'client_secret_post' | 'client_secret_basic' | 'none';
+  groupsClaim: string; // dotted path, e.g. groups or realm_access.roles
+  rules: RoleRule[];
+  defaultRoles: string[];
+  defaultClearance: DataClass;
+  autoCreate: boolean;
+  syncRoles: boolean; // people created by SSO get their roles from groups at every sign-in
+  domains: string; // comma-separated email domains allowed to sign in; blank allows any
+  discovery?: Discovery | null;
+}
+
+const KEY = 'oidc';
+const STATE_TTL_MS = 10 * 60 * 1000;
+
+export const DEFAULT_OIDC: OidcConfig = {
+  enabled: false,
+  label: 'Sign in with your organisation account',
+  label_ar: 'تسجيل الدخول بحساب المؤسسة',
+  issuer: '',
+  clientId: '',
+  scopes: 'openid profile email',
+  authMethod: 'client_secret_post',
+  groupsClaim: 'groups',
+  rules: [],
+  defaultRoles: ['staff'],
+  defaultClearance: 'internal',
+  autoCreate: true,
+  syncRoles: true,
+  domains: '',
+  discovery: null,
+};
+
+export const getOidc = (): OidcConfig => ({ ...DEFAULT_OIDC, ...getKv<Partial<OidcConfig>>(KEY, {}) });
+export const redirectUri = () => `${trimSlash(config.server.publicUrl)}/api/auth/oidc/callback`;
+export const ssoReady = (c: OidcConfig) => c.enabled && !!c.issuer && !!c.clientId && config.auth.mode !== 'demo';
+
+/** What the sign-in screen may know: only whether to show the button and its label. */
+function publishSsoPublic(c: OidcConfig) {
+  setSetting('sso_public', { enabled: ssoReady(c), label: c.label || DEFAULT_OIDC.label, label_ar: c.label_ar || DEFAULT_OIDC.label_ar });
+}
+
+// ---- discovery and keys ----------------------------------------------------
+
+const discoveryCache = new Map<string, { at: number; doc: Discovery }>();
+const jwksCache = new Map<string, ReturnType<typeof createRemoteJWKSet>>();
+
+export function clearIdentityCaches() {
+  discoveryCache.clear();
+  jwksCache.clear();
+}
+
+/** fetch for jose that honours the egress rule. */
+const egressFetch = (url: string, init: RequestInit) => {
+  assertEgress(url);
+  return fetch(url, init);
+};
+
+export async function discover(issuer: string, fresh = false): Promise<Discovery> {
+  const iss = trimSlash(issuer.trim());
+  const hit = discoveryCache.get(iss);
+  if (!fresh && hit && Date.now() - hit.at < STATE_TTL_MS) return hit.doc;
+  try {
+    if (!/^https?:\/\//i.test(iss)) throw new Error('The issuer must be an http(s) address.');
+    const d = await fetchJson<any>(`${iss}/.well-known/openid-configuration`, { label: 'Identity provider', timeoutMs: 10_000 });
+    const missing = ['authorization_endpoint', 'token_endpoint', 'jwks_uri'].filter((k) => typeof d[k] !== 'string');
+    if (missing.length) throw new Error(`The discovery document is missing ${missing.join(', ')}.`);
+    if (trimSlash(String(d.issuer || '')) !== iss) throw new Error(`The provider calls itself "${d.issuer}", not "${iss}". Use exactly that issuer.`);
+    const methods: string[] | undefined = Array.isArray(d.code_challenge_methods_supported) ? d.code_challenge_methods_supported : undefined;
+    const doc: Discovery = {
+      ok: true,
+      at: now(),
+      issuer: d.issuer,
+      authorization_endpoint: d.authorization_endpoint,
+      token_endpoint: d.token_endpoint,
+      jwks_uri: d.jwks_uri,
+      userinfo_endpoint: d.userinfo_endpoint,
+      end_session_endpoint: d.end_session_endpoint,
+      pkce: methods ? methods.includes('S256') : undefined,
+    };
+    discoveryCache.set(iss, { at: Date.now(), doc });
+    return doc;
+  } catch (e) {
+    return { ok: false, at: now(), error: describeError(e, 'Identity provider') };
+  }
+}
+
+function keysFor(jwksUri: string) {
+  let k = jwksCache.get(jwksUri);
+  if (!k) {
+    k = createRemoteJWKSet(new URL(jwksUri), { [customFetch]: egressFetch, timeoutDuration: 10_000 });
+    jwksCache.set(jwksUri, k);
+  }
+  return k;
+}
+
+// ---- mapping ---------------------------------------------------------------
+
+export function claimPath(obj: any, path: string): any {
+  return path.split('.').reduce((o, k) => (o && typeof o === 'object' ? o[k] : undefined), obj);
+}
+
+export function groupsFrom(claims: any, path: string): string[] {
+  const v = claimPath(claims, path || 'groups');
+  if (Array.isArray(v)) return v.filter((x) => typeof x === 'string' || typeof x === 'number').map(String);
+  if (typeof v === 'string') return v.split(/[\s,]+/).filter(Boolean);
+  return [];
+}
+
+const matches = (rule: string, group: string) => {
+  const r = rule.trim().toLowerCase();
+  const g = group.toLowerCase();
+  return r.endsWith('*') ? g.startsWith(r.slice(0, -1)) : r === g;
+};
+
+/** Roles and clearance for a list of groups: matched rules combine, the highest clearance wins. */
+export function mapGroups(c: Pick<OidcConfig, 'rules' | 'defaultRoles' | 'defaultClearance'>, groups: string[]) {
+  const hit = c.rules.filter((r) => r.group && groups.some((g) => matches(r.group, g)));
+  const roles = [...new Set(hit.flatMap((r) => r.roles).filter((r) => ROLE_INFO[r]))];
+  const clearances = hit.map((r) => r.clearance).filter((x): x is DataClass => !!x && DATA_CLASSES.includes(x));
+  const clearance = clearances.length ? clearances.reduce((a, b) => (classRank(b) > classRank(a) ? b : a)) : c.defaultClearance;
+  return { roles: roles.length ? roles : c.defaultRoles.filter((r) => ROLE_INFO[r]), clearance, matched: hit.map((r) => r.group) };
+}
+
+// ---- admin settings ---------------------------------------------------------
+
+class BadRequest extends Error {}
+const str = (v: any, max = 300) => (typeof v === 'string' ? v.trim().slice(0, max) : '');
+
+function readConfig(body: any, prev: OidcConfig): OidcConfig {
+  const next: OidcConfig = { ...prev };
+  if (body.enabled !== undefined) next.enabled = !!body.enabled;
+  for (const k of ['label', 'label_ar', 'clientId', 'scopes', 'groupsClaim', 'domains'] as const) if (body[k] !== undefined) next[k] = str(body[k]);
+  if (body.issuer !== undefined) {
+    const iss = trimSlash(str(body.issuer, 400));
+    if (iss && !/^https?:\/\/[^\s/]+/i.test(iss)) throw new BadRequest('The issuer must be an http(s) address, e.g. https://id.example/realms/staff');
+    if (iss !== prev.issuer) next.discovery = null;
+    next.issuer = iss;
+  }
+  if (body.authMethod !== undefined) {
+    if (!['client_secret_post', 'client_secret_basic', 'none'].includes(body.authMethod)) throw new BadRequest('Unknown client authentication.');
+    next.authMethod = body.authMethod;
+  }
+  if (!/\bopenid\b/.test(next.scopes)) next.scopes = `openid ${next.scopes}`.trim();
+  if (body.autoCreate !== undefined) next.autoCreate = !!body.autoCreate;
+  if (body.syncRoles !== undefined) next.syncRoles = !!body.syncRoles;
+  if (body.defaultClearance !== undefined) {
+    if (!DATA_CLASSES.includes(body.defaultClearance)) throw new BadRequest('Unknown clearance.');
+    next.defaultClearance = body.defaultClearance;
+  }
+  if (body.defaultRoles !== undefined) next.defaultRoles = (Array.isArray(body.defaultRoles) ? body.defaultRoles : []).filter((r: any) => typeof r === 'string' && ROLE_INFO[r] && r !== 'admin');
+  if (!next.defaultRoles.length) next.defaultRoles = ['staff'];
+  if (body.rules !== undefined) {
+    if (!Array.isArray(body.rules)) throw new BadRequest('Rules must be a list.');
+    next.rules = body.rules.slice(0, 100).map((r: any) => ({
+      group: str(r?.group, 200),
+      roles: (Array.isArray(r?.roles) ? r.roles : []).filter((x: any) => typeof x === 'string' && ROLE_INFO[x]),
+      clearance: DATA_CLASSES.includes(r?.clearance) ? r.clearance : null,
+    })).filter((r: RoleRule) => r.group);
+  }
+  if (next.enabled && (!next.issuer || !next.clientId)) throw new BadRequest('Add the issuer and client id before turning sign-in on.');
+  return next;
+}
+
+function adminView() {
+  const c = getOidc();
+  return {
+    config: c,
+    hasSecret: !!getKvSecret(KEY),
+    secretHint: secretHint(KEY),
+    redirectUri: redirectUri(),
+    authMode: config.auth.mode,
+    ready: ssoReady(c),
+    roles: Object.entries(ROLE_INFO).map(([id, r]) => ({ id, en: r.en, ar: r.ar })),
+    ssoUsers: (get<any>("SELECT COUNT(*) AS n FROM users WHERE source = 'oidc' OR external_id IS NOT NULL")?.n as number) || 0,
+    lastSignIn: get<any>("SELECT at, summary FROM ledger WHERE action = 'session.started' AND data_json LIKE '%\"via\":\"oidc\"%' ORDER BY seq DESC LIMIT 1") || null,
+  };
+}
+
+export function identityAdminRoutes() {
+  const r = new Hono<AppEnv>();
+  r.use('*', requirePerm('identity'));
+
+  r.get('/', (c) => c.json(adminView()));
+
+  r.put('/', async (c) => {
+    const body = await c.req.json().catch(() => ({}));
+    const prev = getOidc();
+    try {
+      const next = readConfig(body, prev);
+      const secret = body.clearSecret ? null : str(body.clientSecret, 4000) || undefined;
+      if (next.enabled && next.authMethod !== 'none' && !secret && (secret === null || !getKvSecret(KEY))) throw new BadRequest('Add the client secret, or choose "Public client (PKCE only)".');
+      setKv(KEY, next, secret);
+      publishSsoPublic(next);
+      const u = c.get('user');
+      const what = prev.enabled !== next.enabled ? (next.enabled ? 'Turned on' : 'Turned off') : 'Updated';
+      record({
+        actor: u.id,
+        actorType: 'user',
+        action: 'identity.sso.updated',
+        subject: 'oidc',
+        summary: `${what} single sign-on${next.issuer ? ` (${new URL(next.issuer).host})` : ''}${secret ? ', new client secret' : ''}; ${next.rules.length} group rules.`,
+        data: { enabled: next.enabled, issuer: next.issuer, clientId: next.clientId, rules: next.rules.length, autoCreate: next.autoCreate },
+      });
+      publish('global', 'sso.changed', { enabled: ssoReady(next) });
+      return c.json(adminView());
+    } catch (e) {
+      return c.json({ error: plainError(e, undefined, 'sign-in settings') }, e instanceof BadRequest ? 400 : 500);
+    }
+  });
+
+  /** Reads the provider's discovery document. Saves the result when it is the saved issuer. */
+  r.post('/check', async (c) => {
+    const body = await c.req.json().catch(() => ({}));
+    const saved = getOidc();
+    const issuer = trimSlash(str(body.issuer, 400) || saved.issuer);
+    if (!issuer) return c.json({ ok: false, at: now(), error: 'Type the issuer address first.' });
+    const d = await discover(issuer, true);
+    if (issuer === saved.issuer) setKv(KEY, { ...saved, discovery: d });
+    return c.json(d);
+  });
+
+  /** "Try it": which roles and clearance a list of groups would get. */
+  r.post('/map', async (c) => {
+    const body = await c.req.json().catch(() => ({}));
+    const saved = getOidc();
+    const groups = Array.isArray(body.groups) ? body.groups.map(String) : String(body.groups || '').split(/[\s,]+/).filter(Boolean);
+    const cfg = body.rules ? readConfig({ rules: body.rules, defaultRoles: body.defaultRoles, defaultClearance: body.defaultClearance, enabled: false }, saved) : saved;
+    return c.json(mapGroups(cfg, groups));
+  });
+
+  return r;
+}
+
+// ---- the sign-in flow ---------------------------------------------------------
+
+const b64url = (b: Buffer) => b.toString('base64url');
+const esc = (s: string) => s.replace(/[&<>"']/g, (ch) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' })[ch]!);
+
+function failPage(c: Context, en: string, ar: string, status: 400 | 403 | 502 = 400) {
+  const html = `<!doctype html><html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>Sign-in did not complete</title>
+<style>body{margin:0;min-height:100vh;display:grid;place-items:center;background:#fafafa;color:#171717;font:16px/1.5 system-ui,sans-serif}main{max-width:34rem;margin:1.5rem;padding:2rem;background:#fff;border:1px solid #e5e5e5;border-radius:14px}h1{font-size:1.3rem;margin:0 0 .5rem}p{margin:.4rem 0;color:#525252}.ar{direction:rtl;text-align:right;margin-top:1.2rem;padding-top:1rem;border-top:1px solid #e5e5e5}a{display:inline-block;margin-top:1.2rem;color:#171717;font-weight:600}</style></head>
+<body><main><h1>Sign-in did not complete</h1><p>${esc(en)}</p><div class="ar" lang="ar"><h1>لم يكتمل تسجيل الدخول</h1><p>${esc(ar)}</p></div><a href="/">Back to sign-in · العودة إلى تسجيل الدخول</a></main></body></html>`;
+  return c.html(html, status);
+}
+
+const safeReturn = (v: string | undefined) => (v && /^\/(?!\/)[\w\-./?=&%#]*$/.test(v) ? v : '/');
+
+export function oidcAuthRoutes() {
+  const r = new Hono<AppEnv>();
+
+  r.get('/start', async (c) => {
+    const cfg = getOidc();
+    if (!ssoReady(cfg)) return failPage(c, 'Single sign-on is not turned on for this installation.', 'تسجيل الدخول الموحّد غير مفعّل في هذا التثبيت.', 403);
+    const d = await discover(cfg.issuer);
+    if (!d.ok || !d.authorization_endpoint) return failPage(c, d.error || 'The identity provider could not be reached.', 'تعذّر الوصول إلى مزوّد الهوية. يرجى المحاولة لاحقًا أو التواصل مع مسؤول المنصة.', 502);
+    run('DELETE FROM oidc_states WHERE created_at < ?', new Date(Date.now() - STATE_TTL_MS).toISOString());
+    const state = b64url(crypto.randomBytes(24));
+    const nonce = b64url(crypto.randomBytes(24));
+    const verifier = b64url(crypto.randomBytes(48));
+    const challenge = b64url(crypto.createHash('sha256').update(verifier).digest());
+    run('INSERT INTO oidc_states (state, verifier, nonce, return_to, created_at) VALUES (?,?,?,?,?)', state, verifier, nonce, safeReturn(c.req.query('return')), now());
+    const url = new URL(d.authorization_endpoint);
+    url.searchParams.set('response_type', 'code');
+    url.searchParams.set('client_id', cfg.clientId);
+    url.searchParams.set('redirect_uri', redirectUri());
+    url.searchParams.set('scope', cfg.scopes);
+    url.searchParams.set('state', state);
+    url.searchParams.set('nonce', nonce);
+    url.searchParams.set('code_challenge', challenge);
+    url.searchParams.set('code_challenge_method', 'S256');
+    if (c.req.query('lang') === 'ar') url.searchParams.set('ui_locales', 'ar en');
+    return c.redirect(url.toString(), 302);
+  });
+
+  r.get('/callback', async (c) => {
+    const q = c.req.query();
+    const st = q.state ? get<any>('SELECT * FROM oidc_states WHERE state = ?', q.state) : undefined;
+    if (st) run('DELETE FROM oidc_states WHERE state = ?', q.state); // single use
+    if (q.error) return failPage(c, `The identity provider said: ${q.error_description || q.error}.`, 'رفض مزوّد الهوية الطلب. حاولوا مرة أخرى أو تواصلوا مع مسؤول المنصة.', 403);
+    if (!st || Date.now() - Date.parse(st.created_at) > STATE_TTL_MS) return failPage(c, 'This sign-in link has expired or was already used. Start again.', 'انتهت صلاحية رابط تسجيل الدخول أو استُخدم من قبل. ابدؤوا من جديد.');
+    if (!q.code) return failPage(c, 'The identity provider did not return a code.', 'لم يُرجع مزوّد الهوية رمز التفويض.');
+    const cfg = getOidc();
+    if (!ssoReady(cfg)) return failPage(c, 'Single sign-on was turned off.', 'تم إيقاف تسجيل الدخول الموحّد.', 403);
+    try {
+      const d = await discover(cfg.issuer);
+      if (!d.ok || !d.token_endpoint || !d.jwks_uri) throw new Error(d.error || 'Discovery failed.');
+
+      // Exchange the code (PKCE verifier proves this server started the flow).
+      const form = new URLSearchParams({ grant_type: 'authorization_code', code: q.code, redirect_uri: redirectUri(), code_verifier: st.verifier });
+      const headers: Record<string, string> = { 'content-type': 'application/x-www-form-urlencoded' };
+      const secret = getKvSecret(KEY) || '';
+      if (cfg.authMethod === 'client_secret_basic') headers.authorization = `Basic ${Buffer.from(`${encodeURIComponent(cfg.clientId)}:${encodeURIComponent(secret)}`).toString('base64')}`;
+      else {
+        form.set('client_id', cfg.clientId);
+        if (cfg.authMethod === 'client_secret_post') form.set('client_secret', secret);
+      }
+      const tok = await fetchJson<any>(d.token_endpoint, { method: 'POST', headers, body: form.toString(), label: 'Identity provider', timeoutMs: 15_000 });
+      if (typeof tok.id_token !== 'string') throw new Error('The identity provider did not return an ID token. Check that the "openid" scope is allowed.');
+
+      const { payload } = await jwtVerify(tok.id_token, keysFor(d.jwks_uri), { issuer: d.issuer, audience: cfg.clientId, clockTolerance: 60 });
+      if (payload.nonce !== st.nonce) throw new Error('The ID token does not belong to this sign-in (nonce mismatch).');
+      if (Array.isArray(payload.aud) && payload.aud.length > 1 && payload.azp !== cfg.clientId) throw new Error('The ID token was issued to another application.');
+      let claims: Record<string, any> = { ...payload };
+
+      // Groups or email often live only in userinfo.
+      if (d.userinfo_endpoint && typeof tok.access_token === 'string' && (!claimPath(claims, cfg.groupsClaim) || !claims.email)) {
+        try {
+          const info = await fetchJson<any>(d.userinfo_endpoint, { headers: { authorization: `Bearer ${tok.access_token}` }, label: 'Identity provider', timeoutMs: 10_000 });
+          if (info?.sub === payload.sub) claims = { ...info, ...claims }; // the signed token wins on conflicts
+        } catch {
+          /* the ID token is enough to sign in */
+        }
+      }
+
+      const user = matchUser(cfg, String(payload.iss), String(payload.sub), claims);
+      createSession(c, user.id, 'oidc');
+      record({ actor: user.id, actorType: 'user', action: 'session.started', subject: user.id, summary: `${user.name} signed in with single sign-on.`, data: { via: 'oidc', issuer: payload.iss } });
+      return c.redirect(`/#${st.return_to || '/'}`, 302);
+    } catch (e) {
+      const err = e as any;
+      if (err instanceof SignInRefused) return failPage(c, err.message, err.ar, 403);
+      const msg = err?.code?.startsWith?.('ERR_J') ? `The ID token could not be verified (${err.code}: ${err.message}).` : describeError(e, 'Identity provider');
+      record({ actor: 'system', actorType: 'system', action: 'session.sso_failed', subject: 'oidc', summary: `Single sign-on failed: ${msg.slice(0, 200)}` });
+      return failPage(c, msg, 'تعذّر التحقق من تسجيل الدخول. حاولوا مرة أخرى أو تواصلوا مع مسؤول المنصة.', 502);
+    }
+  });
+
+  return r;
+}
+
+class SignInRefused extends Error {
+  constructor(
+    message: string,
+    public ar: string,
+  ) {
+    super(message);
+  }
+}
+
+function displayName(claims: any) {
+  const full = [claims.given_name, claims.family_name].filter(Boolean).join(' ');
+  return String(claims.name || full || claims.preferred_username || claims.email || 'New user').slice(0, 120);
+}
+
+/** Finds or creates the person behind a verified ID token. */
+export function matchUser(cfg: OidcConfig, iss: string, sub: string, claims: any) {
+  const ext = `${iss}|${sub}`;
+  const email = typeof claims.email === 'string' ? claims.email.trim().toLowerCase() : '';
+  const emailOk = !!email && claims.email_verified !== false;
+  const domains = cfg.domains
+    .split(',')
+    .map((s) => s.trim().toLowerCase().replace(/^@/, ''))
+    .filter(Boolean);
+  if (domains.length && !(emailOk && domains.some((d) => email.endsWith(`@${d}`))))
+    throw new SignInRefused(`Only ${domains.map((d) => '@' + d).join(', ')} accounts may sign in here.`, `يُسمح بتسجيل الدخول لحسابات ${domains.map((d) => '@' + d).join('، ')} فقط.`);
+
+  const groups = groupsFrom(claims, cfg.groupsClaim);
+  const mapped = mapGroups(cfg, groups);
+  const locale = typeof claims.locale === 'string' && claims.locale.toLowerCase().startsWith('ar') ? 'ar' : undefined;
+
+  let row = get<any>('SELECT * FROM users WHERE external_id = ?', ext);
+  if (!row && emailOk) {
+    row = get<any>('SELECT * FROM users WHERE lower(email) = ?', email);
+    if (row?.external_id && row.external_id !== ext)
+      throw new SignInRefused('This email is already linked to a different sign-in account. Ask the platform admin.', 'هذا البريد مرتبط بحساب دخول آخر. تواصلوا مع مسؤول المنصة.');
+    if (row) {
+      run('UPDATE users SET external_id = ? WHERE id = ?', ext, row.id);
+      record({ actor: 'system', actorType: 'system', action: 'identity.user.linked', subject: row.id, summary: `${row.name} was linked to their single sign-on account by verified email.` });
+    }
+  }
+
+  if (row) {
+    if (row.source === 'oidc') {
+      // People created by SSO follow the identity provider; others keep roles set in Sullam.
+      const sets = ['name = ?', 'last_seen = ?'];
+      const args: any[] = [displayName(claims), now()];
+      if (email) sets.push('email = ?'), args.push(email);
+      if (cfg.syncRoles) {
+        sets.push('roles_json = ?', 'groups_json = ?', 'clearance = ?');
+        const keepAdmin = P<string[]>(row.roles_json, []).includes('admin') && !mapped.roles.includes('admin') && lastAdmin(row.id);
+        args.push(J(keepAdmin ? [...mapped.roles, 'admin'] : mapped.roles), J(groups), mapped.clearance);
+      }
+      run(`UPDATE users SET ${sets.join(', ')} WHERE id = ?`, ...args, row.id);
+    }
+    return getUserById(row.id)!;
+  }
+
+  if (!cfg.autoCreate) throw new SignInRefused(`There is no Sullam account for ${email || 'this person'} yet. Ask the platform admin to add you.`, 'لا يوجد حساب في سُلّم لهذا المستخدم بعد. اطلبوا من مسؤول المنصة إضافتكم.');
+  const u = upsertUser({ name: displayName(claims), email: email || undefined, roles: mapped.roles, groups, clearance: mapped.clearance, locale, source: 'oidc', external_id: ext });
+  record({ actor: 'system', actorType: 'system', action: 'identity.user.created', subject: u.id, summary: `${u.name} joined through single sign-on as ${mapped.roles.join(', ')} (clearance ${mapped.clearance}).`, data: { groups: groups.slice(0, 50), matched: mapped.matched } });
+  return u;
+}
+
+function lastAdmin(userId: string) {
+  return !all<any>("SELECT id FROM users WHERE id != ? AND roles_json LIKE '%\"admin\"%'", userId).length;
+}
+
+/** Called by the admin feature on seed/reset so sso_public matches the stored config. */
+export function syncSsoPublic() {
+  publishSsoPublic(getOidc());
+}

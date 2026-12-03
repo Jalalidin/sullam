@@ -1,0 +1,229 @@
+// Sullam as an A2A agent: the public agent card at /.well-known/agent-card.json and the
+// JSON-RPC endpoint at POST /a2a. Another organisation's agent sends a message; Sullam runs it as
+// a job for the person who owns the API token, at the exposure rung, and answers with a Task.
+// Speaks A2A 1.0 (SendMessage, GetTask, TASK_STATE_*) and the older 0.3 names (message/send).
+import { Hono, type Context } from 'hono';
+import crypto from 'node:crypto';
+import type { AppEnv } from '../auth.ts';
+import { APP_VERSION } from '../config.ts';
+import { RUNG_LABEL } from '../policy.ts';
+import { record } from '../ledger.ts';
+import { getPolicy, tokenAuth, type TokenAuth } from './store.ts';
+import { handOff, HandoffError, ownJob, packDesks, publicBase, tenantName, type JobView } from './common.ts';
+
+export const A2A_VERSION = '1.0';
+const WAIT_MS = 25_000;
+
+export function agentCard() {
+  const base = publicBase();
+  const rung = RUNG_LABEL[getPolicy().rung].en;
+  const desks = packDesks();
+  const skills = [
+    {
+      id: 'start_job',
+      name: 'Ask Sullam',
+      description: `Hand a task to ${tenantName()}'s Sullam agent. It answers from the organisation's own sources, with citations, at the ${rung} rung; anything that changes records waits for a person.`,
+      tags: ['general', 'research', 'drafting'],
+      examples: desks.flatMap((d) => (d.starters || []).slice(0, 1).flatMap((s) => [s.en, s.ar].filter(Boolean) as string[])).slice(0, 4),
+      inputModes: ['text/plain'],
+      outputModes: ['text/plain'],
+    },
+    ...desks.map((d) => ({
+      id: `desk:${d.id}`,
+      name: d.name.en,
+      description: d.description?.en || `Work at the ${d.name.en} desk.`,
+      tags: ['desk', d.id, ...(d.module ? [d.module] : [])],
+      examples: (d.starters || []).slice(0, 3).flatMap((s) => [s.en, s.ar].filter(Boolean) as string[]),
+      inputModes: ['text/plain'],
+      outputModes: ['text/plain'],
+    })),
+  ];
+  const securityDescription = 'A Sullam API token with the a2a scope, issued by an administrator (Settings → API tokens). Work runs as the token owner.';
+  return {
+    name: `${tenantName()} Sullam`,
+    description: `The agent work platform of ${tenantName()}. Answers from the organisation's own library and records, with citations. Risky actions wait for a person to approve inside Sullam.`,
+    version: APP_VERSION,
+    provider: { organization: tenantName(), url: base },
+    supportedInterfaces: [{ url: `${base}/a2a`, protocolBinding: 'JSONRPC', protocolVersion: A2A_VERSION }],
+    capabilities: { streaming: false, pushNotifications: false },
+    securitySchemes: { sullamToken: { httpAuthSecurityScheme: { scheme: 'Bearer', bearerFormat: 'sk_sullam_…', description: securityDescription } } },
+    securityRequirements: [{ schemes: { sullamToken: { list: [] } } }],
+    defaultInputModes: ['text/plain'],
+    defaultOutputModes: ['text/plain'],
+    skills,
+    // A2A 0.3 clients read these.
+    protocolVersion: '0.3.0',
+    url: `${base}/a2a`,
+    preferredTransport: 'JSONRPC',
+  };
+}
+
+// ---- tasks ---------------------------------------------------------------------------
+
+type Dialect = 'v1' | 'v0';
+
+const STATE: Record<string, [string, string]> = {
+  done: ['TASK_STATE_COMPLETED', 'completed'],
+  failed: ['TASK_STATE_FAILED', 'failed'],
+  stopped: ['TASK_STATE_CANCELED', 'canceled'],
+  queued: ['TASK_STATE_SUBMITTED', 'submitted'],
+};
+const stateOf = (status: string, d: Dialect) => (STATE[status] || ['TASK_STATE_WORKING', 'working'])[d === 'v1' ? 0 : 1];
+
+const textPart = (text: string, d: Dialect) => (d === 'v1' ? { text } : { kind: 'text', text });
+
+function agentMessage(text: string, v: JobView, d: Dialect) {
+  const m = { messageId: crypto.randomUUID(), role: d === 'v1' ? 'ROLE_AGENT' : 'agent', parts: [textPart(text, d)], taskId: v.id, contextId: v.threadId || v.id };
+  return d === 'v1' ? m : { kind: 'message', ...m };
+}
+
+function statusNote(v: JobView): string | null {
+  if (v.status === 'done' && v.withheld) return `Finished. The answer is classified ${v.dataClass}, above what Sullam shares with outside agents. Open it in Sullam: ${v.link}`;
+  if (v.status === 'failed') return `The job failed${v.error ? `: ${v.error}` : '.'} ${v.link}`;
+  if (v.status === 'stopped') return `Stopped in Sullam. ${v.link}`;
+  // A person inside Sullam must act; the calling agent cannot supply that input, so it stays "working".
+  if (v.status === 'waiting') return `Waiting for a person in Sullam to approve or answer. Check again later, or open ${v.link}`;
+  if (v.status !== 'done') return `Working in Sullam. ${v.link}`;
+  return null;
+}
+
+function toTask(v: JobView, d: Dialect) {
+  const note = statusNote(v);
+  const answer = v.status === 'done' && !v.withheld && v.answer ? v.answer : null;
+  const task = {
+    id: v.id,
+    contextId: v.threadId || v.id,
+    status: { state: stateOf(v.status, d), timestamp: v.endedAt || new Date().toISOString(), ...(note ? { message: agentMessage(note, v, d) } : {}) },
+    artifacts: answer ? [{ artifactId: `${v.id}-answer`, name: 'answer', parts: [textPart(answer, d)] }] : [],
+    metadata: { link: v.link, dataClass: v.dataClass, withheld: v.withheld },
+  };
+  return d === 'v1' ? task : { kind: 'task', ...task };
+}
+
+// ---- JSON-RPC ------------------------------------------------------------------------
+
+class A2aError extends Error {
+  constructor(
+    public code: number,
+    message: string,
+  ) {
+    super(message);
+  }
+}
+
+const rpcErr = (id: any, code: number, message: string) => ({ jsonrpc: '2.0' as const, id: id ?? null, error: { code, message } });
+
+/** Text from the message parts (1.0: {text}, 0.3: {kind:'text', text}); data parts as JSON. */
+function messageText(message: any): string {
+  const parts = Array.isArray(message?.parts) ? message.parts : [];
+  const out: string[] = [];
+  for (const p of parts) {
+    if (typeof p?.text === 'string') out.push(p.text);
+    else if (p?.data !== undefined) out.push('```json\n' + JSON.stringify(p.data, null, 2).slice(0, 8000) + '\n```');
+  }
+  return out.join('\n\n').trim();
+}
+
+async function sendMessage(auth: TokenAuth, params: any, d: Dialect) {
+  const message = params?.message;
+  const text = messageText(message);
+  if (!text) throw new A2aError(-32602, 'The message has no text part. Sullam accepts text/plain.');
+  const cfg = params?.configuration || {};
+  const immediate = cfg.returnImmediately === true || cfg.blocking === false;
+  // A skill id of desk:<id> in metadata picks the desk; otherwise Sullam picks.
+  const skill = String(params?.metadata?.skillId || message?.metadata?.skillId || '');
+  const deskId = skill.startsWith('desk:') ? skill.slice(5) : null;
+  let r;
+  try {
+    r = await handOff({ user: auth.user, prompt: text, deskId, threadId: message?.contextId || null, origin: 'a2a', tokenName: auth.token.name, waitMs: immediate ? 0 : WAIT_MS });
+  } catch (e) {
+    if (e instanceof HandoffError) throw new A2aError(-32602, e.message);
+    throw e;
+  }
+  record({
+    actor: auth.user.id,
+    actorType: 'agent',
+    action: 'integrations.a2a.message',
+    subject: r.jobId,
+    jobId: r.jobId,
+    summary: `Outside agent (token "${auth.token.name}") sent Sullam a task as ${auth.user.name}.`,
+    data: { via: 'a2a', token: auth.token.name, tokenId: auth.token.id, deskId, dialect: d },
+  });
+  const v = ownJob(r.jobId, auth.user);
+  if (!v) throw new A2aError(-32603, 'The job started but could not be read back.');
+  const task = toTask(v, d);
+  return d === 'v1' ? { task } : task;
+}
+
+function taskId(params: any) {
+  const raw = String(params?.id || params?.name || '');
+  return raw.startsWith('tasks/') ? raw.slice(6) : raw;
+}
+
+export function a2aRoutes() {
+  const r = new Hono<AppEnv>();
+  r.post('/', async (c) => {
+    const policy = getPolicy();
+    if (!policy.enabled || !policy.a2a) return c.json(rpcErr(null, -32004, 'A2A is switched off in Sullam.'), 403);
+    const auth = tokenAuth(c.req.header('authorization'), ['a2a', 'mcp']);
+    if (!auth) {
+      c.header('WWW-Authenticate', 'Bearer realm="sullam", error="invalid_token"');
+      return c.json(rpcErr(null, -32600, 'Use a Sullam API token with the a2a scope (Authorization: Bearer sk_sullam_…).'), 401);
+    }
+    let msg: any;
+    try {
+      msg = JSON.parse(await c.req.text());
+    } catch {
+      return c.json(rpcErr(null, -32700, 'Parse error: the body is not JSON.'));
+    }
+    if (!msg || typeof msg !== 'object' || Array.isArray(msg) || msg.jsonrpc !== '2.0' || typeof msg.method !== 'string') {
+      return c.json(rpcErr(msg?.id, -32600, 'Invalid request: expected one JSON-RPC 2.0 request.'));
+    }
+    const { id, method, params } = msg;
+    const d: Dialect = /^[A-Z]/.test(method) || /^1\./.test(c.req.header('a2a-version') || '') ? 'v1' : 'v0';
+    if (d === 'v1') c.header('A2A-Version', A2A_VERSION);
+    try {
+      let result: any;
+      switch (method) {
+        case 'SendMessage':
+        case 'message/send':
+          result = await sendMessage(auth, params, d);
+          break;
+        case 'GetTask':
+        case 'tasks/get': {
+          const v = ownJob(taskId(params), auth.user);
+          if (!v) throw new A2aError(-32001, 'Task not found.');
+          result = toTask(v, d);
+          break;
+        }
+        case 'CancelTask':
+        case 'tasks/cancel': {
+          const v = ownJob(taskId(params), auth.user);
+          if (!v) throw new A2aError(-32001, 'Task not found.');
+          throw new A2aError(-32002, `Outside agents cannot stop Sullam jobs. A person can stop it in Sullam: ${v.link}`);
+        }
+        case 'SendStreamingMessage':
+        case 'message/stream':
+        case 'SubscribeToTask':
+        case 'tasks/resubscribe':
+          throw new A2aError(-32004, 'Streaming is not supported. Use SendMessage, then GetTask.');
+        default:
+          if (/push/i.test(method)) throw new A2aError(-32003, 'Push notifications are not supported.');
+          return c.json(rpcErr(id, -32601, `Method not found: ${method}`));
+      }
+      return c.json({ jsonrpc: '2.0', id, result });
+    } catch (e) {
+      if (e instanceof A2aError) return c.json(rpcErr(id, e.code, e.message));
+      return c.json(rpcErr(id, -32603, `Internal error: ${(e as Error).message}`));
+    }
+  });
+  return r;
+}
+
+/** GET /.well-known/agent-card.json. Public, like any A2A card; switched off together with A2A. */
+export function cardHandler(c: Context) {
+  const policy = getPolicy();
+  if (!policy.enabled || !policy.a2a) return c.json({ error: 'A2A is switched off on this installation.' }, 404);
+  c.header('Cache-Control', 'public, max-age=300');
+  return c.json(agentCard());
+}

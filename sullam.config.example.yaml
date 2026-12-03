@@ -1,0 +1,121 @@
+# Sullam installation settings. Copy to sullam.config.yaml (or point SULLAM_CONFIG at another
+# path). Every value can also be set with an environment variable, shown on the right.
+# Model connections, sign-in (SSO), branding, roles and modules are managed in the app under
+# Admin, and are stored in this installation's own database.
+
+tenant:
+  id: wadi-al-noor                      # SULLAM_TENANT_ID
+  name: Wadi Al Noor Municipality       # SULLAM_TENANT_NAME
+  name_ar: بلدية وادي النور
+
+server:
+  host: 127.0.0.1                       # SULLAM_HOST (use 0.0.0.0 inside a container)
+  port: 4310                            # SULLAM_PORT or PORT
+  publicUrl: https://sullam.example.internal   # SULLAM_PUBLIC_URL (used for SSO callbacks, MCP and A2A cards)
+
+# Where the database, uploaded files and the secrets key live. Back this folder up.
+dataDir: data                           # SULLAM_DATA_DIR
+
+# The pack that turns the generic product into this organisation's product: modules, desks,
+# library, routines, personas and terms. See docs/PACK_FORMAT.md.
+# packs/starter is the empty product (first run asks for the organisation and its first administrator).
+# packs/demo-municipal is the demonstration with sample people and data.
+packDir: packs/starter                  # SULLAM_PACK_DIR
+
+# Optional local models for search (embeddings and image search). Nothing is downloaded at run
+# time; fetch them once with `npm run models:fetch` or copy the folders in. See docs/KNOWLEDGE.md.
+modelsDir: models                       # SULLAM_MODELS_DIR
+# SULLAM_EMBED_MODEL=Xenova/multilingual-e5-small   pins one text model when several are present
+
+auth:
+  # auto:     email and password (plus single sign-on when configured). The sample-person chooser
+  #           appears only for a demonstration pack opened on this computer or in the desktop app.
+  # password: email and password only
+  # oidc:     the organisation's single sign-on only (Entra ID, Okta, Keycloak, UAE PASS gateway, ...)
+  # demo:     choose a sample person with no password. For showing the product, never for real data.
+  # both:     single sign-on plus the sample-person chooser
+  # First run on a server asks for the setup code printed in the server log (or SULLAM_SETUP_CODE).
+  mode: auto                            # SULLAM_AUTH_MODE
+
+# On first start, model keys found in the environment become admin-managed connections:
+#   ANTHROPIC_API_KEY (+ ANTHROPIC_MODEL), OPENAI_API_KEY (+ OPENAI_MODEL),
+#   XAI_API_KEY (+ XAI_MODEL), GEMINI_API_KEY (+ GEMINI_MODEL)
+# Azure OpenAI, Vertex AI, Bedrock, Ollama, vLLM, LM Studio and any OpenAI- or
+# Anthropic-compatible endpoint are added in Admin → Models.
+bootstrapModels: true
+
+# open: model and connector calls may go to any configured endpoint.
+# local-only: only loopback and private addresses (air-gapped installs). Add exceptions with
+#   SULLAM_EGRESS_ALLOW=llm.gateway.internal,*.example.gov
+egress: open                            # SULLAM_EGRESS
+
+# How much initiative Sullam may take in this installation. Admins choose a level in
+# Admin → Proactivity but can never go above the one set here.
+#   off         Sullam answers and runs the work people hand it; it never watches or speaks up on its own
+#   suggest     it watches the work, briefs people and proposes next steps; a person says yes to each one
+#   autonomous  it may also draft on its own, up to the cap below; sending still waits for a person
+proactivity:
+  mode: autonomous                      # SULLAM_PROACTIVITY
+  cap: draft                            # SULLAM_PROACTIVITY_CAP (suggest | draft)
+  capNote:
+    en: "Client policy: no autonomous sends in 2026"
+    ar: "سياسة الجهة: لا إرسال تلقائي في 2026"
+  # Let Sullam learn from people's edits and answers: it proposes lessons (tested on past cases and
+  # approved before use) and suggests calmer alert thresholds. Lessons already adopted stay.
+  selfImprove: true                     # SULLAM_SELF_IMPROVE
+
+# Up to three questions to ask next under the newest answer, from the account's small model (one small
+# request per answer; each person can turn them off under Settings → General). SULLAM_FOLLOW_UPS=0 turns
+# them off here.
+followUps: true
+
+# Calls out of the box: when the natural voice for calls is missing, it is downloaded by itself a minute
+# after the start (about 583 MB, once, from GitHub and Hugging Face, into the data folder). On by default
+# for the desktop app, off for a server install; an administrator changes it in Settings → Voice. Until it
+# arrives a call uses the basic voice on this computer. Never with less than minFreeGb free.
+voiceFetch:
+  # auto: true                          # SULLAM_VOICE_AUTO_FETCH; unset: on for the desktop app, off here
+  delayMs: 60000                        # SULLAM_VOICE_FETCH_DELAY_MS
+  minFreeGb: 2                          # SULLAM_VOICE_MIN_FREE_GB
+
+# How the agent spends model tokens and shares the models between people.
+agentLoop:
+  # Keep the start of each request identical so vendors can cache it, give a desk's job only its
+  # own module's write tools, shorten older history and mask old tool results. See docs/OPERATIONS.md.
+  tokenSaver: true                      # SULLAM_TOKEN_SAVER
+  # Jobs one person can have working at once (0 = no limit). Routines and jobs waiting for someone's
+  # answer do not count.
+  maxJobsPerPerson: 3                   # SULLAM_MAX_JOBS_PER_PERSON
+  # Model requests running at once across everyone (0 = no limit). The rest wait in line, first come
+  # first served. Lower it for a small on-box model; raise it when the vendor's rate limit allows.
+  maxModelCalls: 8                      # SULLAM_MAX_MODEL_CALLS
+  # Model turns one job may take before it must answer with what it has (2 to 40).
+  maxTurns: 20                          # SULLAM_MAX_TURNS
+  # A job waiting for a person's answer is stopped after this many days (0 = never).
+  waitDays: 14                          # SULLAM_WAIT_DAYS
+
+# Outside agents. Gateways, workflow webhooks and A2A agents are added in Admin → Outside agents.
+# Local agents are programs on this server that speak the Agent Client Protocol; only IT can declare
+# them, here. Admins can switch them on and set limits but never change the command. "$NAME" in env
+# copies that variable from Sullam's own environment. The sample "letter-checker" is always
+# included unless local is set to false.
+agents:
+  allowLocal: true                      # SULLAM_LOCAL_AGENTS
+  local:
+    # - id: claude-code
+    #   name: Claude Code
+    #   command: npx
+    #   args: ["-y", "@agentclientprotocol/claude-agent-acp"]
+    #   env: { ANTHROPIC_API_KEY: "$ANTHROPIC_API_KEY" }
+    #   description: Anthropic's coding and research agent (sends its input to Anthropic).
+
+# Personal model accounts (Admin → My AI accounts) must use public https addresses. To allow named
+# hosts anyway: SULLAM_PERSONAL_HOSTS=models.partner.example
+# Cloud metadata addresses are never called unless listed in SULLAM_EGRESS_ALLOW.
+
+# Reading scans and recordings is set in Admin → Reading files. SULLAM_OCR=off or SULLAM_SPEECH=off
+# switch an engine off regardless; SULLAM_SPEECH_MODEL pins a Whisper folder; SULLAM_FFMPEG points
+# at ffmpeg if it is not on the path.
+
+# Secrets (API keys, client secrets) are encrypted at rest. By default the key is generated in
+# dataDir/.secret.key; set SULLAM_SECRET to manage it from your vault instead.

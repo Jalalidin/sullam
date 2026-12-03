@@ -1,0 +1,52 @@
+{
+  "_about": "OpenAI Responses and Chat Completions streams in the documented shape (platform.openai.com, streaming). Written by hand from the documentation, not recorded from an account.",
+  "responses_text": [
+    { "data": { "type": "response.created", "response": { "id": "resp_1", "status": "in_progress" } } },
+    { "data": { "type": "response.output_text.delta", "item_id": "msg_1", "output_index": 0, "content_index": 0, "delta": "Hel" } },
+    { "data": { "type": "response.output_text.delta", "item_id": "msg_1", "output_index": 0, "content_index": 0, "delta": "lo" } },
+    { "data": { "type": "response.completed", "response": { "id": "resp_1", "status": "completed", "usage": { "input_tokens": 20, "output_tokens": 5, "input_tokens_details": { "cached_tokens": 8 } } } } }
+  ],
+  "responses_tool": [
+    { "data": { "type": "response.created", "response": { "id": "resp_2", "status": "in_progress" } } },
+    { "data": { "type": "response.output_item.done", "output_index": 0, "item": { "type": "reasoning", "id": "rs_1", "status": "completed", "summary": [], "encrypted_content": "gAAAA-enc" } } },
+    { "data": { "type": "response.output_item.added", "output_index": 1, "item": { "type": "function_call", "id": "fc_1", "call_id": "call_1", "name": "search_knowledge", "arguments": "" } } },
+    { "data": { "type": "response.function_call_arguments.delta", "item_id": "fc_1", "output_index": 1, "delta": "{\"query\":" } },
+    { "data": { "type": "response.function_call_arguments.delta", "item_id": "fc_1", "output_index": 1, "delta": "\"fee\"}" } },
+    { "data": { "type": "response.output_item.done", "output_index": 1, "item": { "type": "function_call", "id": "fc_1", "call_id": "call_1", "name": "search_knowledge", "arguments": "{\"query\":\"fee\"}", "status": "completed" } } },
+    { "data": { "type": "response.completed", "response": { "id": "resp_2", "status": "completed", "usage": { "input_tokens": 30, "output_tokens": 9 } } } }
+  ],
+  "responses_incomplete": [
+    { "data": { "type": "response.output_text.delta", "item_id": "msg_2", "output_index": 0, "content_index": 0, "delta": "Half an answer" } },
+    { "data": { "type": "response.incomplete", "response": { "id": "resp_3", "status": "incomplete", "incomplete_details": { "reason": "max_output_tokens" }, "usage": { "input_tokens": 20, "output_tokens": 4000 } } } }
+  ],
+  "responses_failed": [
+    { "data": { "type": "response.failed", "response": { "id": "resp_4", "status": "failed", "error": { "code": "server_error", "message": "The model failed to respond." } } } }
+  ],
+  "chat_text": [
+    { "data": { "id": "c1", "object": "chat.completion.chunk", "choices": [{ "index": 0, "delta": { "role": "assistant", "content": "Hel" }, "finish_reason": null }] } },
+    { "data": { "id": "c1", "object": "chat.completion.chunk", "choices": [{ "index": 0, "delta": { "content": "lo" }, "finish_reason": "stop" }] } },
+    { "data": { "id": "c1", "object": "chat.completion.chunk", "choices": [], "usage": { "prompt_tokens": 30, "completion_tokens": 7, "prompt_tokens_details": { "cached_tokens": 10 } } } },
+    { "data": "[DONE]" }
+  ],
+  "chat_two_tools": [
+    { "data": { "id": "c2", "choices": [{ "index": 0, "delta": { "role": "assistant", "tool_calls": [{ "index": 0, "id": "call_a", "type": "function", "function": { "name": "search_knowledge", "arguments": "" } }] }, "finish_reason": null }] } },
+    { "data": { "id": "c2", "choices": [{ "index": 0, "delta": { "tool_calls": [{ "index": 0, "function": { "arguments": "{\"query\":" } }] }, "finish_reason": null }] } },
+    { "data": { "id": "c2", "choices": [{ "index": 0, "delta": { "tool_calls": [{ "index": 1, "id": "call_b", "type": "function", "function": { "name": "lookup_record", "arguments": "" } }] }, "finish_reason": null }] } },
+    { "data": { "id": "c2", "choices": [{ "index": 0, "delta": { "tool_calls": [{ "index": 0, "function": { "arguments": "\"fee\"}" } }] }, "finish_reason": null }] } },
+    { "data": { "id": "c2", "choices": [{ "index": 0, "delta": { "tool_calls": [{ "index": 1, "function": { "arguments": "{\"id\":\"LIC-7\"}" } }] }, "finish_reason": null }] } },
+    { "data": { "id": "c2", "choices": [{ "index": 0, "delta": {}, "finish_reason": "tool_calls" }] } },
+    { "data": "[DONE]" }
+  ],
+  "chat_whole_calls": [
+    { "data": { "id": "c3", "choices": [{ "index": 0, "delta": { "tool_calls": [{ "index": 0, "id": "call_x", "type": "function", "function": { "name": "search_knowledge", "arguments": "{\"query\":\"fee\"}" } }] }, "finish_reason": null }] } },
+    { "data": { "id": "c3", "choices": [{ "index": 0, "delta": { "tool_calls": [{ "index": 0, "id": "call_y", "type": "function", "function": { "name": "lookup_record", "arguments": "{\"id\":\"LIC-7\"}" } }] }, "finish_reason": "tool_calls" }] } },
+    { "data": "[DONE]" }
+  ],
+  "chat_length": [
+    { "data": { "id": "c4", "choices": [{ "index": 0, "delta": { "content": "Half an answer" }, "finish_reason": "length" }] } },
+    { "data": "[DONE]" }
+  ],
+  "chat_cut": [
+    { "data": { "id": "c5", "choices": [{ "index": 0, "delta": { "content": "Half" }, "finish_reason": null }] } }
+  ]
+}

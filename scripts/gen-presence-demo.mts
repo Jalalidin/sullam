@@ -1,0 +1,120 @@
+// Writes web/voice/presence/demo.ts: a short recorded exchange, as loudness and five frequency bands
+// at 60 frames a second, for previewing the call's presence looks without a microphone (Settings, the
+// look picker). The person's part comes from the repo's speech recordings; Sullam's from the Mac's
+// own voice (macOS `say`). About 12 s: quiet, the person speaks, a pause to think, Sullam answers,
+// the person cuts in, quiet again.
+// Run on a Mac: node --import tsx scripts/gen-presence-demo.mts
+import { execFileSync } from 'node:child_process';
+import fs from 'node:fs';
+import os from 'node:os';
+import path from 'node:path';
+import { fileURLToPath } from 'node:url';
+import { bandEdges, level, rms } from '../web/voice/dsp.ts';
+
+const root = fileURLToPath(new URL('..', import.meta.url));
+const FPS = 60;
+
+function readWav(file: string) {
+  const b = fs.readFileSync(file);
+  // Chunks can come in any order (`say` puts a large one before 'fmt '): find each by name.
+  const fmt = b.indexOf('fmt ', 12, 'ascii');
+  const rate = b.readUInt32LE(fmt + 12);
+  if (!rate) throw new Error(`${file}: no sample rate`);
+  const at = b.indexOf('data', 12, 'ascii');
+  // `say` writes the data size as a placeholder: trust the file's real length when it is shorter.
+  const n = Math.min(b.readUInt32LE(at + 4), b.length - (at + 8)) >> 1;
+  const out = new Float32Array(n);
+  for (let i = 0; i < n; i++) out[i] = b.readInt16LE(at + 8 + i * 2) / 32768;
+  return { samples: out, rate };
+}
+
+/** In-place radix-2 FFT; returns magnitudes of the first n/2 bins. */
+function magnitudes(frame: Float32Array) {
+  const n = frame.length;
+  const re = Float64Array.from(frame, (v, i) => v * (0.5 - 0.5 * Math.cos((2 * Math.PI * i) / (n - 1)))); // Hann
+  const im = new Float64Array(n);
+  for (let i = 1, j = 0; i < n; i++) {
+    let bit = n >> 1;
+    for (; j & bit; bit >>= 1) j ^= bit;
+    j ^= bit;
+    if (i < j) {
+      [re[i], re[j]] = [re[j], re[i]];
+      [im[i], im[j]] = [im[j], im[i]];
+    }
+  }
+  for (let len = 2; len <= n; len <<= 1) {
+    const ang = (-2 * Math.PI) / len;
+    for (let i = 0; i < n; i += len)
+      for (let k = 0; k < len / 2; k++) {
+        const wr = Math.cos(ang * k);
+        const wi = Math.sin(ang * k);
+        const ur = re[i + k];
+        const ui = im[i + k];
+        const vr = re[i + k + len / 2] * wr - im[i + k + len / 2] * wi;
+        const vi = re[i + k + len / 2] * wi + im[i + k + len / 2] * wr;
+        re[i + k] = ur + vr;
+        im[i + k] = ui + vi;
+        re[i + k + len / 2] = ur - vr;
+        im[i + k + len / 2] = ui - vi;
+      }
+  }
+  return Float64Array.from({ length: n / 2 }, (_, k) => Math.hypot(re[k], im[k]) / n);
+}
+
+/** Frames of [level, five band bytes] for one recording, as an analyser would have shown them. */
+function frames(samples: Float32Array, rate: number) {
+  const hop = Math.round(rate / FPS);
+  const edges = bandEdges(rate, 1024);
+  const out: number[][] = [];
+  for (let at = 0; at + hop <= samples.length; at += hop) {
+    const win = new Float32Array(1024);
+    win.set(samples.subarray(Math.max(0, at + hop - 1024), at + hop).slice(-1024), Math.max(0, 1024 - (at + hop)));
+    const lvl = Math.round(level(rms(samples.subarray(at, at + hop))) * 255);
+    const mags = magnitudes(win);
+    // getByteFrequencyData's scale: -100 dB is 0, -30 dB is 255.
+    const bands = edges.map(([lo, hi]) => {
+      let s = 0;
+      for (let k = lo; k <= hi; k++) s += mags[k];
+      const db = 20 * Math.log10(s / (hi - lo + 1) + 1e-9);
+      return Math.max(0, Math.min(255, Math.round(((db + 100) / 70) * 255)));
+    });
+    out.push([lvl, ...bands]);
+  }
+  return out;
+}
+const quiet = (secs: number) => Array.from({ length: Math.round(secs * FPS) }, () => [0, 0, 0, 0, 0, 0]);
+
+const you = readWav(path.join(root, 'scripts/fixtures/dictation-mixed.wav'));
+const youA = frames(you.samples.subarray(Math.round(2.0 * you.rate), Math.round(5.2 * you.rate)), you.rate);
+const youCut = frames(readWav(path.join(root, 'scripts/fixtures/dictation-en.wav')).samples, 16000);
+const tmp = path.join(fs.mkdtempSync(path.join(os.tmpdir(), 'sullam-demo-')), 'sullam.wav');
+execFileSync('/usr/bin/say', ['-v', 'Samantha', '--data-format=LEI16@24000', '-o', tmp, 'Sure. The budget file is open, and March comes to twelve thousand four hundred. Do you want the breakdown by week?']);
+const sullam = readWav(tmp);
+const sullamA = frames(sullam.samples, sullam.rate);
+fs.rmSync(path.dirname(tmp), { recursive: true, force: true });
+
+// who: 0 listening, 1 hearing (the person speaks), 2 thinking, 3 speaking
+const parts: [number[][], number][] = [
+  [quiet(1.0), 0],
+  [youA, 1],
+  [quiet(1.0), 2],
+  [sullamA.slice(0, Math.round(4.6 * FPS)), 3],
+  [youCut, 1],
+  [quiet(1.4), 0],
+];
+const all = parts.flatMap(([f]) => f);
+const who = parts.flatMap(([f, w]) => f.map(() => w));
+const bytes = Uint8Array.from(all.flat());
+const out = `// GENERATED by scripts/gen-presence-demo.mts: a recorded exchange (loudness and five frequency bands at
+// ${FPS} frames a second) for previewing the call's presence without a microphone. Do not edit by hand.
+const b64 = (s: string) => Uint8Array.from(atob(s), (c) => c.charCodeAt(0));
+export const DEMO = {
+  fps: ${FPS},
+  seconds: ${(who.length / FPS).toFixed(2)},
+  frames: b64('${Buffer.from(bytes).toString('base64')}'),
+  who: b64('${Buffer.from(Uint8Array.from(who)).toString('base64')}'),
+};
+`;
+fs.mkdirSync(path.join(root, 'web/voice/presence'), { recursive: true });
+fs.writeFileSync(path.join(root, 'web/voice/presence/demo.ts'), out);
+console.log(`wrote web/voice/presence/demo.ts: ${(who.length / FPS).toFixed(1)} s, ${(out.length / 1024).toFixed(1)} KB`);

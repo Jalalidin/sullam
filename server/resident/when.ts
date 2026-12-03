@@ -1,0 +1,113 @@
+// When a goal runs, as a croner pattern in this computer's own time zone, and in words.
+import { Cron } from 'croner';
+import type { Bi, When } from './types.ts';
+
+export const TIME_ZONE = Intl.DateTimeFormat().resolvedOptions().timeZone || 'UTC';
+const HOURS = [1, 2, 3, 4, 6, 12];
+const DAYS: Bi[] = [
+  { en: 'Sunday', ar: 'الأحد' },
+  { en: 'Monday', ar: 'الاثنين' },
+  { en: 'Tuesday', ar: 'الثلاثاء' },
+  { en: 'Wednesday', ar: 'الأربعاء' },
+  { en: 'Thursday', ar: 'الخميس' },
+  { en: 'Friday', ar: 'الجمعة' },
+  { en: 'Saturday', ar: 'السبت' },
+];
+
+/** A clean When, or an error that says what to send. */
+export function readWhen(raw: any): When | string {
+  const kind = raw?.kind;
+  const at = typeof raw?.at === 'string' && /^([01]\d|2[0-3]):[0-5]\d$/.test(raw.at) ? raw.at : null;
+  switch (kind) {
+    case 'manual':
+    case 'watch':
+      return { kind };
+    case 'every': {
+      const hours = Number(raw.hours);
+      return HOURS.includes(hours) ? { kind, hours } : `hours must be one of ${HOURS.join(', ')}`;
+    }
+    case 'daily':
+    case 'weekdays':
+      return at ? { kind, at } : 'at must be a time like 07:30';
+    case 'weekly': {
+      const day = Number(raw.day);
+      if (!at) return 'at must be a time like 07:30';
+      return Number.isInteger(day) && day >= 0 && day <= 6 ? { kind, at, day } : 'day must be 0 (Sunday) to 6 (Saturday)';
+    }
+  }
+  return 'kind must be manual, every, daily, weekdays, weekly or watch';
+}
+
+/** The croner pattern for a goal on a clock, or null for one that runs on request or when its watcher finds something. */
+export function cronOf(w: When): string | null {
+  const [h, m] = (w.at || '08:00').split(':').map(Number);
+  switch (w.kind) {
+    case 'every':
+      return `0 */${w.hours || 1} * * *`;
+    case 'daily':
+      return `${m} ${h} * * *`;
+    case 'weekdays':
+      // Monday to Friday: the working week in most places this runs; a pack's calendar is for team deadlines.
+      return `${m} ${h} * * 1-5`;
+    case 'weekly':
+      return `${m} ${h} * * ${w.day ?? 1}`;
+  }
+  return null;
+}
+
+export function nextRun(w: When, from = new Date()): string | null {
+  const p = cronOf(w);
+  if (!p) return null;
+  try {
+    return new Cron(p, { timezone: TIME_ZONE, paused: true }).nextRun(from)?.toISOString() ?? null;
+  } catch {
+    return null;
+  }
+}
+
+export function describeWhen(w: When): Bi {
+  switch (w.kind) {
+    case 'manual':
+      return { en: 'When you ask', ar: 'عندما تطلب' };
+    case 'watch':
+      return { en: 'When something new arrives', ar: 'عند وصول شيء جديد' };
+    case 'every':
+      return w.hours === 1 ? { en: 'Every hour', ar: 'كل ساعة' } : { en: `Every ${w.hours} hours`, ar: `كل ${w.hours} ساعات` };
+    case 'daily':
+      return { en: `Every day at ${w.at}`, ar: `كل يوم الساعة ${w.at}` };
+    case 'weekdays':
+      return { en: `Weekdays at ${w.at}`, ar: `أيام العمل الساعة ${w.at}` };
+    case 'weekly': {
+      const d = DAYS[w.day ?? 1];
+      return { en: `Every ${d.en} at ${w.at}`, ar: `كل ${d.ar} الساعة ${w.at}` };
+    }
+  }
+}
+
+// ---- local wall-clock times ------------------------------------------------------------------------------
+const parts = (ts: number, tz: string) => {
+  const p = new Intl.DateTimeFormat('en-US', { timeZone: tz, hourCycle: 'h23', year: 'numeric', month: '2-digit', day: '2-digit', hour: '2-digit', minute: '2-digit', second: '2-digit', weekday: 'long' }).formatToParts(new Date(ts));
+  const g = (k: string) => p.find((x) => x.type === k)?.value || '';
+  return { y: +g('year'), mo: +g('month'), d: +g('day'), h: +g('hour') % 24, mi: +g('minute'), s: +g('second'), weekday: g('weekday') };
+};
+const offsetAt = (ts: number, tz: string) => {
+  const q = parts(ts, tz);
+  return Date.UTC(q.y, q.mo - 1, q.d, q.h, q.mi, q.s) - Math.floor(ts / 1000) * 1000;
+};
+/** "2026-11-18T15:00" on this computer's clock (or tz) as a moment, or null when it is not a time. */
+export function localToDate(local: string, tz = TIME_ZONE): Date | null {
+  const m = /^(\d{4})-(\d{2})-(\d{2})(?:[T ](\d{2}):(\d{2}))?/.exec(local.trim());
+  if (!m) return null;
+  const guess = Date.UTC(+m[1], +m[2] - 1, +m[3], +(m[4] ?? 0), +(m[5] ?? 0));
+  let ts = guess - offsetAt(guess, tz);
+  const again = guess - offsetAt(ts, tz);
+  if (again !== ts) ts = again;
+  const d = new Date(ts);
+  return Number.isNaN(d.getTime()) ? null : d;
+}
+/** A moment as this computer's wall clock: date, time and weekday. */
+export function localOf(at: Date | string | number, tz = TIME_ZONE) {
+  const q = parts(new Date(at).getTime(), tz);
+  const pad = (n: number) => String(n).padStart(2, '0');
+  return { date: `${q.y}-${pad(q.mo)}-${pad(q.d)}`, time: `${pad(q.h)}:${pad(q.mi)}`, weekday: q.weekday, hour: q.h, minute: q.mi };
+}

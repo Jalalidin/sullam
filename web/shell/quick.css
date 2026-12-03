@@ -1,0 +1,34 @@
+/* Quick ask (shell/Quick.tsx). In the desktop app its window is see-through and has no frame, so the
+   card is all there is to see; the room under it is where the composer's menus open. Opened as a
+   page in a browser it sits on the normal paper background. */
+html.quick-page, html.quick-page body { background: var(--paper); }
+html.quick-window, html.quick-window body, html.quick-window #root { background: transparent !important; }
+html.quick-page body { overflow: hidden; }
+
+.quick { position: fixed; inset: 0; display: flex; flex-direction: column; align-items: center; padding: 14px 22px 0; }
+html.quick-page:not(.quick-window) .quick { padding-top: 18vh; }
+.quick-card { width: 100%; max-width: 700px; display: flex; flex-direction: column; background: var(--surface); border: 1px solid var(--line-2); border-radius: var(--r-l); box-shadow: var(--shadow-3); animation: quick-in 160ms var(--ease) both; }
+@keyframes quick-in { from { opacity: 0; transform: translateY(-6px) scale(0.985); } to { opacity: 1; transform: none; } }
+
+/* The composer is the card: it gives up its own frame. */
+.quick-card .ag-composer { border: 0; background: transparent; box-shadow: none; border-radius: var(--r-l) var(--r-l) 0 0; padding: 14px 14px 8px; }
+.quick-card .ag-composer:focus-within { box-shadow: none; }
+.quick-card .ag-composer textarea { font-size: var(--fs-read); min-height: 30px; }
+
+.quick-note { display: flex; align-items: center; gap: 12px; padding: 18px 18px 14px; color: var(--ink-2); font-size: var(--fs-body); }
+.quick-note .mark { flex: none; color: var(--sullam-text); }
+
+.quick-foot { display: flex; align-items: center; gap: 14px; min-height: 36px; padding: 0 16px; border-top: 1px solid var(--line); color: var(--ink-3); font-size: var(--fs-small); -webkit-user-select: none; user-select: none; }
+.quick-brand { display: inline-flex; align-items: center; gap: 6px; font-weight: 600; color: var(--ink-2); }
+.quick-brand .mark { color: var(--sullam-text); }
+.quick-link { display: inline-flex; align-items: center; gap: 4px; padding: 0; border: 0; background: none; color: inherit; font: inherit; cursor: pointer; }
+.quick-link:hover { color: var(--ink); }
+.quick-key { display: inline-flex; align-items: center; gap: 6px; }
+
+@media (prefers-reduced-motion: reduce) { .quick-card { animation: none; } }
+/* "Use clipboard" (stage 9C): a chip under the box, then what was copied with three requests. */
+.quick-chip { align-self: flex-start; display: inline-flex; align-items: center; gap: 6px; height: 28px; margin: 4px 14px 10px; padding: 0 12px; border: 1px solid var(--line); border-radius: var(--r-pill); background: transparent; color: var(--ink-2); font: inherit; font-size: var(--fs-small); cursor: pointer; }
+.quick-chip:hover { background: var(--fill); color: var(--ink); }
+.quick-clip { display: flex; align-items: center; gap: 6px; margin: 4px 14px 10px; }
+.quick-clip-text { flex: 1; min-width: 0; display: inline-flex; align-items: center; gap: 6px; color: var(--ink-3); font-size: var(--fs-small); }
+.quick-clip-text svg { flex: none; }

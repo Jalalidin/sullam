@@ -1,0 +1,356 @@
+// /api/admin: health overview, people and roles, branding, emergency stop and demo reset.
+// Identity (SSO) settings live in identity.ts and are mounted under /api/admin/identity.
+import { plainError } from '../errors.ts';
+import { Hono, type Context } from 'hono';
+import { config, DATA_CLASSES, classRank, APP_VERSION, type DataClass } from '../config.ts';
+import { all, get, run, now, getSetting, setSetting, hydrate } from '../db.ts';
+import { createSession, getUserById, upsertUser, requirePerm, type AppEnv } from '../auth.ts';
+import { hasPassword, isDemo, passwordProblem, setPassword, signInWays, switchPack, STARTER_PACK } from '../signin.ts';
+import { ROLE_INFO } from '../policy.ts';
+import { record, verifyChain } from '../ledger.ts';
+import { publish } from '../events.ts';
+import { notify } from '../notify.ts';
+import { resetAll } from '../lifecycle.ts';
+import { listAliases, listConnections } from '../providers/store.ts';
+import { routingPreview } from '../providers/service.ts';
+import { trimSlash } from '../providers/http.ts';
+import { getOidc, identityAdminRoutes, ssoReady } from './identity.ts';
+
+class BadRequest extends Error {}
+const str = (v: any, max = 200) => (typeof v === 'string' ? v.trim().slice(0, max) : '');
+const json = (c: Context) => c.req.json().catch(() => ({}));
+const fail = (c: Context, e: unknown) => c.json({ error: plainError(e, undefined, `${c.req.method} ${c.req.path}`) }, e instanceof BadRequest ? 400 : 500);
+const count = (sql: string, ...p: any[]) => {
+  try {
+    return (get<any>(sql, ...p)?.n as number) || 0;
+  } catch {
+    return 0; // the table belongs to a feature that is not installed
+  }
+};
+
+const ADMIN_ACTIONS = ['models.', 'identity.', 'admin.', 'emergency.', 'branding.', 'integrations.', 'tenant.'];
+
+function overview() {
+  const conns = listConnections(false, null);
+  const aliases = listAliases();
+  const def = aliases.find((a) => a.isDefault && a.purpose === 'agent');
+  const routes = routingPreview('agent');
+  const oidc = getOidc();
+  const users = all<any>('SELECT source, roles_json, last_seen FROM users').map(hydrate);
+  const bySource: Record<string, number> = {};
+  for (const u of users) bySource[u.source || 'local'] = (bySource[u.source || 'local'] || 0) + 1;
+  const chain = verifyChain();
+  const base = trimSlash(config.server.publicUrl);
+  const recent = all<any>(
+    `SELECT * FROM ledger WHERE ${ADMIN_ACTIONS.map(() => 'action LIKE ?').join(' OR ')} ORDER BY seq DESC LIMIT 8`,
+    ...ADMIN_ACTIONS.map((a) => a + '%'),
+  ).map(hydrate);
+  return {
+    tenant: getSetting('tenant', config.tenant),
+    pack: getSetting('pack', null),
+    models: {
+      connections: conns.length,
+      enabled: conns.filter((c) => c.enabled).length,
+      failing: conns.filter((c: any) => c.enabled && c.status && c.status.ok === false).map((c: any) => ({ id: c.id, name: c.name, message: c.status.message })),
+      aliases: aliases.length,
+      defaultAlias: def ? { id: def.id, name: def.name, model: def.model } : null,
+      personal: count('SELECT COUNT(*) AS n FROM connections WHERE owner IS NOT NULL'),
+      routing: routes.map((r) => ({ dataClass: r.dataClass, ok: r.ok, aliasName: (r as any).aliasName || null, residency: (r as any).residency || null })),
+    },
+    users: {
+      total: users.length,
+      bySource,
+      admins: users.filter((u) => (u.roles || []).includes('admin')).length,
+      activeSessions: count('SELECT COUNT(*) AS n FROM sessions WHERE expires_at > ?', now()),
+      activeToday: users.filter((u) => u.last_seen && Date.now() - Date.parse(u.last_seen) < 24 * 3600 * 1000).length,
+    },
+    sso: { mode: config.auth.mode, enabled: oidc.enabled, ready: ssoReady(oidc), issuerHost: oidc.issuer ? safeHost(oidc.issuer) : null, discoveryOk: oidc.discovery ? oidc.discovery.ok : null },
+    emergency: getSetting('emergency_stop', { active: false }),
+    ledger: { ...chain, entries: chain.checked },
+    tokens: count('SELECT COUNT(*) AS n FROM api_tokens'),
+    integrations: { mcpUrl: `${base}/mcp`, agentCard: `${base}/.well-known/agent-card.json`, mcpServers: count('SELECT COUNT(*) AS n FROM mcp_servers'), mcpConnected: count('SELECT COUNT(*) AS n FROM mcp_servers WHERE enabled = 1') },
+    egress: config.egress,
+    server: { publicUrl: base, version: APP_VERSION, node: process.version },
+    recent,
+  };
+}
+
+const safeHost = (u: string) => {
+  try {
+    return new URL(u).host;
+  } catch {
+    return u;
+  }
+};
+
+function userRow(u: any) {
+  return {
+    id: u.id,
+    name: u.name,
+    name_ar: u.name_ar,
+    email: u.email,
+    title: u.title,
+    title_ar: u.title_ar,
+    roles: u.roles || [],
+    groups: u.groups || [],
+    clearance: u.clearance,
+    locale: u.locale,
+    source: u.source || 'local',
+    linked: !!u.external_id,
+    hasPassword: hasPassword(u.id),
+    created_at: u.created_at,
+    last_seen: u.last_seen,
+    sessions: count('SELECT COUNT(*) AS n FROM sessions WHERE user_id = ? AND expires_at > ?', u.id, now()),
+    tokens: count('SELECT COUNT(*) AS n FROM api_tokens WHERE user_id = ?', u.id),
+    personal: count('SELECT COUNT(*) AS n FROM connections WHERE owner = ?', u.id),
+  };
+}
+
+const HEX = /^#[0-9a-fA-F]{6}$/;
+
+/** Rough WCAG contrast of white text on the colour, so the screen can warn before saving. */
+export function contrastOnWhite(hex: string) {
+  const ch = (i: number) => {
+    const v = parseInt(hex.slice(i, i + 2), 16) / 255;
+    return v <= 0.03928 ? v / 12.92 : ((v + 0.055) / 1.055) ** 2.4;
+  };
+  const L = 0.2126 * ch(1) + 0.7152 * ch(3) + 0.0722 * ch(5);
+  return Math.round((1.05 / (L + 0.05)) * 10) / 10;
+}
+
+export function adminRoutes() {
+  const r = new Hono<AppEnv>();
+
+  r.route('/identity', identityAdminRoutes());
+
+  r.get('/overview', requirePerm('admin'), (c) => c.json(overview()));
+
+  // ---- people and roles ------------------------------------------------------
+  r.get('/users', requirePerm('identity'), (c) =>
+    c.json({
+      users: all<any>("SELECT * FROM users WHERE source IS NOT 'removed' ORDER BY name").map(hydrate).map(userRow),
+      roles: Object.entries(ROLE_INFO).map(([id, x]) => ({ id, en: x.en, ar: x.ar, can: x.can })),
+      classes: DATA_CLASSES,
+      me: c.get('user').id,
+      canGrantAdmin: c.get('user').roles.includes('admin'),
+      canAdd: signInWays().password,
+    }),
+  );
+
+  // Add a person who signs in with email and password. They choose their own password at first sign-in.
+  r.post('/users', requirePerm('identity'), async (c) => {
+    const me = c.get('user');
+    try {
+      if (!signInWays().password) throw new BadRequest('People here sign in through single sign-on. Add them in your identity provider.');
+      const body = await json(c);
+      const name = str(body.name, 120);
+      const email = str(body.email, 254).toLowerCase();
+      if (!name) throw new BadRequest('Enter the person\'s name.');
+      if (!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email)) throw new BadRequest('Enter a valid email.');
+      if (get('SELECT 1 FROM users WHERE lower(email) = ?', email)) throw new BadRequest('Someone already has that email.');
+      let roles = [...new Set<string>((Array.isArray(body.roles) ? body.roles : []).filter((x: any) => typeof x === 'string' && ROLE_INFO[x] && x !== 'service'))];
+      if (!roles.length) roles = ['staff'];
+      if (roles.includes('admin') && !me.roles.includes('admin')) throw new BadRequest('Only a platform admin can grant the platform admin role.');
+      const clearance = (DATA_CLASSES.includes(body.clearance) ? body.clearance : 'internal') as DataClass;
+      if (classRank(clearance) > classRank(me.clearance)) throw new BadRequest(`You can grant clearance up to your own (${me.clearance}).`);
+      const bad = passwordProblem(body.password, { email });
+      if (bad) throw new BadRequest(bad);
+      const u = upsertUser({ name, name_ar: str(body.name_ar, 120) || undefined, email, title: str(body.title, 120) || undefined, roles, groups: [], clearance, locale: body.locale === 'ar' ? 'ar' : 'en', source: 'local' });
+      await setPassword(u.id, body.password, me.id, true);
+      record({ actor: me.id, actorType: 'user', action: 'identity.user.added', subject: u.id, summary: `${me.name} added ${u.name} (${roles.join(', ')}; clearance ${clearance}).`, data: { roles, clearance } });
+      return c.json({ user: userRow(hydrate(get('SELECT * FROM users WHERE id = ?', u.id))) });
+    } catch (e) {
+      return fail(c, e);
+    }
+  });
+
+  // A new temporary password for someone who forgot theirs. It signs them out everywhere.
+  r.post('/users/:id/password', requirePerm('identity'), async (c) => {
+    const me = c.get('user');
+    const target = getUserById(c.req.param('id'));
+    if (!target) return c.json({ error: 'Not found.' }, 404);
+    try {
+      if (target.roles.includes('service')) throw new BadRequest('Integration accounts do not sign in.');
+      if (target.id === me.id) throw new BadRequest('Change your own password from your account menu.');
+      if (target.roles.includes('admin') && !me.roles.includes('admin')) throw new BadRequest('Only a platform admin can reset a platform admin\'s password.');
+      const body = await json(c);
+      const bad = passwordProblem(body.password, target);
+      if (bad) throw new BadRequest(bad);
+      await setPassword(target.id, body.password, me.id, true);
+      run('DELETE FROM sessions WHERE user_id = ?', target.id);
+      record({ actor: me.id, actorType: 'user', action: 'identity.password.reset', subject: target.id, summary: `${me.name} set a temporary password for ${target.name}.` });
+      notify(target.id, { kind: 'info', title: 'Your password was reset', body: `${me.name} set a temporary password. Choose your own when you next sign in.`, href: '#/' });
+      return c.json({ ok: true });
+    } catch (e) {
+      return fail(c, e);
+    }
+  });
+
+  // Remove a person who has left. Their past work stays in the ledger under their name.
+  r.delete('/users/:id', requirePerm('identity'), (c) => {
+    const me = c.get('user');
+    const target = getUserById(c.req.param('id'));
+    if (!target) return c.json({ error: 'Not found.' }, 404);
+    try {
+      if (target.id === me.id) throw new BadRequest('You cannot remove yourself.');
+      if (target.roles.includes('service')) throw new BadRequest('Integration accounts are set in the installation pack.');
+      if (target.roles.includes('admin')) {
+        if (!me.roles.includes('admin')) throw new BadRequest('Only a platform admin can remove a platform admin.');
+        if (!all<any>("SELECT id FROM users WHERE id != ? AND roles_json LIKE '%\"admin\"%'", target.id).length) throw new BadRequest('This is the last platform admin.');
+      }
+      const src = get<any>('SELECT source FROM users WHERE id = ?', target.id)?.source;
+      if (src !== 'local') throw new BadRequest(src === 'oidc' ? 'This person comes from single sign-on. Remove them in your identity provider, then sign them out here.' : 'Sample people belong to the demonstration and cannot be removed.');
+      run('DELETE FROM sessions WHERE user_id = ?', target.id);
+      run('DELETE FROM api_tokens WHERE user_id = ?', target.id);
+      run('DELETE FROM user_secrets WHERE user_id = ?', target.id);
+      // The row stays so past work still shows a name; it can no longer sign in and its email is free again.
+      run("UPDATE users SET source = 'removed', email = NULL, roles_json = '[]', groups_json = '[]' WHERE id = ?", target.id);
+      record({ actor: me.id, actorType: 'user', action: 'identity.user.removed', subject: target.id, summary: `${me.name} removed ${target.name}. They can no longer sign in.` });
+      return c.json({ ok: true });
+    } catch (e) {
+      return fail(c, e);
+    }
+  });
+
+  r.patch('/users/:id', requirePerm('identity'), async (c) => {
+    const me = c.get('user');
+    const target = getUserById(c.req.param('id'));
+    if (!target) return c.json({ error: 'Not found.' }, 404);
+    try {
+      const body = await json(c);
+      let roles = target.roles;
+      if (body.roles !== undefined) {
+        if (!Array.isArray(body.roles)) throw new BadRequest('Roles must be a list.');
+        roles = [...new Set<string>(body.roles.filter((x: any) => typeof x === 'string' && ROLE_INFO[x]))];
+        if (!roles.length) roles = ['staff'];
+        if ((roles.includes('service') || target.roles.includes('service')) && roles.join(',') !== target.roles.join(',')) throw new BadRequest('Integration accounts are set in the installation pack. A person cannot become one, and they cannot hold a person\'s role.');
+        const adminChange = roles.includes('admin') !== target.roles.includes('admin');
+        if (adminChange && !me.roles.includes('admin')) throw new BadRequest('Only a platform admin can grant or remove the platform admin role.');
+        if (target.roles.includes('admin') && !roles.includes('admin')) {
+          if (target.id === me.id) throw new BadRequest('You cannot remove your own admin role. Ask another admin.');
+          if (!all<any>("SELECT id FROM users WHERE id != ? AND roles_json LIKE '%\"admin\"%'", target.id).length) throw new BadRequest('This is the last platform admin.');
+        }
+      }
+      let clearance = target.clearance;
+      if (body.clearance !== undefined) {
+        if (!DATA_CLASSES.includes(body.clearance)) throw new BadRequest('Unknown clearance.');
+        clearance = body.clearance as DataClass;
+        if (classRank(clearance) > classRank(me.clearance)) throw new BadRequest(`You can grant clearance up to your own (${me.clearance}).`);
+      }
+      const rolesChanged = roles.join(',') !== target.roles.join(',');
+      if (!rolesChanged && clearance === target.clearance) return c.json({ user: userRow(hydrate(get('SELECT * FROM users WHERE id = ?', target.id))) });
+      run('UPDATE users SET roles_json = ?, clearance = ? WHERE id = ?', JSON.stringify(roles), clearance, target.id);
+      const parts = [
+        rolesChanged ? `roles ${target.roles.join(', ')} → ${roles.join(', ')}` : '',
+        clearance !== target.clearance ? `clearance ${target.clearance} → ${clearance}` : '',
+      ].filter(Boolean);
+      record({ actor: me.id, actorType: 'user', action: 'identity.user.updated', subject: target.id, summary: `${me.name} changed ${target.name}'s ${parts.join('; ')}.`, data: { before: { roles: target.roles, clearance: target.clearance }, after: { roles, clearance } } });
+      notify(target.id, { kind: 'info', title: 'Your access in Sullam changed', body: parts.join('; '), href: '#/' });
+      publish(`user:${target.id}`, 'me.changed', { roles, clearance });
+      return c.json({ user: userRow(hydrate(get('SELECT * FROM users WHERE id = ?', target.id))) });
+    } catch (e) {
+      return fail(c, e);
+    }
+  });
+
+  r.post('/users/:id/signout', requirePerm('identity'), (c) => {
+    const me = c.get('user');
+    const target = getUserById(c.req.param('id'));
+    if (!target) return c.json({ error: 'Not found.' }, 404);
+    const n = count('SELECT COUNT(*) AS n FROM sessions WHERE user_id = ?', target.id);
+    run('DELETE FROM sessions WHERE user_id = ?' + (target.id === me.id ? ' AND id != ?' : ''), ...(target.id === me.id ? [target.id, c.get('session') || ''] : [target.id]));
+    record({ actor: me.id, actorType: 'user', action: 'identity.user.signed_out', subject: target.id, summary: `${me.name} signed ${target.id === me.id ? 'out their other sessions' : `${target.name} out everywhere`} (${n} sessions).` });
+    return c.json({ ok: true, sessions: n });
+  });
+
+  // ---- branding ---------------------------------------------------------------
+  r.get('/branding', requirePerm('branding'), (c) => c.json({ branding: getSetting('branding', {}) }));
+
+  r.put('/branding', requirePerm('branding'), async (c) => {
+    try {
+      const body = await json(c);
+      const prev = getSetting<Record<string, any>>('branding', {});
+      const next = { ...prev };
+      for (const k of ['orgName', 'orgName_ar'] as const) if (body[k] !== undefined) next[k] = str(body[k], 120);
+      if (body.logoText !== undefined) next.logoText = str(body.logoText, 4);
+      if (body.accent !== undefined) {
+        if (!HEX.test(body.accent)) throw new BadRequest('A colour must look like #rrggbb.');
+        next.accent = body.accent.toLowerCase();
+      }
+      if (body.showPoweredBy !== undefined) next.showPoweredBy = !!body.showPoweredBy;
+      if (!next.orgName) throw new BadRequest('The organisation name cannot be empty.');
+      setSetting('branding', next);
+      const me = c.get('user');
+      const changed = Object.keys(next).filter((k) => JSON.stringify(next[k]) !== JSON.stringify(prev[k]));
+      record({ actor: me.id, actorType: 'user', action: 'branding.changed', subject: 'branding', summary: `${me.name} updated branding${changed.length ? ` (${changed.join(', ')})` : ''}.`, data: { before: prev, after: next } });
+      publish('global', 'branding.changed', next);
+      return c.json({ branding: next });
+    } catch (e) {
+      return fail(c, e);
+    }
+  });
+
+  // ---- emergency stop ----------------------------------------------------------
+  r.get('/emergency', requirePerm('emergency'), (c) =>
+    c.json({
+      state: getSetting('emergency_stop', { active: false }),
+      history: all<any>("SELECT * FROM ledger WHERE action LIKE 'emergency.%' ORDER BY seq DESC LIMIT 10").map(hydrate),
+      running: count("SELECT COUNT(*) AS n FROM jobs WHERE status IN ('running','queued','waiting')"),
+    }),
+  );
+
+  r.post('/emergency', requirePerm('emergency'), async (c) => {
+    const me = c.get('user');
+    const body = await json(c);
+    const active = !!body.active;
+    const reason = str(body.reason, 300);
+    if (active && !reason) return c.json({ error: 'Say why, in a few words. Everyone will see it.' }, 400);
+    const prev = getSetting<any>('emergency_stop', { active: false });
+    if (!!prev.active === active) return c.json({ state: prev });
+    const state = active ? { active: true, by: me.id, byName: me.name, at: now(), reason } : { active: false, by: me.id, byName: me.name, at: now(), reason: reason || '', previous: { by: prev.by, at: prev.at, reason: prev.reason } };
+    setSetting('emergency_stop', state);
+    record({
+      actor: me.id,
+      actorType: 'user',
+      action: active ? 'emergency.stopped' : 'emergency.released',
+      subject: 'emergency_stop',
+      summary: active ? `${me.name} turned on the emergency stop: ${reason}` : `${me.name} turned off the emergency stop${reason ? `: ${reason}` : ''}.`,
+      data: state,
+    });
+    publish('global', 'emergency.changed', state);
+    notify('all', {
+      kind: 'info',
+      title: active ? 'Emergency stop is on: agents can only read' : 'Emergency stop is off: agents are back to normal',
+      body: active ? `${me.name}: ${reason}` : `${me.name} turned it off.`,
+      href: '#/activity',
+      data: { emergency: active },
+    });
+    return c.json({ state });
+  });
+
+  // ---- reset demo ----------------------------------------------------------------
+  r.post('/reset', requirePerm('admin'), async (c) => {
+    const me = c.get('user');
+    const body = await json(c);
+    // Only a demonstration can be wiped from the screen. A working installation is restored from a backup instead.
+    if (!isDemo()) return c.json({ error: 'Reset is only for a demonstration installation.' }, 403);
+    if (body.confirm !== 'RESET') return c.json({ error: 'Type RESET to confirm.' }, 400);
+    // startFresh: leave the demonstration behind and set Sullam up for a real organisation.
+    if (body.startFresh === true) {
+      if (config.packExplicit) return c.json({ error: 'This installation names its pack in its settings. Change SULLAM_PACK_DIR to leave the demonstration.' }, 400);
+      await switchPack(STARTER_PACK);
+      publish('global', 'demo.reset', { by: me.id });
+      return c.json({ ok: true, signedIn: false, setup: true });
+    }
+    await resetAll();
+    // Sessions were wiped with everything else; keep the admin signed in if the persona still exists.
+    const back = getUserById(me.id);
+    if (back) createSession(c, back.id, 'demo');
+    record({ actor: back ? me.id : 'system', actorType: back ? 'user' : 'system', action: 'admin.reset', subject: 'tenant', summary: `${me.name} reset the demo. Every table was cleared and the pack was loaded again.` });
+    publish('global', 'demo.reset', { by: me.id });
+    return c.json({ ok: true, signedIn: !!back });
+  });
+
+  return r;
+}
+

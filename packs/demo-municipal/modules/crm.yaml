@@ -1,0 +1,125 @@
+id: crm
+version: 1.0.0
+name: { en: Investor CRM, ar: إدارة علاقات المستثمرين }
+description:
+  en: "A general CRM add-on: companies interested in investing, their contacts and the opportunity pipeline."
+  ar: "وحدة إضافية عامة لإدارة علاقات العملاء: الشركات الراغبة في الاستثمار وجهات الاتصال فيها ومسار الفرص الاستثمارية."
+icon: handshake
+category: addon
+entities:
+  - id: account
+    label: { en: Company, ar: شركة }
+    plural: { en: Companies, ar: الشركات }
+    titleField: name
+    subtitleField: sector
+    keywords: [company, account, شركة, شركات]
+    classification: internal
+    acl: [group:investment, role:admin, role:auditor]
+    fields:
+      - { id: name, type: text, label: { en: Company name, ar: اسم الشركة }, required: true }
+      - { id: name_ar, type: text, label: { en: Company name (Arabic), ar: اسم الشركة (بالعربية) } }
+      - id: sector
+        type: select
+        label: { en: Sector, ar: القطاع }
+        options:
+          - { id: logistics, en: Logistics, ar: الخدمات اللوجستية }
+          - { id: energy, en: Renewable energy, ar: الطاقة المتجددة }
+          - { id: healthcare, en: Healthcare, ar: الرعاية الصحية }
+          - { id: hospitality, en: Hospitality, ar: الضيافة }
+          - { id: agritech, en: Agritech, ar: التقنيات الزراعية }
+          - { id: food_processing, en: Food processing, ar: الصناعات الغذائية }
+          - { id: real_estate, en: Real estate, ar: التطوير العقاري }
+          - { id: mobility, en: Mobility, ar: التنقل }
+          - { id: education, en: Education, ar: التعليم }
+          - { id: retail, en: Retail, ar: التجزئة }
+          - { id: technology, en: Technology, ar: التكنولوجيا }
+      - { id: country, type: text, label: { en: Home country, ar: بلد المقر } }
+      - { id: website, type: text, label: { en: Website, ar: الموقع الإلكتروني } }
+      - id: size
+        type: select
+        label: { en: Size, ar: الحجم }
+        options:
+          - { id: sme, en: SME, ar: منشأة صغيرة أو متوسطة }
+          - { id: mid, en: Mid-size, ar: متوسطة الحجم }
+          - { id: large, en: Large, ar: كبيرة }
+      - id: status
+        type: select
+        label: { en: Relationship, ar: حالة العلاقة }
+        options:
+          - { id: prospect, en: Prospect, ar: محتمل }
+          - { id: active, en: Active, ar: نشط }
+          - { id: dormant, en: Dormant, ar: خامل }
+      - { id: owner, type: user, label: { en: Owner, ar: المسؤول } }
+      - { id: notes, type: longtext, label: { en: Notes, ar: ملاحظات } }
+    views:
+      - { id: all, type: table, label: { en: All companies, ar: جميع الشركات }, columns: [name, sector, country, size, status] }
+    events: [created, updated]
+  - id: contact
+    label: { en: Contact, ar: جهة اتصال }
+    plural: { en: Contacts, ar: جهات الاتصال }
+    titleField: name
+    subtitleField: title
+    keywords: [contact, جهة اتصال]
+    classification: internal
+    acl: [group:investment, role:admin, role:auditor]
+    fields:
+      - { id: name, type: text, label: { en: Name, ar: الاسم }, required: true }
+      - { id: title, type: text, label: { en: Job title, ar: المسمى الوظيفي } }
+      - { id: account, type: ref, entity: account, label: { en: Company, ar: الشركة }, required: true }
+      - { id: email, type: email, label: { en: Email, ar: البريد الإلكتروني } }
+      - { id: phone, type: phone, label: { en: Phone, ar: الهاتف } }
+      - id: language
+        type: select
+        label: { en: Preferred language, ar: اللغة المفضلة }
+        options:
+          - { id: ar, en: Arabic, ar: العربية }
+          - { id: en, en: English, ar: الإنجليزية }
+      - { id: last_contacted, type: date, label: { en: Last contacted, ar: آخر تواصل } }
+    views:
+      - { id: all, type: table, label: { en: All contacts, ar: جميع جهات الاتصال }, columns: [name, title, account, email, last_contacted] }
+    events: [created, updated]
+  - id: opportunity
+    label: { en: Opportunity, ar: فرصة }
+    plural: { en: Opportunities, ar: الفرص }
+    titleField: name
+    subtitleField: stage
+    keywords: [opportunity, deal, investor, pipeline, فرصة, فرص, مستثمر, صفقة]
+    classification: internal
+    acl: [group:investment, role:admin, role:auditor]
+    fields:
+      - { id: name, type: text, label: { en: Opportunity, ar: الفرصة }, required: true }
+      - { id: account, type: ref, entity: account, label: { en: Company, ar: الشركة }, required: true }
+      - id: stage
+        type: select
+        label: { en: Stage, ar: المرحلة }
+        required: true
+        options:
+          - { id: lead, en: Lead, ar: فرصة أولية }
+          - { id: qualified, en: Qualified, ar: مؤهلة }
+          - { id: proposal, en: Proposal, ar: عرض مقدم }
+          - { id: negotiation, en: Negotiation, ar: تفاوض }
+          - { id: won, en: Won, ar: ناجحة }
+          - { id: lost, en: Lost, ar: خاسرة }
+      - { id: value_aed, type: money, currency: AED, label: { en: Investment value, ar: قيمة الاستثمار } }
+      - { id: expected_close, type: date, label: { en: Expected close, ar: تاريخ الإغلاق المتوقع } }
+      - id: sector
+        type: select
+        label: { en: Sector, ar: القطاع }
+        options:
+          - { id: logistics, en: Logistics, ar: الخدمات اللوجستية }
+          - { id: energy, en: Renewable energy, ar: الطاقة المتجددة }
+          - { id: healthcare, en: Healthcare, ar: الرعاية الصحية }
+          - { id: hospitality, en: Hospitality, ar: الضيافة }
+          - { id: agritech, en: Agritech, ar: التقنيات الزراعية }
+          - { id: food_processing, en: Food processing, ar: الصناعات الغذائية }
+          - { id: real_estate, en: Real estate, ar: التطوير العقاري }
+          - { id: mobility, en: Mobility, ar: التنقل }
+          - { id: education, en: Education, ar: التعليم }
+          - { id: retail, en: Retail, ar: التجزئة }
+          - { id: technology, en: Technology, ar: التكنولوجيا }
+      - { id: next_step, type: text, label: { en: Next step, ar: الخطوة التالية } }
+      - { id: owner, type: user, label: { en: Owner, ar: المسؤول } }
+    views:
+      - { id: pipeline, type: board, label: { en: Pipeline, ar: مسار الفرص }, groupBy: stage }
+      - { id: all, type: table, label: { en: All opportunities, ar: جميع الفرص }, columns: [name, account, stage, value_aed, expected_close, next_step] }
+    events: [created, updated]

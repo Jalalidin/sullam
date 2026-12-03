@@ -1,0 +1,41 @@
+/* First run and password fields. Shares the sign-in page's frame (styles/shell.css). */
+.signin-pw { position: relative; }
+.signin-pw .input { width: 100%; padding-inline-end: 44px; }
+.signin-eye { position: absolute; inset-block: 0; inset-inline-end: 0; width: 44px; display: grid; place-items: center; border: 0; background: none; color: var(--ink-3); cursor: pointer; border-radius: var(--r); }
+.signin-eye:hover { color: var(--ink); }
+.signin-eye:focus-visible { outline: 2px solid var(--accent); outline-offset: -2px; }
+.signin-forgot { margin: 2px 0 0; text-align: center; }
+.signin-form .signin-email + .signin-email { margin-top: 12px; }
+.signin-form .signin-email .tiny { display: block; margin-top: 5px; }
+
+.setup-choices { display: grid; gap: 10px; margin-top: 4px; }
+.setup-choice { display: flex; align-items: center; gap: 12px; width: 100%; padding: 14px; text-align: start; font: inherit; color: var(--ink); background: var(--surface); border: 1px solid var(--line-2); border-radius: var(--r); cursor: pointer; transition: border-color 0.15s, background 0.15s; }
+.setup-choice:hover { border-color: var(--accent); background: var(--surface-2); }
+.setup-choice:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
+.setup-choice.primary { border-color: var(--accent); }
+.setup-choice-icon { flex: none; width: 40px; height: 40px; display: grid; place-items: center; border-radius: var(--r-s); background: var(--surface-2); color: var(--ink-2); }
+.setup-choice.primary .setup-choice-icon { background: var(--accent); color: var(--accent-ink); }
+.setup-choice-text { flex: 1; min-width: 0; display: grid; gap: 2px; }
+.setup-choice-text b { font-size: var(--fs-body); font-weight: 600; }
+.setup-choice-text span { font-size: var(--fs-small); color: var(--ink-3); line-height: 1.45; }
+.setup-choice > svg:last-child { flex: none; color: var(--ink-3); }
+.setup-wait { display: grid; justify-items: center; gap: 10px; text-align: center; padding: 18px 0; }
+@media (prefers-reduced-motion: reduce) { .setup-choice { transition: none; } }
+
+.app-down { height: 100dvh; display: grid; place-content: center; justify-items: center; gap: 10px; text-align: center; padding: calc(24px + var(--safe-t)) 24px calc(24px + var(--safe-b)); color: var(--ink-3); }
+.app-down-why { margin: 6px 0 4px; padding: 0; list-style: none; display: grid; gap: 6px; width: min(320px, 100%); text-align: start; }
+.app-down-why li { padding: 10px 12px; border-radius: var(--r-s); background: var(--surface-2); color: var(--ink-2); font-size: var(--fs-body); }
+.app-down b { color: var(--ink); font-size: var(--fs-read); }
+.app-down .btn { margin-top: 8px; }
+
+.setup-more { display: inline-flex; align-items: center; gap: 6px; align-self: flex-start; padding: 6px 0; font: inherit; font-size: var(--fs-body); color: var(--ink-2); background: none; border: 0; cursor: pointer; }
+.setup-more:hover { color: var(--accent); }
+.setup-more:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; border-radius: var(--r-xs); }
+
+/* On this computer: the other ways to start, as quiet links under the name. */
+.signin-actions .btn.grow { flex: 1; }
+.setup-other { display: flex; flex-wrap: wrap; justify-content: center; gap: 4px 16px; margin-top: 18px; padding-top: 14px; border-top: 1px solid var(--line); }
+.setup-link { display: inline-flex; align-items: center; gap: 6px; padding: 4px 0; font: inherit; font-size: var(--fs-small); color: var(--ink-3); background: none; border: 0; cursor: pointer; }
+.setup-link:hover { color: var(--accent); }
+.setup-link:disabled { opacity: 0.5; cursor: default; }
+.setup-link:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; border-radius: var(--r-xs); }

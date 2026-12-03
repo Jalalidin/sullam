@@ -1,0 +1,24 @@
+id: missing-site-plan
+name: { en: Ask once for a missing site plan, ar: طلب مخطط الموقع الناقص مرة واحدة }
+desk: licensing
+status: live
+when: { type: event, event: licensing.application.created }
+check: [ { field: has_site_plan, op: eq, value: false } ]
+do:
+  - { type: draft_message, to: applicant, template: request-site-plan }
+  - { type: set_field, field: status, value: needs_info }
+  - { type: wait, days: 5 }
+  - { type: remind }
+faces: [chat, form, table, api]
+published: 2026-09-15T11:05:00+04:00
+# Past runs shown on a fresh install (see docs/PACK_FORMAT.md). Nothing here runs again.
+runs:
+  - id: run_h_msp_0389
+    at: 2026-10-16T09:14:00+04:00
+    record: app_0389
+    steps:
+      - summary: { en: Drafted a message to arjun@pixelrepairs.example for review. Not sent, ar: صيغت رسالة إلى arjun@pixelrepairs.example بانتظار المراجعة، ولم تُرسل }
+      - summary: { en: Set Status to Needs information, ar: عُيّن «الحالة» إلى «بانتظار استيفاء معلومات» }
+      - summary: { en: Waited 5 days, ar: انتهى انتظار 5 أيام }
+        at: 2026-10-21T09:14:03+04:00
+      - summary: { en: Reminded Noura Al Shamsi, ar: جرى تذكير نورة الشامسي }

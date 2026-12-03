@@ -1,0 +1,238 @@
+// Generic record store for every module (licensing cases, inquiries, CRM accounts, ...).
+// Modules describe their entities in a manifest; records are rows with JSON data. Every change
+// is versioned in record_history and announced on the event bus so routines and desks can react.
+import { registerMigration, all, get, run, now, uid, J, P } from './db.ts';
+import { publish } from './events.ts';
+import { canSee, type User } from './policy.ts';
+import type { DataClass } from './config.ts';
+
+registerMigration(
+  '020_records',
+  `
+CREATE TABLE records (
+  id TEXT PRIMARY KEY, module TEXT NOT NULL, entity TEXT NOT NULL, title TEXT, status TEXT,
+  data_json TEXT NOT NULL DEFAULT '{}', classification TEXT NOT NULL DEFAULT 'internal', acl_json TEXT,
+  version INTEGER NOT NULL DEFAULT 1, created_at TEXT, updated_at TEXT, created_by TEXT, updated_by TEXT
+);
+CREATE INDEX records_me ON records(module, entity, status);
+CREATE TABLE record_history (
+  id INTEGER PRIMARY KEY AUTOINCREMENT, record_id TEXT NOT NULL, version INTEGER NOT NULL, at TEXT NOT NULL,
+  by TEXT, by_type TEXT, job_id TEXT, change_json TEXT, note TEXT
+);
+CREATE INDEX record_history_rec ON record_history(record_id);
+`,
+);
+
+export interface RecordRow {
+  id: string;
+  module: string;
+  entity: string;
+  title: string;
+  status: string | null;
+  data: Record<string, any>;
+  classification: DataClass;
+  acl: string[] | null;
+  version: number;
+  created_at: string;
+  updated_at: string;
+  created_by?: string;
+  updated_by?: string;
+}
+
+export interface EntityMeta {
+  titleField?: string;
+  statusField?: string;
+  classification?: DataClass;
+  acl?: string[];
+}
+
+// Modules register entity metadata here so the store can derive titles and defaults.
+const entityMeta = new Map<string, EntityMeta>();
+export function setEntityMeta(module: string, entity: string, meta: EntityMeta) {
+  entityMeta.set(`${module}.${entity}`, meta);
+}
+export function getEntityMeta(module: string, entity: string): EntityMeta {
+  return entityMeta.get(`${module}.${entity}`) || {};
+}
+
+// Apps fill in calculated fields and reference numbers here (see modules/derive.ts), so every
+// write path (people, the agent, workflows, imports, sample data) gets the same values.
+type Deriver = (module: string, entity: string, data: Record<string, any>, creating: boolean, id?: string) => Record<string, any>;
+// before: the data before an update (null for a new record); gone: the record was deleted.
+type AfterWrite = (record: RecordRow, changed: string[], before?: Record<string, any> | null, gone?: boolean) => void;
+let deriver: Deriver | null = null;
+let afterWrite: AfterWrite | null = null;
+export function setDeriver(fn: Deriver | null, after?: AfterWrite | null) {
+  deriver = fn;
+  afterWrite = after ?? null;
+}
+
+function toRecord(r: any): RecordRow {
+  return {
+    id: r.id,
+    module: r.module,
+    entity: r.entity,
+    title: r.title,
+    status: r.status,
+    data: P(r.data_json, {}),
+    classification: r.classification,
+    acl: P(r.acl_json, null),
+    version: r.version,
+    created_at: r.created_at,
+    updated_at: r.updated_at,
+    created_by: r.created_by,
+    updated_by: r.updated_by,
+  };
+}
+
+export function getRecord(id: string): RecordRow | undefined {
+  const r = get('SELECT * FROM records WHERE id = ?', id);
+  return r ? toRecord(r) : undefined;
+}
+
+/** Returns the record only if this user may see it. */
+export function getRecordFor(user: User, id: string): RecordRow | undefined {
+  const r = getRecord(id);
+  return r && canSee(user, r.classification, r.acl) ? r : undefined;
+}
+
+export interface RecordQuery {
+  module: string;
+  entity: string;
+  status?: string[] | null;
+  where?: Record<string, any>; // exact match on data fields
+  q?: string | null; // text match on title and data
+  limit?: number;
+  offset?: number;
+  order?: 'updated' | 'created' | 'title';
+}
+
+export function listRecords(user: User | null, query: RecordQuery): RecordRow[] {
+  const where = ['module = ?', 'entity = ?'];
+  const params: any[] = [query.module, query.entity];
+  if (query.status?.length) {
+    where.push(`status IN (${query.status.map(() => '?').join(',')})`);
+    params.push(...query.status);
+  }
+  if (query.q) {
+    where.push('(title LIKE ? OR data_json LIKE ?)');
+    params.push(`%${query.q}%`, `%${query.q}%`);
+  }
+  for (const [k, v] of Object.entries(query.where || {})) {
+    where.push(`json_extract(data_json, ?) = ?`);
+    params.push(`$.${k}`, typeof v === 'boolean' ? (v ? 1 : 0) : v);
+  }
+  const order = query.order === 'title' ? 'title ASC' : query.order === 'created' ? 'created_at DESC' : 'updated_at DESC';
+  const rows = all(`SELECT * FROM records WHERE ${where.join(' AND ')} ORDER BY ${order} LIMIT ? OFFSET ?`, ...params, query.limit ?? 500, query.offset ?? 0).map(toRecord);
+  return user ? rows.filter((r) => canSee(user, r.classification, r.acl)) : rows;
+}
+
+export function countRecords(module: string, entity: string, status?: string[]) {
+  const params: any[] = [module, entity];
+  let sql = 'SELECT COUNT(*) AS n FROM records WHERE module = ? AND entity = ?';
+  if (status?.length) {
+    sql += ` AND status IN (${status.map(() => '?').join(',')})`;
+    params.push(...status);
+  }
+  return (get<any>(sql, ...params)?.n as number) || 0;
+}
+
+function deriveTitle(module: string, entity: string, data: any, fallback?: string) {
+  const m = getEntityMeta(module, entity);
+  const v = m.titleField ? data[m.titleField] : data.ref || data.name || data.title || data.subject;
+  return String(v ?? fallback ?? '').slice(0, 200);
+}
+function deriveStatus(module: string, entity: string, data: any) {
+  const f = getEntityMeta(module, entity).statusField || 'status';
+  return data[f] != null ? String(data[f]) : null;
+}
+
+export interface WriteMeta {
+  by: string; // user id, agent id or 'system'
+  byType?: 'user' | 'agent' | 'system';
+  jobId?: string | null;
+  note?: string;
+  silent?: boolean; // seed loading: no events
+  rewrite?: boolean; // seed loading: correct stored values in place, without a new version
+  at?: string; // seed loading: when the record really arrived (ISO, in the past)
+}
+
+export function createRecord(
+  input: { module: string; entity: string; data: Record<string, any>; id?: string; classification?: DataClass; acl?: string[] | null },
+  meta: WriteMeta,
+): RecordRow {
+  const em = getEntityMeta(input.module, input.entity);
+  const id = input.id || uid('rec_');
+  if (deriver) input = { ...input, data: deriver(input.module, input.entity, input.data, true, id) };
+  const at = meta.at || now();
+  run(
+    'INSERT INTO records (id, module, entity, title, status, data_json, classification, acl_json, version, created_at, updated_at, created_by, updated_by) VALUES (?,?,?,?,?,?,?,?,1,?,?,?,?)',
+    id,
+    input.module,
+    input.entity,
+    deriveTitle(input.module, input.entity, input.data, id),
+    deriveStatus(input.module, input.entity, input.data),
+    J(input.data),
+    input.classification || em.classification || 'internal',
+    J(input.acl ?? em.acl ?? null),
+    at,
+    at,
+    meta.by,
+    meta.by,
+  );
+  run('INSERT INTO record_history (record_id, version, at, by, by_type, job_id, change_json, note) VALUES (?,?,?,?,?,?,?,?)', id, 1, at, meta.by, meta.byType || 'user', meta.jobId || null, J({ created: input.data }), meta.note || null);
+  const rec = getRecord(id)!;
+  if (!meta.silent) publish('records', `${input.module}.${input.entity}.created`, { record: rec, by: meta.by, byType: meta.byType || 'user', jobId: meta.jobId });
+  // Sample data is recalculated in one pass after loading (modules/index.ts), not record by record.
+  if (!meta.silent) afterWrite?.(rec, Object.keys(input.data), null);
+  return rec;
+}
+
+/** Applies a partial update to record data. Returns the new record and the field-level diff. */
+export function updateRecord(id: string, patch: Record<string, any>, meta: WriteMeta) {
+  const cur = getRecord(id);
+  if (!cur) throw new Error(`Record ${id} not found`);
+  const diff: Record<string, { from: any; to: any }> = {};
+  const data = deriver ? deriver(cur.module, cur.entity, { ...cur.data, ...patch }, false, id) : { ...cur.data, ...patch };
+  for (const k of new Set([...Object.keys(patch), ...Object.keys(data)])) if (JSON.stringify(cur.data[k] ?? null) !== JSON.stringify(data[k] ?? null)) diff[k] = { from: cur.data[k] ?? null, to: data[k] ?? null };
+  if (!Object.keys(diff).length) return { record: cur, diff };
+  if (meta.rewrite) {
+    run('UPDATE records SET data_json=?, title=?, status=? WHERE id=?', J(data), deriveTitle(cur.module, cur.entity, data, cur.title), deriveStatus(cur.module, cur.entity, data), id);
+    return { record: getRecord(id)!, diff };
+  }
+  const version = cur.version + 1;
+  const at = now();
+  run(
+    'UPDATE records SET data_json=?, title=?, status=?, version=?, updated_at=?, updated_by=? WHERE id=?',
+    J(data),
+    deriveTitle(cur.module, cur.entity, data, cur.title),
+    deriveStatus(cur.module, cur.entity, data),
+    version,
+    at,
+    meta.by,
+    id,
+  );
+  run('INSERT INTO record_history (record_id, version, at, by, by_type, job_id, change_json, note) VALUES (?,?,?,?,?,?,?,?)', id, version, at, meta.by, meta.byType || 'user', meta.jobId || null, J(diff), meta.note || null);
+  const record = getRecord(id)!;
+  if (!meta.silent) publish('records', `${cur.module}.${cur.entity}.updated`, { record, diff, by: meta.by, byType: meta.byType || 'user', jobId: meta.jobId });
+  afterWrite?.(record, Object.keys(diff), cur.data);
+  return { record, diff };
+}
+
+export function deleteRecord(id: string, meta: WriteMeta) {
+  const cur = getRecord(id);
+  if (!cur) return;
+  run('DELETE FROM records WHERE id = ?', id);
+  run('INSERT INTO record_history (record_id, version, at, by, by_type, job_id, change_json, note) VALUES (?,?,?,?,?,?,?,?)', id, cur.version + 1, now(), meta.by, meta.byType || 'user', meta.jobId || null, J({ deleted: true }), meta.note || null);
+  publish('records', `${cur.module}.${cur.entity}.deleted`, { record: cur, by: meta.by });
+  afterWrite?.(cur, Object.keys(cur.data), cur.data, true);
+}
+
+export function recordHistory(id: string) {
+  return all('SELECT * FROM record_history WHERE record_id = ? ORDER BY version DESC', id).map((r: any) => ({ ...r, change: P(r.change_json, {}) }));
+}
+
+export function deleteModuleRecords(module: string) {
+  run('DELETE FROM record_history WHERE record_id IN (SELECT id FROM records WHERE module = ?)', module);
+  run('DELETE FROM records WHERE module = ?', module);
+}

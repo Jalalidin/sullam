@@ -1,0 +1,9 @@
+{
+  "name": "sullam-voice-spike",
+  "private": true,
+  "type": "module",
+  "description": "Throwaway measurements of open-source voice models on this Mac. Its packages stay here, out of the app's lockfile.",
+  "dependencies": {
+    "sherpa-onnx-node": "2.0.2"
+  }
+}

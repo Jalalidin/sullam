@@ -1,0 +1,113 @@
+id: licensing
+version: 1.0.0
+name: { en: Licensing cases, ar: معاملات الترخيص }
+description:
+  en: "Trade licence applications: new licences, renewals and amendments, from intake to the decision letter."
+  ar: "طلبات الرخص التجارية: الإصدار الجديد والتجديد والتعديل، من استلام الطلب حتى خطاب القرار."
+icon: file-badge
+category: core
+entities:
+  - id: application
+    label: { en: Application, ar: طلب }
+    plural: { en: Applications, ar: الطلبات }
+    titleField: ref
+    subtitleField: business_name
+    keywords: [licence, license, application, permit, trade licence, رخصة, رخص, طلب ترخيص, طلبات الترخيص]
+    contact: { email: applicant_email, name: applicant_name }
+    classification: confidential
+    acl: [group:licensing, role:section_head, role:director, role:auditor, role:admin]
+    fields:
+      - { id: ref, type: text, label: { en: Reference, ar: المرجع }, required: true }
+      - id: kind
+        type: select
+        label: { en: Application type, ar: نوع الطلب }
+        required: true
+        options:
+          - { id: new, en: New licence, ar: رخصة جديدة }
+          - { id: renewal, en: Renewal, ar: تجديد }
+          - { id: amendment, en: Amendment, ar: تعديل }
+      - { id: business_name, type: text, label: { en: Business name (English), ar: الاسم التجاري (بالإنجليزية) }, required: true }
+      - { id: business_name_ar, type: text, label: { en: Business name (Arabic), ar: الاسم التجاري (بالعربية) }, required: true }
+      - id: activity
+        type: select
+        label: { en: Activity, ar: النشاط }
+        required: true
+        options:
+          - { id: restaurant, en: Restaurant, ar: مطعم }
+          - { id: cafe, en: Cafe, ar: مقهى }
+          - { id: retail, en: Retail shop, ar: محل تجزئة }
+          - { id: salon, en: Salon, ar: صالون }
+          - { id: workshop, en: Workshop, ar: ورشة }
+          - { id: clinic, en: Clinic, ar: عيادة }
+          - { id: warehouse, en: Warehouse, ar: مستودع }
+          - { id: food_truck, en: Food truck, ar: عربة طعام متنقلة }
+      - { id: applicant_name, type: text, label: { en: Applicant, ar: اسم مقدم الطلب }, required: true }
+      - { id: applicant_age, type: number, label: { en: Applicant age, ar: عمر مقدم الطلب } }
+      - { id: applicant_email, type: email, label: { en: Applicant email, ar: البريد الإلكتروني لمقدم الطلب } }
+      - id: district
+        type: select
+        label: { en: District, ar: المنطقة }
+        options:
+          - { id: al_waha, en: Al Waha, ar: الواحة }
+          - { id: al_sidra, en: Al Sidra, ar: السدرة }
+          - { id: al_bustan, en: Al Bustan, ar: البستان }
+          - { id: al_nakheel, en: Al Nakheel, ar: النخيل }
+          - { id: al_hadaba, en: Al Hadaba, ar: الهضبة }
+          - { id: al_rimal, en: Al Rimal, ar: الرمال }
+      - { id: submitted_at, type: date, label: { en: Submitted on, ar: تاريخ التقديم }, required: true }
+      - { id: lease_expiry, type: date, label: { en: Lease expiry, ar: تاريخ انتهاء عقد الإيجار } }
+      - { id: has_site_plan, type: boolean, label: { en: Site plan attached, ar: مخطط الموقع مرفق } }
+      - id: civil_defence_cert
+        type: select
+        label: { en: Civil defence certificate, ar: شهادة الدفاع المدني }
+        options:
+          - { id: valid, en: Valid, ar: سارية }
+          - { id: expired, en: Expired, ar: منتهية }
+          - { id: missing, en: Missing, ar: غير مرفقة }
+      - id: inspection_result
+        type: select
+        label: { en: Inspection result, ar: نتيجة التفتيش }
+        options:
+          - { id: pass, en: Pass, ar: مطابق }
+          - { id: minor_issues, en: Minor issues, ar: ملاحظات بسيطة }
+          - { id: fail, en: Fail, ar: غير مطابق }
+          - { id: not_done, en: Not done, ar: لم يُجرَ }
+      - { id: fee_aed, type: money, currency: AED, label: { en: Fee, ar: الرسوم } }
+      - { id: fee_waiver_requested, type: boolean, label: { en: Fee waiver requested, ar: طلب إعفاء من الرسوم } }
+      - id: waiver_reason
+        type: select
+        label: { en: Waiver reason, ar: سبب الإعفاء }
+        options:
+          - { id: none, en: None, ar: لا يوجد }
+          - { id: senior_citizen, en: Senior citizen (60+), ar: كبار السن (60 عامًا فأكثر) }
+          - { id: people_of_determination, en: Person of determination, ar: أصحاب الهمم }
+          - { id: first_year_small_business, en: First-year small business, ar: منشأة صغيرة في سنتها الأولى }
+      - id: status
+        type: select
+        label: { en: Status, ar: الحالة }
+        required: true
+        options:
+          - { id: new, en: New, ar: جديد }
+          - { id: in_review, en: In review, ar: قيد المراجعة }
+          - { id: needs_info, en: Needs information, ar: بانتظار استيفاء معلومات }
+          - { id: drafted, en: Decision drafted, ar: تمت صياغة القرار }
+          - { id: approved, en: Approved, ar: معتمد }
+          - { id: rejected, en: Rejected, ar: مرفوض }
+          - { id: closed, en: Closed (no reply), ar: مغلق لعدم الرد, tone: neutral }
+      - { id: assigned_to, type: user, label: { en: Assigned to, ar: المكلَّف بالطلب } }
+      - { id: notes, type: longtext, label: { en: Notes, ar: ملاحظات } }
+      - id: draft_decision
+        type: select
+        label: { en: Draft decision, ar: مسودة القرار }
+        options:
+          - { id: approve, en: Approve, ar: موافقة }
+          - { id: approve_with_conditions, en: Approve with conditions, ar: موافقة مشروطة }
+          - { id: request_info, en: Request information, ar: طلب استيفاء معلومات }
+          - { id: reject, en: Reject, ar: رفض }
+      - { id: draft_letter, type: longtext, label: { en: Draft letter, ar: مسودة الخطاب } }
+    views:
+      - { id: inbox, type: table, label: { en: Inbox, ar: الوارد }, columns: [ref, business_name, kind, activity, submitted_at, status] }
+      - { id: board, type: board, label: { en: By status, ar: حسب الحالة }, groupBy: status }
+    events: [created, updated]
+tools:
+  - { id: send_letter, entity: application, risk: external, title: { en: Send decision letter, ar: إرسال خطاب القرار } }

@@ -1,0 +1,12 @@
+node_modules
+dist
+data
+# Local data folders and backups never go into an image.
+data-*
+data.*
+release
+models
+.env
+*.log
+.git
+.private-terms.txt

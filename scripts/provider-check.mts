@@ -1,0 +1,514 @@
+// Checks on the model vendor adapters, against a fake vendor on this computer. Each case plays a stream
+// in the vendor's documented shape (scripts/fixtures/providers/) and checks what the adapter made of it,
+// and what it sent: the request body, cache marks, retries without a refused setting, the sentence for
+// a busy or silent model (which must match TRANSIENT_ERROR, the harness's rule for trying again), a
+// stop, and a host the installation does not allow (no connection is opened at all).
+//
+// A case marked GAP is a known shortcoming with a stage in docs/CORE_ROADMAP.md that fixes it; it is
+// reported and not counted as a failure until then. SULLAM_PROVIDER_TRIAL=<module> runs the Anthropic
+// cases against another adapter (the module exports `trialAdapter`), to judge a library against ours.
+// Usage: node --import tsx scripts/provider-check.mts
+import fs from 'node:fs';
+import http from 'node:http';
+import os from 'node:os';
+import path from 'node:path';
+import { pathToFileURL } from 'node:url';
+
+process.env.SULLAM_DATA_DIR = fs.mkdtempSync(path.join(os.tmpdir(), 'sullam-providers-'));
+process.env.SULLAM_MODEL_IDLE_MS = '700';
+const { config } = await import('../server/config.ts');
+const { anthropicAdapter, anthropicCompatibleAdapter } = await import('../server/providers/anthropic.ts');
+const { openaiAdapter, compatibleAdapter } = await import('../server/providers/openai.ts');
+const { geminiAdapter } = await import('../server/providers/gemini.ts');
+const { TRANSIENT_ERROR } = await import('../server/providers/http.ts');
+type Adapter = typeof anthropicAdapter;
+
+const FIX = path.join(import.meta.dirname, 'fixtures', 'providers');
+const fixtures = (name: string): Record<string, { event?: string; data: any }[]> => JSON.parse(fs.readFileSync(path.join(FIX, `${name}.json`), 'utf8'));
+const A = fixtures('anthropic');
+const O = fixtures('openai');
+const G = fixtures('gemini');
+
+// ---- the fake vendor ---------------------------------------------------------------------------------
+
+interface Reply {
+  status?: number;
+  json?: any;
+  sse?: { event?: string; data: any }[];
+  /** Milliseconds between events. */
+  gap?: number;
+  /** Stop writing after this many events and keep the connection open. */
+  holdAfter?: number;
+}
+interface Seen {
+  path: string;
+  headers: http.IncomingHttpHeaders;
+  body: any;
+}
+const replies: Reply[] = [];
+const seen: Seen[] = [];
+const server = http.createServer((req, res) => {
+  let raw = '';
+  req.on('data', (c) => (raw += c));
+  req.on('end', async () => {
+    let body: any = raw;
+    try {
+      body = JSON.parse(raw);
+    } catch {}
+    seen.push({ path: req.url || '', headers: req.headers, body });
+    const r = replies.shift() ?? { status: 500, json: { error: { message: 'No reply was queued for this request.' } } };
+    if (r.status && r.status >= 400) {
+      res.writeHead(r.status, { 'content-type': 'application/json' });
+      res.end(JSON.stringify(r.json ?? {}));
+      return;
+    }
+    res.writeHead(200, { 'content-type': 'text/event-stream' });
+    const events = r.sse || [];
+    for (let i = 0; i < events.length; i++) {
+      if (r.holdAfter === i) return;
+      const e = events[i];
+      res.write(`${e.event ? `event: ${e.event}\n` : ''}data: ${typeof e.data === 'string' ? e.data : JSON.stringify(e.data)}\n\n`);
+      if (r.gap) await new Promise((ok) => setTimeout(ok, r.gap));
+    }
+    if (r.holdAfter === events.length) return;
+    res.end();
+  });
+});
+await new Promise<void>((ok) => server.listen(0, '127.0.0.1', ok));
+const base = `http://127.0.0.1:${(server.address() as any).port}`;
+
+const conn = (kind: string, extra: Record<string, any> = {}, baseUrl = base) => ({ id: `c_${kind}`, kind, name: 'Test vendor', baseUrl, apiKey: 'test-key', residency: 'global-cloud', maxClass: 'internal', enabled: true, extra }) as any;
+
+interface Got {
+  events: any[];
+  text: string;
+  reasoning: string;
+  calls: any[];
+  usage?: any;
+  done?: string;
+  error?: string;
+}
+async function run(adapter: Adapter, c: any, req: any, onEvent?: (ev: any) => void): Promise<Got> {
+  const g: Got = { events: [], text: '', reasoning: '', calls: [] };
+  for await (const ev of adapter.chat(c, { model: 'test-model', ...req })) {
+    g.events.push(ev);
+    if (ev.type === 'text') g.text += ev.delta;
+    else if (ev.type === 'reasoning') g.reasoning += ev.delta;
+    else if (ev.type === 'tool_call') g.calls.push(ev.call);
+    else if (ev.type === 'usage') g.usage = ev;
+    else if (ev.type === 'done') g.done = ev.stopReason;
+    else if (ev.type === 'error') g.error = ev.message;
+    onEvent?.(ev);
+  }
+  return g;
+}
+
+// ---- reporting -------------------------------------------------------------------------------------------
+
+let failures = 0;
+const tally = new Map<string, { passed: number; total: number }>();
+type Check = (label: string, ok: boolean, extra?: any) => void;
+/** One case: all its checks must hold. `gap` names the roadmap stage that fixes a known shortcoming. */
+async function kase(group: string, name: string, fn: (check: Check) => Promise<void>, gap?: string) {
+  const fails: string[] = [];
+  replies.length = 0;
+  seen.length = 0;
+  try {
+    await fn((label, ok, extra) => {
+      if (!ok) fails.push(label + (extra !== undefined ? ` ${JSON.stringify(extra).slice(0, 240)}` : ''));
+    });
+  } catch (e: any) {
+    fails.push(`threw: ${e?.message || e}`);
+  }
+  const ok = !fails.length;
+  const t = tally.get(group) || { passed: 0, total: 0 };
+  t.total++;
+  if (ok) t.passed++;
+  tally.set(group, t);
+  if (!ok && !gap) failures++;
+  console.log(`${ok ? 'PASS' : gap ? 'GAP ' : 'FAIL'}  ${group}: ${name}${ok ? '' : `  (${gap ? `stage ${gap}; ` : ''}${fails.join('; ')})`}`);
+}
+
+const transient = (s?: string) => !!s && TRANSIENT_ERROR.test(s);
+const json = (v: any) => JSON.stringify(v);
+const sys = { role: 'system', content: 'You are a test.' };
+const ask = { role: 'user', content: 'What is the fee?' };
+const TOOLS = [
+  { name: 'search_knowledge', description: 'Search the library.', parameters: { type: 'object', properties: { query: { type: 'string' } } } },
+  { name: 'lookup_record', description: 'Look up a record.', parameters: { type: 'object', properties: { id: { type: 'string' } } } },
+];
+
+// ---- Anthropic --------------------------------------------------------------------------------------------
+// The twelve cases a library must pass to replace our adapter (docs/CORE_ROADMAP.md, stage 1A), then a few more.
+
+const trialPath = process.env.SULLAM_PROVIDER_TRIAL;
+const anth: Adapter = trialPath ? (await import(pathToFileURL(path.resolve(trialPath)).href)).trialAdapter : anthropicAdapter;
+const AN = trialPath ? `Anthropic (trial: ${path.basename(trialPath)})` : 'Anthropic';
+const ac = (extra: Record<string, any> = {}) => conn('anthropic', extra);
+
+await kase(AN, '1. plain text, usage, and the request it sent', async (check) => {
+  replies.push({ sse: A.text });
+  const g = await run(anth, ac(), { messages: [sys, ask] });
+  check('text', g.text === 'Hello', g.text);
+  check('usage', g.usage?.inputTokens === 12 && g.usage?.outputTokens === 3, g.usage);
+  check('done', g.done === 'stop', g.done);
+  const r = seen[0];
+  check('path', /\/v1\/messages$/.test(r?.path || ''), r?.path);
+  check('key and version headers', r?.headers['x-api-key'] === 'test-key' && !!r?.headers['anthropic-version'], r?.headers);
+  check('body', r?.body.model === 'test-model' && r?.body.stream === true && r?.body.max_tokens > 0 && json(r?.body.system).includes('You are a test.'), r?.body);
+  check('messages', r?.body.messages?.length === 1 && r.body.messages[0].role === 'user', r?.body.messages);
+});
+
+await kase(
+  AN,
+  '2. thinking and its signature travel back with the tool call',
+  async (check) => {
+    replies.push({ sse: A.thinking_tool });
+    const g = await run(anth, ac(), { messages: [sys, ask], tools: TOOLS });
+    check('reasoning shown', g.reasoning === 'The fee is in the library; search it.', g.reasoning);
+    check('one call with its arguments', g.calls.length === 1 && g.calls[0].name === 'search_knowledge' && g.calls[0].arguments.query === 'restaurant licence fee', g.calls);
+    check('done', g.done === 'tool_calls', g.done);
+    replies.push({ sse: A.text });
+    await run(anth, ac(), { messages: [sys, ask, { role: 'assistant', content: g.text, toolCalls: g.calls }, { role: 'tool', toolCallId: g.calls[0]?.id, name: 'search_knowledge', content: 'AED 1,200.' }], tools: TOOLS });
+    const turn = seen[1]?.body.messages?.[1];
+    check('assistant turn', turn?.role === 'assistant', turn);
+    check('thinking block first, with its signature', turn?.content?.[0]?.type === 'thinking' && turn.content[0].signature === 'sig-abc-123' && turn.content[0].thinking === 'The fee is in the library; search it.', turn?.content?.[0]);
+    check('then the words, then the call', turn?.content?.[1]?.type === 'text' && turn?.content?.[2]?.type === 'tool_use' && turn.content[2].id === 'toolu_01', turn?.content);
+  },
+);
+
+await kase(
+  AN,
+  '3. redacted thinking travels back unchanged',
+  async (check) => {
+    replies.push({ sse: A.redacted_tool });
+    const g = await run(anth, ac(), { messages: [sys, ask], tools: TOOLS });
+    check('one call', g.calls.length === 1, g.calls);
+    replies.push({ sse: A.text });
+    await run(anth, ac(), { messages: [sys, ask, { role: 'assistant', content: '', toolCalls: g.calls }, { role: 'tool', toolCallId: g.calls[0]?.id, name: 'search_knowledge', content: 'Found.' }], tools: TOOLS });
+    const turn = seen[1]?.body.messages?.[1];
+    check('redacted block first', turn?.content?.[0]?.type === 'redacted_thinking' && turn.content[0].data === 'EmwKAhgBEgy3va3pzix', turn?.content);
+  },
+);
+
+await kase(AN, '4. two calls in one turn, answered together', async (check) => {
+  replies.push({ sse: A.two_tools });
+  const g = await run(anth, ac(), { messages: [sys, ask], tools: TOOLS });
+  check('two calls in order', g.calls.map((c) => c.name).join() === 'search_knowledge,lookup_record' && g.calls[1].arguments.id === 'LIC-7', g.calls);
+  check('done', g.done === 'tool_calls', g.done);
+  replies.push({ sse: A.text });
+  await run(anth, ac(), {
+    messages: [sys, ask, { role: 'assistant', content: '', toolCalls: g.calls }, { role: 'tool', toolCallId: 'toolu_a', name: 'search_knowledge', content: 'Fee found.' }, { role: 'tool', toolCallId: 'toolu_b', name: 'lookup_record', content: 'Record found.' }],
+    tools: TOOLS,
+  });
+  const m = seen[1]?.body.messages || [];
+  check('one assistant turn with both calls', m[1]?.content?.filter((b: any) => b.type === 'tool_use').length === 2, m[1]);
+  check('one user turn with both results, in order', m[2]?.role === 'user' && m[2].content[0].tool_use_id === 'toolu_a' && m[2].content[1].tool_use_id === 'toolu_b', m[2]);
+});
+
+await kase(
+  AN,
+  '5. a failed tool is sent as an error',
+  async (check) => {
+    replies.push({ sse: A.text });
+    const call = { id: 'toolu_f', name: 'lookup_record', arguments: { id: 'X' } };
+    await run(anth, ac(), { messages: [sys, ask, { role: 'assistant', content: '', toolCalls: [call] }, { role: 'tool', toolCallId: 'toolu_f', name: 'lookup_record', content: 'No record X.', isError: true }], tools: TOOLS });
+    const res = seen[0]?.body.messages?.[2]?.content?.[0];
+    check('tool_result marked is_error', res?.type === 'tool_result' && res.is_error === true, res);
+  },
+);
+
+await kase(AN, '6. usage counts the cached part and the part written to the cache', async (check) => {
+  replies.push({ sse: A.cached_usage });
+  const g = await run(anth, ac(), { messages: [sys, ask] });
+  check('input is the whole prompt', g.usage?.inputTokens === 160, g.usage);
+  check('cached read', g.usage?.cachedInputTokens === 100, g.usage);
+  check('cache write', g.usage?.cacheWriteTokens === 50, g.usage);
+  check('output', g.usage?.outputTokens === 2, g.usage);
+});
+
+await kase(AN, '7. cache marks, and a gateway that refuses them gets the same request without', async (check) => {
+  replies.push({ sse: A.text });
+  // cacheAt (stage 6G): the end of the conversation before the person's new message.
+  await run(anth, ac(), { messages: [sys, ask, { role: 'assistant', content: 'Which licence?' }, { role: 'user', content: 'Restaurant.' }], tools: TOOLS, cache: true, cacheAt: 2 });
+  const b = seen[0]?.body;
+  check('instructions marked', b?.system?.[0]?.cache_control?.type === 'ephemeral', b?.system);
+  check('last tool marked', b?.tools?.at(-1)?.cache_control?.type === 'ephemeral', b?.tools);
+  check('last message marked', b?.messages?.at(-1)?.content?.at(-1)?.cache_control?.type === 'ephemeral', b?.messages?.at(-1));
+  check('the conversation before the new message marked', b?.messages?.[1]?.role === 'assistant' && b.messages[1].content.at(-1)?.cache_control?.type === 'ephemeral' && !b.messages[0].content.some((x: any) => x.cache_control), b?.messages);
+  check('no more than four marks', (json(b).match(/cache_control/g) || []).length === 4);
+  seen.length = 0;
+  replies.push({ sse: A.text });
+  await run(anth, ac(), { messages: [sys, ask], tools: TOOLS, cache: true, cacheAt: 0 });
+  check('with no conversation before it, the instructions are the only earlier mark', (json(seen[0]?.body).match(/cache_control/g) || []).length === 3, seen[0]?.body?.messages);
+  seen.length = 0;
+  replies.push({ status: 400, json: { type: 'error', error: { type: 'invalid_request_error', message: 'cache_control: Extra inputs are not permitted' } } }, { sse: A.text });
+  const g = await run(anth, ac(), { messages: [sys, ask], tools: TOOLS, cache: true });
+  check('answered', g.text === 'Hello' && !g.error, g);
+  check('sent again without marks', seen.length === 2 && !json(seen[1].body).includes('cache_control'), seen.length);
+});
+
+await kase(AN, '8. a setting the model refuses is dropped and the request sent again', async (check) => {
+  replies.push({ status: 400, json: { type: 'error', error: { type: 'invalid_request_error', message: 'temperature: this model does not support it' } } }, { sse: A.text });
+  const g = await run(anth, ac(), { messages: [sys, ask], temperature: 0.2 });
+  check('answered', g.text === 'Hello' && !g.error, g);
+  check('first had temperature, second did not', seen[0]?.body.temperature === 0.2 && seen[1] && !('temperature' in seen[1].body), seen.map((s) => s.body.temperature));
+});
+
+await kase(AN, '9. a busy vendor gives a sentence the harness tries again on', async (check) => {
+  replies.push({ status: 529, json: { type: 'error', error: { type: 'overloaded_error', message: 'Overloaded' } } });
+  const g = await run(anth, ac(), { messages: [sys, ask] });
+  check('error', !!g.error && !g.text, g);
+  check('matches TRANSIENT_ERROR', transient(g.error), g.error);
+  replies.push({ status: 401, json: { type: 'error', error: { type: 'authentication_error', message: 'invalid x-api-key' } } });
+  const bad = await run(anth, ac(), { messages: [sys, ask] });
+  check('a wrong key is not tried again', !!bad.error && !transient(bad.error), bad.error);
+});
+
+await kase(AN, '10. a vendor that goes silent is given up on', async (check) => {
+  replies.push({ sse: A.text, holdAfter: 2 });
+  const t0 = Date.now();
+  const g = await run(anth, ac(), { messages: [sys, ask] });
+  check('error', !!g.error, g);
+  check('says it stopped responding', /stopped responding/.test(g.error || ''), g.error);
+  check('matches TRANSIENT_ERROR', transient(g.error), g.error);
+  check('within the idle time', Date.now() - t0 < 5000, Date.now() - t0);
+});
+
+await kase(AN, '11. stopping mid-answer', async (check) => {
+  replies.push({ sse: A.text, gap: 150 });
+  const stop = new AbortController();
+  const g = await run(anth, ac(), { messages: [sys, ask], signal: stop.signal }, (ev) => ev.type === 'text' && stop.abort());
+  check('stopped with the plain sentence', g.error === 'Stopped before the model finished.', g.error);
+  check('not tried again', !transient(g.error), g.error);
+  check('no done after the stop', !g.done, g.done);
+});
+
+await kase(AN, '12. a host this installation does not allow is never called', async (check) => {
+  const before = config.egress;
+  const realFetch = globalThis.fetch;
+  let calls = 0;
+  globalThis.fetch = ((...a: Parameters<typeof fetch>) => (calls++, realFetch(...a))) as typeof fetch;
+  (config as any).egress = 'local-only';
+  try {
+    const g = await run(anth, conn('anthropic', {}, 'https://api.anthropic.com'), { messages: [sys, ask] });
+    check('refused', !!g.error && /local-only/.test(g.error), g.error);
+    check('no request left this computer', calls === 0, calls);
+    check('not tried again', !transient(g.error), g.error);
+  } finally {
+    (config as any).egress = before;
+    globalThis.fetch = realFetch;
+  }
+});
+
+await kase('Every adapter', 'a model server that refuses the connection says so plainly', async (check) => {
+  const closed = http.createServer();
+  await new Promise<void>((ok) => closed.listen(0, '127.0.0.1', ok));
+  const port = (closed.address() as any).port;
+  await new Promise<void>((ok) => closed.close(() => ok()));
+  const g = await run(compatibleAdapter, conn('openai-compatible', {}, `http://localhost:${port}/v1`), { messages: [sys, ask] });
+  check('connection refused, in words', /connection refused/.test(g.error || ''), g.error);
+});
+await kase('Every adapter', 'a port that fetch never calls is named, not "fetch failed"', async (check) => {
+  const g = await run(compatibleAdapter, conn('openai-compatible', {}, 'http://localhost:9/v1'), { messages: [sys, ask] });
+  check('says it is the port', /port/.test(g.error || '') && !/fetch failed/.test(g.error || ''), g.error);
+});
+
+const AN2 = `${AN}, more`;
+await kase(AN2, 'a thinking block bound to another conversation: sent again dropping it, and so are later requests', async (check) => {
+  replies.push({ status: 400, json: { type: 'error', error: { type: 'invalid_request_error', message: 'messages.1.content.0: The block is bound to a different conversation.' } } }, { sse: A.text }, { sse: A.text });
+  const g = await run(anth, ac(), { messages: [sys, ask], cacheKey: 'conv-bound' });
+  check('answered', g.text === 'Hello' && !g.error, g);
+  const second = seen[1];
+  check('sent again with drop_block and the beta header', second?.body.thinking?.block_binding?.prefix_mismatch_behavior === 'drop_block' && /thinking-binding-controls-2026-08-01/.test(String(second?.headers['anthropic-beta'])), { body: second?.body.thinking, beta: second?.headers['anthropic-beta'] });
+  check('the first try carried neither', !seen[0]?.body.thinking && !seen[0]?.headers['anthropic-beta']);
+  await run(anth, ac(), { messages: [sys, ask], cacheKey: 'conv-bound' });
+  check('the conversation’s next request drops at once', seen[2]?.body.thinking?.block_binding?.prefix_mismatch_behavior === 'drop_block');
+});
+await kase(AN2, 'a last turn that must answer keeps the same tools and forbids calling one', async (check) => {
+  replies.push({ sse: A.text });
+  await run(anth, ac(), { messages: [sys, ask], tools: TOOLS, toolChoice: 'none' });
+  check('tools kept, tool_choice none', seen[0]?.body.tools?.length === 2 && seen[0]?.body.tool_choice?.type === 'none', seen[0]?.body.tool_choice);
+});
+await kase('Claude elsewhere', 'Bedrock: the bedrock-mantle address, a bearer key, the anthropic. model id', async (check) => {
+  const { resolveBaseUrl } = await import('../server/providers/catalog.ts');
+  const { bedrockAdapter } = await import('../server/providers/bedrock.ts');
+  check('the address', resolveBaseUrl({ kind: 'bedrock', baseUrl: null, extra: { api: 'anthropic', region: 'me-central-1' } } as any) === 'https://bedrock-mantle.me-central-1.api.aws/anthropic');
+  replies.push({ sse: A.text });
+  const g = await run(bedrockAdapter as any, conn('bedrock', { api: 'anthropic' }, `${base}/anthropic`), { model: 'anthropic.claude-sonnet-5-5', messages: [sys, ask] });
+  check('answered at /anthropic/v1/messages with Bearer and the id as given', g.text === 'Hello' && /\/anthropic\/v1\/messages$/.test(seen[0]?.path || '') && seen[0]?.headers.authorization === 'Bearer test-key' && seen[0]?.body.model === 'anthropic.claude-sonnet-5-5', { path: seen[0]?.path, model: seen[0]?.body.model });
+});
+await kase('Claude elsewhere', 'Google Cloud: streamRawPredict, the model in the address, the version in the body', async (check) => {
+  const { vertexAdapter } = await import('../server/providers/gemini.ts');
+  replies.push({ sse: A.thinking_tool });
+  const g = await run(vertexAdapter as any, conn('vertex', { project: 'p1', location: 'global' }), { model: 'claude-sonnet-5-5', messages: [sys, ask], tools: TOOLS });
+  const r = seen[0];
+  check('the address', r?.path === '/v1/projects/p1/locations/global/publishers/anthropic/models/claude-sonnet-5-5:streamRawPredict', r?.path);
+  check('no model in the body; the Vertex version', !('model' in (r?.body || {})) && r?.body.anthropic_version === 'vertex-2023-10-16', r?.body);
+  check('a sign-in token', r?.headers.authorization === 'Bearer test-key');
+  check('its thinking kept with the call', g.calls[0]?.meta?.anthropicTurn?.[0]?.signature === 'sig-abc-123', g.calls[0]?.meta);
+  const { effortSpec } = await import('../server/providers/effort.ts');
+  check("Claude's thinking levels", effortSpec('vertex', 'claude-sonnet-5-5')?.family === 'anthropic');
+});
+
+await kase(AN2, 'an answer cut at the output limit says so', async (check) => {
+  replies.push({ sse: A.max_tokens });
+  const g = await run(anth, ac(), { messages: [sys, ask] });
+  check('done is length', g.done === 'length', g.done);
+});
+await kase(AN2, 'a stream that ends early is an error the harness tries again on', async (check) => {
+  replies.push({ sse: A.text.slice(0, 4) });
+  const g = await run(anth, ac(), { messages: [sys, ask] });
+  check('error', !!g.error, g);
+  check('matches TRANSIENT_ERROR', transient(g.error), g.error);
+});
+await kase(AN2, 'overloaded in the middle of the stream', async (check) => {
+  replies.push({ sse: A.overloaded_mid });
+  const g = await run(anth, ac(), { messages: [sys, ask] });
+  check('matches TRANSIENT_ERROR', transient(g.error), g.error);
+});
+await kase(AN2, 'a gateway gets no cache marks unless it asks for them', async (check) => {
+  replies.push({ sse: A.text });
+  await run(anthropicCompatibleAdapter, conn('anthropic-compatible'), { messages: [sys, ask], cache: true });
+  check('no marks', !json(seen[0]?.body).includes('cache_control'), seen[0]?.body);
+});
+
+// ---- OpenAI Responses ----------------------------------------------------------------------------------
+
+await kase('OpenAI Responses', 'text, usage with the cached part, and the request', async (check) => {
+  replies.push({ sse: O.responses_text });
+  const g = await run(openaiAdapter, conn('openai'), { messages: [sys, ask], cacheKey: 'thread-1' });
+  check('text', g.text === 'Hello', g.text);
+  check('usage', g.usage?.inputTokens === 20 && g.usage?.outputTokens === 5 && g.usage?.cachedInputTokens === 8, g.usage);
+  check('done', g.done === 'stop', g.done);
+  const b = seen[0]?.body;
+  check('path', /\/responses$/.test(seen[0]?.path || ''), seen[0]?.path);
+  check('instructions, nothing stored, cache key', b?.instructions === 'You are a test.' && b?.store === false && b?.prompt_cache_key === 'thread-1', b);
+  check('bearer key', seen[0]?.headers.authorization === 'Bearer test-key');
+});
+await kase('OpenAI Responses', 'a tool call keeps its encrypted reasoning for the next turn', async (check) => {
+  replies.push({ sse: O.responses_tool });
+  const g = await run(openaiAdapter, conn('openai'), { messages: [sys, ask], tools: TOOLS });
+  check('one call', g.calls.length === 1 && g.calls[0].id === 'call_1' && g.calls[0].arguments.query === 'fee', g.calls);
+  check('done', g.done === 'tool_calls', g.done);
+  check('asked for encrypted reasoning', json(seen[0]?.body.include).includes('reasoning.encrypted_content'), seen[0]?.body.include);
+  replies.push({ sse: O.responses_text });
+  await run(openaiAdapter, conn('openai'), { messages: [sys, ask, { role: 'assistant', content: '', toolCalls: g.calls }, { role: 'tool', toolCallId: 'call_1', name: 'search_knowledge', content: 'AED 1,200.' }], tools: TOOLS });
+  const input = seen[1]?.body.input || [];
+  const ri = input.findIndex((x: any) => x.type === 'reasoning');
+  const fi = input.findIndex((x: any) => x.type === 'function_call');
+  check('reasoning item sent back before the call', ri >= 0 && fi > ri && input[ri].encrypted_content === 'gAAAA-enc', input);
+  check('the result follows', input.at(-1)?.type === 'function_call_output' && input.at(-1).call_id === 'call_1', input.at(-1));
+});
+await kase('OpenAI Responses', 'an answer cut at the output limit says so', async (check) => {
+  replies.push({ sse: O.responses_incomplete });
+  const g = await run(openaiAdapter, conn('openai'), { messages: [sys, ask] });
+  check('done is length', g.done === 'length', g.done);
+});
+await kase('OpenAI Responses', 'a failed response is an error', async (check) => {
+  replies.push({ sse: O.responses_failed });
+  const g = await run(openaiAdapter, conn('openai'), { messages: [sys, ask] });
+  check('error', !!g.error && /failed to respond/.test(g.error), g.error);
+});
+
+// ---- Chat Completions (local servers, gateways) -------------------------------------------------------
+
+await kase('Chat Completions', 'text and usage', async (check) => {
+  replies.push({ sse: O.chat_text });
+  const g = await run(compatibleAdapter, conn('openai-compatible'), { messages: [sys, ask] });
+  check('text', g.text === 'Hello', g.text);
+  check('usage', g.usage?.inputTokens === 30 && g.usage?.outputTokens === 7 && g.usage?.cachedInputTokens === 10, g.usage);
+  check('path', /\/chat\/completions$/.test(seen[0]?.path || ''), seen[0]?.path);
+  check('system message first', seen[0]?.body.messages?.[0]?.role === 'system', seen[0]?.body.messages);
+});
+await kase('Chat Completions', 'two calls arriving in pieces', async (check) => {
+  replies.push({ sse: O.chat_two_tools });
+  const g = await run(compatibleAdapter, conn('openai-compatible'), { messages: [sys, ask], tools: TOOLS });
+  check('two calls in order with whole arguments', g.calls.length === 2 && g.calls[0].arguments.query === 'fee' && g.calls[1].arguments.id === 'LIC-7', g.calls);
+  check('done', g.done === 'tool_calls', g.done);
+});
+await kase('Chat Completions', 'a local server that sends each call whole at index 0', async (check) => {
+  replies.push({ sse: O.chat_whole_calls });
+  const g = await run(compatibleAdapter, conn('openai-compatible'), { messages: [sys, ask], tools: TOOLS });
+  check('two calls', g.calls.length === 2 && g.calls[0].id === 'call_x' && g.calls[1].id === 'call_y', g.calls);
+});
+await kase('Chat Completions', 'an answer cut at the output limit says so', async (check) => {
+  replies.push({ sse: O.chat_length });
+  const g = await run(compatibleAdapter, conn('openai-compatible'), { messages: [sys, ask] });
+  check('done is length', g.done === 'length', g.done);
+});
+await kase('Chat Completions', 'a stream that ends early is an error the harness tries again on', async (check) => {
+  replies.push({ sse: O.chat_cut });
+  const g = await run(compatibleAdapter, conn('openai-compatible'), { messages: [sys, ask] });
+  check('matches TRANSIENT_ERROR', transient(g.error), g.error);
+});
+
+// ---- Gemini --------------------------------------------------------------------------------------------
+
+await kase('Gemini', 'text and usage (thinking counted as output)', async (check) => {
+  replies.push({ sse: G.text });
+  const g = await run(geminiAdapter, conn('gemini'), { model: 'gemini-test', messages: [sys, ask] });
+  check('text', g.text === 'Hello', g.text);
+  check('usage', g.usage?.inputTokens === 9 && g.usage?.outputTokens === 5 && g.usage?.cachedInputTokens === 4, g.usage);
+  check('path', /:streamGenerateContent\?alt=sse$/.test(seen[0]?.path || ''), seen[0]?.path);
+  check('key header', seen[0]?.headers['x-goog-api-key'] === 'test-key');
+});
+await kase('Gemini', 'a call keeps its thought signature for the next turn', async (check) => {
+  replies.push({ sse: G.tool });
+  const g = await run(geminiAdapter, conn('gemini'), { model: 'gemini-3-test', messages: [sys, ask], tools: TOOLS });
+  check('one call with its signature', g.calls.length === 1 && g.calls[0].meta?.thoughtSignature === 'CiQB-sig', g.calls);
+  check('done', g.done === 'tool_calls', g.done);
+  replies.push({ sse: G.text });
+  await run(geminiAdapter, conn('gemini'), { model: 'gemini-3-test', messages: [sys, ask, { role: 'assistant', content: '', toolCalls: g.calls }, { role: 'tool', toolCallId: g.calls[0]?.id, name: 'search_knowledge', content: '{"fee":"AED 1,200"}' }], tools: TOOLS });
+  const c = seen[1]?.body.contents || [];
+  check('signature sent back on the call', c[1]?.parts?.[0]?.thoughtSignature === 'CiQB-sig', c[1]);
+  check('result as a function response', c[2]?.parts?.[0]?.functionResponse?.response?.fee === 'AED 1,200', c[2]);
+});
+await kase('Gemini', 'an answer cut at the output limit says so', async (check) => {
+  replies.push({ sse: G.max_tokens });
+  const g = await run(geminiAdapter, conn('gemini'), { model: 'gemini-test', messages: [sys, ask] });
+  check('done is length', g.done === 'length', g.done);
+});
+await kase('Gemini', 'a blocked answer is an error and not tried again', async (check) => {
+  replies.push({ sse: G.safety });
+  const g = await run(geminiAdapter, conn('gemini'), { model: 'gemini-test', messages: [sys, ask] });
+  check('error', /safety/.test(g.error || ''), g.error);
+  check('not tried again', !transient(g.error), g.error);
+});
+
+// A tool's pictures (stage 9B): inside the result for Anthropic, beside it for Gemini, in one user message after
+// the run of results for the OpenAI APIs (which take pictures only from the person).
+{
+  const { anthropicMessages } = await import('../server/providers/anthropic.ts');
+  const pic = { type: 'image', mime: 'image/jpeg', data: 'AAAA' };
+  const calls = { role: 'assistant', content: '', toolCalls: [{ id: 't1', name: 'browser_look', arguments: {} }, { id: 't2', name: 'browser_read', arguments: {} }] };
+  const look = { role: 'tool', toolCallId: 't1', name: 'browser_look', content: [{ type: 'text', text: 'The page is attached.' }, pic] };
+  const read = { role: 'tool', toolCallId: 't2', name: 'browser_read', content: 'Page text.' };
+  const msgs: any[] = [sys, ask, calls, look, read];
+  await kase('Pictures from tools', 'Anthropic: the picture goes inside the tool result', async (check) => {
+    const out = anthropicMessages(msgs as any);
+    const res = out.flatMap((t: any) => t.content).find((b: any) => b.type === 'tool_result' && b.tool_use_id === 't1');
+    check('an image block inside the result', Array.isArray(res?.content) && res.content.some((b: any) => b.type === 'image' && b.source?.data === 'AAAA'), res);
+  });
+  await kase('Pictures from tools', 'Gemini: the picture beside the function response', async (check) => {
+    replies.push({ sse: G.text });
+    await run(geminiAdapter, conn('gemini'), { messages: msgs });
+    const parts = (seen[0]?.body?.contents || []).flatMap((c: any) => c.parts);
+    check('inline data after the response', parts.some((p: any) => p.inlineData?.data === 'AAAA'), parts.map((p: any) => Object.keys(p)[0]));
+  });
+  await kase('Pictures from tools', 'Chat Completions: one user message with the picture, after both results', async (check) => {
+    replies.push({ sse: O.chat_text });
+    const g = await run(compatibleAdapter, conn('openai-compatible'), { messages: msgs });
+    const m = seen[0]?.body?.messages || [];
+    check('answered', !g.error, g.error);
+    const roles = m.map((x: any) => x.role).join(',');
+    check('tool, tool, then a user message with the picture', /assistant,tool,tool,user$/.test(roles) && m.at(-1).content.some((p: any) => p.type === 'image_url' && /^data:image\/jpeg;base64,AAAA/.test(p.image_url.url)), roles);
+  });
+}
+
+server.closeAllConnections();
+server.close();
+console.log('');
+for (const [group, t] of tally) console.log(`${group}: ${t.passed} of ${t.total}`);
+console.log(failures ? `\n${failures} failed` : '\nAll required cases passed.');
+process.exit(failures ? 1 : 0);

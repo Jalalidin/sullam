@@ -1,0 +1,343 @@
+// Runtime configuration. Everything a client changes per installation lives in
+// sullam.config.yaml (or SULLAM_* environment variables), never in code.
+import fs from 'node:fs';
+import path from 'node:path';
+import crypto from 'node:crypto';
+import { fileURLToPath } from 'node:url';
+import YAML from 'yaml';
+
+export type DataClass = 'public' | 'internal' | 'confidential' | 'secret';
+export const DATA_CLASSES: DataClass[] = ['public', 'internal', 'confidential', 'secret'];
+export const classRank = (c: DataClass | string | undefined) => Math.max(0, DATA_CLASSES.indexOf((c || 'internal') as DataClass));
+
+export interface SullamConfig {
+  tenant: { id: string; name: string; name_ar?: string };
+  server: { port: number; host: string; publicUrl: string };
+  dataDir: string;
+  packDir: string;
+  /** True when the installation names its pack (environment or config file); otherwise the pack this data folder was created with is used. */
+  packExplicit: boolean;
+  modelsDir: string;
+  auth: {
+    // auto (default): email and password for accounts created here, plus single sign-on once it is set up;
+    //   a demonstration pack also lets people choose a sample person, but only on this computer.
+    // password: email and password (and single sign-on). oidc: single sign-on only.
+    // demo: choose a sample person, no password. both: sample people plus single sign-on.
+    mode: 'auto' | 'password' | 'demo' | 'oidc' | 'both';
+  };
+  // Optional model connections created on first start (keys can also come from env).
+  bootstrapModels: boolean;
+  // Where outbound calls may go. 'open' allows any configured endpoint; 'local-only' blocks
+  // everything except loopback and private network addresses (air-gapped installs).
+  egress: 'open' | 'local-only';
+  // How much initiative Sullam may take here. Admins choose within these limits; they cannot exceed them.
+  proactivity: {
+    // off: Sullam only answers and runs what people hand it. suggest: it watches and proposes, a person
+    // says yes to every step. autonomous: it may draft on its own, up to the cap.
+    mode: 'off' | 'suggest' | 'autonomous';
+    // The most Sullam may do on its own in autonomous mode. 'draft' never sends or changes a record.
+    cap: 'suggest' | 'draft';
+    capNote: { en: string; ar: string };
+    // Whether Sullam may learn from people's edits and answers (lessons and tuning suggestions).
+    selfImprove: boolean;
+  };
+  // How the agent loop spends model tokens. tokenSaver trims old tool results and history and asks
+  // vendors to cache the stable prefix; switch it off only to measure the difference.
+  // maxJobsPerPerson caps how many jobs one person can have working at once (0 = no cap); routines
+  // and jobs waiting for a person's answer do not count.
+  // taskTurns is the turn budget of a task handed to the agent to finish on its own (never below maxTurns).
+  // loopGuard: a step repeated three times running (or two steps taken in turn) is not run again, and an action
+  // already done in the job is not done twice (harness.ts, answerCalls). Off only to test the watchdog behind it.
+  // eventLog: what the model was shown is kept as an append-only log (server/agent/transcript.ts) and a
+  // restart reads it back; off, the whole view is saved after every step as before. keepTranscripts: after
+  // a job ends, keep the full log for all work, for work up to Internal (Confidential and above keep an
+  // outline), or none.
+  // compactAt: share of the model's window at which long work makes room (old results shortened, then the
+  // middle steps summarised); 0 turns it off. flushBeforeCompact: an agent's own work gets one turn to save
+  // notes before its earlier steps are summarised.
+  /** Questions to ask next under the newest answer, from the account's small model (stage 7C); each person can turn them off. */
+  followUps: boolean;
+  /**
+   * Calls out of the box: the open-source voice for calls is fetched by itself, a minute after the start,
+   * when it is missing (about 583 MB, once, into the data folder). On by default for the desktop app, off
+   * for a server install; Settings → Voice changes it. `minFreeGb`: never when the disk has less free.
+   */
+  voiceFetch: { auto: boolean; delayMs: number; minFreeGb: number };
+  agentLoop: { tokenSaver: boolean; maxJobsPerPerson: number; maxModelCalls: number; maxTurns: number; taskTurns: number; waitDays: number; loopGuard: boolean; eventLog: boolean; keepTranscripts: 'all' | 'internal' | 'none'; compactAt: number; flushBeforeCompact: boolean; helpers: number; toolTiers: 'off' | 'tail' | 'full' };
+  // Outside agents. Local agents (programs on this server that speak the Agent Client Protocol) are
+  // declared here by IT only; admins can switch them on and set limits but never change the command.
+  agents: { allowLocal: boolean; local: LocalAgentDecl[] };
+  // Memory (stage 4A): when the notes do not all fit, bring those that mean the same as the request.
+  memory: { byMeaning: boolean };
+  /** Connectors: the official MCP library drives them (stage 5B); false keeps the hand-written client. */
+  mcp: { sdk: boolean };
+  /** Backups of the data folder (stage 6D): daily and before an update, `keep` kept. */
+  backups: { on: boolean; keep: number };
+  // True when the Sullam desktop app started this server for one person on their own computer.
+  // Only then may people use their own ChatGPT plan, and the AI tools installed on the computer are offered.
+  desktop: boolean;
+  // Sample data in a pack with demo.anchor moves with today ('follow'), or keeps its written dates ('fixed').
+  demoDates: 'follow' | 'fixed';
+}
+
+export interface LocalAgentDecl {
+  id: string;
+  name: string;
+  command: string;
+  args: string[];
+  env: Record<string, string>;
+  description: string;
+  /** What the person runs once to sign the tool in, shown when it answers "not signed in". */
+  signIn?: string;
+  /** Found on this computer by the desktop app rather than declared by IT. */
+  thisComputer?: boolean;
+  /**
+   * Started through npx from a pinned package that is not on the computer yet: npx downloads it the
+   * first time. Sullam runs it only after an admin agreed to that exact package and version.
+   */
+  download?: { package: string; version: string };
+}
+
+// fileURLToPath decodes %20, so an install folder with spaces in its name still works.
+const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
+export const rootDir = ROOT;
+// Sullam's own version, read from package.json: what the health check, About and connected tools report.
+export const APP_VERSION: string = JSON.parse(fs.readFileSync(path.join(ROOT, 'package.json'), 'utf8')).version;
+
+function loadFile(): Partial<any> {
+  const file = process.env.SULLAM_CONFIG || path.join(ROOT, 'sullam.config.yaml');
+  if (!fs.existsSync(file)) return {};
+  return YAML.parse(fs.readFileSync(file, 'utf8')) || {};
+}
+
+const raw = loadFile();
+const env = process.env;
+const oneOf = <T extends string>(v: any, allowed: T[], fallback: T): T => (allowed.includes(v) ? v : fallback);
+const count = (v: any, fallback: number) => (v != null && v !== '' && Number.isInteger(Number(v)) && Number(v) >= 0 ? Number(v) : fallback);
+const flag = (envValue: string | undefined, fileValue: any, fallback: boolean) =>
+  envValue != null && envValue !== '' ? !/^(0|false|no|off)$/i.test(envValue) : typeof fileValue === 'boolean' ? fileValue : fallback;
+
+export const config: SullamConfig = {
+  tenant: {
+    id: env.SULLAM_TENANT_ID || raw.tenant?.id || 'demo',
+    name: env.SULLAM_TENANT_NAME || raw.tenant?.name || 'Your organisation',
+    name_ar: raw.tenant?.name_ar || 'مؤسستك',
+  },
+  server: {
+    port: Number(env.PORT || env.SULLAM_PORT || raw.server?.port || 4310),
+    host: env.SULLAM_HOST || raw.server?.host || '127.0.0.1',
+    publicUrl: env.SULLAM_PUBLIC_URL || raw.server?.publicUrl || `http://localhost:${env.PORT || raw.server?.port || 4310}`,
+  },
+  dataDir: path.resolve(ROOT, env.SULLAM_DATA_DIR || raw.dataDir || 'data'),
+  packDir: path.resolve(ROOT, env.SULLAM_PACK_DIR || raw.packDir || 'packs/starter'),
+  packExplicit: !!(env.SULLAM_PACK_DIR || raw.packDir),
+  modelsDir: path.resolve(ROOT, env.SULLAM_MODELS_DIR || raw.modelsDir || 'models'),
+  auth: { mode: oneOf(env.SULLAM_AUTH_MODE || raw.auth?.mode, ['auto', 'password', 'demo', 'oidc', 'both'], 'auto') },
+  bootstrapModels: raw.bootstrapModels !== false,
+  egress: (env.SULLAM_EGRESS || raw.egress || 'open') as any,
+  proactivity: {
+    mode: oneOf(env.SULLAM_PROACTIVITY || raw.proactivity?.mode, ['off', 'suggest', 'autonomous'], 'autonomous'),
+    cap: oneOf(env.SULLAM_PROACTIVITY_CAP || raw.proactivity?.cap, ['suggest', 'draft'], 'draft'),
+    capNote: {
+      en: raw.proactivity?.capNote?.en || 'Sending on its own is off for this installation; a person sends',
+      ar: raw.proactivity?.capNote?.ar || 'الإرسال التلقائي متوقف في هذا التثبيت؛ يرسل شخص',
+    },
+    selfImprove: flag(env.SULLAM_SELF_IMPROVE, raw.proactivity?.selfImprove, true),
+  },
+  followUps: flag(env.SULLAM_FOLLOW_UPS, raw.followUps, true),
+  voiceFetch: {
+    auto: flag(env.SULLAM_VOICE_AUTO_FETCH, raw.voiceFetch?.auto, flag(env.SULLAM_DESKTOP, undefined, false)),
+    delayMs: count(env.SULLAM_VOICE_FETCH_DELAY_MS ?? raw.voiceFetch?.delayMs, 60_000),
+    minFreeGb: Number(env.SULLAM_VOICE_MIN_FREE_GB ?? raw.voiceFetch?.minFreeGb ?? 2) || 2,
+  },
+  agentLoop: {
+    tokenSaver: flag(env.SULLAM_TOKEN_SAVER, raw.agentLoop?.tokenSaver, true),
+    maxJobsPerPerson: count(env.SULLAM_MAX_JOBS_PER_PERSON ?? raw.agentLoop?.maxJobsPerPerson, 3),
+    maxModelCalls: count(env.SULLAM_MAX_MODEL_CALLS ?? raw.agentLoop?.maxModelCalls, 8),
+    // 20: enough for work with tools (search, read, compare, write) to finish in one go; "Continue" covers the rest.
+    maxTurns: Math.min(40, Math.max(2, count(env.SULLAM_MAX_TURNS ?? raw.agentLoop?.maxTurns, 20))),
+    taskTurns: Math.min(120, Math.max(4, count(env.SULLAM_TASK_TURNS ?? raw.agentLoop?.taskTurns, 30))),
+    waitDays: count(env.SULLAM_WAIT_DAYS ?? raw.agentLoop?.waitDays, 14),
+    loopGuard: flag(env.SULLAM_LOOP_GUARD, raw.agentLoop?.loopGuard, true),
+    eventLog: flag(env.SULLAM_EVENT_LOG, raw.agentLoop?.eventLog, true),
+    keepTranscripts: (['all', 'internal', 'none'] as const).find((k) => k === (env.SULLAM_KEEP_TRANSCRIPTS || raw.agentLoop?.keepTranscripts)) || 'internal',
+    compactAt: Math.min(0.8, Math.max(0, Number(env.SULLAM_COMPACT_AT ?? raw.agentLoop?.compactAt ?? 0.5) || 0)),
+    flushBeforeCompact: flag(env.SULLAM_FLUSH_BEFORE_COMPACT, raw.agentLoop?.flushBeforeCompact, true),
+    // Helpers that work side by side on independent parts of one request (stage 3C): how many at once. 0 switches them off.
+    helpers: Math.min(6, count(env.SULLAM_HELPERS ?? raw.agentLoop?.helpers, 3)),
+    // Two tiers of tools (stage 6F): 'tail' lists the browser, agent management, scheduling, proposals,
+    // connectors and outside agents one line each; 'full' lists everything outside a short core set.
+    toolTiers: oneOf(env.SULLAM_TOOL_TIERS || raw.agentLoop?.toolTiers, ['off', 'tail', 'full'], 'full'),
+  },
+  agents: {
+    allowLocal: flag(env.SULLAM_LOCAL_AGENTS, raw.agents?.allowLocal, true),
+    local: localAgents(raw.agents?.local),
+  },
+  memory: {
+    byMeaning: flag(env.SULLAM_MEMORY_BY_MEANING, raw.memory?.byMeaning, true),
+  },
+  mcp: {
+    sdk: flag(env.SULLAM_MCP_SDK, raw.mcp?.sdk, true),
+  },
+  backups: {
+    on: flag(env.SULLAM_BACKUPS, raw.backups?.on, true),
+    keep: Math.max(1, Math.min(60, Number(env.SULLAM_BACKUPS_KEEP ?? raw.backups?.keep ?? 7) || 7)),
+  },
+  desktop: flag(env.SULLAM_DESKTOP, undefined, false),
+  demoDates: oneOf(env.SULLAM_DEMO_DATES || raw.demoDates, ['follow', 'fixed'], 'follow'),
+};
+if (config.desktop) {
+  const declared = new Set(config.agents.local.map((a) => a.id));
+  config.agents.local.push(...thisComputerAgents().filter((a) => !declared.has(a.id)));
+}
+
+function localAgents(list: any): LocalAgentDecl[] {
+  // The built-in sample runs offline so the demo can show a local agent without installing anything.
+  // In the Mac app it needs the Mac's own Node (scriptNode); without one it is left out.
+  const node = scriptNode();
+  const sample: LocalAgentDecl = {
+    id: 'letter-checker',
+    name: 'Letter checker (sample)',
+    command: node || '',
+    args: [path.join(ROOT, 'scripts/agents/sample-acp-agent.mjs')],
+    env: {},
+    description: 'Sample local agent: checks a letter for a reference number, dates, both languages, length and a closing line.',
+  };
+  const declared = (Array.isArray(list) ? list : [])
+    .filter((a) => a && typeof a.id === 'string' && typeof a.command === 'string')
+    .map((a) => ({
+      id: String(a.id).replace(/[^a-z0-9-]/gi, '-').toLowerCase(),
+      name: String(a.name || a.id),
+      command: String(a.command),
+      args: Array.isArray(a.args) ? a.args.map(String) : [],
+      env: a.env && typeof a.env === 'object' ? Object.fromEntries(Object.entries(a.env).map(([k, v]) => [k, String(v)])) : {},
+      description: String(a.description || ''),
+    }));
+  return declared.some((a) => a.id === sample.id) || list === false || !node ? declared : [sample, ...declared];
+}
+
+/**
+ * The Node that runs the JavaScript Sullam starts (run_code, the sample local agent). Outside the Mac app,
+ * the Node running this server. Inside it, the Mac's own Node, when there is one: the app's binary no
+ * longer runs as plain Node (stage 14), so that no other program can start Sullam that way.
+ */
+export function scriptNode(): string | null {
+  if (!process.versions.electron) return process.execPath;
+  for (const p of [env.SULLAM_NODE, '/opt/homebrew/bin/node', '/usr/local/bin/node']) {
+    if (!p || !path.isAbsolute(p)) continue;
+    try {
+      fs.accessSync(p, fs.constants.X_OK);
+      if (fs.statSync(p).isFile()) return p;
+    } catch {
+      /* not here */
+    }
+  }
+  return which('node');
+}
+
+/** First match for a program on PATH, or null. */
+function which(cmd: string): string | null {
+  const exts = process.platform === 'win32' ? ['.cmd', '.exe', ''] : [''];
+  for (const dir of (env.PATH || '').split(path.delimiter).filter(Boolean)) {
+    for (const ext of exts) {
+      const p = path.join(dir, cmd + ext);
+      try {
+        fs.accessSync(p, fs.constants.X_OK);
+        if (fs.statSync(p).isFile()) return p;
+      } catch {
+        /* not here */
+      }
+    }
+  }
+  return null;
+}
+
+/** How each coding agent is started in its ACP mode, pinned (server/agents/acp-registry.json, from the ACP registry). */
+export interface AcpRegistryEntry {
+  name: string;
+  tool: string;
+  args: string[];
+  version: string | null;
+  adapter: { bin: string; package: string; version: string; args: string[] } | null;
+}
+// `var`: the desktop's list of tools is built while `config` is, above this line.
+// eslint-disable-next-line no-var
+var acpReg: Record<string, AcpRegistryEntry> | null = null;
+export function acpRegistry(): Record<string, AcpRegistryEntry> {
+  if (!acpReg) {
+    try {
+      acpReg = JSON.parse(fs.readFileSync(path.join(ROOT, 'server/agents/acp-registry.json'), 'utf8')).agents || {};
+    } catch {
+      acpReg = {};
+    }
+  }
+  return acpReg!;
+}
+
+/**
+ * The command that starts an adapter: its own program when installed, else npx with the pinned
+ * version, marked as a download that needs an admin's agreement first.
+ */
+export function adapterCommand(a: NonNullable<AcpRegistryEntry['adapter']>, npx = which('npx')): Pick<LocalAgentDecl, 'command' | 'args' | 'download'> | null {
+  const own = which(a.bin);
+  if (own) return { command: own, args: [...a.args] };
+  if (!npx) return null;
+  return { command: npx, args: ['--yes', `${a.package}@${a.version}`, ...a.args], download: { package: a.package, version: a.version } };
+}
+
+/**
+ * AI tools already installed and signed in on this computer, reached through the Agent Client
+ * Protocol. Each keeps its own sign-in (a person's ChatGPT, Claude or Grok account): Sullam starts the
+ * tool and talks to it, and never reads its credential files.
+ */
+export function thisComputerAgents(): LocalAgentDecl[] {
+  const reg = acpRegistry();
+  const found: LocalAgentDecl[] = [];
+  const add = (id: string, name: string, signIn: string, description: string, envKeys: string[] = []) => {
+    const r = reg[id];
+    const tool = r ? which(r.tool) : null;
+    if (!r || !tool) return;
+    const how = r.adapter ? adapterCommand(r.adapter) : { command: tool, args: [...r.args] };
+    if (!how) return;
+    found.push({ id: `this-computer-${id}`, name, ...how, env: Object.fromEntries(envKeys.map((k) => [k, `$${k}`])), description, signIn, thisComputer: true });
+  };
+  add('codex', 'Codex on this computer', 'codex login', 'OpenAI’s Codex, using the sign-in on this computer (a ChatGPT plan or an API key).', ['OPENAI_API_KEY']);
+  add('claude', 'Claude Code on this computer', 'claude', 'Anthropic’s Claude Code, using its sign-in on this computer. Anthropic asks other apps to use an API key or Console sign-in rather than a Pro or Max plan.', ['ANTHROPIC_API_KEY']);
+  add('grok', 'Grok Build on this computer', 'grok login', 'xAI’s Grok Build, using the Grok sign-in on this computer.');
+  add('gemini', 'Gemini CLI on this computer', 'gemini', 'Google’s Gemini CLI, using its sign-in on this computer.', ['GEMINI_API_KEY']);
+  add('goose', 'Goose on this computer', 'goose configure', 'Goose, with the model it is set up with.');
+  add('opencode', 'OpenCode on this computer', 'opencode auth login', 'OpenCode, with the model it is set up with.');
+  add('hermes', 'Hermes on this computer', 'hermes acp --setup', 'Nous Research’s Hermes Agent, with the model it is set up with.');
+  return found;
+}
+
+fs.mkdirSync(config.dataDir, { recursive: true });
+fs.mkdirSync(path.join(config.dataDir, 'files'), { recursive: true });
+
+// Secrets (API keys, client secrets) are encrypted at rest with a key that stays on the box.
+function loadKey(): Buffer {
+  if (env.SULLAM_SECRET) return crypto.createHash('sha256').update(env.SULLAM_SECRET).digest();
+  const keyFile = path.join(config.dataDir, '.secret.key');
+  if (!fs.existsSync(keyFile)) fs.writeFileSync(keyFile, crypto.randomBytes(32).toString('base64'), { mode: 0o600 });
+  return Buffer.from(fs.readFileSync(keyFile, 'utf8').trim(), 'base64');
+}
+const KEY = loadKey();
+
+export function seal(plain: string | undefined | null): string | null {
+  if (!plain) return null;
+  const iv = crypto.randomBytes(12);
+  const c = crypto.createCipheriv('aes-256-gcm', KEY, iv);
+  const enc = Buffer.concat([c.update(plain, 'utf8'), c.final()]);
+  return ['v1', iv.toString('base64'), c.getAuthTag().toString('base64'), enc.toString('base64')].join(':');
+}
+
+export function unseal(sealed: string | undefined | null): string | null {
+  if (!sealed) return null;
+  const [v, iv, tag, enc] = sealed.split(':');
+  if (v !== 'v1') return null;
+  const d = crypto.createDecipheriv('aes-256-gcm', KEY, Buffer.from(iv, 'base64'));
+  d.setAuthTag(Buffer.from(tag, 'base64'));
+  return Buffer.concat([d.update(Buffer.from(enc, 'base64')), d.final()]).toString('utf8');
+}
+
+export const mask = (k?: string | null) => (k ? `${k.slice(0, 4)}…${k.slice(-4)}` : '');

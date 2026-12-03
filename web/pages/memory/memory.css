@@ -1,0 +1,143 @@
+/* Memory: a readable list of what is kept, a hand-written brief above it, and the review that tidies both. */
+.mem-page { max-width: 1160px; }
+.mem-skel { height: 420px; border-radius: var(--r-l); }
+.mem-grid { display: grid; grid-template-columns: minmax(0, 1fr) 316px; gap: 32px; align-items: start; }
+.mem-main { min-width: 0; display: flex; flex-direction: column; gap: 14px; }
+.mem-side { display: flex; flex-direction: column; gap: 14px; position: sticky; top: 18px; }
+
+/* on / paused */
+.mem-toggle { display: inline-flex; align-items: center; gap: 8px; height: 34px; padding: 0 12px 0 8px; border: 1px solid var(--line); border-radius: var(--r-pill); background: var(--surface); font-size: var(--fs-body); font-weight: 500; color: var(--ink-3); cursor: pointer; }
+.mem-toggle.on { color: var(--ink); }
+.mem-paused { display: flex; align-items: flex-start; gap: 10px; padding: 11px 14px; border: 1px solid var(--attention-line); border-radius: var(--r); background: var(--attention-soft); color: var(--attention-ink); font-size: var(--fs-body); line-height: 1.5; }
+.mem-paused svg { flex: none; margin-top: 2px; }
+
+/* the brief */
+.mem-brief { padding: 16px; border: 1px solid var(--line); border-radius: var(--r-l); background: var(--surface); transition: border-color 160ms, box-shadow 160ms; }
+.mem-brief.dirty, .mem-brief:focus-within { border-color: var(--line-2); box-shadow: var(--shadow-2); }
+.mem-brief-head { display: flex; align-items: center; gap: 12px; margin-bottom: 12px; }
+.mem-brief-head h2 { font-size: var(--fs-read); font-weight: 600; line-height: 1.3; }
+.mem-tile { width: 36px; height: 36px; flex: none; display: grid; place-items: center; border-radius: var(--r-s); background: var(--accent-soft); color: var(--accent-text); }
+.mem-brief-text { display: block; width: 100%; min-height: 92px; resize: vertical; border-color: transparent; background: var(--surface-2); font-size: var(--fs-body); line-height: 1.6; }
+.mem-brief-text:hover, .mem-brief-text:focus { background: var(--surface); }
+.mem-brief-text[readonly] { resize: none; }
+.mem-brief-foot { display: flex; align-items: center; gap: 8px; margin-top: 10px; animation: mem-in 180ms var(--ease) both; }
+
+/* section heads */
+.mem-sec { display: flex; align-items: center; gap: 8px; margin-top: 14px; min-height: 30px; }
+.mem-sec.shared { margin-top: 28px; padding-top: 22px; border-top: 1px solid var(--line); }
+.mem-sec h2 { font-size: var(--fs-read); font-weight: 600; }
+.mem-count { min-width: 22px; padding: 1px 7px; border-radius: var(--r-pill); background: var(--surface-3); color: var(--ink-3); font-size: var(--fs-small); font-weight: 600; text-align: center; font-variant-numeric: tabular-nums; }
+.mem-lead { margin-top: -8px; max-width: 70ch; }
+.mem-filter { display: flex; gap: 2px; padding: 3px; border-radius: var(--r-pill); background: var(--surface-2); }
+.mem-filter button { padding: 4px 11px; border: 0; border-radius: var(--r-pill); background: none; color: var(--ink-3); font: inherit; font-size: var(--fs-small); font-weight: 500; cursor: pointer; transition: background 140ms, color 140ms; }
+.mem-filter button:hover { color: var(--ink); }
+.mem-filter button.on { background: var(--surface); color: var(--ink); box-shadow: var(--shadow-1); }
+
+/* add a note */
+.mem-add { display: flex; align-items: center; gap: 10px; padding: 6px 6px 6px 14px; border: 1px dashed var(--line-2); border-radius: var(--r); background: var(--surface); color: var(--ink-3); transition: border-color 160ms, box-shadow 160ms; }
+:root[dir="rtl"] .mem-add { padding: 6px 14px 6px 6px; }
+.mem-add:focus-within { border-style: solid; border-color: var(--accent-line); box-shadow: var(--shadow-1); }
+.mem-add > svg { flex: none; }
+.mem-add input { flex: 1; min-width: 0; height: 32px; border: 0; outline: 0; background: none; color: var(--ink); font: inherit; font-size: var(--fs-body); }
+.mem-add input::placeholder { color: var(--ink-3); }
+.mem-ideas { display: flex; flex-wrap: wrap; gap: 6px; margin-top: 10px; }
+.mem-ideas button { padding: 5px 11px; border: 1px solid var(--line); border-radius: var(--r-pill); background: var(--surface); color: var(--ink-2); font: inherit; font-size: var(--fs-small); cursor: pointer; transition: background 140ms, border-color 140ms; }
+.mem-ideas button:hover { background: var(--surface-2); border-color: var(--line-2); }
+
+/* notes */
+.mem-notes { list-style: none; margin: 0; padding: 0; border: 1px solid var(--line); border-radius: var(--r-l); background: var(--surface); overflow: hidden; }
+.mem-note { position: relative; display: flex; align-items: flex-start; gap: 12px; padding: 13px 14px; animation: mem-in 180ms var(--ease) both; transition: background 140ms; }
+.mem-note + .mem-note { border-top: 1px solid var(--line); }
+.mem-note:hover, .mem-note:focus-within { background: var(--surface-2); }
+.mem-note.editing { background: var(--surface); }
+.mem-kind { width: 30px; height: 30px; flex: none; display: grid; place-items: center; border-radius: var(--r-xs); background: var(--surface-3); color: var(--ink-2); }
+.mem-kind.k-preference { background: var(--accent-soft); color: var(--accent-text); }
+.mem-kind.k-instruction { background: var(--info-soft); color: var(--info); }
+.mem-kind.k-insight { background: var(--attention-soft); color: var(--attention-ink); }
+.mem-kind.k-fact { background: var(--ok-soft); color: var(--ok); }
+.mem-note-body { flex: 1; min-width: 0; }
+.mem-text { font-size: var(--fs-body); line-height: 1.5; color: var(--ink); overflow-wrap: anywhere; }
+.mem-meta { display: flex; align-items: center; flex-wrap: wrap; gap: 4px 7px; margin-top: 4px; font-size: var(--fs-small); color: var(--ink-3); }
+.mem-meta i { width: 3px; height: 3px; border-radius: 50%; background: var(--ink-4); }
+.mem-src { display: inline-flex; align-items: center; gap: 4px; max-width: 260px; padding: 0; border: 0; background: none; color: var(--link); font: inherit; cursor: pointer; }
+.mem-src span { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.mem-src:hover span { text-decoration: underline; }
+.mem-acts { display: flex; gap: 2px; flex: none; opacity: 0; transition: opacity 140ms; }
+.mem-note:hover .mem-acts, .mem-note:focus-within .mem-acts { opacity: 1; }
+@media (hover: none) { .mem-acts { opacity: 1; } }
+.mem-pin { position: absolute; top: 8px; inset-inline-end: 10px; color: var(--accent-text); transition: opacity 140ms; }
+.mem-note:hover .mem-pin, .mem-note:focus-within .mem-pin { opacity: 0; }
+.mem-edit { display: block; width: 100%; min-height: 64px; resize: vertical; font-size: var(--fs-body); line-height: 1.5; }
+.mem-edit-foot { display: flex; justify-content: flex-end; gap: 8px; margin: 8px 0 4px; }
+
+/* the review */
+.mem-review { border: 1px solid var(--accent-line); border-radius: var(--r-l); background: var(--surface); box-shadow: var(--shadow-2); overflow: hidden; animation: mem-in 180ms var(--ease) both; }
+.mem-review > header { display: flex; align-items: center; gap: 12px; padding: 14px 16px; background: linear-gradient(180deg, var(--accent-soft), transparent); }
+.mem-review > header h2 { font-size: var(--fs-read); font-weight: 600; line-height: 1.3; }
+.mem-review > header p { color: var(--ink-2); margin-top: 1px; }
+.mem-moon { width: 38px; height: 38px; flex: none; display: grid; place-items: center; border-radius: var(--r-s); background: var(--brand-deep); color: var(--brand-deep-ink); }
+.mem-review.running .mem-moon { animation: mem-pulse 2.4s ease-in-out infinite; }
+.mem-phases { list-style: none; margin: 0; padding: 6px 16px 18px 20px; display: flex; flex-direction: column; gap: 10px; }
+.mem-phases li { display: flex; align-items: center; gap: 10px; font-size: var(--fs-body); color: var(--ink-3); transition: color 200ms; }
+.mem-phases li.now { color: var(--ink); font-weight: 500; }
+.mem-phases li.done { color: var(--ink-2); }
+.mem-ph-dot { width: 20px; height: 20px; flex: none; display: grid; place-items: center; border-radius: 50%; border: 1.5px solid var(--line-2); }
+.mem-phases li.done .mem-ph-dot { border-color: transparent; background: var(--ok-soft); color: var(--ok); }
+.mem-phases li.now .mem-ph-dot { border-color: transparent; }
+.mem-changes { list-style: none; margin: 0; padding: 0 6px; }
+.mem-change { display: flex; gap: 10px; padding: 12px 10px; border-top: 1px solid var(--line); animation: mem-in 180ms var(--ease) both; transition: opacity 160ms; }
+.mem-change.off { opacity: 0.45; }
+.mem-check { flex: none; padding-top: 2px; cursor: pointer; }
+.mem-check input { width: 16px; height: 16px; accent-color: var(--accent); cursor: pointer; }
+.mem-change-body { flex: 1; min-width: 0; display: flex; flex-direction: column; gap: 5px; }
+.mem-change-top { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; }
+.mem-before { font-size: var(--fs-body); line-height: 1.5; color: var(--ink-3); text-decoration: line-through; text-decoration-color: var(--line-3); }
+.mem-after { display: flex; align-items: flex-start; gap: 6px; font-size: var(--fs-body); line-height: 1.5; color: var(--ink); font-weight: 500; }
+.mem-after svg { flex: none; margin-top: 4px; color: var(--accent-text); }
+.mem-quote { display: flex; align-items: flex-start; gap: 6px; width: fit-content; max-width: 100%; padding: 5px 9px; border: 0; border-radius: var(--r-s); background: var(--surface-2); color: var(--ink-3); font: inherit; font-size: var(--fs-small); line-height: 1.45; text-align: start; cursor: pointer; transition: background 140ms; }
+.mem-quote:hover { background: var(--surface-3); }
+.mem-quote svg { flex: none; margin-top: 3px; }
+.mem-quote b { font-weight: 500; color: var(--link); margin-inline-start: 4px; }
+.mem-review > footer { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; padding: 12px 16px; border-top: 1px solid var(--line); background: var(--surface-2); }
+
+/* the side */
+.mem-card { padding: 16px; border: 1px solid var(--line); border-radius: var(--r-l); background: var(--surface); }
+.mem-card.plain { padding: 4px 4px 0; border: 0; background: none; }
+.mem-card h3 { font-size: var(--fs-body); font-weight: 600; margin-bottom: 12px; }
+.mem-how { list-style: none; margin: 0; padding: 0; display: flex; flex-direction: column; gap: 13px; }
+.mem-how li { display: flex; gap: 11px; font-size: var(--fs-small); line-height: 1.5; color: var(--ink-3); }
+.mem-how li svg { flex: none; margin-top: 2px; color: var(--accent-text); }
+.mem-how b { display: block; font-size: var(--fs-body); font-weight: 600; color: var(--ink); }
+.mem-seg { display: flex; width: 100%; }
+.mem-seg > button { flex: 1; justify-content: center; }
+.mem-mode { margin-top: 10px; line-height: 1.5; }
+.mem-none { margin-top: 14px; padding-top: 12px; border-top: 1px solid var(--line); }
+.mem-history { list-style: none; margin: 14px 0 0; padding: 4px 0 0; border-top: 1px solid var(--line); }
+.mem-history li { display: flex; align-items: center; gap: 10px; padding: 9px 0; }
+.mem-history li + li { border-top: 1px solid var(--line); }
+.mem-history b { display: block; font-size: var(--fs-body); font-weight: 500; }
+.mem-h-ico { width: 24px; height: 24px; flex: none; display: grid; place-items: center; border-radius: 50%; background: var(--surface-3); color: var(--ink-3); }
+.mem-history .s-applied .mem-h-ico { background: var(--ok-soft); color: var(--ok); }
+.mem-history .s-failed .mem-h-ico { background: var(--danger-soft); color: var(--danger); }
+
+/* the start dialog */
+.mem-start { display: flex; flex-direction: column; gap: 16px; }
+.mem-start p { line-height: 1.6; color: var(--ink-2); }
+.mem-err { color: var(--danger); }
+
+@keyframes mem-in { from { opacity: 0; transform: translateY(6px); } to { opacity: 1; transform: none; } }
+@keyframes mem-pulse { 0%, 100% { box-shadow: 0 0 0 0 var(--accent-line); } 50% { box-shadow: 0 0 0 7px transparent; } }
+@media (prefers-reduced-motion: reduce) { .mem-note, .mem-change, .mem-review, .mem-brief-foot { animation: none; } .mem-review.running .mem-moon { animation: none; } }
+@media (max-width: 980px) { .mem-grid { grid-template-columns: 1fr; gap: 20px; } .mem-side { position: static; } }
+@media (max-width: 720px) { .mem-acts { opacity: 1; } .mem-filter { overflow-x: auto; max-width: 100%; } }
+
+/* Notes waiting for a yes or no, and what was learned lately. */
+.mem-review-list { margin-bottom: 18px; }
+.mem-note.pending { background: var(--attention-soft); }
+.mem-note.pending .mem-kind { background: var(--surface); color: var(--attention-ink); }
+.mem-note.pending .mem-edit-foot { margin-top: 8px; }
+.mem-recent { margin-top: 18px; border: 1px solid var(--line); border-radius: var(--r); background: var(--surface); }
+.mem-recent > summary { display: flex; align-items: center; gap: 8px; padding: 11px 14px; cursor: pointer; font-size: var(--fs-body); font-weight: 550; color: var(--ink-2); list-style: none; }
+.mem-recent > summary::-webkit-details-marker { display: none; }
+.mem-recent > ul { list-style: none; margin: 0; padding: 0 14px 10px; display: flex; flex-direction: column; gap: 8px; }
+.mem-recent li { display: flex; flex-direction: column; gap: 1px; font-size: var(--fs-body); line-height: 1.45; }

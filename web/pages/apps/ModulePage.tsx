@@ -1,0 +1,541 @@
+// One app: entity tabs, Table | Board, search, status chips and choice filters, and the "New"
+// form. Filters live in the URL so a view can be shared. The board moves records between states
+// by drag and drop or with the "Move to" menu (keyboard and touch).
+import { useEffect, useMemo, useRef, useState, type DragEvent } from 'react';
+import { api, useApi, useEvents } from '../../lib/api.ts';
+import { useI18n } from '../../lib/i18n.tsx';
+import { Link, navigate, setQuery, type Route } from '../../lib/router.tsx';
+import { useSession } from '../../lib/session.tsx';
+import { Avatar, Badge, Cls, Dropdown, Empty, ErrorNote, Icon, Loading, PageHead, RelTime, Seg, Tabs, closeSheet, cx, openSheet, toast, toastError } from '../../ui/index.tsx';
+import { installApp } from './AppsHome.tsx';
+import { FieldValue, RecordForm, RefTitlesProvider } from './fields.tsx';
+import { DashboardView } from './Dashboard.tsx';
+import { openImport, useImports } from './Import.tsx';
+import { field, toneFor, usePeople, type EntityDef, type Manifest, type ModuleSummary, type RecordSlim } from './shared.tsx';
+
+interface ModuleDetail {
+  module: ModuleSummary;
+  manifest: Manifest;
+  entities: { id: string; canWrite: boolean; statusCounts: Record<string, number> }[];
+}
+
+export function openNewRecord(module: { id: string; name: { en: string; ar?: string } }, ent: EntityDef, t: (en: string, ar?: string) => string, tx: (v: any) => string, after?: () => void) {
+  openSheet({
+    width: 680,
+    title: (
+      <div>
+        <div className="caps">{tx(module.name)}</div>
+        <h3 className="apps-sheet-title">{t(`New ${ent.label.en.toLowerCase()}`, `${ent.label.ar || ent.label.en} جديد`)}</h3>
+      </div>
+    ),
+    render: () => (
+      <RecordForm
+        module={module.id}
+        entity={ent}
+        onSaved={(r) => {
+          closeSheet();
+          toast(t(`${r.title} added.`, `أُضيف ${r.title}.`), { tone: 'ok' });
+          after?.();
+          navigate(`/record/${r.id}`);
+        }}
+      />
+    ),
+  });
+}
+
+function Filters({ ent, route }: { ent: EntityDef; route: Route }) {
+  const { t, tx } = useI18n();
+  const table = ent.views.find((v) => v.type === 'table');
+  const cols = new Set(table?.columns || []);
+  const selects = ent.fields
+    .filter((f) => (f.type === 'select' || f.type === 'user') && f.id !== ent.statusField)
+    .sort((a, b) => Number(cols.has(b.id)) - Number(cols.has(a.id)))
+    .slice(0, 3);
+  const people = usePeople();
+  return (
+    <>
+      {selects.map((f) => {
+        const v = route.query.get(`f.${f.id}`) || '';
+        return (
+          <select key={f.id} className={cx('select apps-filter', v && 'on')} value={v} onChange={(e) => setQuery(`f.${f.id}`, e.target.value || null)} aria-label={tx(f.label)}>
+            <option value="">{`${tx(f.label)}: ${t('all', 'الكل')}`}</option>
+            {f.type === 'user'
+              ? people.list.map((p) => (
+                  <option key={p.id} value={p.id}>
+                    {people.name(p.id)}
+                  </option>
+                ))
+              : (f.options || []).map((o) => (
+                  <option key={o.id} value={o.id}>
+                    {tx(o)}
+                  </option>
+                ))}
+          </select>
+        );
+      })}
+    </>
+  );
+}
+
+function SearchBox({ value }: { value: string }) {
+  const { t } = useI18n();
+  const [v, setV] = useState(value);
+  const timer = useRef<any>(null);
+  useEffect(() => setV(value), [value]);
+  return (
+    <label className="apps-search">
+      <Icon name="search" size={15} />
+      <input
+        value={v}
+        dir="auto"
+        placeholder={t('Search this list', 'ابحث في هذه القائمة')}
+        onChange={(e) => {
+          setV(e.target.value);
+          clearTimeout(timer.current);
+          const next = e.target.value;
+          timer.current = setTimeout(() => setQuery('q', next.trim() || null), 250);
+        }}
+      />
+      {v && (
+        <button type="button" className="btn icon sm ghost" onClick={() => (setV(''), setQuery('q', null))} aria-label={t('Clear search', 'مسح البحث')}>
+          <Icon name="x" />
+        </button>
+      )}
+    </label>
+  );
+}
+
+// ---- table -----------------------------------------------------------------------------------------
+function TableView({ ent, records }: { ent: EntityDef; records: RecordSlim[] }) {
+  const { tx } = useI18n();
+  const view = ent.views.find((v) => v.type === 'table');
+  const cols = [ent.titleField, ...(view?.columns || []).filter((c) => c !== ent.titleField)].map((id) => field(ent, id)).filter(Boolean) as EntityDef['fields'];
+  const sub = field(ent, ent.subtitleField);
+  const sf = field(ent, ent.statusField);
+  const meta = cols.filter((f) => f.id !== ent.titleField && f.id !== ent.statusField && f.id !== ent.subtitleField).slice(0, 2);
+  return (
+    <>
+      <div className="table-wrap apps-table">
+        <table className="table">
+          <thead>
+            <tr>
+              {cols.map((f) => (
+                <th key={f.id} className={cx((f.type === 'money' || f.type === 'number') && 'num')}>
+                  {tx(f.label)}
+                </th>
+              ))}
+              <th className="apps-col-upd">{/* updated */}</th>
+            </tr>
+          </thead>
+          <tbody>
+            {records.map((r) => (
+              <tr key={r.id} className="clickable" onClick={() => navigate(`/record/${r.id}`)}>
+                {cols.map((f) => (
+                  <td key={f.id} className={cx((f.type === 'money' || f.type === 'number') && 'num', f.id === ent.titleField && 'apps-title-cell')}>
+                    {f.id === ent.titleField ? (
+                      <Link to={`/record/${r.id}`} className="apps-rec-link" onClick={(e) => e.stopPropagation()}>
+                        <bdi>{r.title}</bdi>
+                      </Link>
+                    ) : (
+                      <FieldValue f={f} v={r.data[f.id]} compact badge={f.id === ent.statusField} />
+                    )}
+                  </td>
+                ))}
+                <td className="apps-col-upd tiny muted nowrap">
+                  <RelTime at={r.updated_at} />
+                </td>
+              </tr>
+            ))}
+          </tbody>
+        </table>
+      </div>
+      <ul className="apps-mlist">
+        {records.map((r) => (
+          <li key={r.id}>
+            <Link to={`/record/${r.id}`} className="apps-mcard">
+              <div className="row">
+                <b className="grow ellipsis">
+                  <bdi>{r.title}</bdi>
+                </b>
+                {sf && <FieldValue f={sf} v={r.data[sf.id]} badge compact />}
+              </div>
+              {sub && (
+                <div className="small subtle ellipsis">
+                  <FieldValue f={sub} v={r.data[sub.id]} compact />
+                </div>
+              )}
+              <div className="row wrap tiny muted" style={{ gap: 10 }}>
+                {meta.map((f) => (
+                  <span key={f.id} className="row gap-4">
+                    {tx(f.label)}: <FieldValue f={f} v={r.data[f.id]} compact />
+                  </span>
+                ))}
+              </div>
+            </Link>
+          </li>
+        ))}
+      </ul>
+    </>
+  );
+}
+
+// ---- board -----------------------------------------------------------------------------------------
+function BoardView({ ent, records, canWrite, onMove }: { ent: EntityDef; records: RecordSlim[]; canWrite: boolean; onMove: (r: RecordSlim, to: string) => void }) {
+  const { t, tx } = useI18n();
+  const sf = field(ent, ent.statusField)!;
+  const [over, setOver] = useState<string | null>(null);
+  const dragId = useRef<string | null>(null);
+  const sub = field(ent, ent.subtitleField);
+  const dateF = ent.fields.find((f) => f.type === 'date');
+  const moneyF = ent.fields.find((f) => f.type === 'money');
+  const userF = ent.fields.find((f) => f.type === 'user' || f.type === 'person');
+  const people = usePeople();
+  const drop = (e: DragEvent, to: string) => {
+    e.preventDefault();
+    setOver(null);
+    const r = records.find((x) => x.id === (dragId.current || e.dataTransfer.getData('text/plain')));
+    dragId.current = null;
+    if (r && r.data[sf.id] !== to) onMove(r, to);
+  };
+  return (
+    <div className="apps-board" role="list">
+      {(sf.options || []).map((o) => {
+        const items = records.filter((r) => r.data[sf.id] === o.id);
+        const tone = toneFor(sf, o.id);
+        return (
+          <section
+            key={o.id}
+            className={cx('apps-col', over === o.id && 'over', `t-${tone}`)}
+            role="listitem"
+            aria-label={tx(o)}
+            onDragOver={(e) => {
+              if (!canWrite) return;
+              e.preventDefault();
+              if (over !== o.id) setOver(o.id);
+            }}
+            onDragLeave={(e) => {
+              if (!e.currentTarget.contains(e.relatedTarget as Node)) setOver(null);
+            }}
+            onDrop={(e) => drop(e, o.id)}
+          >
+            <header>
+              <span className={cx('dot', tone !== 'neutral' && tone)} />
+              <b className="grow ellipsis">{tx(o)}</b>
+              <span className="apps-col-n">{items.length}</span>
+            </header>
+            <div className="apps-col-body">
+              {items.map((r) => (
+                <article
+                  key={r.id}
+                  className="apps-bcard"
+                  draggable={canWrite}
+                  onDragStart={(e) => {
+                    dragId.current = r.id;
+                    e.dataTransfer.setData('text/plain', r.id);
+                    e.dataTransfer.effectAllowed = 'move';
+                  }}
+                  onClick={() => navigate(`/record/${r.id}`)}
+                >
+                  <div className="row top">
+                    <Link to={`/record/${r.id}`} className="apps-rec-link grow ellipsis" onClick={(e) => e.stopPropagation()}>
+                      <bdi>{r.title}</bdi>
+                    </Link>
+                    {canWrite && (
+                      <span onClick={(e) => e.stopPropagation()}>
+                        <Dropdown
+                          trigger={(_, toggle) => (
+                            <button className="btn icon sm ghost apps-move" onClick={toggle} aria-label={t('Move to…', 'نقل إلى…')}>
+                              <Icon name="arrow-right-left" />
+                            </button>
+                          )}
+                          items={[
+                            { heading: t('Move to', 'نقل إلى') },
+                            ...(sf.options || [])
+                              .filter((x) => x.id !== o.id)
+                              .map((x) => ({ label: tx(x), icon: <span className={cx('dot', toneFor(sf, x.id) !== 'neutral' && toneFor(sf, x.id))} />, onClick: () => onMove(r, x.id) })),
+                          ]}
+                        />
+                      </span>
+                    )}
+                  </div>
+                  {sub && <div className="small subtle apps-clip2">{<FieldValue f={sub} v={r.data[sub.id]} compact />}</div>}
+                  <div className="apps-bcard-meta">
+                    {dateF && r.data[dateF.id] && (
+                      <span title={tx(dateF.label)}>
+                        <Icon name="calendar" size={12} />
+                        <FieldValue f={dateF} v={r.data[dateF.id]} compact />
+                      </span>
+                    )}
+                    {moneyF && r.data[moneyF.id] != null && (
+                      <span title={tx(moneyF.label)}>
+                        <FieldValue f={moneyF} v={r.data[moneyF.id]} compact />
+                      </span>
+                    )}
+                    <span className="grow" />
+                    {userF && r.data[userF.id] && <Avatar name={people.name(r.data[userF.id])} id={r.data[userF.id]} size="sm" />}
+                  </div>
+                </article>
+              ))}
+              {!items.length && <div className="apps-col-empty">{canWrite ? t('Drop here', 'أفلِت هنا') : t('Nothing here', 'لا شيء هنا')}</div>}
+            </div>
+          </section>
+        );
+      })}
+    </div>
+  );
+}
+
+// ---- page ------------------------------------------------------------------------------------------
+export function ModulePage({ moduleId, entityId, route }: { moduleId: string; entityId?: string; route: Route }) {
+  const { t, tx, num } = useI18n();
+  const { can } = useSession();
+  const s = useApi<ModuleDetail>(`modules/${moduleId}`);
+  const d = s.data;
+  const visible = d ? d.manifest.entities.filter((e) => d.module.entities.find((x) => x.id === e.id)?.visible) : [];
+  const ent = visible.find((e) => e.id === entityId) || visible[0];
+  const info = d?.entities.find((x) => x.id === ent?.id);
+
+  const q = route.query.get('q') || '';
+  const status = route.query.get('status') || '';
+  // Views: overviews (dashboards) first, then Table and Board. A dashboard marked default opens first.
+  const boards = ent?.views.filter((v) => v.type === 'dashboard') || [];
+  const asked = route.query.get('view');
+  const board = boards.find((v) => v.id === asked) || (!asked ? boards.find((v) => v.default) : undefined);
+  const view: 'table' | 'board' | 'dashboard' = board ? 'dashboard' : asked === 'board' && ent?.statusField ? 'board' : 'table';
+  const params = new URLSearchParams();
+  if (q) params.set('q', q);
+  if (status && view === 'table') params.set('status', status);
+  for (const [k, v] of route.query) if (k.startsWith('f.') && v) params.set(k, v);
+  const filtered = params.toString();
+  const rs = useApi<{ records: RecordSlim[]; total: number; more?: boolean; canWrite: boolean; refs?: Record<string, string> }>(d?.module.installed && ent && view !== 'dashboard' ? `modules/${moduleId}/${ent.id}/records?${filtered}` : null);
+
+  const imp = useImports(moduleId, d?.module.installed ? ent?.id : undefined);
+  const imports = imp.data?.imports || [];
+
+  // Live: any change to this app's records refreshes the list and the counts (debounced).
+  const timer = useRef<any>(null);
+  useEvents(['records'], (ev) => {
+    const m = ev.data?.record?.module;
+    if (m && m !== moduleId) return;
+    clearTimeout(timer.current);
+    timer.current = setTimeout(() => {
+      rs.reload(true);
+      s.reload(true);
+    }, 300);
+  });
+  useEvents(['global'], (ev) => ev.type === 'modules.changed' && ev.data?.id === moduleId && s.reload(true));
+
+  const sf = field(ent, ent?.statusField);
+  const counts = info?.statusCounts || {};
+  const total = Object.values(counts).reduce((a, b) => a + b, 0);
+  const attention = useMemo(() => (sf?.options || []).filter((o) => toneFor(sf, o.id) === 'attention').reduce((n, o) => n + (counts[o.id] || 0), 0), [sf, counts]);
+  const filtering = !!(q || (status && view === 'table') || [...route.query.keys()].some((k) => k.startsWith('f.')));
+
+  const move = async (r: RecordSlim, to: string) => {
+    if (!sf) return;
+    const prev = rs.data;
+    rs.setData((cur) => (cur ? { ...cur, records: cur.records.map((x) => (x.id === r.id ? { ...x, status: to, data: { ...x.data, [sf.id]: to } } : x)) } : cur!));
+    try {
+      await api(`records/${r.id}`, { method: 'PATCH', body: { patch: { [sf.id]: to } } });
+      toast(t(`${r.title} moved to ${sf.options?.find((o) => o.id === to)?.en}.`, `نُقل ${r.title} إلى «${tx(sf.options?.find((o) => o.id === to))}».`));
+      s.reload(true);
+    } catch (e) {
+      if (prev) rs.setData(prev);
+      toastError(e);
+    }
+  };
+
+  if (s.error && !d) return <div className="page"><ErrorNote error={s.error} onRetry={() => s.reload()} /></div>;
+  if (!d)
+    return (
+      <div className="page">
+        <Loading lines={6} />
+      </div>
+    );
+  const m = d.module;
+  if (!m.installed)
+    return (
+      <div className="page narrow">
+        <Empty
+          icon="archive"
+          title={t(`${m.name.en} is not installed`, `«${m.name.ar || m.name.en}» غير مثبّت`)}
+          action={
+            can('modules.install') ? (
+              <button className="btn primary" onClick={async () => (await installApp(m, t, tx)) && s.reload()}>
+                <Icon name="download" />
+                {m.archived ? t('Reinstall and restore records', 'إعادة التثبيت واستعادة السجلات') : t('Install', 'تثبيت')}
+              </button>
+            ) : (
+              <Link to="/apps" className="btn">
+                {t('Back to apps', 'العودة إلى التطبيقات')}
+              </Link>
+            )
+          }
+        >
+          {m.archived ? t(`${m.archived} records are archived and come back when it is installed again.`, `${m.archived} سجلًا مؤرشفًا تعود عند إعادة التثبيت.`) : tx(m.description)}
+        </Empty>
+      </div>
+    );
+  if (!ent)
+    return (
+      <div className="page narrow">
+        <Empty icon="lock" title={t('Your access does not include this app', 'صلاحياتك لا تشمل هذا التطبيق')} action={<Link to="/apps" className="btn">{t('Back to apps', 'العودة إلى التطبيقات')}</Link>} />
+      </div>
+    );
+
+  const canWrite = !!info?.canWrite;
+  const records = rs.data?.records || [];
+  const askPrompt = t(
+    `Give me an overview of the ${ent.plural.en.toLowerCase()} in ${m.name.en}: how many are in each state, which need attention and why.`,
+    `أعطني نظرة عامة على ${ent.plural.ar || ent.plural.en} في «${m.name.ar || m.name.en}»: كم عددها في كل حالة، وأيها يحتاج إلى متابعة ولماذا.`,
+  );
+  return (
+    <div className="page wide apps-module">
+      <PageHead
+        eyebrow={
+          <span className="row gap-4">
+            <Link to="/apps" className="apps-crumb">
+              {t('Apps', 'التطبيقات')}
+            </Link>
+            <Icon name="chevron-right" size={12} className="flip-rtl" />
+            <span>{tx(m.name)}</span>
+          </span>
+        }
+        title={tx(ent.plural)}
+        sub={
+          <span className="row wrap" style={{ gap: 10 }}>
+            <span>{t(`${num(total)} ${ent.plural.en.toLowerCase()}`, `${num(total)} من ${ent.plural.ar || ent.plural.en}`)}</span>
+            {attention > 0 && (
+              <Badge tone="attention" icon="circle-alert">
+                {t(`${attention} waiting on someone`, `${attention} بانتظار إجراء`)}
+              </Badge>
+            )}
+            <Cls c={ent.classification} />
+          </span>
+        }
+        actions={
+          <>
+            <button className="btn ghost" onClick={() => navigate(`/?prompt=${encodeURIComponent(askPrompt)}&send=1`)}>
+              <Icon name="sparkles" />
+              {t('Ask Sullam', 'اسأل سُلّم')}
+            </button>
+            {(ent.statusField || boards.length > 0) && (
+              <Seg
+                value={board ? board.id : view}
+                onChange={(v) => setQuery('view', v === 'table' && !boards.some((b) => b.default) ? null : v)}
+                options={[
+                  ...boards.map((b) => ({ id: b.id, label: tx(b.label), icon: 'layout-dashboard' })),
+                  { id: 'table', label: t('Table', 'جدول'), icon: 'table-2' },
+                  ...(ent.statusField ? [{ id: 'board', label: t('Board', 'لوحة'), icon: 'square-kanban' }] : []),
+                ]}
+              />
+            )}
+            {canWrite &&
+              imports.map((d) => (
+                <button key={d.id} className="btn" onClick={() => openImport(d, ent, tx, t, () => (rs.reload(true), imp.reload(true)))}>
+                  <Icon name="file-up" />
+                  {tx(d.name)}
+                </button>
+              ))}
+            {canWrite && (
+              <button className="btn primary" onClick={() => openNewRecord(m, ent, t, tx, () => rs.reload(true))}>
+                <Icon name="plus" />
+                {t(`New ${ent.label.en.toLowerCase()}`, `${ent.label.ar || ent.label.en} جديد`)}
+              </button>
+            )}
+          </>
+        }
+      />
+
+      {visible.length > 1 && (
+        <Tabs
+          className="apps-tabs"
+          value={ent.id}
+          onChange={(id) => navigate(`/apps/${m.id}/${id}`)}
+          tabs={visible.map((e) => ({ id: e.id, label: tx(e.plural), icon: e.icon || undefined, count: m.entities.find((x) => x.id === e.id)?.count ?? undefined }))}
+        />
+      )}
+
+      {board ? (
+        <DashboardView key={`${ent.id}.${board.id}`} module={m.id} entity={ent.id} view={board} />
+      ) : (
+      <>
+      <div className="apps-toolbar">
+        <SearchBox value={q} />
+        <Filters ent={ent} route={route} />
+        {filtering && (
+          <button
+            className="btn sm ghost"
+            onClick={() => {
+              const keep = new URLSearchParams();
+              if (route.query.get('view')) keep.set('view', route.query.get('view')!);
+              navigate(`${route.path}${keep.toString() ? `?${keep}` : ''}`, { replace: true });
+            }}
+          >
+            <Icon name="x" />
+            {t('Clear filters', 'مسح عوامل التصفية')}
+          </button>
+        )}
+      </div>
+
+      {sf && view === 'table' && (
+        <div className="apps-chips" role="radiogroup" aria-label={tx(sf.label)}>
+          <button role="radio" aria-checked={!status} className={cx('apps-chip', !status && 'on')} onClick={() => setQuery('status', null)}>
+            {t('All', 'الكل')}
+            <span className="apps-chip-n">{num(total)}</span>
+          </button>
+          {(sf.options || []).map((o) => {
+            const tone = toneFor(sf, o.id);
+            return (
+              <button key={o.id} role="radio" aria-checked={status === o.id} className={cx('apps-chip', status === o.id && 'on')} onClick={() => setQuery('status', status === o.id ? null : o.id)}>
+                <span className={cx('dot', tone !== 'neutral' && tone)} />
+                {tx(o)}
+                <span className="apps-chip-n">{num(counts[o.id] || 0)}</span>
+              </button>
+            );
+          })}
+        </div>
+      )}
+
+      <ErrorNote error={rs.error} onRetry={() => rs.reload()} />
+      {!rs.data && rs.loading ? (
+        <div className="card pad">
+          <Loading lines={6} />
+        </div>
+      ) : rs.error && !rs.data ? null : view === 'board' && sf ? (
+        <RefTitlesProvider value={rs.data?.refs || {}}>
+          <BoardView ent={ent} records={records} canWrite={canWrite} onMove={move} />
+        </RefTitlesProvider>
+      ) : records.length ? (
+        <RefTitlesProvider value={rs.data?.refs || {}}>
+          <TableView ent={ent} records={records} />
+        </RefTitlesProvider>
+      ) : (
+        <div className="card">
+          <Empty
+            icon={filtering ? 'search-x' : ent.icon || m.icon}
+            title={filtering ? t('Nothing matches these filters', 'لا توجد نتائج مطابقة لعوامل التصفية') : t(`No ${ent.plural.en.toLowerCase()} yet`, `لا توجد ${ent.plural.ar || ent.plural.en} بعد`)}
+            action={
+              !filtering && canWrite ? (
+                <button className="btn primary" onClick={() => openNewRecord(m, ent, t, tx, () => rs.reload(true))}>
+                  <Icon name="plus" />
+                  {t(`Add the first ${ent.label.en.toLowerCase()}`, `أضف أول ${ent.label.ar || ent.label.en}`)}
+                </button>
+              ) : undefined
+            }
+          />
+        </div>
+      )}
+      {view === 'table' && records.length > 0 && (
+        <p className="tiny muted apps-foot-note">
+          {t(`Showing ${records.length} of ${total}.`, `يُعرض ${records.length} من ${total}.`)} {rs.data?.more && t('There are more than fit on one page: search or filter to narrow the list.', 'هناك أكثر مما تتسع له صفحة واحدة: ابحثوا أو صفّوا لتضييق القائمة.')}{' '}
+          {t('Sullam sees the same list through its tools, limited to what you may see.', 'يرى سُلّم القائمة نفسها عبر أدواته، في حدود ما يحق لك الاطلاع عليه.')}
+        </p>
+      )}
+      </>
+      )}
+    </div>
+  );
+}
+
+

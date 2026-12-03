@@ -1,0 +1,376 @@
+// How people get in: the first-run setup that creates the first administrator, email and password
+// for local accounts, and the sample people of a demonstration. The organisation's single sign-on
+// lives in admin/identity.ts. Password hashes sit in their own table so no user query returns them.
+import crypto from 'node:crypto';
+import fs from 'node:fs';
+import path from 'node:path';
+import { promisify } from 'node:util';
+import YAML from 'yaml';
+import type { Context, Hono } from 'hono';
+import { config, rootDir, DATA_CLASSES } from './config.ts';
+import { resetAll } from './lifecycle.ts';
+import { get, run, now, tx, registerMigration, getSetting, setSetting } from './db.ts';
+import { createSession, getUserById, listPeople, upsertUser, requireUser, type AppEnv } from './auth.ts';
+import { record } from './ledger.ts';
+import { isService, type User } from './policy.ts';
+import { isDemo } from './demoFlag.ts';
+import { workspaceKind, type WorkspaceKind } from './workspace.ts';
+
+registerMigration(
+  '001_user_secrets',
+  `CREATE TABLE user_secrets (user_id TEXT PRIMARY KEY, password_hash TEXT NOT NULL, set_at TEXT NOT NULL, set_by TEXT, must_change INTEGER NOT NULL DEFAULT 0);`,
+);
+
+const scrypt = promisify(crypto.scrypt) as (pw: string, salt: Buffer, len: number, opts: crypto.ScryptOptions) => Promise<Buffer>;
+const COST = { N: 32768, r: 8, p: 1, maxmem: 96 * 1024 * 1024 };
+const LOOPBACK = ['127.0.0.1', 'localhost', '::1'].includes(config.server.host);
+
+async function hashPassword(pw: string) {
+  const salt = crypto.randomBytes(16);
+  const key = await scrypt(pw.normalize('NFKC'), salt, 64, COST);
+  return `scrypt$${COST.N}$${COST.r}$${COST.p}$${salt.toString('base64')}$${key.toString('base64')}`;
+}
+async function checkPassword(pw: string, stored: string | undefined) {
+  // An unknown email still costs one hash, so the answer takes the same time either way.
+  const [, n, r, p, salt, key] = (stored || `scrypt$${COST.N}$${COST.r}$${COST.p}$${'A'.repeat(22)}==$`).split('$');
+  const want = Buffer.from(key || '', 'base64');
+  const got = await scrypt(pw.normalize('NFKC'), Buffer.from(salt, 'base64'), want.length || 64, { N: Number(n), r: Number(r), p: Number(p), maxmem: COST.maxmem });
+  return !!stored && want.length === got.length && crypto.timingSafeEqual(want, got);
+}
+
+export const hasPassword = (userId: string) => !!get('SELECT 1 FROM user_secrets WHERE user_id = ?', userId);
+export const mustChangePassword = (userId: string) => !!get<any>('SELECT must_change FROM user_secrets WHERE user_id = ?', userId)?.must_change;
+
+/** Plain-language reason a password is not acceptable, or null when it is fine. */
+export function passwordProblem(pw: any, u?: { email?: string; name?: string }): string | null {
+  if (typeof pw !== 'string' || pw.length < 10) return 'Use at least 10 characters.';
+  if (pw.length > 200) return 'Use 200 characters or fewer.';
+  if (/^(.)\1+$/.test(pw) || /^(0123456789|1234567890|password.*|qwertyuiop)$/i.test(pw)) return 'That password is too easy to guess.';
+  const low = pw.toLowerCase();
+  if (u?.email && low === u.email.toLowerCase()) return 'Your password cannot be your email.';
+  return null;
+}
+
+export async function setPassword(userId: string, pw: string, by: string, mustChange = false) {
+  const hash = await hashPassword(pw);
+  run(
+    'INSERT INTO user_secrets (user_id, password_hash, set_at, set_by, must_change) VALUES (?,?,?,?,?) ON CONFLICT(user_id) DO UPDATE SET password_hash = excluded.password_hash, set_at = excluded.set_at, set_by = excluded.set_by, must_change = excluded.must_change',
+    userId,
+    hash,
+    now(),
+    by,
+    mustChange ? 1 : 0,
+  );
+}
+
+// ---- which ways of signing in are open here ----------------------------------------
+
+export { isDemo };
+
+/**
+ * personas: choose a sample person, no password. Only on a demonstration, and only when the server
+ *   answers on this computer alone, unless the installation says SULLAM_AUTH_MODE=demo (or both).
+ * password: email and password for accounts created here.
+ */
+export function signInWays() {
+  const mode = config.auth.mode;
+  const personas = mode === 'demo' || mode === 'both' || (mode === 'auto' && isDemo() && (LOOPBACK || config.desktop));
+  return { personas, password: mode !== 'oidc' && mode !== 'demo', demo: isDemo() };
+}
+
+const person = (u: any) => ({ id: u.id, name: u.name, name_ar: u.name_ar, email: u.email, title: u.title, title_ar: u.title_ar, roles: u.roles || [], clearance: u.clearance, locale: u.locale });
+
+/** People who may sign in by choosing their name: sample people on a demonstration, and on the desktop app the owner who set no password. */
+export function openAccounts() {
+  const people = listPeople().filter((u) => u.source !== 'oidc');
+  if (signInWays().personas) return people.map(person);
+  if (config.desktop) return people.filter((u) => !hasPassword(u.id)).map(person);
+  return [];
+}
+
+// ---- first run ----------------------------------------------------------------------
+
+export const setupNeeded = () => listPeople().length === 0;
+
+/** What the installation is called when one person uses it for themselves. */
+const PERSONAL = { name: 'Personal', name_ar: 'شخصي' };
+/** One person's own assistant, or a team's. Installations made before this choice existed are teams. */
+export { workspaceKind, type WorkspaceKind };
+
+let code: string | null = null;
+/** On a server other computers can reach, the first administrator needs the code printed in the server log. */
+export const setupCodeRequired = () => !LOOPBACK && !config.desktop;
+
+/** The full name of this computer's account, offered at first run on the desktop app ("" when unknown). */
+let ownerName: Promise<string> | null = null;
+function computerName(): Promise<string> {
+  ownerName ??= (async () => {
+    try {
+      if (process.platform === 'darwin') {
+        const { execFile } = await import('node:child_process');
+        const { stdout } = await promisify(execFile)('/usr/bin/id', ['-F'], { timeout: 1500 });
+        const full = stdout.trim();
+        if (full.length > 2) return full.slice(0, 120);
+      }
+      const os = await import('node:os');
+      const user = os.userInfo().username;
+      // A short login name ("j", "admin") is not a name to greet someone by.
+      return user.length > 2 && !/^(admin|administrator|user|root)$/i.test(user) ? user.charAt(0).toUpperCase() + user.slice(1) : '';
+    } catch {
+      return '';
+    }
+  })();
+  return ownerName;
+}
+export function setupCode() {
+  code ||= (process.env.SULLAM_SETUP_CODE || crypto.randomBytes(5).toString('hex')).trim();
+  return code;
+}
+const sameText = (a: string, b: string) => {
+  const x = Buffer.from(a);
+  const y = Buffer.from(b);
+  return x.length === y.length && crypto.timingSafeEqual(x, y);
+};
+
+// ---- too many wrong passwords ---------------------------------------------------------
+
+// Shared with phone pairing (server/phone), which counts wrong codes the same way.
+const tries = new Map<string, { n: number; until: number }>();
+const WINDOW = 15 * 60_000;
+export const clearTries = (key: string) => void tries.delete(key);
+export function blockedFor(key: string) {
+  const t = tries.get(key);
+  if (!t) return 0;
+  if (t.until < Date.now() - WINDOW) {
+    tries.delete(key);
+    return 0;
+  }
+  return t.n >= 5 ? Math.max(0, t.until - Date.now()) : 0;
+}
+export function failed(key: string) {
+  const t = tries.get(key) || { n: 0, until: 0 };
+  t.n += 1;
+  // 5 wrong tries: wait 1 minute; each further try doubles it, up to 15 minutes.
+  t.until = Date.now() + (t.n >= 5 ? Math.min(WINDOW, 60_000 * 2 ** (t.n - 5)) : 0);
+  tries.set(key, t);
+  if (tries.size > 5000) for (const [k, v] of tries) if (v.until < Date.now() - WINDOW) tries.delete(k);
+}
+
+const str = (v: any, max = 200) => (typeof v === 'string' ? v.trim().slice(0, max) : '');
+const body = (c: Context) => c.req.json().catch(() => ({}) as any);
+const EMAIL = /^[^\s@]+@[^\s@]+\.[^\s@]+$/;
+
+/** What /api/me adds about signing in. */
+export function signInInfo(u?: User) {
+  const w = signInWays();
+  return {
+    signIn: { personas: w.personas || (config.desktop && openAccounts().length > 0), password: w.password },
+    demo: w.demo,
+    desktop: config.desktop,
+    setupNeeded: !u && setupNeeded(),
+    setupCode: !u && setupNeeded() && setupCodeRequired(),
+    ...(u ? { hasPassword: hasPassword(u.id), mustChangePassword: mustChangePassword(u.id) } : {}),
+  };
+}
+
+export function registerSignIn(api: Hono<AppEnv>) {
+  api.get('/auth/personas', (c) => c.json({ personas: openAccounts() }));
+
+  // Choosing a name, no password: sample people on a demonstration, or the desktop owner without a password.
+  api.post('/auth/demo', async (c) => {
+    const { userId } = await body(c);
+    const u = typeof userId === 'string' ? getUserById(userId) : undefined;
+    if (u && isService(u)) return c.json({ error: 'This is an integration account for an outside system. Nobody can sign in as it.' }, 403);
+    if (!u || !openAccounts().some((p) => p.id === u.id)) return c.json({ error: 'Sign in with your email and password.' }, 403);
+    const sample = signInWays().personas;
+    createSession(c, u.id, sample ? 'demo' : 'device');
+    record({ actor: u.id, actorType: 'user', action: 'session.started', subject: u.id, summary: `${u.name} signed in${sample ? ' (demo persona)' : ' on this computer'}.` });
+    return c.json({ user: u });
+  });
+
+  api.post('/auth/login', async (c) => {
+    if (!signInWays().password) return c.json({ error: 'Password sign-in is turned off on this installation.' }, 403);
+    const b = await body(c);
+    const email = str(b.email, 254).toLowerCase();
+    const password = typeof b.password === 'string' ? b.password : '';
+    if (!email || !password) return c.json({ error: 'Enter your email and password.' }, 400);
+    const wait = blockedFor(email);
+    if (wait) return c.json({ error: `Too many wrong tries. Wait ${Math.ceil(wait / 60_000)} minute${wait > 60_000 ? 's' : ''} and try again.`, retryInS: Math.ceil(wait / 1000) }, 429);
+    const row = get<any>('SELECT u.id, s.password_hash FROM users u LEFT JOIN user_secrets s ON s.user_id = u.id WHERE lower(u.email) = ?', email);
+    const ok = await checkPassword(password, row?.password_hash);
+    const u = ok ? getUserById(row.id) : undefined;
+    if (!u || isService(u)) {
+      failed(email);
+      return c.json({ error: 'That email and password do not match.' }, 401);
+    }
+    tries.delete(email);
+    createSession(c, u.id, 'password');
+    record({ actor: u.id, actorType: 'user', action: 'session.started', subject: u.id, summary: `${u.name} signed in.` });
+    return c.json({ user: u, mustChangePassword: mustChangePassword(u.id) });
+  });
+
+  api.post('/me/password', requireUser, async (c) => {
+    const u = c.get('user');
+    const b = await body(c);
+    const had = hasPassword(u.id);
+    if (had) {
+      const wait = blockedFor(`pw:${u.id}`);
+      if (wait) return c.json({ error: 'Too many wrong tries. Wait a few minutes and try again.' }, 429);
+      const row = get<any>('SELECT password_hash FROM user_secrets WHERE user_id = ?', u.id);
+      if (!(await checkPassword(typeof b.current === 'string' ? b.current : '', row?.password_hash))) {
+        failed(`pw:${u.id}`);
+        return c.json({ error: 'Your current password is not right.' }, 400);
+      }
+      if (b.current === b.next) return c.json({ error: 'Choose a password you have not used here.' }, 400);
+    }
+    const bad = passwordProblem(b.next, u);
+    if (bad) return c.json({ error: bad }, 400);
+    await setPassword(u.id, b.next, u.id);
+    // Everywhere else this person is signed in is signed out.
+    run('DELETE FROM sessions WHERE user_id = ? AND id != ?', u.id, c.get('session') || '');
+    record({ actor: u.id, actorType: 'user', action: 'identity.password.changed', subject: u.id, summary: `${u.name} ${had ? 'changed' : 'set'} their password.` });
+    return c.json({ ok: true });
+  });
+
+  api.get('/setup', async (c) =>
+    c.json({ needed: setupNeeded(), code: setupNeeded() && setupCodeRequired(), passwordOptional: config.desktop, sample: sampleAvailable(), suggestedName: config.desktop && setupNeeded() ? await computerName() : undefined }),
+  );
+
+  api.post('/setup', async (c) => {
+    if (!setupNeeded()) return c.json({ error: 'This installation is already set up. Sign in instead.' }, 409);
+    const b = await body(c);
+    if (setupCodeRequired() && !sameText(str(b.code, 64), setupCode())) return c.json({ error: 'That setup code is not right. It is printed in the server log when Sullam starts.' }, 403);
+    // "Just me": no organisation to name. On the desktop app a name is enough; a server still needs an email and a password to sign in with.
+    const personal = b.kind === 'personal';
+    const name = str(b.name, 120);
+    const email = str(b.email, 254).toLowerCase();
+    const org = str(b.org, 120) || (personal ? PERSONAL.name : '');
+    const org_ar = str(b.org_ar, 120) || (personal ? PERSONAL.name_ar : org);
+    const password = typeof b.password === 'string' ? b.password : '';
+    const emailOptional = personal && config.desktop && !password;
+    if (!name) return c.json({ error: 'Enter your name.' }, 400);
+    if (email ? !EMAIL.test(email) : !emailOptional) return c.json({ error: 'Enter a valid email.' }, 400);
+    if (!org) return c.json({ error: 'Enter the name of your organisation.' }, 400);
+    if (password || !config.desktop) {
+      const bad = passwordProblem(password, { email });
+      if (bad) return c.json({ error: bad }, 400);
+    }
+    const hash = password ? await hashPassword(password) : null;
+    let user: User;
+    try {
+      user = tx(() => {
+        if (!setupNeeded()) throw new Error('taken');
+        const u = upsertUser({
+          name,
+          ...(email ? { email } : {}),
+          roles: ['admin'],
+          groups: [],
+          clearance: DATA_CLASSES[DATA_CLASSES.length - 1],
+          locale: b.locale === 'ar' ? 'ar' : 'en',
+          source: 'local',
+          ...(personal ? {} : { title: 'Administrator', title_ar: 'مسؤول النظام' }),
+        });
+        if (hash) run('INSERT INTO user_secrets (user_id, password_hash, set_at, set_by) VALUES (?,?,?,?)', u.id, hash, now(), u.id);
+        setSetting('tenant', { ...getSetting('tenant', {}), name: org, name_ar: org_ar });
+        setSetting('branding', { ...getSetting('branding', {}), orgName: org, orgName_ar: org_ar });
+        setSetting('workspace', { kind: personal ? 'personal' : 'team' });
+        return u;
+      });
+    } catch {
+      return c.json({ error: 'This installation is already set up. Sign in instead.' }, 409);
+    }
+    config.tenant.name = org;
+    config.tenant.name_ar = org_ar;
+    createSession(c, user.id, hash ? 'password' : 'device');
+    record({
+      actor: user.id,
+      actorType: 'user',
+      action: 'tenant.setup',
+      subject: 'tenant',
+      summary: personal ? `${user.name} set up Sullam for their own use.` : `${user.name} set up Sullam for ${org} and became its first administrator.`,
+    });
+    return c.json({ user });
+  });
+
+  // First run, "look around first": load the sample organisation instead of starting empty.
+  // The short "get started" list an administrator sees on Home until a real model, some documents
+  // and other people are in place. Never shown in a demonstration, which arrives with all three.
+  api.get('/setup/status', requireUser, (c) => {
+    const u = c.get('user');
+    const admin = u.roles.includes('admin');
+    const model = !!get("SELECT 1 FROM connections WHERE enabled = 1 AND kind <> 'demo' AND (owner IS NULL OR owner = ?) LIMIT 1", u.id);
+    const documents = get<{ n: number }>('SELECT COUNT(*) AS n FROM kb_documents')?.n || 0;
+    const people = listPeople().filter((p) => !isService(p)).length;
+    // One person's own assistant has nobody to invite.
+    const personal = workspaceKind() === 'personal';
+    const steps = { model, documents: documents > 0, people: personal || people > 1 };
+    const done = steps.model && steps.documents && steps.people;
+    // One person's own steps (stage 8D), shown on Home: what makes Sullam theirs, not what an administrator sets up.
+    const has = (sql: string) => !!get(sql, u.id);
+    const mine = personal
+      ? {
+          model,
+          about: has("SELECT 1 FROM memories WHERE owner = ? AND status = 'active' LIMIT 1"),
+          goal: has("SELECT 1 FROM resident_goals WHERE user_id = ? AND status <> 'archived' LIMIT 1"),
+          phone: has('SELECT 1 FROM phone_devices WHERE user_id = ? AND revoked_at IS NULL LIMIT 1'),
+          documents: documents > 0,
+        }
+      : null;
+    const mineDone = !!mine && Object.values(mine).every(Boolean);
+    return c.json({
+      show: admin && !isDemo() && !done && getSetting('setup.dismissed') !== true,
+      personal,
+      steps,
+      counts: { documents, people },
+      ...(mine ? { mine, showMine: !isDemo() && !mineDone && getSetting(`setup.mine.dismissed.${u.id}`) !== true } : {}),
+    });
+  });
+  api.post('/setup/status/mine/dismiss', requireUser, (c) => {
+    setSetting(`setup.mine.dismissed.${c.get('user').id}`, true);
+    return c.json({ ok: true });
+  });
+  api.post('/setup/status/dismiss', requireUser, (c) => {
+    if (!c.get('user').roles.includes('admin')) return c.json({ error: 'Only an administrator can hide this.' }, 403);
+    setSetting('setup.dismissed', true);
+    return c.json({ ok: true });
+  });
+
+  // One person's own assistant or a team's: changes wording and which areas show first, never what is allowed.
+  api.post('/workspace', requireUser, async (c) => {
+    const u = c.get('user');
+    if (!u.roles.includes('admin')) return c.json({ error: 'Only an administrator can change this.' }, 403);
+    const b = await body(c);
+    if (b.kind !== 'personal' && b.kind !== 'team') return c.json({ error: 'Choose personal or team.' }, 400);
+    setSetting('workspace', { kind: b.kind });
+    record({ actor: u.id, actorType: 'user', action: 'tenant.workspace', subject: 'tenant', summary: `${u.name} set this installation to ${b.kind === 'personal' ? 'personal use' : 'team use'}.` });
+    return c.json({ ok: true, kind: b.kind });
+  });
+
+  api.post('/setup/sample', async (c) => {
+    if (!setupNeeded() || !sampleAvailable()) return c.json({ error: 'The sample organisation can only be loaded on a new installation on this computer.' }, 409);
+    await switchPack(SAMPLE_PACK);
+    return c.json({ ok: true });
+  });
+}
+
+let switching = false;
+/** Clears everything and loads another pack. The choice is stored, so it holds after a restart. */
+export async function switchPack(dir: string) {
+  if (switching) throw new Error('A reset is already running.');
+  switching = true;
+  const before = config.packDir;
+  try {
+    config.packDir = dir;
+    await resetAll();
+  } catch (e) {
+    config.packDir = before;
+    throw e;
+  } finally {
+    switching = false;
+  }
+}
+
+/** The sample organisation shipped with the product, offered on first run as a way to look around. */
+export const SAMPLE_PACK = path.join(rootDir, 'packs', 'demo-municipal');
+export const STARTER_PACK = path.join(rootDir, 'packs', 'starter');
+export const sampleAvailable = () => !isDemo() && fs.existsSync(path.join(SAMPLE_PACK, 'pack.yaml')) && (LOOPBACK || config.desktop);

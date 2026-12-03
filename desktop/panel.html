@@ -1,0 +1,38 @@
+<!doctype html>
+<!-- While Sullam uses an app on the screen (stage 14): a small panel on top of everything, with Stop. -->
+<html>
+<head>
+<meta charset="utf-8" />
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'self'; style-src 'self' 'unsafe-inline'; font-src 'self'" />
+<style>
+@font-face { font-family: Geist; font-weight: 500; src: url(../node_modules/@fontsource/geist/files/geist-latin-500-normal.woff2) format("woff2"); }
+@font-face { font-family: Plex Arabic; font-weight: 600; src: url(../node_modules/@fontsource/ibm-plex-sans-arabic/files/ibm-plex-sans-arabic-arabic-600-normal.woff2) format("woff2"); }
+:root {
+  color-scheme: light dark;
+  /* The same black, white and grey as the app (web/lib/palette.ts); scripts/check-colors.mts keeps these in step. */
+  --surface: #191919; --ink: #eeeeee; --ink-3: #a0a0a0; --line: #303030;
+  font: 500 13px/1 Geist, "Plex Arabic", -apple-system, BlinkMacSystemFont, sans-serif;
+}
+:lang(ar) { font-family: "Plex Arabic", Geist, sans-serif; }
+* { box-sizing: border-box; margin: 0; }
+html, body { height: 100%; background: transparent; overflow: hidden; -webkit-user-select: none; user-select: none; }
+.pill { height: 100%; display: flex; align-items: center; gap: 10px; padding: 0 6px 0 14px; border-radius: 999px; background: var(--surface); color: var(--ink); border: 1px solid var(--line); -webkit-app-region: drag; }
+.dot { width: 8px; height: 8px; border-radius: 50%; background: var(--ink); animation: pulse 1.6s ease-in-out infinite; flex: none; }
+@keyframes pulse { 50% { opacity: .35; } }
+.what { flex: 1; min-width: 0; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.hint { color: var(--ink-3); white-space: nowrap; }
+button { -webkit-app-region: no-drag; font: inherit; color: var(--surface); background: var(--ink); border: 0; border-radius: 999px; padding: 7px 14px; cursor: pointer; }
+button:focus-visible { outline: 2px solid var(--ink-3); outline-offset: 2px; }
+@media (prefers-reduced-motion: reduce) { .dot { animation: none; } }
+</style>
+</head>
+<body>
+<div class="pill" role="status">
+  <span class="dot" aria-hidden="true"></span>
+  <span class="what" id="what"></span>
+  <span class="hint" id="hint"></span>
+  <button type="button" id="stop"></button>
+</div>
+<script src="panel.js"></script>
+</body>
+</html>

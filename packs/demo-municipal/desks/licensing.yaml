@@ -1,0 +1,56 @@
+id: licensing
+name: { en: Licensing Desk, ar: مكتب الترخيص }
+description:
+  en: "Trade licence renewals, new licences and amendments: checks against the Trade Licence Policy, draft decisions and bilingual letters for Section Head approval."
+  ar: "تجديد الرخص التجارية وإصدارها وتعديلها: التحقق وفق سياسة الرخص التجارية، وصياغة مسودات القرارات والخطابات باللغتين لاعتمادها من رئيس القسم."
+owner: u_khalid
+members: [u_noura, u_khalid]
+module: licensing
+icon: stamp
+inbox: { entity: application, filter: { status: [new, in_review, needs_info] } }
+collections: [Policies, Circulars, Templates, Inspections, Meetings, Internal, Datasets]
+tasks:
+  - id: renewal-decision
+    name: { en: Draft renewal decisions, ar: صياغة قرارات التجديد }
+    description:
+      en: "Check a renewal against Policy Sections 3 to 7, propose the decision and draft the letter with its policy citations."
+      ar: "التحقق من طلب التجديد وفق البنود من 3 إلى 7 من السياسة، واقتراح القرار وصياغة الخطاب مع الإشارة إلى البنود المستند إليها."
+    rung: suggest
+    ladder:
+      suggest: { min_cases: 50, min_accept: 0.90, min_lower: 0.80, safety: 1 }
+      draft: { min_cases: 200, min_accept: 0.97, min_lower: 0.94, safety: 1 }
+      act: { allowed: false, note: "Client policy: no autonomous sends in 2026" }
+    approvals:
+      - { when: "decision == 'approve_with_conditions'", role: section_head, rule: "Policy 5.1 and 5.2" }
+  - id: new-licence-review
+    name: { en: Review new licence applications, ar: مراجعة طلبات الرخص الجديدة }
+    description:
+      en: "Watch how officers review new licences and amendments, and learn from their edits. No drafts are shown yet."
+      ar: "متابعة طريقة مراجعة الموظفين لطلبات الرخص الجديدة والتعديلات والتعلم من تعديلاتهم، دون عرض مسودات حتى الآن."
+    rung: watch
+    ladder:
+      suggest: { min_cases: 50, min_accept: 0.90, min_lower: 0.80, safety: 1 }
+      draft: { min_cases: 200, min_accept: 0.97, min_lower: 0.94, safety: 1 }
+      act: { allowed: false, note: "Client policy: no autonomous sends in 2026" }
+starters:
+  - en: "14 renewal files are waiting. Draft decisions?"
+    ar: "14 طلب تجديد بانتظار القرار. هل أصوغ مسودات القرارات؟"
+  - en: "3 renewals submitted on 26 October reach the 5-working-day limit today. Show them first?"
+    ar: "3 طلبات تجديد مقدمة في 26 أكتوبر تبلغ اليوم مهلة أيام العمل الخمسة. هل أعرضها أولًا؟"
+  - en: "2 senior citizens asked for a fee waiver this week. Check that their letters cite Policy 4.2?"
+    ar: "طلب اثنان من كبار السن الإعفاء من الرسوم هذا الأسبوع. هل أتحقق من أن خطابيهما يشيران إلى البند 4.2؟"
+  - en: "TL-2026-0408 (Al Majlis Grill) is waiting for your approval of the 30-day lease grace condition."
+    ar: "الطلب TL-2026-0408 (مشويات المجلس) بانتظار اعتمادكم لمهلة الثلاثين يومًا لتجديد عقد الإيجار."
+rules:
+  - id: r1
+    text:
+      en: "Use Trade Licence Policy v3.0 for applications submitted from 1 January 2026. Never quote v2.0; it is superseded."
+      ar: "تُطبَّق سياسة الرخص التجارية (الإصدار 3.0) على الطلبات المقدمة اعتبارًا من 1 يناير 2026، ولا يُستشهد بالإصدار 2.0 لأنه ملغى."
+    origin: person
+    by: u_khalid
+  - id: r2
+    text:
+      en: "Missing or expired documents are never a reason to reject. Request the information instead (Policy 3 and 6.1)."
+      ar: "لا يُعدّ نقص المستندات أو انتهاء صلاحيتها سببًا للرفض، بل يُطلب استيفاء المعلومات (البندان 3 و6.1 من السياسة)."
+    origin: person
+    by: u_khalid

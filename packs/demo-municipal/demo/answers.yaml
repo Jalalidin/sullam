@@ -1,0 +1,55 @@
+# Prepared wording for the built-in offline model, for recorded demos and walk-throughs only.
+# Real models never read this file.
+#
+# A question uses an entry when it contains every phrase in `match` (case and accents ignored).
+# Sullam still runs the listed tools for real, with the person's own access rights, and shows
+# them as steps. The answer is then written from `answer`: {cite:A|B} becomes the [n] of the first
+# returned source whose heading contains both A and B, and is dropped if none does. If a source
+# named in `needs` was not returned, the offline model falls back to quoting the sources as usual.
+answers:
+  - id: inspection-tl-2026-0416
+    match: [inspector, TL-2026-0416]
+    steps:
+      - Find TL-2026-0416
+      - Read the inspection notice and the voice note
+      - Check the findings against the checklist
+      - Check what the policy allows
+    tools:
+      - name: lookup_record
+        args: { ref: TL-2026-0416 }
+      - name: search_knowledge
+        args: { query: "TL-2026-0416 inspection findings", k: 4 }
+      - name: read_source
+        args: { doc_id: food-business-inspection-checklist-en, section: "2" }
+      - name: read_source
+        args: { doc_id: food-business-inspection-checklist-en, section: "3" }
+      - name: read_source
+        args: { doc_id: trade-licence-policy-v3-en, section: "5.2" }
+    needs: [Site Inspection Notice, voice note]
+    answer:
+      en: |
+        The inspection on 14 October (INS-2026-0731) found **two minor issues** at Sufra Family Kitchen, and nothing critical {cite:TL-2026-0416}{cite:Site Inspection Notice}.
+
+        1. **Temperature log not kept for three days**, checklist item 3.3 {cite:Checklist|§3}
+        2. **No hand-wash sign at the kitchen basin**, checklist item 2.2 {cite:Checklist|§2}
+
+        Staff health cards were all valid. The inspector's voice note says the same {cite:voice note}.
+
+        Under the policy, minor issues mean the renewal can be approved with conditions, and both must be fixed within 14 days of the decision {cite:Policy|§5.2}.
+
+        **What to ask Layla Hassan Ibrahim for:** a photo of the new hand-wash sign, and the temperature log for the last 7 days.
+
+        Shall I draft that request?
+      ar: |
+        وجد التفتيش في 14 أكتوبر (INS-2026-0731) **ملاحظتين بسيطتين** في مطعم سفرة العائلي، دون أي ملاحظة جسيمة {cite:TL-2026-0416}{cite:Site Inspection Notice}.
+
+        1. **سجل الحرارة لم يُحفظ لثلاثة أيام**، البند 3.3 من قائمة التحقق {cite:Checklist|§3}
+        2. **لا توجد لافتة غسل اليدين عند مغسلة المطبخ**، البند 2.2 {cite:Checklist|§2}
+
+        البطاقات الصحية للعاملين كلها سارية. وتقول الملاحظة الصوتية للمفتش الشيء نفسه {cite:voice note}.
+
+        بحسب السياسة، يجوز اعتماد التجديد بشروط عند وجود ملاحظات بسيطة، على أن تُصحح خلال 14 يومًا من القرار {cite:Policy|§5.2}.
+
+        **ما نطلبه من ليلى حسن إبراهيم:** صورة للافتة غسل اليدين الجديدة، وسجل الحرارة لآخر 7 أيام.
+
+        هل أُعدّ مسودة هذا الطلب؟

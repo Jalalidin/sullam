@@ -1,0 +1,87 @@
+// Sullam server entry. One process serves the web app, the API, live events and the MCP endpoint.
+import fs from 'node:fs';
+import path from 'node:path';
+import { serve } from '@hono/node-server';
+import { serveStatic } from '@hono/node-server/serve-static';
+import { boot } from './boot.ts';
+import { config, rootDir } from './config.ts';
+import { db, now } from './db.ts';
+import { RESTART_CODE, onRestart } from './backup.ts';
+import { killAllLocal, runningLocal } from './agents/acpClient.ts';
+import { stopModelHelpers } from './kb/modelHost.ts';
+import { stopEngine as stopRoutines } from './routines/engine.ts';
+import { stopEngine as stopProactive } from './proactive/engine.ts';
+
+async function main() {
+  const app = await boot();
+  const webDir = path.join(rootDir, 'dist', 'web');
+  if (fs.existsSync(webDir)) {
+    // File names under /assets carry a content hash, so browsers may keep them for a year.
+    // The build writes .br and .gz copies next to each file; the smallest one the browser accepts is sent.
+    app.use(
+      '/*',
+      serveStatic({
+        root: path.relative(process.cwd(), webDir),
+        precompressed: true,
+        onFound: (p, c) => c.header('cache-control', p.includes('/assets/') ? 'public, max-age=31536000, immutable' : 'no-cache'),
+      }),
+    );
+    const indexHtml = fs.readFileSync(path.join(webDir, 'index.html'), 'utf8');
+    app.get('*', (c) => c.html(indexHtml));
+  } else {
+    app.get('/', (c) => c.text('Sullam API is running. Build the web app with `npm run build`, or use `npm run dev`.'));
+  }
+  const server = serve({ fetch: app.fetch, port: config.server.port, hostname: config.server.host }, (info) => {
+    console.log(`[sullam] ${config.tenant.name} · http://${config.server.host}:${info.port} · ${now()}`);
+  });
+
+  // docker stop, systemd and Ctrl-C send a signal, and Node then exits without running 'exit'
+  // handlers: local agents (their own process groups) would be left running. Stop in order instead.
+  let closing = false;
+  const shutdown = async (signal: string, code = 0) => {
+    if (closing) return;
+    closing = true;
+    console.log(`[sullam] ${signal}: stopping`);
+    server.close();
+    (server as any).closeAllConnections?.(); // live-event streams never end on their own
+    stopRoutines();
+    stopProactive();
+    stopModelHelpers();
+    killAllLocal();
+    for (let i = 0; i < 20 && runningLocal() > 0; i++) await new Promise((r) => setTimeout(r, 100));
+    try {
+      db.exec('PRAGMA wal_checkpoint(TRUNCATE);');
+    } catch {
+      /* closing anyway */
+    }
+    db.close();
+    process.exit(code); // 'exit' handlers SIGKILL anything still running
+  };
+  // One failed background task (a model call, a routine step, a file read) must not take the whole
+  // server down for everyone. It is logged and the server keeps answering.
+  process.on('unhandledRejection', (e) => console.error('[sullam] background task failed:', e));
+  process.on('uncaughtException', (e) => {
+    console.error('[sullam] unexpected error:', e);
+    // Nothing can be served without the port or the data file: stop, so the supervisor restarts cleanly.
+    const code = (e as NodeJS.ErrnoException)?.code;
+    if (code === 'EADDRINUSE' || code === 'EACCES' || code === 'SQLITE_CORRUPT') process.exit(1);
+  });
+  // Keep the write-ahead file small: fold it back into the data file every half hour and on stop.
+  const tidy = setInterval(() => {
+    try {
+      db.exec('PRAGMA wal_checkpoint(TRUNCATE); PRAGMA optimize;');
+    } catch {
+      /* busy: the next round does it */
+    }
+  }, 30 * 60_000);
+  tidy.unref();
+  process.on('SIGTERM', () => void shutdown('SIGTERM'));
+  // A restore from Settings (server/backup.ts): stop cleanly with the code that asks to be started again.
+  onRestart(() => void shutdown('restore', RESTART_CODE));
+  process.on('SIGINT', () => void shutdown('SIGINT'));
+}
+
+main().catch((e) => {
+  console.error(e);
+  process.exit(1);
+});

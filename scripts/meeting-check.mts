@@ -1,0 +1,232 @@
+// Meetings, end to end on the server: no meeting without the consent line, the transcript kept line by
+// line (and corrected), every answer in the meeting's conversation reading the transcript, the notes
+// written when it ends and the person's own edits kept, resume, owner-only access, ledger entries, and
+// the spoken request after the assistant's name.
+// Usage: SULLAM_DEMO_FAST=1 node --import tsx scripts/meeting-check.mts
+import fs from 'node:fs';
+import os from 'node:os';
+import path from 'node:path';
+
+process.env.SULLAM_DATA_DIR = fs.mkdtempSync(path.join(os.tmpdir(), 'sullam-meeting-data-'));
+process.env.SULLAM_PACK_DIR ??= 'packs/demo-municipal';
+process.env.SULLAM_DEMO_FAST ??= '1';
+process.env.SULLAM_MAX_JOBS_PER_PERSON = '0';
+
+const { boot } = await import('../server/boot.ts');
+const app = await boot({ quiet: true });
+const { all } = await import('../server/db.ts');
+const { threadContext } = await import('../server/agent/api.ts');
+const { parseNotes, transcriptText, clock } = await import('../server/meetings/routes.ts');
+const { spokenRequest } = await import('../web/pages/home/meeting-words.ts');
+const { tidyPhrase } = await import('../server/kb/transcribe.ts');
+
+let failures = 0;
+function check(label: string, ok: boolean, extra?: any) {
+  if (!ok) failures++;
+  console.log(`${ok ? 'PASS' : 'FAIL'}  ${label}${!ok && extra !== undefined ? '  ' + JSON.stringify(extra).slice(0, 700) : ''}`);
+}
+const sleep = (ms: number) => new Promise((r) => setTimeout(r, ms));
+const cookies: Record<string, string> = {};
+async function raw(user: string, method: string, p: string, body?: any) {
+  if (!cookies[user]) {
+    const r = await app.fetch(new Request('http://x/api/auth/demo', { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ userId: user }) }));
+    cookies[user] = (r.headers.get('set-cookie') || '').split(';')[0];
+  }
+  const res = await app.fetch(new Request('http://x' + p, { method, headers: { 'content-type': 'application/json', cookie: cookies[user] }, body: body === undefined ? undefined : JSON.stringify(body) }));
+  return { status: res.status, body: (await res.json().catch(() => null)) as any };
+}
+async function as(user: string, method: string, p: string, body?: any) {
+  const r = await raw(user, method, p, body);
+  if (r.status >= 400) throw new Error(`${user} ${method} ${p} → ${r.status} ${JSON.stringify(r.body)}`);
+  return r.body;
+}
+const ME = 'u_noura';
+// Not an admin, and an admin would not see someone else's meeting either.
+const OTHER = 'u_sara';
+const meeting = (id: string) => as(ME, 'GET', `/api/meetings/${id}`).then((r) => r.meeting);
+async function until<T>(get: () => Promise<T>, ok: (v: T) => boolean, what: string): Promise<T> {
+  for (let i = 0; i < 600; i++) {
+    const v = await get();
+    if (ok(v)) return v;
+    await sleep(15);
+  }
+  throw new Error(`timed out waiting for ${what}`);
+}
+const answerTo = async (threadId: string, jobId: string) => {
+  await until(() => as(ME, 'GET', `/api/jobs/${jobId}`), (d: any) => ['done', 'failed', 'stopped'].includes(d.job.status), 'the answer');
+  const t = await as(ME, 'GET', `/api/threads/${threadId}`);
+  return String(t.messages.find((m: any) => m.role === 'assistant' && m.job_id === jobId)?.content || '');
+};
+
+// ---- 1. Consent first ------------------------------------------------------------------------------
+{
+  const r = await raw(ME, 'POST', '/api/meetings', { title: 'No consent' });
+  check('a meeting does not start without the consent line', r.status === 400 && /transcribed/.test(r.body?.error || ''), r);
+  const r2 = await raw(ME, 'POST', '/api/meetings', { title: 'Truthy consent', consent: 'yes' });
+  check('consent must be exactly true', r2.status === 400, r2.status);
+}
+
+// ---- 2. Start, transcript, corrections ---------------------------------------------------------------
+const started = await as(ME, 'POST', '/api/meetings', { title: 'Weekly planning', consent: true });
+const id: string = started.meeting.id;
+check('a meeting starts live with an empty transcript', started.meeting.status === 'live' && Array.isArray(started.meeting.lines) && started.meeting.lines.length === 0, started.meeting);
+{
+  const threads = await as(ME, 'GET', '/api/threads');
+  const th = (threads.threads || threads).find?.((t: any) => t.id === id);
+  check('the meeting is also a conversation of kind meeting', th?.kind === 'meeting', th);
+  const untitled = await as(ME, 'POST', '/api/meetings', { consent: true });
+  // The name follows the person's language (this demo person reads Arabic).
+  check('a meeting without a name gets a dated one', /^(Meeting|اجتماع) \S/.test(untitled.meeting.title), untitled.meeting.title);
+  await as(ME, 'PATCH', `/api/threads/${untitled.meeting.id}`, { archived: true });
+  const list = await as(ME, 'GET', '/api/meetings');
+  check('an archived meeting leaves the list', !list.meetings.some((m: any) => m.id === untitled.meeting.id) && list.meetings.some((m: any) => m.id === id), list.meetings.map((m: any) => m.id));
+}
+
+const said = [
+  'Good morning, let us start with the budget for the spring campaign.',
+  'The budget is forty thousand and we decided to go with the smaller agency.',
+  'Omar will send the brief to the agency by Thursday.',
+  'We still need to pick a launch date for the campaign.',
+  'Layla will draft the social posts next week.',
+];
+const lineIds: string[] = [];
+for (const [i, text] of said.entries()) {
+  const r = await as(ME, 'POST', `/api/meetings/${id}/lines`, { text, lang: 'en', at: 5000 + i * 20000 });
+  lineIds.push(r.line.id);
+}
+{
+  const m = await meeting(id);
+  check('lines are kept in order with their times', m.lines.length === 5 && m.lines[0].at === 5000 && m.lines[4].text.startsWith('Layla'), m.lines);
+  const empty = await raw(ME, 'POST', `/api/meetings/${id}/lines`, { text: '   ' });
+  check('an empty line is refused', empty.status === 400, empty);
+  const bad = await raw(ME, 'POST', `/api/meetings/${id}/lines`, { text: 'Hello', lang: 'english<script>' });
+  check('a malformed language is dropped, the line kept', bad.status === 200 && bad.body.line.lang === null, bad.body);
+  await as(ME, 'PATCH', `/api/meetings/${id}/lines/${bad.body.line.id}`, { text: '' });
+  const fixed = await as(ME, 'PATCH', `/api/meetings/${id}/lines/${lineIds[3]}`, { text: 'We still need to pick a launch date for the spring campaign.' });
+  check('a corrected line is marked as edited', fixed.line.edited === true && /spring campaign/.test(fixed.line.text), fixed);
+  const after = await meeting(id);
+  check('an emptied line is removed', after.lines.length === 5 && !after.lines.some((l: any) => l.text === 'Hello'), after.lines.map((l: any) => l.text));
+  const wrongLine = await raw(ME, 'PATCH', `/api/meetings/${id}/lines/ml_nope`, { text: 'x' });
+  check('a line of another meeting is not found', wrongLine.status === 404, wrongLine);
+}
+
+// ---- 3. Answers in the meeting read the transcript ----------------------------------------------------
+{
+  const ctx = threadContext(id, ME) || '';
+  check('the conversation context holds the transcript', ctx.includes('<transcript>') && ctx.includes('[0:05] Good morning') && ctx.includes('is in right now'), ctx.slice(0, 400));
+  check('another person gets no transcript for this conversation', !threadContext(id, OTHER), threadContext(id, OTHER)?.slice(0, 100));
+  const asked = await as(ME, 'POST', `/api/meetings/${id}/lines`, { text: 'Sullam, what did we say about the budget?', asked: true });
+  check('a spoken request is kept as an asked line', asked.line.asked === true, asked.line);
+  const r = await as(ME, 'POST', '/api/chat', { threadId: id, prompt: 'what did we say about the budget?' });
+  check('a question in the meeting stays in its conversation', r.threadId === id, r);
+  const answer = await answerTo(id, r.jobId);
+  check('the answer is drawn from the transcript', /forty thousand/.test(answer) && !/Sullam, what did we say/.test(answer), answer);
+}
+
+// ---- 4. Ending writes the notes --------------------------------------------------------------------
+{
+  const ended = await as(ME, 'POST', `/api/meetings/${id}/end`);
+  check('ending marks the meeting ended', ended.meeting.status === 'ended' && !!ended.meeting.endedAt, ended.meeting);
+  const late = await raw(ME, 'POST', `/api/meetings/${id}/lines`, { text: 'After the end' });
+  check('no lines are added to an ended meeting', late.status === 409, late);
+  const m = await until(() => meeting(id), (x: any) => x.wrap !== 'writing' && (!!x.summary || !!x.wrapError), 'the notes');
+  check('the notes are written from the transcript', !!m.summary && !m.wrapError, m);
+  check('decisions are picked out', m.decisions.some((d: string) => /smaller agency/.test(d)), m.decisions);
+  const omar = m.actions.find((a: any) => /brief/.test(a.text));
+  check('action items carry who and when', !!omar && /Omar/.test(omar.owner) && /Thursday/i.test(omar.due) && omar.done === false && !!omar.id, m.actions);
+  check('the notes remember how many lines they cover', m.notesLines === 6 && m.notesEdited === false, m);
+  const again = await as(ME, 'POST', `/api/meetings/${id}/end`);
+  check('ending twice changes nothing', again.meeting.endedAt === m.endedAt, again.meeting);
+
+  // The person's edits
+  const actions = m.actions.map((a: any) => (a === omar ? { ...a, done: true } : a));
+  const edited = await as(ME, 'PATCH', `/api/meetings/${id}`, { summary: 'My own summary.', actions, decisions: [...m.decisions, '  ', 'Launch in April'] });
+  check('edits to the notes are saved and marked', edited.meeting.summary === 'My own summary.' && edited.meeting.notesEdited === true && edited.meeting.decisions.includes('Launch in April') && !edited.meeting.decisions.includes(''), edited.meeting);
+  check('an action item keeps its id when ticked', edited.meeting.actions.find((a: any) => a.id === omar.id)?.done === true, edited.meeting.actions);
+  const renamed = await as(ME, 'PATCH', `/api/meetings/${id}`, { title: 'Spring campaign planning' });
+  const th = await as(ME, 'GET', `/api/threads/${id}`);
+  check('renaming the meeting renames its conversation', renamed.meeting.title === 'Spring campaign planning' && th.thread.title === 'Spring campaign planning', th.thread);
+  const noName = await raw(ME, 'PATCH', `/api/meetings/${id}`, { title: '  ' });
+  check('a meeting cannot lose its name', noName.status === 400, noName);
+  const ended2 = threadContext(id, ME) || '';
+  check('after the end, answers read the notes as well', ended2.includes('<meeting_notes>') && ended2.includes('My own summary.') && ended2.includes('held'), ended2.slice(-400));
+}
+
+// ---- 5. Resume, end again: the person's notes are kept ---------------------------------------------
+{
+  const resumed = await as(ME, 'POST', `/api/meetings/${id}/resume`);
+  check('resume opens the meeting again', resumed.meeting.status === 'live' && resumed.meeting.endedAt === null, resumed.meeting);
+  await as(ME, 'POST', `/api/meetings/${id}/lines`, { text: 'One more thing: Layla will also book the photographer by Friday.' });
+  await as(ME, 'POST', `/api/meetings/${id}/end`);
+  await sleep(60);
+  const m = await meeting(id);
+  check('ending again keeps notes the person rewrote', m.summary === 'My own summary.' && m.wrap === null, m);
+  check('the notes say the transcript has grown', m.lines.length > m.notesLines, { lines: m.lines.length, notesLines: m.notesLines });
+  await as(ME, 'POST', `/api/meetings/${id}/notes`);
+  const re = await until(() => meeting(id), (x: any) => x.wrap !== 'writing' && x.notesLines === x.lines.length, 'the notes written again');
+  check('"write again" rewrites them from the whole transcript', re.summary !== 'My own summary.' && re.notesEdited === false && re.actions.some((a: any) => /photographer/.test(a.text)), re);
+}
+
+// ---- 6. Nothing heard -------------------------------------------------------------------------------
+{
+  const quiet = await as(ME, 'POST', '/api/meetings', { title: 'Quiet', consent: true, computerSound: true });
+  check('computer sound is remembered', quiet.meeting.computerSound === true, quiet.meeting);
+  const e = await as(ME, 'POST', `/api/meetings/${quiet.meeting.id}/end`);
+  check('a meeting where nothing was heard says so', /Nothing was heard/.test(e.meeting.wrapError || ''), e.meeting);
+  const answer = await answerTo(quiet.meeting.id, (await as(ME, 'POST', '/api/chat', { threadId: quiet.meeting.id, prompt: 'Summarise this meeting so far' })).jobId);
+  check('asking about an empty meeting is answered plainly', /Nothing has been said/.test(answer), answer);
+}
+
+// ---- 7. Only the owner -------------------------------------------------------------------------------
+{
+  for (const [method, p, body] of [
+    ['GET', `/api/meetings/${id}`],
+    ['PATCH', `/api/meetings/${id}`, { title: 'Mine now' }],
+    ['POST', `/api/meetings/${id}/lines`, { text: 'Injected' }],
+    ['POST', `/api/meetings/${id}/end`],
+    ['POST', `/api/meetings/${id}/resume`],
+    ['POST', `/api/meetings/${id}/notes`],
+  ] as [string, string, any?][]) {
+    const r = await raw(OTHER, method, p, body);
+    check(`another person: ${method} ${p.replace(id, ':id')} is not found`, r.status === 404, r);
+  }
+  const list = await as(OTHER, 'GET', '/api/meetings');
+  check('another person does not list this meeting', !list.meetings.some((m: any) => m.id === id), list.meetings.length);
+  const chat = await raw(OTHER, 'POST', '/api/chat', { threadId: id, prompt: 'What was said?' });
+  check('another person cannot ask in this meeting', chat.status >= 400, chat.status);
+}
+
+// ---- 8. Ledger ---------------------------------------------------------------------------------------
+{
+  const rows = all<{ action: string; summary: string }>("SELECT action, summary FROM ledger WHERE subject = ? AND action LIKE 'meeting.%' ORDER BY rowid", id);
+  check('the ledger has the start and each end', rows[0]?.action === 'meeting.started' && rows.filter((r) => r.action === 'meeting.ended').length === 2, rows);
+  check('the start entry records the consent', /confirmed everyone was told/.test(rows[0]?.summary || ''), rows[0]);
+  check('the ledger keeps no words that were said', !rows.some((r) => /forty thousand|photographer/.test(r.summary)), rows);
+}
+
+// ---- 9. Pieces -----------------------------------------------------------------------------------------
+{
+  check('clock reads minutes and hours', clock(5000) === '0:05' && clock(725000) === '12:05' && clock(3725000) === '1:02:05', [clock(5000), clock(725000), clock(3725000)]);
+  const many = Array.from({ length: 2000 }, (_, i) => ({ id: `l${i}`, meeting_id: 'm', seq: i + 1, at_ms: i * 1000, text: `Line number ${i} with a few words in it`, lang: 'en', asked: 0, edited: 0, created_at: '' }));
+  const cut = transcriptText(many, 20000);
+  check('a long transcript keeps its start and its newest part', cut.length <= 21000 && cut.includes('Line number 0 ') && cut.includes('Line number 1999 ') && /lines in the middle are left out/.test(cut), cut.length);
+  check('notes are read from a reply with text around the JSON', parseNotes('Here you go:\n```json\n{"summary":"S","decisions":["D"],"actions":[{"text":"Do it","owner":"Ali"}]}\n```')?.actions[0]?.owner === 'Ali');
+  check('a reply without notes is refused', parseNotes('I could not do that.') === null && parseNotes('{"summary":""}') === null);
+  check('the name and a request are heard', spokenRequest('Sullam, list the decisions so far', 'Sullam') === 'list the decisions so far');
+  check('near spellings of the name count', spokenRequest('hey sulam what did we decide', 'Sullam') === 'what did we decide');
+  check('the name said in passing is not a request', spokenRequest('Thanks, Sullam', 'Sullam') === null && spokenRequest('Sullam.', 'Sullam') === null);
+  check('the name inside a sentence is not a request', spokenRequest('I asked Sullam yesterday about it', 'Sullam') === null);
+  check('a word that starts with the name is not the name', spokenRequest('Sullamander is a word we made up', 'Sullam') === null);
+  check('a chosen name works', spokenRequest('Nora, start a document for this', 'Nora') === 'start a document for this');
+  // Heard in the packed app on 15 Nov: the local speech model wrote the spoken name as "Suleim".
+  check('the name as speech recognition misspells it still counts', spokenRequest('Suleim, list the decisions so far.', 'Sullam') === 'list the decisions so far.' && spokenRequest('Sulaim what did we decide', 'Sullam') === 'what did we decide');
+  check('a greeting that sounds like the name is not a request', spokenRequest('Salam everyone, let us start the meeting', 'Sullam') === null && spokenRequest('Salaam alaikum, welcome all', 'Sullam') === null);
+  check('names that are further off are not the assistant', spokenRequest('Sullivan will send the report tomorrow', 'Sullam') === null && spokenRequest('Selim will share the slides', 'Sullam') === null && spokenRequest('Suliman, can you take notes', 'Sullam') === null);
+  check('a short chosen name allows one letter off at most', spokenRequest('Max, open the budget sheet', 'Max') === 'open the budget sheet' && spokenRequest('Mix the two lists together', 'Max') === null && spokenRequest('Norah, start a document', 'Nora') === 'start a document' && spokenRequest('Nina, start a document', 'Nora') === null);
+  check('sound tags alone are not words', ['(beeping)', '[BLANK_AUDIO]', '[Music] [Applause]', '*sigh*', '♪♪'].every((x) => tidyPhrase(x) === ''), ['(beeping)', '[BLANK_AUDIO]'].map(tidyPhrase));
+  check('words beside a tag are kept', tidyPhrase('We met (on Monday) to plan') === 'We met (on Monday) to plan');
+  check('an Arabic request is heard', spokenRequest('يا سلم، ما القرارات حتى الآن', 'Sullam') === 'ما القرارات حتى الآن');
+}
+
+console.log(failures ? `\n${failures} check(s) failed` : '\nAll meeting checks passed');
+process.exit(failures ? 1 : 0);

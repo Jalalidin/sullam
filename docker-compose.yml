@@ -1,0 +1,41 @@
+# Sullam inside the organisation's own environment.
+#   docker compose up -d                      Sullam with the built-in offline demo model
+#   docker compose --profile local-llm up -d  plus Ollama for models that never leave the box
+# Then connect models in Admin → Models (for Ollama use http://ollama:11434/v1).
+services:
+  sullam:
+    build: .
+    image: sullam:0.1
+    restart: unless-stopped
+    ports:
+      - "4310:4310"
+    environment:
+      SULLAM_PUBLIC_URL: ${SULLAM_PUBLIC_URL:-http://localhost:4310}
+      SULLAM_AUTH_MODE: ${SULLAM_AUTH_MODE:-auto}
+      SULLAM_EGRESS: ${SULLAM_EGRESS:-open}
+      SULLAM_SECRET: ${SULLAM_SECRET:-}
+      # Optional: keys here become admin-managed connections on first start.
+      ANTHROPIC_API_KEY: ${ANTHROPIC_API_KEY:-}
+      OPENAI_API_KEY: ${OPENAI_API_KEY:-}
+      XAI_API_KEY: ${XAI_API_KEY:-}
+      GEMINI_API_KEY: ${GEMINI_API_KEY:-}
+    volumes:
+      - sullam-data:/app/data
+      - ./models:/app/models:ro
+      # - ./packs/your-pack:/app/packs/your-pack:ro   # and set SULLAM_PACK_DIR=packs/your-pack
+
+  ollama:
+    image: ollama/ollama:latest
+    profiles: ["local-llm"]
+    restart: unless-stopped
+    volumes:
+      - ollama:/root/.ollama
+    # GPU hosts: uncomment
+    # deploy:
+    #   resources:
+    #     reservations:
+    #       devices: [{ driver: nvidia, count: all, capabilities: [gpu] }]
+
+volumes:
+  sullam-data:
+  ollama:

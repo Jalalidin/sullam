@@ -1,0 +1,16 @@
+{
+  "_about": "Gemini streamGenerateContent (alt=sse) in the documented shape (ai.google.dev, generate-content). Each event is a whole GenerateContentResponse. Written by hand from the documentation, not recorded.",
+  "text": [
+    { "data": { "candidates": [{ "content": { "role": "model", "parts": [{ "text": "Hel" }] }, "index": 0 }] } },
+    { "data": { "candidates": [{ "content": { "role": "model", "parts": [{ "text": "lo" }] }, "finishReason": "STOP", "index": 0 }], "usageMetadata": { "promptTokenCount": 9, "candidatesTokenCount": 2, "thoughtsTokenCount": 3, "cachedContentTokenCount": 4, "totalTokenCount": 14 } } }
+  ],
+  "tool": [
+    { "data": { "candidates": [{ "content": { "role": "model", "parts": [{ "functionCall": { "name": "search_knowledge", "args": { "query": "fee" } }, "thoughtSignature": "CiQB-sig" }] }, "finishReason": "STOP", "index": 0 }], "usageMetadata": { "promptTokenCount": 20, "candidatesTokenCount": 5, "totalTokenCount": 25 } } }
+  ],
+  "max_tokens": [
+    { "data": { "candidates": [{ "content": { "role": "model", "parts": [{ "text": "Half an answer" }] }, "finishReason": "MAX_TOKENS", "index": 0 }], "usageMetadata": { "promptTokenCount": 9, "candidatesTokenCount": 8192 } } }
+  ],
+  "safety": [
+    { "data": { "candidates": [{ "content": { "role": "model", "parts": [] }, "finishReason": "SAFETY", "index": 0 }] } }
+  ]
+}

@@ -1,0 +1,22 @@
+# What Sullam watches on the Citizen Inquiries Desk without being asked (see docs/PACK_FORMAT.md, "Watch").
+desk: inquiries
+checks:
+  - id: new-inquiries
+    name: { en: New inquiries waiting for a reply, ar: استفسارات جديدة بانتظار الرد }
+    kind: new_items
+    entity: inquiries.inquiry
+    params:
+      match: { status: [new] }
+      skip_if_review: draft-replies
+      breakdown: language
+      highlight: { fields: [subject, question], matches: "food truck|عربات الطعام|عربة طعام|عربة الطعام", label: { en: about food trucks, ar: عن عربات الطعام } }
+    every: 15m
+    mode: ask
+    autonomy: suggest
+    severity: normal
+    audience: [members]
+    cite: { en: Circular 07/2026 (food truck relief), ar: التعميم رقم 07/2026 (تخفيض رسوم عربات الطعام), doc: circulars/circular-07-2026-food-truck-relief.en.md }
+    action:
+      type: run_task
+      task: draft-replies
+      label: { en: Draft the replies, ar: صياغة الردود }

@@ -1,0 +1,646 @@
+// REST for the resident agent: /api/resident. Each person sees and changes only their own goals,
+// tickets and phone link.
+import { plainError } from '../errors.ts';
+import { Hono, type Context } from 'hono';
+import { requireUser, type AppEnv } from '../auth.ts';
+import { stopJob } from '../agent/harness.ts';
+import { approvalView } from '../agent/routes.ts';
+import * as A from '../agent/store.ts';
+import { record } from '../ledger.ts';
+import * as R from './store.ts';
+import { pause, runNow, submit } from './router.ts';
+import { syncSchedules } from './schedule.ts';
+import { check, readWatch, sources } from './watchers.ts';
+import { localOf, localToDate, readWhen } from './when.ts';
+import { goalView, stateOf, ticketView, agentNeeds } from './status.ts';
+import { connectTelegram, disconnectTelegram, newPairCode, reachView, ReachError, setForward } from './telegram.ts';
+import { TEMPLATES } from './templates.ts';
+import { AgentError, agentCap, archiveAgent, closeEntry, defaultAgent, getAgent, getEntry, insertAgent, listAgents, listEntries, listRoster, pauseAgent, updateAgent } from './agents.ts';
+import { agentView, entryView } from './status.ts';
+import { availableFor } from '../providers/service.ts';
+import { AGENT_CAP, type AgentRow, type GoalRow } from './types.ts';
+import { getNotice, getReminder, insertReminder, recentNotices, setReminder, threadNotices, upcomingReminders, type NoticeRow } from './notices.ts';
+import { addNotice, dismissNotice, editNotice, NoticeError, setAlways, undoNotice } from './notice.ts';
+import { icsOf, targetFor, targets } from './calendar.ts';
+import { snoozeReminder, snoozeUntil } from './remind.ts';
+import { LongError, resumeLong, startLong, stopLong, LONG_AT_ONCE } from './long.ts';
+import { getLong, listLong, longPartMinutes } from './long-store.ts';
+import { LONG_MAX_HOURS, OPEN_TICKET, type LongRow } from './types.ts';
+import { ALWAYS_AFTER, backgroundOptions, getPrefs, setPrefs, type Prefs } from './prefs.ts';
+import { concernsFor, noticeConcerns, setUpkeepPrefs, storageView, trimSteps } from './upkeep.ts';
+import { can } from '../policy.ts';
+import { reachToday } from './reach.ts';
+import { subsOf } from '../push/store.ts';
+import { ownBlocked } from '../usage/store.ts';
+import { config } from '../config.ts';
+
+export const residentRouter = new Hono<AppEnv>();
+residentRouter.use('*', requireUser);
+
+const body = async (c: Context<AppEnv>) => (await c.req.json().catch(() => ({}))) as any;
+const mine = (c: Context<AppEnv>): GoalRow | null => {
+  const g = R.getGoal(c.req.param('id') as string);
+  return g && g.user_id === c.get('user').id ? g : null;
+};
+const text = (v: unknown, max: number) => (typeof v === 'string' ? v.trim().slice(0, max) : '');
+const toolList = (v: unknown) => (Array.isArray(v) ? [...new Set(v.map(String).filter(Boolean))].slice(0, 40) : null);
+
+residentRouter.get('/status', (c) => c.json(stateOf(c.get('user'))));
+
+/** Everything the Agent page shows, in one request. */
+residentRouter.get('/', (c) => {
+  const u = c.get('user');
+  const needs = agentNeeds(u);
+  const about = (jobId: string) => ({ ticket: R.ticketForJob(jobId)?.id ?? null, jobTitle: A.getJob(jobId)?.title ?? '', threadId: A.getJob(jobId)?.thread_id ?? null });
+  return c.json({
+    status: stateOf(u),
+    needs: {
+      approvals: needs.approvals.map((a) => ({ ...approvalView(u, a), ...about(a.job_id) })),
+      questions: needs.questions.map((q) => ({ ...q, canAnswer: true, ...about(q.job_id) })),
+    },
+    agents: (defaultAgent(u.id), listRoster(u.id)).map(agentView),
+    maxAgents: agentCap(u.id),
+    agentCap: AGENT_CAP,
+    makeAgents: getPrefs(u.id).makeAgents,
+    goals: R.listGoals(u.id).map(goalView),
+    tickets: R.listTickets(u.id, 40).map(ticketView),
+    failed: needs.failed.map(ticketView),
+    reach: reachView(u.id),
+    templates: TEMPLATES,
+    // Today's limit for Sullam's own work was reached (Settings → Usage): new work of its own waits for midnight.
+    ownPaused: !!ownBlocked(u.id),
+  });
+});
+
+residentRouter.get('/sources', (c) => c.json(sources(c.get('user').id)));
+
+/**
+ * The home screen's glance (stage 8A): today's meetings and reminders, what is working now, and answers that
+ * came while the person was away, with their first words. Only the person's own things; no model is asked.
+ */
+residentRouter.get('/today', (c) => {
+  const u = c.get('user');
+  const now = new Date();
+  const start = localToDate(`${localOf(now).date}T00:00`)!;
+  const dayStart = start.toISOString();
+  const dayEnd = new Date(start.getTime() + 86_400_000).toISOString();
+  const events = recentNotices(u.id, new Date(now.getTime() - 30 * 86_400_000).toISOString())
+    .filter((n) => n.kind === 'event' && n.status === 'added' && n.detail.start >= dayStart && n.detail.start < dayEnd)
+    .sort((a, b) => a.detail.start.localeCompare(b.detail.start))
+    .map((n) => ({ id: n.id, at: n.detail.start, title: n.title, threadId: n.thread_id }));
+  // Due today and not done, and any that came due earlier and are still open.
+  const reminders = upcomingReminders(u.id, 200)
+    .filter((r) => r.status === 'sent' || r.due_at < dayEnd)
+    .slice(0, 8)
+    .map((r) => ({ id: r.id, text: r.text, at: r.due_at, status: r.status }));
+  const running = A.listJobs({ userId: u.id, status: ['queued', 'running', 'waiting'], limit: 8 })
+    .filter((j) => j.thread_id)
+    .map((j) => ({ id: j.id, title: j.title, threadId: j.thread_id, status: j.status, at: j.started_at || j.created_at }));
+  const busy = new Set(running.map((j) => j.threadId));
+  // An agent's run that repeats (a morning brief) is shown once, its newest.
+  const titles = new Set<string>();
+  const finished = A.listThreads(u.id, 60, ['chat', 'branch', 'task', 'agent'])
+    .filter((t) => t.unread > 0 && !busy.has(t.id) && !titles.has(t.title) && !!titles.add(t.title))
+    .slice(0, 5)
+    .map((t) => {
+      const last = A.recentMessages(t.id, 1)[0];
+      const said = last?.role === 'assistant' ? last.content.replace(/[#*_`>|[\]]+/g, ' ').replace(/\s+/g, ' ').trim().slice(0, 160) : '';
+      return { id: t.id, title: t.title, kind: t.kind, at: t.updated_at, said, failed: t.last_status === 'failed' };
+    });
+  return c.json({ events, reminders, running, finished });
+});
+
+// ---- goals ---------------------------------------------------------------------------------------------
+function readGoal(b: any, userId: string, partial: boolean) {
+  const out: Record<string, any> = {};
+  if (!partial || b.title !== undefined) {
+    out.title = text(b.title, 120);
+    if (!out.title) return 'Give the goal a short name';
+  }
+  if (!partial || b.brief !== undefined) {
+    out.brief = text(b.brief, 4000);
+    if (!out.brief) return 'Say what the agent should do';
+  }
+  if (!partial || b.when !== undefined) {
+    const w = readWhen(b.when ?? { kind: 'manual' });
+    if (typeof w === 'string') return w;
+    out.when = w;
+  }
+  if (b.watch !== undefined) {
+    const w = readWatch(b.watch, userId);
+    if (typeof w === 'string') return w;
+    out.watch = w;
+  }
+  if (out.when?.kind === 'watch' && !(out.watch ?? (partial ? undefined : null))) {
+    if (!partial) return 'Pick what to watch';
+  }
+  if (b.tools !== undefined) out.tools = toolList(b.tools);
+  if (b.agentId !== undefined) {
+    const a = b.agentId ? getAgent(String(b.agentId)) : undefined;
+    if (b.agentId && (!a || a.user_id !== userId || a.status !== 'on')) return 'Pick one of your agents';
+    // The default agent is stored as no agent, so a goal follows whichever agent is the default.
+    out.agentId = a && !a.is_default ? a.id : null;
+  }
+  if (b.maxMinutes !== undefined) out.maxMinutes = Math.min(120, Math.max(2, Math.round(Number(b.maxMinutes)) || 20));
+  if (b.quiet !== undefined) out.quiet = !!b.quiet;
+  return out;
+}
+
+residentRouter.post('/goals', async (c) => {
+  const u = c.get('user');
+  if (R.listGoals(u.id).length >= 40) return c.json({ error: 'You have 40 goals. Archive one first.' }, 400);
+  const g = readGoal(await body(c), u.id, false);
+  if (typeof g === 'string') return c.json({ error: g }, 400);
+  const goal = R.insertGoal({ userId: u.id, agentId: g.agentId ?? null, title: g.title, brief: g.brief, when: g.when, watch: g.watch ?? null, tools: g.tools ?? null, maxMinutes: g.maxMinutes, quiet: g.quiet });
+  record({ actor: u.id, actorType: 'user', action: 'agent.goal.created', subject: goal.id, summary: `Gave the agent a goal: ${goal.title}` });
+  syncSchedules();
+  if (goal.watch) void check(goal); // the first look notes what is there now
+  return c.json({ goal: goalView(goal) });
+});
+
+residentRouter.patch('/goals/:id', async (c) => {
+  const u = c.get('user');
+  const g0 = mine(c);
+  if (!g0) return c.json({ error: 'Goal not found' }, 404);
+  const b = await body(c);
+  const g = readGoal(b, u.id, true);
+  if (typeof g === 'string') return c.json({ error: g }, 400);
+  if (b.status !== undefined) {
+    if (!['on', 'off'].includes(b.status)) return c.json({ error: 'status must be on or off' }, 400);
+    g.status = b.status;
+  }
+  const when = g.when ?? g0.when;
+  if (when.kind === 'watch' && !(g.watch !== undefined ? g.watch : g0.watch)) return c.json({ error: 'Pick what to watch' }, 400);
+  const goal = R.updateGoal(g0.id, g)!;
+  record({ actor: u.id, actorType: 'user', action: 'agent.goal.changed', subject: goal.id, summary: `Changed the goal ${goal.title}${b.status ? ` (${b.status})` : ''}`, data: { fields: Object.keys(g), version: goal.version } });
+  syncSchedules();
+  return c.json({ goal: goalView(goal) });
+});
+
+/** Archived goals stop and leave the page; their tickets and conversations stay. */
+residentRouter.post('/goals/:id/archive', (c) => {
+  const u = c.get('user');
+  const g0 = mine(c);
+  if (!g0) return c.json({ error: 'Goal not found' }, 404);
+  const goal = R.updateGoal(g0.id, { status: 'archived' })!;
+  record({ actor: u.id, actorType: 'user', action: 'agent.goal.archived', subject: goal.id, summary: `Archived the goal ${goal.title}` });
+  syncSchedules();
+  return c.json({ ok: true });
+});
+
+residentRouter.post('/goals/:id/run', (c) => {
+  const g = mine(c);
+  if (!g) return c.json({ error: 'Goal not found' }, 404);
+  const r = runNow(g);
+  if ('skipped' in r) return c.json({ error: c.get('user').locale === 'ar' ? r.skipped.ar : r.skipped.en, note: r.skipped }, 409);
+  return c.json({ ticket: ticketView(r.ticket) });
+});
+
+residentRouter.post('/goals/:id/check', async (c) => {
+  const g = mine(c);
+  if (!g?.watch) return c.json({ error: 'This goal watches nothing' }, 404);
+  return c.json(await check(g));
+});
+
+// ---- tickets -------------------------------------------------------------------------------------------
+residentRouter.get('/tickets', (c) => c.json({ tickets: R.listTickets(c.get('user').id, Math.min(200, Number(c.req.query('limit') || 40))).map(ticketView) }));
+
+/** Something to do once, from the page or another surface: a ticket with no goal behind it. */
+residentRouter.post('/tickets', async (c) => {
+  const u = c.get('user');
+  const b = await body(c);
+  const brief = text(b.brief, 4000);
+  if (!brief) return c.json({ error: 'Say what the agent should do' }, 400);
+  const ag = b.agentId ? getAgent(String(b.agentId)) : undefined;
+  if (b.agentId && (!ag || ag.user_id !== u.id || ag.status !== 'on')) return c.json({ error: 'Pick one of your agents' }, 400);
+  const r = submit({ userId: u.id, source: 'manual', why: 'You asked for it', brief, title: text(b.title, 120) || brief.slice(0, 80), agentId: ag?.id ?? null });
+  if ('skipped' in r) return c.json({ error: u.locale === 'ar' ? r.skipped.ar : r.skipped.en }, 409);
+  return c.json({ ticket: ticketView(r.ticket) });
+});
+
+/** "Set aside": a failure leaves Needs you. */
+residentRouter.post('/tickets/:id/settle', (c) => {
+  const t = R.getTicket(c.req.param('id'));
+  if (!t || t.user_id !== c.get('user').id) return c.json({ error: 'Not found' }, 404);
+  R.setTicket(t.id, { settled: 1 });
+  return c.json({ ok: true });
+});
+
+residentRouter.post('/tickets/:id/retry', (c) => {
+  const u = c.get('user');
+  const t = R.getTicket(c.req.param('id'));
+  if (!t || t.user_id !== u.id) return c.json({ error: 'Not found' }, 404);
+  const g = t.goal_id ? R.getGoal(t.goal_id) : undefined;
+  // A goal runs as it is now; one-off work runs again with the same mandate.
+  const r = g && g.status !== 'archived' ? runNow(g) : submit({ userId: u.id, source: 'manual', why: 'You asked to try again', mandate: { ...t.mandate, source: { ...t.mandate.source, kind: 'manual' } } });
+  if ('skipped' in r) return c.json({ error: u.locale === 'ar' ? r.skipped.ar : r.skipped.en }, 409);
+  R.setTicket(t.id, { settled: 1 });
+  return c.json({ ticket: ticketView(r.ticket) });
+});
+
+residentRouter.post('/tickets/:id/stop', (c) => {
+  const u = c.get('user');
+  const t = R.getTicket(c.req.param('id'));
+  if (!t || t.user_id !== u.id) return c.json({ error: 'Not found' }, 404);
+  if (t.status === 'queued') {
+    R.setTicket(t.id, { status: 'stopped', ended_at: new Date().toISOString(), settled: 1, note: { en: 'You stopped it before it started', ar: 'أوقفته قبل أن يبدأ' } });
+    return c.json({ ok: true });
+  }
+  if (!t.job_id) return c.json({ ok: true });
+  const r: any = stopJob(u, t.job_id);
+  if (r.error) return c.json({ error: r.error }, r.status);
+  R.setTicket(t.id, { settled: 1 });
+  return c.json({ ok: true });
+});
+
+residentRouter.post('/pause', async (c) => {
+  const b = await body(c);
+  pause(c.get('user').id, !!b.on);
+  return c.json(stateOf(c.get('user')));
+});
+
+// ---- agents -------------------------------------------------------------------------------------------
+const myAgent = (c: Context<AppEnv>): AgentRow | null => {
+  const a = getAgent(c.req.param('id') as string);
+  return a && a.user_id === c.get('user').id && a.status !== 'archived' ? a : null;
+};
+/** A model the person may pick, or null for their default. */
+function readAlias(v: unknown, userId: string): string | null | 'bad' {
+  if (v === null || v === '' || v === undefined) return null;
+  // The same choice the chat's model picker gives: the organisation's models only when it lets people pick.
+  const av = availableFor(userId);
+  const pick = av.aliases.find((a) => a.id === String(v) && (av.picker || a.personal || a.isDefault));
+  return pick ? pick.id : 'bad';
+}
+function readAgent(b: any, userId: string, partial: boolean) {
+  const out: { name?: string; purpose?: string; instructions?: string; aliasId?: string | null; tools?: string[] | null } = {};
+  if (b.purpose !== undefined) out.purpose = text(b.purpose, 160);
+  if (!partial || b.name !== undefined) {
+    out.name = text(b.name, 40).replace(/^@+/, '');
+    if (!out.name) return 'Give the agent a short name';
+    if (/\s{2,}|[\n@]/.test(out.name)) return 'Use a short name without @';
+  }
+  if (b.instructions !== undefined) out.instructions = text(b.instructions, 4000);
+  if (b.aliasId !== undefined) {
+    const a = readAlias(b.aliasId, userId);
+    if (a === 'bad') return 'That model is not available to you.';
+    out.aliasId = a;
+  }
+  if (b.tools !== undefined) out.tools = toolList(b.tools);
+  return out;
+}
+const agentError = (c: Context<AppEnv>, e: unknown) => {
+  if (e instanceof AgentError) return c.json({ error: e.message }, 400);
+  throw e;
+};
+
+residentRouter.get('/agents', (c) => {
+  const u = c.get('user');
+  defaultAgent(u.id);
+  return c.json({ agents: listRoster(u.id).map(agentView), max: agentCap(u.id) });
+});
+
+residentRouter.post('/agents', async (c) => {
+  const u = c.get('user');
+  const p = readAgent(await body(c), u.id, false);
+  if (typeof p === 'string') return c.json({ error: p }, 400);
+  try {
+    const a = insertAgent({ userId: u.id, name: p.name!, purpose: p.purpose, instructions: p.instructions, aliasId: p.aliasId, tools: p.tools });
+    record({ actor: u.id, actorType: 'user', action: 'agent.created', subject: a.id, summary: `Added the agent ${a.name}` });
+    return c.json({ agent: agentView(a) });
+  } catch (e) {
+    return agentError(c, e);
+  }
+});
+
+residentRouter.patch('/agents/:id', async (c) => {
+  const u = c.get('user');
+  const a0 = myAgent(c);
+  if (!a0) return c.json({ error: 'Agent not found' }, 404);
+  const p = readAgent(await body(c), u.id, true);
+  if (typeof p === 'string') return c.json({ error: p }, 400);
+  try {
+    const a = updateAgent(a0.id, p)!;
+    record({ actor: u.id, actorType: 'user', action: 'agent.changed', subject: a.id, summary: `Changed the agent ${a.name}`, data: { fields: Object.keys(p) } });
+    return c.json({ agent: agentView(a) });
+  } catch (e) {
+    return agentError(c, e);
+  }
+});
+
+/** Pause an agent (its goals wait, its place is free) or turn it on again when there is a place. */
+residentRouter.post('/agents/:id/pause', async (c) => {
+  const u = c.get('user');
+  const a = myAgent(c);
+  if (!a) return c.json({ error: 'Agent not found' }, 404);
+  if (a.is_default) return c.json({ error: 'The first agent stays on. Pause everything with the Pause button instead.' }, 400);
+  const paused = (await body(c)).paused !== false;
+  try {
+    pauseAgent(a.id, paused);
+  } catch (e) {
+    return agentError(c, e);
+  }
+  record({ actor: u.id, actorType: 'user', action: paused ? 'agent.paused' : 'agent.resumed', subject: a.id, summary: `${paused ? 'Paused' : 'Turned on'} the agent ${a.name}` });
+  syncSchedules();
+  return c.json({ agent: agentView(getAgent(a.id)!) });
+});
+
+/** The default agent stays; another one stops, and its goals go to the default. */
+residentRouter.post('/agents/:id/archive', (c) => {
+  const u = c.get('user');
+  const a = myAgent(c);
+  if (!a) return c.json({ error: 'Agent not found' }, 404);
+  if (a.is_default) return c.json({ error: 'The first agent stays. Change it instead.' }, 400);
+  archiveAgent(a.id);
+  record({ actor: u.id, actorType: 'user', action: 'agent.archived', subject: a.id, summary: `Archived the agent ${a.name}` });
+  syncSchedules();
+  return c.json({ ok: true });
+});
+
+residentRouter.get('/agents/:id/journal', (c) => {
+  const a = myAgent(c);
+  if (!a) return c.json({ error: 'Agent not found' }, 404);
+  return c.json({ entries: listEntries(a.id, Math.min(200, Number(c.req.query('limit') || 60))).map(entryView) });
+});
+
+/** The person closes an open item in an agent's journal. */
+residentRouter.post('/journal/:id/close', (c) => {
+  const e = getEntry(c.req.param('id'));
+  if (!e || e.user_id !== c.get('user').id) return c.json({ error: 'Not found' }, 404);
+  closeEntry(e.id);
+  return c.json({ ok: true });
+});
+
+// ---- reach ---------------------------------------------------------------------------------------------
+const reach = (fn: (c: Context<AppEnv>) => any) => async (c: Context<AppEnv>) => {
+  try {
+    return c.json(await fn(c));
+  } catch (e) {
+    if (e instanceof ReachError) return c.json({ error: e.message }, e.status as any);
+    if ((e as Error).name === 'TypeError') return c.json({ error: 'Could not reach Telegram. Check the internet connection.' }, 502);
+    throw e;
+  }
+};
+residentRouter.get('/reach', (c) => c.json(reachView(c.get('user').id)));
+// Settings → Reaching you: the rule's settings, today's count, and each way Sullam can reach this person.
+residentRouter.get('/reach/state', (c) => {
+  const u = c.get('user');
+  const p = getPrefs(u.id);
+  return c.json({
+    prefs: { quiet: p.quiet, dailyCap: p.dailyCap, lapseHours: p.lapseHours, hideDetails: p.hideDetails },
+    today: reachToday(u.id),
+    channels: { mac: config.desktop, telegram: reachView(u.id).telegram, phones: subsOf(u.id).length },
+  });
+});
+residentRouter.post('/reach/telegram', reach(async (c) => connectTelegram(c.get('user').id, (await body(c)).token)));
+residentRouter.post('/reach/telegram/pair', reach((c) => newPairCode(c.get('user').id)));
+residentRouter.post('/reach/telegram/forward', reach(async (c) => setForward(c.get('user').id, !!(await body(c)).on)));
+residentRouter.post('/reach/telegram/off', reach((c) => disconnectTelegram(c.get('user').id)));
+
+// ---- noticing: cards in the chat, reminders, and the person's settings for both ------------------------
+const HHMM = /^([01]\d|2[0-3]):[0-5]\d$/;
+function noticeView(n: NoticeRow) {
+  const r = n.kind === 'reminder' && n.ref?.reminderId ? getReminder(n.ref.reminderId) : undefined;
+  return { ...n, reminder: r ? { id: r.id, status: r.status, due_at: r.due_at } : null, ics: n.kind === 'event' ? `resident/notices/${n.id}/event.ics` : null };
+}
+const noticeCall = (fn: (c: Context<AppEnv>, userId: string) => any) => async (c: Context<AppEnv>) => {
+  try {
+    const n = await fn(c, c.get('user').id);
+    return c.json({ notice: noticeView(n) });
+  } catch (e) {
+    if (e instanceof NoticeError) return c.json({ error: e.message }, e.message === 'Not found' ? 404 : 400);
+    return c.json({ error: plainError(e, undefined, 'notice') }, 502);
+  }
+};
+
+residentRouter.get('/notices', (c) => {
+  const u = c.get('user');
+  const threadId = c.req.query('thread');
+  if (threadId) {
+    const t = A.getThread(threadId);
+    if (!t || t.user_id !== u.id) return c.json({ notices: [] });
+    return c.json({ notices: threadNotices(threadId).map(noticeView) });
+  }
+  return c.json({ notices: recentNotices(u.id, new Date(Date.now() - 14 * 86_400_000).toISOString()).map(noticeView) });
+});
+residentRouter.post('/notices/:id/add', noticeCall((c, uid) => addNotice(uid, c.req.param('id') as string)));
+residentRouter.post('/notices/:id/dismiss', noticeCall((c, uid) => dismissNotice(uid, c.req.param('id') as string)));
+residentRouter.post('/notices/:id/undo', noticeCall((c, uid) => undoNotice(uid, c.req.param('id') as string)));
+residentRouter.patch('/notices/:id', noticeCall(async (c, uid) => editNotice(uid, c.req.param('id') as string, await body(c))));
+residentRouter.post('/notices/:id/always', async (c) => {
+  const u = c.get('user');
+  const n = getNotice(c.req.param('id'));
+  if (!n || n.user_id !== u.id || n.kind === 'reminder') return c.json({ error: 'Not found' }, 404);
+  const b = await body(c);
+  return c.json({ prefs: setAlways(u.id, n.kind, b.on !== false, n.id) });
+});
+/** The meeting as a calendar file, for whoever has no calendar connected. */
+residentRouter.get('/notices/:id/event.ics', (c) => {
+  const n = getNotice(c.req.param('id'));
+  if (!n || n.user_id !== c.get('user').id || n.kind !== 'event') return c.json({ error: 'Not found' }, 404);
+  const name = n.title.replace(/[^\p{L}\p{N} _-]+/gu, '').trim().slice(0, 60) || 'event';
+  return new Response(icsOf(n), { headers: { 'Content-Type': 'text/calendar; charset=utf-8', 'Content-Disposition': `attachment; filename="event.ics"; filename*=UTF-8''${encodeURIComponent(name)}.ics` } });
+});
+
+residentRouter.get('/prefs', (c) => {
+  const u = c.get('user');
+  return c.json({ prefs: getPrefs(u.id), target: targetFor(u.id), targets: targets(u.id), background: backgroundOptions(u.id), alwaysAfter: ALWAYS_AFTER });
+});
+residentRouter.patch('/prefs', async (c) => {
+  const u = c.get('user');
+  const b = await body(c);
+  const p: Partial<Prefs> = {};
+  if (b.noticing !== undefined) p.noticing = !!b.noticing;
+  if (b.backgroundAlias !== undefined) {
+    const a = readAlias(b.backgroundAlias, u.id);
+    if (a === 'bad') return c.json({ error: 'That model is not available to you.' }, 400);
+    p.backgroundAlias = a;
+  }
+  if (b.calendar !== undefined) {
+    const v = String(b.calendar);
+    if (v !== 'auto' && !targets(u.id).some((t) => t.id === v)) return c.json({ error: 'That calendar is not available.' }, 400);
+    p.calendar = v as Prefs['calendar'];
+  }
+  if (b.appleCalendar !== undefined) p.appleCalendar = text(b.appleCalendar, 80) || null;
+  if (b.always !== undefined) {
+    const cur = getPrefs(u.id).always;
+    p.always = { ...cur, ...(b.always?.event !== undefined ? { event: !!b.always.event } : {}), ...(b.always?.goal !== undefined ? { goal: !!b.always.goal } : {}) };
+  }
+  if (b.quiet !== undefined) {
+    const q = { ...getPrefs(u.id).quiet, ...(b.quiet || {}) };
+    if (!HHMM.test(q.from) || !HHMM.test(q.to)) return c.json({ error: 'Quiet hours need times like 22:00.' }, 400);
+    p.quiet = { on: !!q.on, from: q.from, to: q.to };
+  }
+  if (b.dailyCap !== undefined) {
+    const n = Number(b.dailyCap);
+    if (!Number.isInteger(n) || n < 1 || n > 50) return c.json({ error: 'The daily limit must be 1 to 50.' }, 400);
+    p.dailyCap = n;
+  }
+  if (b.lapseHours !== undefined) {
+    const n = Number(b.lapseHours);
+    if (!Number.isInteger(n) || n < 0 || n > 72) return c.json({ error: 'A request may wait 0 to 72 hours (0: until it is answered).' }, 400);
+    p.lapseHours = n;
+  }
+  if (b.hideDetails !== undefined) p.hideDetails = !!b.hideDetails;
+  if (b.maxAgents !== undefined) {
+    const n = Number(b.maxAgents);
+    if (!Number.isInteger(n) || n < AGENT_CAP.min || n > AGENT_CAP.max) return c.json({ error: `The limit must be ${AGENT_CAP.min} to ${AGENT_CAP.max}.` }, 400);
+    if (n < listAgents(u.id).length) return c.json({ error: `You have ${listAgents(u.id).length} agents on. Pause or archive some first.` }, 400);
+    p.maxAgents = n;
+  }
+  if (b.makeAgents !== undefined) {
+    if (b.makeAgents !== 'ask' && b.makeAgents !== 'free') return c.json({ error: 'Choose ask or free.' }, 400);
+    p.makeAgents = b.makeAgents;
+  }
+  if (b.brief !== undefined) {
+    const v = { ...getPrefs(u.id).brief, ...(b.brief || {}) };
+    if (!HHMM.test(v.at)) return c.json({ error: 'The brief needs a time like 07:30.' }, 400);
+    p.brief = { on: !!v.on, at: v.at };
+  }
+  const prefs = setPrefs(u.id, p);
+  record({ actor: u.id, actorType: 'user', action: 'agent.prefs.changed', summary: 'Changed what the agent notices and how it reminds', data: { fields: Object.keys(p) } });
+  return c.json({ prefs, target: targetFor(u.id), targets: targets(u.id), background: backgroundOptions(u.id), alwaysAfter: ALWAYS_AFTER });
+});
+
+// ---- reminders -----------------------------------------------------------------------------------------
+const myReminder = (c: Context<AppEnv>) => {
+  const r = getReminder(c.req.param('id') as string);
+  return r && r.user_id === c.get('user').id ? r : null;
+};
+residentRouter.get('/reminders', (c) => c.json({ reminders: upcomingReminders(c.get('user').id, 100) }));
+residentRouter.post('/reminders', async (c) => {
+  const u = c.get('user');
+  const b = await body(c);
+  const t = text(b.text, 300);
+  const due = typeof b.due === 'string' ? localToDate(b.due) : null;
+  if (!t) return c.json({ error: 'Say what to be reminded of.' }, 400);
+  if (!due || due.getTime() < Date.now() - 60_000) return c.json({ error: 'Pick a time that is still ahead.' }, 400);
+  try {
+    return c.json({ reminder: insertReminder({ userId: u.id, text: t, dueAt: due.toISOString(), source: 'manual' }) });
+  } catch (e) {
+    return c.json({ error: plainError(e, undefined, 'reminder') }, 400);
+  }
+});
+residentRouter.patch('/reminders/:id', async (c) => {
+  const r = myReminder(c);
+  if (!r) return c.json({ error: 'Not found' }, 404);
+  const b = await body(c);
+  const p: Parameters<typeof setReminder>[1] = {};
+  if (b.text !== undefined) {
+    p.text = text(b.text, 300);
+    if (!p.text) return c.json({ error: 'Say what to be reminded of.' }, 400);
+  }
+  if (b.due !== undefined) {
+    const due = typeof b.due === 'string' ? localToDate(b.due) : null;
+    if (!due || due.getTime() < Date.now() - 60_000) return c.json({ error: 'Pick a time that is still ahead.' }, 400);
+    Object.assign(p, { due_at: due.toISOString(), status: 'pending', sent_at: null });
+  }
+  return c.json({ reminder: setReminder(r.id, p) });
+});
+residentRouter.post('/reminders/:id/done', (c) => {
+  const r = myReminder(c);
+  if (!r) return c.json({ error: 'Not found' }, 404);
+  return c.json({ reminder: setReminder(r.id, { status: 'done', done_at: new Date().toISOString() }) });
+});
+residentRouter.post('/reminders/:id/cancel', (c) => {
+  const r = myReminder(c);
+  if (!r) return c.json({ error: 'Not found' }, 404);
+  return c.json({ reminder: setReminder(r.id, { status: 'cancelled', done_at: new Date().toISOString() }) });
+});
+/** Later: in an hour, tomorrow at nine, or a given time. */
+residentRouter.post('/reminders/:id/snooze', async (c) => {
+  const u = c.get('user');
+  const b = await body(c);
+  const until = b.until ? (typeof b.until === 'string' ? localToDate(b.until) : null) : snoozeUntil(b.choice === 'tomorrow' ? 'tomorrow' : 'hour');
+  if (!until) return c.json({ error: 'Pick a time in the future.' }, 400);
+  try {
+    return c.json({ reminder: snoozeReminder(u.id, c.req.param('id'), until) });
+  } catch (e) {
+    return c.json({ error: plainError(e, undefined, 'snooze') }, (e as Error).message === 'Not found' ? 404 : 400);
+  }
+});
+/** Back to waiting: a reminder marked done or cancelled by mistake. */
+residentRouter.post('/reminders/:id/reopen', (c) => {
+  const r = myReminder(c);
+  if (!r) return c.json({ error: 'Not found' }, 404);
+  const ahead = Date.parse(r.due_at) > Date.now();
+  return c.json({ reminder: setReminder(r.id, { status: ahead ? 'pending' : 'sent', done_at: null }) });
+});
+
+// ---- long work -------------------------------------------------------------------------------------------
+/** A run as the Agent page shows it: where it stands, its note, and what its current part is doing. */
+function longView(l: LongRow) {
+  const part = l.status === 'running' ? R.listTickets(l.user_id, 60).find((t) => t.mandate.long?.id === l.id && OPEN_TICKET.includes(t.status)) : undefined;
+  return {
+    id: l.id,
+    title: l.title,
+    brief: l.brief,
+    status: l.status,
+    reason: l.reason,
+    hours: l.hours,
+    part: l.part,
+    streak: l.streak,
+    note: l.note,
+    threadId: l.thread_id,
+    agentId: l.agent_id,
+    agent: l.agent_id ? (getAgent(l.agent_id)?.name ?? null) : null,
+    working: part ? part.status : null,
+    createdAt: l.created_at,
+    deadlineAt: l.deadline_at,
+    endedAt: l.ended_at,
+  };
+}
+const longFail = (c: Context<AppEnv>, e: unknown) => {
+  if (e instanceof LongError) return c.json({ error: e.message }, e.status as 400 | 404 | 409);
+  throw e;
+};
+residentRouter.get('/long', (c) => c.json({ runs: listLong(c.get('user').id, 12).map(longView), maxHours: LONG_MAX_HOURS, partMinutes: longPartMinutes(), atOnce: LONG_AT_ONCE }));
+residentRouter.post('/long', async (c) => {
+  const u = c.get('user');
+  const b = await body(c);
+  const agentId = typeof b.agentId === 'string' && b.agentId ? b.agentId : null;
+  if (agentId && getAgent(agentId)?.user_id !== u.id) return c.json({ error: 'Not found' }, 404);
+  try {
+    return c.json({ run: longView(startLong({ userId: u.id, brief: text(b.brief, 4000), title: text(b.title, 120) || undefined, hours: Number(b.hours), agentId })) });
+  } catch (e) {
+    return longFail(c, e);
+  }
+});
+residentRouter.post('/long/:id/stop', (c) => {
+  try {
+    return c.json({ run: longView(stopLong(c.get('user').id, c.req.param('id'), 'person')) });
+  } catch (e) {
+    return longFail(c, e);
+  }
+});
+residentRouter.post('/long/:id/resume', (c) => {
+  try {
+    return c.json({ run: longView(resumeLong(c.get('user').id, c.req.param('id'))) });
+  } catch (e) {
+    return longFail(c, e);
+  }
+});
+residentRouter.get('/long/:id', (c) => {
+  const l = getLong(c.req.param('id'));
+  return l && l.user_id === c.get('user').id ? c.json({ run: longView(l) }) : c.json({ error: 'Not found' }, 404);
+});
+
+// ---- upkeep: concerns for everyone; storage, limits and the trim switch for whoever looks after this computer ----
+residentRouter.get('/concerns', (c) => c.json({ concerns: concernsFor(c.get('user').id) }));
+residentRouter.post('/concerns/check', (c) => c.json({ concerns: noticeConcerns(c.get('user').id) }));
+const keeper = (c: Context<AppEnv>) => (can(c.get('user'), 'admin') ? null : c.json({ error: 'Only whoever looks after this computer can change this.' }, 403));
+residentRouter.get('/upkeep', (c) => keeper(c) ?? c.json(storageView()));
+residentRouter.patch('/upkeep', async (c) => {
+  const no = keeper(c);
+  if (no) return no;
+  const b = await body(c);
+  if (typeof b.trimSteps !== 'boolean') return c.json({ error: 'Say whether to trim: trimSteps true or false.' }, 400);
+  setUpkeepPrefs({ trimSteps: b.trimSteps }, c.get('user').id);
+  return c.json(storageView());
+});
+residentRouter.post('/upkeep/trim', (c) => {
+  const no = keeper(c);
+  if (no) return no;
+  trimSteps(new Date(), true);
+  return c.json(storageView());
+});

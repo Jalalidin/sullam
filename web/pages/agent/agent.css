@@ -1,0 +1,230 @@
+/* Agent area: one box to hand over a task, then the tasks by what they need. */
+.agent-page { width: 100%; max-width: 760px; margin: 0 auto; display: flex; flex-direction: column; gap: 26px; padding-top: clamp(20px, 7vh, 72px); }
+/* With no task yet the box sits where the new-chat box does. */
+.main:has(> .agent-page) {
+  background:
+    radial-gradient(900px 440px at 22% -120px, var(--dawn-1), transparent 70%),
+    var(--paper);
+  background-attachment: local;
+}
+.main:has(> .agent-page.idle) { display: flex; flex-direction: column; }
+.agent-page.idle { flex: 1; justify-content: center; padding-top: 0; padding-bottom: max(60px, 16vh); }
+.agent-hero { display: flex; flex-direction: column; align-items: stretch; gap: 12px; }
+.agent-mark { align-self: center; width: 44px; height: 44px; border-radius: var(--r); display: grid; place-items: center; background: var(--brand-deep); color: var(--brand-deep-ink); --mark-top: var(--spark-on-dark); }
+.agent-hero h1 { font-family: var(--display); font-weight: 600; font-size: var(--fs-display); line-height: 1.1; letter-spacing: var(--display-track); text-align: center; }
+.agent-sub { max-width: 520px; margin: 0 auto 6px; text-align: center; color: var(--ink-2); font-size: var(--fs-body); line-height: 1.55; }
+.agent-hero .ag-composer { z-index: 3; border-radius: var(--r-l); padding: 14px 14px 10px; }
+.agent-reach { display: flex; flex-wrap: wrap; align-items: center; justify-content: center; gap: 6px; margin-top: 2px; }
+.agent-reach > .tiny { margin-inline-end: 2px; }
+.agent-chip { display: inline-flex; align-items: center; gap: 6px; height: 28px; padding: 0 11px; border: 1px solid var(--line); border-radius: var(--r-pill); background: color-mix(in oklab, var(--surface) 78%, transparent); color: var(--ink-2); font-size: var(--fs-small); text-decoration: none; transition: border-color 140ms, background 140ms, color 140ms; }
+.agent-chip:hover { border-color: var(--line-2); background: var(--surface); color: var(--ink); text-decoration: none; }
+.agent-chip svg { flex: none; color: var(--ink-3); }
+.agent-note { display: flex; align-items: center; justify-content: center; gap: 5px; text-align: center; }
+.agent-note svg { flex: none; }
+
+.agent-group > .caps { padding: 0 4px 8px; }
+.agent-list { display: flex; flex-direction: column; border: 1px solid var(--edge); border-radius: var(--r-l); background: var(--surface); overflow: hidden; }
+.agent-row { display: flex; align-items: center; gap: 12px; min-height: 54px; padding: 9px 14px; color: var(--ink); text-decoration: none; }
+.agent-row + .agent-row { border-top: 1px solid var(--edge); }
+.agent-row:hover { background: var(--fill); text-decoration: none; }
+.agent-row:focus-visible { outline: none; box-shadow: inset var(--focus); }
+.agent-row-ico { flex: none; width: 20px; display: grid; place-items: center; color: var(--ink-3); }
+.agent-row-ico .spinner { width: 15px; height: 15px; border-width: 1.5px; }
+.agent-row.done .agent-row-ico { color: var(--ok); }
+.agent-row.waiting .agent-row-ico { color: var(--attention-ink); }
+.agent-row:is(.failed, .stopped) .agent-row-ico { color: var(--danger); }
+.agent-row-txt { flex: 1; min-width: 0; display: flex; flex-direction: column; gap: 1px; }
+.agent-row-txt b { font-size: var(--fs-body); font-weight: 550; }
+.agent-row > .tiny { flex: none; }
+.agent-row-go { flex: none; color: var(--ink-4); }
+
+@media (max-width: 560px) {
+  .agent-page { gap: 20px; padding-top: 12px; }
+  .agent-sub { font-size: var(--fs-body); }
+}
+
+/* The Agent page: the orb and its line, what needs you, the box, work in hand, goals, the phone, lately. */
+.ag2-page { width: 100%; max-width: 780px; margin: 0 auto; display: flex; flex-direction: column; gap: 28px; padding-top: clamp(18px, 5vh, 48px); padding-bottom: 64px; }
+.main:has(> .ag2-page) {
+  background:
+    radial-gradient(900px 440px at 22% -120px, var(--dawn-1), transparent 70%),
+    var(--paper);
+  background-attachment: local;
+}
+.ag2-head { display: flex; align-items: center; gap: 16px; }
+.ag2-head-txt { flex: 1; min-width: 0; display: flex; flex-direction: column; gap: 3px; }
+.ag2-head h1 { font-family: var(--display); font-weight: 600; font-size: var(--fs-display); line-height: 1.1; letter-spacing: var(--display-track); }
+.ag2-line { display: flex; align-items: center; gap: 7px; min-width: 0; color: var(--ink-2); font-size: var(--fs-body); line-height: 1.45; }
+.ag2-line.attn { color: var(--attention-ink); font-weight: 550; }
+
+.ag2-section { display: flex; flex-direction: column; gap: 10px; }
+.ag2-section-head { display: flex; align-items: center; gap: 10px; min-height: 28px; padding: 0 2px; }
+.ag2-section-head h2 { flex: 1; display: flex; align-items: center; gap: 8px; font-size: var(--fs-read); font-weight: 650; color: var(--ink); }
+:root[dir="rtl"] .ag2-section-head h2 { letter-spacing: 0; text-transform: none; font-size: var(--fs-body); }
+.ag2-n { min-width: 18px; padding: 0 6px; border-radius: var(--r-pill); font-size: var(--fs-micro); line-height: 18px; text-align: center; letter-spacing: 0; }
+.ag2-n.attn { background: var(--accent); color: var(--accent-ink); }
+.ag2-lead { color: var(--ink-2); font-size: var(--fs-body); line-height: 1.55; padding: 0 2px; }
+
+.ag2-ask .ag-composer { border-radius: var(--r-l); padding: 12px 12px 8px; }
+.ag2-needs { display: flex; flex-direction: column; gap: 12px; }
+.ag2-need { display: flex; flex-direction: column; gap: 6px; }
+.ag2-from { display: flex; align-items: center; gap: 5px; padding: 0 4px; min-width: 0; }
+.ag2-from a { color: var(--ink-2); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+
+.ag2-list { display: flex; flex-direction: column; border: 1px solid var(--edge); border-radius: var(--r-l); background: var(--surface); overflow: hidden; }
+/* One place at a time under the box: the tabs, then that place's sections. */
+.ag2-tabs { margin-bottom: -8px; }
+.ag2-tab-body { display: flex; flex-direction: column; gap: 28px; }
+.ag2-row { display: flex; align-items: center; gap: 8px; min-height: 54px; padding: 0 12px 0 0; }
+:root[dir="rtl"] .ag2-row { padding: 0 0 0 12px; }
+.ag2-row + .ag2-row { border-top: 1px solid var(--edge); }
+.ag2-row-main { flex: 1; min-width: 0; display: flex; align-items: center; gap: 12px; padding: 9px 4px 9px 14px; color: var(--ink); text-decoration: none; align-self: stretch; }
+:root[dir="rtl"] .ag2-row-main { padding: 9px 14px 9px 4px; }
+a.ag2-row-main:hover { text-decoration: none; }
+.ag2-row:has(a.ag2-row-main:hover) { background: var(--fill); }
+a.ag2-row-main:focus-visible { outline: none; box-shadow: inset var(--focus); }
+.ag2-row-ico { flex: none; width: 20px; display: grid; place-items: center; color: var(--ink-3); }
+.ag2-row-ico .spinner { width: 15px; height: 15px; border-width: 1.5px; }
+.ag2-row-ico.done { color: var(--ok); }
+.ag2-row-ico.waiting { color: var(--attention-ink); }
+.ag2-row-ico:is(.failed, .stopped) { color: var(--danger); }
+.ag2-row-txt { flex: 1; min-width: 0; display: flex; flex-direction: column; gap: 1px; }
+.ag2-row-txt b { font-size: var(--fs-body); font-weight: 550; }
+.ag2-row.quiet .ag2-row-txt b, .ag2-row.skipped .ag2-row-txt b { font-weight: 450; color: var(--ink-2); }
+.ag2-when { flex: none; }
+.ag2-more { align-self: center; }
+
+.ag2-goal { display: flex; align-items: flex-start; gap: 12px; padding: 13px 12px 13px 14px; }
+:root[dir="rtl"] .ag2-goal { padding: 13px 14px 13px 12px; }
+.ag2-goal + .ag2-goal { border-top: 1px solid var(--edge); }
+.ag2-goal > .switch { margin-top: 2px; }
+.ag2-goal-txt { flex: 1; min-width: 0; display: flex; flex-direction: column; gap: 2px; }
+.ag2-goal-txt b { font-size: var(--fs-body); font-weight: 600; }
+.ag2-goal.off .ag2-goal-txt b { color: var(--ink-3); }
+.ag2-last a { color: var(--ink-2); }
+.ag2-err { display: inline-flex; align-items: center; gap: 4px; color: var(--danger); }
+/* Which kind of thing a row of "What runs by itself" is (goals.tsx WorkflowRow). */
+.ag2-kind { display: inline-flex; align-items: center; gap: 3px; font-weight: 550; color: var(--ink-2); }
+.ag2-goal-acts { flex: none; display: flex; align-items: center; gap: 2px; }
+.ag2-pulse { width: 7px; height: 7px; border-radius: 50%; background: var(--spark); animation: side-agent-breathe 1.6s ease-in-out infinite; }
+@media (prefers-reduced-motion: reduce) { .ag2-pulse { animation: none; } }
+
+.ag2-starters { display: grid; grid-template-columns: repeat(auto-fill, minmax(220px, 1fr)); gap: 8px; }
+.ag2-starter { display: flex; align-items: center; gap: 12px; padding: 12px 14px; border: 1px solid transparent; border-radius: var(--r); background: var(--fill); color: var(--ink); text-align: start; cursor: pointer; font: inherit; transition: background 140ms, transform 140ms var(--ease); }
+.ag2-starter:hover { background: var(--fill-2); }
+.ag2-starter:active { transform: scale(0.98); }
+.ag2-starter:focus-visible { outline: none; box-shadow: var(--focus); }
+/* A ready-made goal: its icon on a small tile of the page's own colour. */
+.ag2-starter svg { box-sizing: content-box; flex: none; padding: 8px; border-radius: var(--r-s); background: var(--surface); color: var(--ink-2); }
+.ag2-starter > span { display: flex; flex-direction: column; gap: 2px; min-width: 0; }
+.ag2-starter b { font-size: var(--fs-body); font-weight: 550; }
+
+.ag2-form { display: flex; flex-direction: column; gap: 14px; }
+.ag2-form-row { display: flex; gap: 12px; }
+.ag2-form-row > .field { flex: 1; }
+.ag2-form-note { display: flex; align-items: center; gap: 5px; }
+.ag2-form-note svg { flex: none; }
+.ag2-check { display: flex; align-items: flex-start; gap: 10px; cursor: pointer; }
+.ag2-check > .switch { margin-top: 1px; }
+.ag2-check > span { display: flex; flex-direction: column; gap: 2px; }
+.ag2-check b { font-size: var(--fs-body); font-weight: 550; }
+
+.ag2-phone { display: flex; align-items: flex-start; gap: 14px; }
+.ag2-phone-ico { flex: none; width: 36px; height: 36px; border-radius: 50%; display: grid; place-items: center; background: var(--fill); color: var(--ink-2); }
+.ag2-phone-body { flex: 1; min-width: 0; display: flex; flex-direction: column; gap: 10px; }
+.ag2-phone-body > b { font-size: var(--fs-body); font-weight: 600; }
+.ag2-steps { margin: 0; padding-inline-start: 20px; display: flex; flex-direction: column; gap: 3px; color: var(--ink-2); }
+.ag2-phone-row { display: flex; gap: 8px; align-items: center; flex-wrap: wrap; }
+.ag2-phone-row > .input { flex: 1; min-width: 200px; font-family: var(--mono); font-size: var(--fs-small); }
+.ag2-code { align-self: flex-start; padding: 8px 16px; border: 1px solid var(--line-2); border-radius: var(--r-s); background: var(--surface-2); font-family: var(--mono); font-size: 22px; font-weight: 600; letter-spacing: 0.22em; }
+
+/* Agents: one row each, the first letter as its mark; the form shows its journal. */
+button.ag2-row-main { background: none; border: 0; font: inherit; text-align: start; cursor: pointer; }
+.ag2-row:has(button.ag2-row-main:hover) { background: var(--fill); }
+button.ag2-row-main:focus-visible { outline: none; box-shadow: inset var(--focus); }
+.ag2-agent-mark { flex: none; width: 34px; height: 34px; border-radius: 50%; display: grid; place-items: center; background: var(--fill); color: var(--ink-2); font-weight: 650; font-size: var(--fs-small); }
+.ag2-agents-note { padding: 0 4px; }
+.ag2-form-left { margin-inline-end: auto; }
+.ag2-journal { display: flex; flex-direction: column; gap: 6px; padding-top: 4px; }
+.ag2-journal > .caps { font-size: var(--fs-micro); color: var(--ink-3); }
+.ag2-entry { display: flex; align-items: center; gap: 10px; min-height: 30px; padding: 4px 0; border-top: 1px solid var(--edge); }
+.ag2-entry-kind { flex: none; min-width: 64px; color: var(--ink-3); }
+.ag2-entry.open .ag2-entry-kind { color: var(--attention-ink); }
+.ag2-entry-txt { flex: 1; min-width: 0; overflow-wrap: anywhere; }
+.ag2-entry-txt a { color: var(--ink-2); }
+
+@media (max-width: 560px) {
+  .ag2-page { gap: 22px; padding-top: 12px; }
+  .ag2-goal { flex-wrap: wrap; }
+  .ag2-goal-acts { width: 100%; justify-content: flex-end; }
+  .ag2-form-row { flex-direction: column; }
+}
+
+/* Noticing and reminders */
+.ag2-notice { display: flex; flex-direction: column; gap: 14px; }
+.ag2-notice-row { display: flex; align-items: center; gap: 10px; flex-wrap: wrap; }
+.ag2-notice-row > .grow { display: flex; flex-direction: column; gap: 2px; min-width: 180px; }
+.ag2-notice-row > .select { width: auto; max-width: 100%; flex: 0 1 300px; }
+.ag2-notice-times { padding-inline-start: 46px; }
+.ag2-notice-times > .input { width: 132px; }
+.ag2-notice-num { width: 80px; }
+
+/* Reminders */
+.ag2-rem { display: flex; align-items: center; gap: 12px; padding-block: 10px; padding-inline: 14px 10px; }
+.ag2-rem + .ag2-rem, .ag2-rem + .ag2-rem-form, .ag2-rem-form + .ag2-rem { border-top: 1px solid var(--edge); }
+.ag2-rem-icon { flex: none; color: var(--ink-3); }
+.ag2-rem.due .ag2-rem-icon { color: var(--accent); }
+.ag2-rem-txt { flex: 1; min-width: 0; display: flex; flex-direction: column; gap: 2px; }
+.ag2-rem-txt b { font-size: var(--fs-body); font-weight: 600; overflow-wrap: anywhere; }
+.ag2-rem-acts { flex: none; display: flex; align-items: center; gap: 2px; flex-wrap: wrap; justify-content: flex-end; }
+.ag2-rem-form { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; }
+.ag2-list .ag2-rem-form { border: 0; border-radius: 0; box-shadow: none; }
+.ag2-rem-form .grow { flex: 1 1 220px; min-width: 0; }
+.ag2-rem-form-acts { display: flex; gap: 6px; margin-inline-start: auto; }
+.ag2-more { border: 0; border-top: 1px solid var(--edge); background: transparent; color: var(--ink-2); font: inherit; font-size: var(--fs-small); padding: 9px 14px; text-align: start; cursor: pointer; }
+.ag2-more:hover { color: var(--ink); background: var(--fill); }
+.ag2-brief-time { width: 132px; }
+/* Concerns */
+.ag2-concern .ag2-rem-icon { color: var(--attention); }
+.ag2-concern-msg { overflow-wrap: anywhere; display: -webkit-box; -webkit-line-clamp: 2; -webkit-box-orient: vertical; overflow: hidden; }
+
+/* Long work */
+.ag2-long { display: flex; flex-direction: column; }
+.ag2-long + .ag2-long { border-top: 1px solid var(--edge); }
+.ag2-long-main { display: flex; align-items: center; gap: 12px; padding-block: 10px; padding-inline: 14px 10px; }
+.ag2-long-icon { flex: none; color: var(--ink-3); }
+.ag2-long.live .ag2-long-icon { color: var(--accent); }
+.ag2-long.asking .ag2-long-icon { color: var(--attention); }
+.ag2-long-txt { flex: 1; min-width: 0; display: flex; flex-direction: column; gap: 2px; }
+.ag2-long-txt b { font-size: var(--fs-body); font-weight: 600; overflow-wrap: anywhere; }
+.ag2-long-next { color: var(--ink-2); overflow-wrap: anywhere; }
+.ag2-long-acts { flex: none; display: flex; align-items: center; gap: 2px; flex-wrap: wrap; justify-content: flex-end; }
+.ag2-long-note { padding-block: 0 10px; padding-inline: 41px 14px; font-size: var(--fs-small); }
+.ag2-long-note summary { cursor: pointer; color: var(--ink-2); width: fit-content; }
+.ag2-long-note summary:hover { color: var(--ink); }
+.ag2-long-note h4 { margin: 8px 0 2px; font-size: var(--fs-small); font-weight: 600; color: var(--ink-3); }
+.ag2-long-note ul { margin: 0; padding-inline-start: 18px; display: flex; flex-direction: column; gap: 2px; }
+.ag2-long-note p { margin: 8px 0 0; white-space: pre-wrap; }
+.ag2-long-form .ag2-rem-form-acts { margin-inline-start: auto; }
+@media (max-width: 720px) {
+  .ag2-rem { flex-wrap: wrap; }
+  .ag2-rem-acts { width: 100%; justify-content: flex-start; padding-inline-start: 27px; }
+  .ag2-long-main { flex-wrap: wrap; }
+  .ag2-long-acts { width: 100%; justify-content: flex-start; padding-inline-start: 27px; }
+}
+
+/* The roster: how many are on, small tags beside a name, and the two rules the person sets. */
+.ag2-count { margin-inline-start: 8px; font-size: var(--fs-small); font-weight: 500; color: var(--ink-3); font-variant-numeric: tabular-nums; }
+.ag2-tag { margin-inline-start: 8px; font-weight: 500; vertical-align: 1px; }
+.ag2-row.paused .ag2-agent-mark { opacity: 0.45; }
+.ag2-agent-rules { display: flex; flex-direction: column; margin-top: 4px; border: 1px solid var(--edge); border-radius: var(--r-l); background: var(--surface); }
+.ag2-rule { display: flex; align-items: center; gap: 14px; padding: 12px 14px; }
+.ag2-rule + .ag2-rule { border-top: 1px solid var(--edge); }
+.ag2-rule > span { flex: 1; min-width: 0; display: flex; flex-direction: column; gap: 2px; }
+.ag2-rule b { font-weight: 600; font-size: var(--fs-body); }
+.ag2-cap { width: auto; min-width: 76px; flex: none; }
+
+/* Today's limit for Sullam's own work is reached. */
+.ag2-paused { display: flex; align-items: center; gap: 10px; padding: 10px 14px; border: 1px solid var(--edge); border-radius: var(--r); background: var(--surface); color: var(--ink-2); font-size: var(--fs-small); }
+.ag2-paused > svg { flex: none; }
+

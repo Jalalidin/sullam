@@ -1,0 +1,40 @@
+id: inquiries
+name: { en: Citizen Inquiries Desk, ar: مكتب استفسارات المتعاملين }
+description:
+  en: "Questions from citizens and businesses by email, portal, phone and walk-in, answered from published policy in the citizen's language."
+  ar: "استفسارات المواطنين والمنشآت الواردة عبر البريد الإلكتروني والبوابة والهاتف ومراكز الخدمة، ويُجاب عنها من السياسات المنشورة بلغة المتعامل."
+owner: u_sara
+members: [u_sara]
+module: inquiries
+icon: messages-square
+inbox: { entity: inquiry, filter: { status: [new, drafted] } }
+collections: [Guides, Policies, Circulars]
+tasks:
+  - id: draft-replies
+    name: { en: Draft replies to inquiries, ar: صياغة الردود على الاستفسارات }
+    description:
+      en: "Draft a reply in the citizen's language, citing the FAQ and policy sections. A person reviews and sends it."
+      ar: "صياغة رد بلغة المتعامل مع الإشارة إلى الأسئلة الشائعة وبنود السياسة، ويراجعه موظف ثم يرسله."
+    rung: draft
+    ladder:
+      suggest: { min_cases: 50, min_accept: 0.90, min_lower: 0.80, safety: 1 }
+      draft: { min_cases: 200, min_accept: 0.97, min_lower: 0.94, safety: 1 }
+      act: { allowed: false, note: "Client policy: no autonomous sends in 2026" }
+starters:
+  - en: "7 new inquiries are waiting, 3 of them in Arabic. Draft replies?"
+    ar: "7 استفسارات جديدة بانتظار الرد، منها 3 باللغة العربية. هل أصوغ الردود؟"
+  - en: "INQ-2026-1196 asks whether the food truck relief still applies in January. Draft a reply citing Circular 07/2026?"
+    ar: "يسأل الاستفسار INQ-2026-1196 عن سريان تخفيض رسوم عربات الطعام في يناير. هل أصوغ ردًا يستند إلى التعميم رقم 07/2026؟"
+rules:
+  - id: r1
+    text:
+      en: "Reply in the language the citizen used."
+      ar: "يكون الرد بلغة المتعامل نفسها."
+    origin: person
+    by: u_sara
+  - id: r2
+    text:
+      en: "Never confirm a refund. Escalate refund requests to the Licensing Section."
+      ar: "لا يُؤكَّد أي استرداد للرسوم، وتُحال طلبات الاسترداد إلى قسم الترخيص."
+    origin: person
+    by: u_sara

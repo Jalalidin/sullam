@@ -1,0 +1,383 @@
+# One entry per library file. Everything here is fictional demo content.
+files:
+  # Policies
+  - path: policies/trade-licence-policy-v3.en.md
+    title: Trade Licence Policy
+    title_ar: سياسة الرخص التجارية
+    collection: Policies
+    lang: en
+    version: "3.0"
+    valid_from: 2026-01-01
+    valid_to: null
+    classification: internal
+    acl: [all]
+    owner: u_khalid
+    desk: licensing
+    pair: policies/trade-licence-policy-v3.ar.md
+  - path: policies/trade-licence-policy-v3.ar.md
+    title: Trade Licence Policy
+    title_ar: سياسة الرخص التجارية
+    collection: Policies
+    lang: ar
+    version: "3.0"
+    valid_from: 2026-01-01
+    valid_to: null
+    classification: internal
+    acl: [all]
+    owner: u_khalid
+    desk: licensing
+    pair: policies/trade-licence-policy-v3.en.md
+  - path: policies/trade-licence-policy-v2.en.md
+    title: Trade Licence Policy (superseded)
+    title_ar: سياسة الرخص التجارية (ملغاة)
+    collection: Policies
+    lang: en
+    version: "2.0"
+    valid_from: 2024-01-01
+    valid_to: 2025-12-31
+    classification: internal
+    acl: [all]
+    owner: u_khalid
+    desk: licensing
+  - path: policies/fee-schedule-2026.en.md
+    title: Fee Schedule 2026
+    title_ar: جدول الرسوم لعام 2026
+    collection: Policies
+    lang: en
+    version: "2026"
+    valid_from: 2026-01-01
+    valid_to: 2026-12-31
+    classification: public
+    acl: [all]
+    owner: u_khalid
+    desk: licensing
+    pair: policies/fee-schedule-2026.ar.md
+  - path: policies/fee-schedule-2026.ar.md
+    title: Fee Schedule 2026
+    title_ar: جدول الرسوم لعام 2026
+    collection: Policies
+    lang: ar
+    version: "2026"
+    valid_from: 2026-01-01
+    valid_to: 2026-12-31
+    classification: public
+    acl: [all]
+    owner: u_khalid
+    desk: licensing
+    pair: policies/fee-schedule-2026.en.md
+  # Circulars
+  - path: circulars/circular-07-2026-food-truck-relief.en.md
+    title: "Circular 07/2026: Temporary Fee Relief for Food Trucks"
+    title_ar: "التعميم رقم 07/2026: تخفيض مؤقت لرسوم عربات الطعام المتنقلة"
+    collection: Circulars
+    lang: en
+    version: "07/2026"
+    valid_from: 2026-07-01
+    valid_to: 2026-12-31
+    classification: public
+    acl: [all]
+    owner: u_khalid
+    desk: licensing
+    pair: circulars/circular-07-2026-food-truck-relief.ar.md
+  - path: circulars/circular-07-2026-food-truck-relief.ar.md
+    title: "Circular 07/2026: Temporary Fee Relief for Food Trucks"
+    title_ar: "التعميم رقم 07/2026: تخفيض مؤقت لرسوم عربات الطعام المتنقلة"
+    collection: Circulars
+    lang: ar
+    version: "07/2026"
+    valid_from: 2026-07-01
+    valid_to: 2026-12-31
+    classification: public
+    acl: [all]
+    owner: u_khalid
+    desk: licensing
+    pair: circulars/circular-07-2026-food-truck-relief.en.md
+  # Templates
+  - path: templates/letter-approval.en.md
+    title: "Template: Approval Letter"
+    title_ar: "نموذج: خطاب الموافقة"
+    collection: Templates
+    lang: en
+    version: "3.0"
+    valid_from: 2026-01-01
+    valid_to: null
+    classification: internal
+    acl: [group:licensing, role:section_head, role:auditor, role:admin]
+    owner: u_khalid
+    desk: licensing
+    pair: templates/letter-approval.ar.md
+  - path: templates/letter-approval.ar.md
+    title: "Template: Approval Letter"
+    title_ar: "نموذج: خطاب الموافقة"
+    collection: Templates
+    lang: ar
+    version: "3.0"
+    valid_from: 2026-01-01
+    valid_to: null
+    classification: internal
+    acl: [group:licensing, role:section_head, role:auditor, role:admin]
+    owner: u_khalid
+    desk: licensing
+    pair: templates/letter-approval.en.md
+  - path: templates/letter-conditional-approval.en.md
+    title: "Template: Conditional Approval Letter"
+    title_ar: "نموذج: خطاب الموافقة المشروطة"
+    collection: Templates
+    lang: en
+    version: "3.0"
+    valid_from: 2026-01-01
+    valid_to: null
+    classification: internal
+    acl: [group:licensing, role:section_head, role:auditor, role:admin]
+    owner: u_khalid
+    desk: licensing
+    pair: templates/letter-conditional-approval.ar.md
+  - path: templates/letter-conditional-approval.ar.md
+    title: "Template: Conditional Approval Letter"
+    title_ar: "نموذج: خطاب الموافقة المشروطة"
+    collection: Templates
+    lang: ar
+    version: "3.0"
+    valid_from: 2026-01-01
+    valid_to: null
+    classification: internal
+    acl: [group:licensing, role:section_head, role:auditor, role:admin]
+    owner: u_khalid
+    desk: licensing
+    pair: templates/letter-conditional-approval.en.md
+  - path: templates/letter-request-info.en.md
+    title: "Template: Request for Information"
+    title_ar: "نموذج: طلب استيفاء معلومات"
+    collection: Templates
+    lang: en
+    version: "3.0"
+    valid_from: 2026-01-01
+    valid_to: null
+    classification: internal
+    acl: [group:licensing, role:section_head, role:auditor, role:admin]
+    owner: u_khalid
+    desk: licensing
+    pair: templates/letter-request-info.ar.md
+  - path: templates/letter-request-info.ar.md
+    title: "Template: Request for Information"
+    title_ar: "نموذج: طلب استيفاء معلومات"
+    collection: Templates
+    lang: ar
+    version: "3.0"
+    valid_from: 2026-01-01
+    valid_to: null
+    classification: internal
+    acl: [group:licensing, role:section_head, role:auditor, role:admin]
+    owner: u_khalid
+    desk: licensing
+    pair: templates/letter-request-info.en.md
+  - path: templates/letter-rejection.en.md
+    title: "Template: Rejection Letter"
+    title_ar: "نموذج: خطاب الرفض"
+    collection: Templates
+    lang: en
+    version: "3.0"
+    valid_from: 2026-01-01
+    valid_to: null
+    classification: internal
+    acl: [group:licensing, role:section_head, role:auditor, role:admin]
+    owner: u_khalid
+    desk: licensing
+    pair: templates/letter-rejection.ar.md
+  - path: templates/letter-rejection.ar.md
+    title: "Template: Rejection Letter"
+    title_ar: "نموذج: خطاب الرفض"
+    collection: Templates
+    lang: ar
+    version: "3.0"
+    valid_from: 2026-01-01
+    valid_to: null
+    classification: internal
+    acl: [group:licensing, role:section_head, role:auditor, role:admin]
+    owner: u_khalid
+    desk: licensing
+    pair: templates/letter-rejection.en.md
+  - path: templates/request-site-plan.en.md
+    title: "Template: Request for a Missing Site Plan"
+    title_ar: "نموذج: طلب مخطط الموقع الناقص"
+    collection: Templates
+    lang: en
+    version: "3.0"
+    valid_from: 2026-01-01
+    valid_to: null
+    classification: internal
+    acl: [group:licensing, role:section_head, role:auditor, role:admin]
+    owner: u_noura
+    desk: licensing
+    pair: templates/request-site-plan.ar.md
+  - path: templates/request-site-plan.ar.md
+    title: "Template: Request for a Missing Site Plan"
+    title_ar: "نموذج: طلب مخطط الموقع الناقص"
+    collection: Templates
+    lang: ar
+    version: "3.0"
+    valid_from: 2026-01-01
+    valid_to: null
+    classification: internal
+    acl: [group:licensing, role:section_head, role:auditor, role:admin]
+    owner: u_noura
+    desk: licensing
+    pair: templates/request-site-plan.en.md
+  - path: templates/investor-briefing-template.en.md
+    title: "Template: Investor Briefing"
+    title_ar: "نموذج: إحاطة المستثمر"
+    collection: Templates
+    lang: en
+    version: "1.0"
+    valid_from: 2026-01-01
+    valid_to: null
+    classification: internal
+    acl: [group:investment, role:admin, role:auditor]
+    owner: u_yousef
+    desk: investment
+  # Inspections
+  - path: inspections/food-business-inspection-checklist.en.md
+    title: Inspection Checklist for Food Businesses
+    title_ar: قائمة التحقق لتفتيش منشآت الأغذية
+    collection: Inspections
+    lang: en
+    version: "2026.1"
+    valid_from: 2026-01-01
+    valid_to: null
+    classification: internal
+    acl: [all]
+    owner: u_khalid
+    desk: licensing
+  # A scanned notice (no text layer) and the inspector's voice note: read by the built-in text and
+  # speech recognition when the pack is loaded, and marked as machine-read wherever they are cited.
+  - path: inspections/site-inspection-notice-ins-2026-0731.pdf
+    title: "Site Inspection Notice INS-2026-0731 (Sufra Family Kitchen)"
+    title_ar: "إشعار تفتيش موقع INS-2026-0731 (مطعم سفرة العائلي)"
+    collection: Inspections
+    lang: en
+    version: null
+    valid_from: 2026-10-14
+    valid_to: null
+    classification: internal
+    acl: [group:licensing, role:auditor, role:admin]
+    owner: u_khalid
+    desk: licensing
+    tags: [inspection, TL-2026-0416, minor issues, scan]
+  - path: inspections/inspection-voice-note-0731.m4a
+    title: "Inspector's voice note, INS-2026-0731"
+    title_ar: "ملاحظة صوتية للمفتش، INS-2026-0731"
+    collection: Inspections
+    lang: en
+    version: null
+    valid_from: 2026-10-14
+    valid_to: null
+    classification: internal
+    acl: [group:licensing, role:auditor, role:admin]
+    owner: u_khalid
+    desk: licensing
+    tags: [inspection, TL-2026-0416, voice note]
+  # Guides
+  - path: guides/citizen-inquiries-faq.en.md
+    title: "Trade Licences: Frequently Asked Questions"
+    title_ar: "الرخص التجارية: الأسئلة الشائعة"
+    collection: Guides
+    lang: en
+    version: "2026-10"
+    valid_from: 2026-10-01
+    valid_to: null
+    classification: public
+    acl: [all]
+    owner: u_sara
+    desk: inquiries
+    pair: guides/citizen-inquiries-faq.ar.md
+  - path: guides/citizen-inquiries-faq.ar.md
+    title: "Trade Licences: Frequently Asked Questions"
+    title_ar: "الرخص التجارية: الأسئلة الشائعة"
+    collection: Guides
+    lang: ar
+    version: "2026-10"
+    valid_from: 2026-10-01
+    valid_to: null
+    classification: public
+    acl: [all]
+    owner: u_sara
+    desk: inquiries
+    pair: guides/citizen-inquiries-faq.en.md
+  - path: guides/investment-incentives-guide.en.md
+    title: Investing in Wadi Al Noor, Incentives Guide 2026
+    title_ar: الاستثمار في وادي النور، دليل الحوافز 2026
+    collection: Guides
+    lang: en
+    version: "2026"
+    valid_from: 2026-01-01
+    valid_to: 2026-12-31
+    classification: public
+    acl: [all]
+    owner: u_yousef
+    desk: investment
+  # Meetings
+  - path: meetings/licensing-weekly-2026-10-26.vtt
+    title: Licensing Section weekly sync, 26 October 2026
+    title_ar: الاجتماع الأسبوعي لقسم الترخيص، 26 أكتوبر 2026
+    collection: Meetings
+    lang: en
+    version: null
+    valid_from: 2026-10-26
+    valid_to: null
+    classification: internal
+    acl: [group:licensing, group:inquiries, role:auditor, role:admin]
+    owner: u_khalid
+    desk: licensing
+  # Internal
+  - path: internal/licensing-backlog-audit-q3.md
+    title: "Internal Audit Memo: Licensing Backlog and Fee Waivers, Q3 2026"
+    title_ar: "مذكرة التدقيق الداخلي: المعاملات المتراكمة والإعفاءات من الرسوم، الربع الثالث 2026"
+    collection: Internal
+    lang: en
+    version: "IA-2026-031"
+    valid_from: 2026-10-28
+    valid_to: null
+    classification: confidential
+    acl: [group:licensing, role:auditor, role:admin]
+    owner: u_omar
+    desk: licensing
+  # Datasets
+  - path: datasets/licences-issued-2026.csv
+    title: Trade licences issued in 2026, by month and activity
+    title_ar: الرخص التجارية الصادرة في 2026 حسب الشهر والنشاط
+    collection: Datasets
+    lang: en
+    version: "2026-10"
+    valid_from: 2026-01-01
+    valid_to: null
+    classification: internal
+    acl: [group:licensing, group:investment, role:section_head, role:auditor, role:admin]
+    owner: u_khalid
+    desk: licensing
+  # Images
+  - path: images/shop-front-licence.jpg
+    title: Licence displayed on a shop front
+    title_ar: عرض الرخصة على واجهة محل
+    collection: Images
+    lang: en
+    version: null
+    valid_from: 2026-09-14
+    valid_to: null
+    classification: internal
+    acl: [all]
+    owner: u_khalid
+    desk: licensing
+    caption: Shop front with the licence number displayed beside the door, Al Noor Souq
+    tags: [signage, licence display, shop front]
+
+# Questions nobody could answer from the library yet (demo).
+gaps:
+  - question: Do home-based bakeries need a food business licence?
+    by: u_sara
+    desk: inquiries
+    count: 2
+    at: 2026-10-29T11:05:00+04:00
+  - question: هل تحتاج الأكشاك المؤقتة في المهرجانات إلى رخصة منفصلة؟
+    by: u_noura
+    desk: licensing
+    at: 2026-10-30T13:40:00+04:00

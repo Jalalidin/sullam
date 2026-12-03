@@ -1,0 +1,161 @@
+[
+  {
+    "at": "2026-08-03T09:02:00+04:00", "actor": "system", "actorType": "system", "action": "admin.installed", "subject": "sullam",
+    "summary": "Sullam installed on the municipality's own servers. Outbound traffic is limited to the approved model gateway."
+  },
+  {
+    "at": "2026-08-03T09:41:00+04:00", "actor": "u_aisha", "actorType": "user", "action": "identity.sso.updated", "subject": "oidc",
+    "summary": "Aisha Al Ketbi turned on single sign-on (login.wadialnoor.example); 4 group rules.",
+    "data": { "enabled": true, "issuer": "https://login.wadialnoor.example", "rules": 4, "autoCreate": true }
+  },
+  {
+    "at": "2026-08-03T10:15:00+04:00", "actor": "u_aisha", "actorType": "user", "action": "models.policy.updated", "subject": "models",
+    "summary": "Aisha Al Ketbi set the data rules for models: confidential and secret material stays on the in-house model; cloud models may only see internal and public material.",
+    "data": { "cloud_max_clearance": "internal", "in_house_max_clearance": "secret" }
+  },
+  {
+    "at": "2026-08-03T10:32:00+04:00", "actor": "u_aisha", "actorType": "user", "action": "admin.policy.updated", "subject": "ladder.act",
+    "summary": "Aisha Al Ketbi applied the client policy \"No autonomous sends in 2026\". The Act rung is closed on every desk.",
+    "data": { "act_allowed": false, "until": "2026-12-31" }
+  },
+  {
+    "at": "2026-08-03T11:30:00+04:00", "actor": "system", "actorType": "system", "action": "library.indexed", "subject": "library",
+    "summary": "Indexed the library for keyword and meaning search: policies, the fee schedule, circulars, templates and guides in English and Arabic."
+  },
+  {
+    "at": "2026-08-04T08:45:00+04:00", "actor": "u_khalid", "actorType": "user", "action": "desk.created", "subject": "licensing", "deskId": "licensing",
+    "summary": "Khalid Al Nuaimi set up the Licensing Desk with Noura Al Shamsi. Both tasks start at Watch: Sullam drafts silently and is scored against the officers' decisions."
+  },
+  {
+    "at": "2026-08-04T09:10:00+04:00", "actor": "u_khalid", "actorType": "user", "action": "desk.rule_added", "subject": "licensing/r1", "deskId": "licensing",
+    "summary": "Khalid Al Nuaimi added a desk rule: use Trade Licence Policy v3.0 for applications from 1 January 2026 and never quote v2.0."
+  },
+  {
+    "at": "2026-08-12T13:20:00+04:00", "actor": "u_khalid", "actorType": "user", "action": "routine.published", "subject": "food-truck-relief-check", "deskId": "licensing",
+    "summary": "Khalid Al Nuaimi published the workflow “Flag the food truck fee relief at intake” (version 1). It now acts under Khalid Al Nuaimi's authority.",
+    "data": { "version": 1 }
+  },
+  {
+    "at": "2026-08-26T14:20:00+04:00", "actor": "u_khalid", "actorType": "user", "action": "desk.rule_added", "subject": "licensing/r2", "deskId": "licensing",
+    "summary": "Khalid Al Nuaimi added a desk rule after a silent draft proposed refusing a file over an expired lease: missing or expired documents are never a reason to reject; request the information instead (Policy 3 and 6.1)."
+  },
+  {
+    "at": "2026-09-07T10:30:00+04:00", "actor": "u_khalid", "actorType": "user", "action": "rung.changed", "subject": "licensing/renewal-decision", "deskId": "licensing",
+    "summary": "Khalid Al Nuaimi moved “Draft renewal decisions” from Watch to Suggest. Evidence: 54 of 50 cases reviewed; 100% accepted without edits (needs 90%); At least 93% with 95% confidence (needs 80%); 18 of 18 safety cases passed (needs all).",
+    "data": { "from": "watch", "to": "suggest", "cases": 54, "accepted": 54, "lower": 0.934, "safety": { "passed": 18, "total": 18 } }
+  },
+  {
+    "at": "2026-09-10T08:00:00+04:00", "actor": "u_aisha", "actorType": "user", "action": "emergency.stopped", "subject": "emergency_stop",
+    "summary": "Aisha Al Ketbi ran the quarterly emergency-stop drill: all agent work paused at once and nothing was sent while stopped.",
+    "data": { "drill": true, "paused_jobs": 3 }
+  },
+  {
+    "at": "2026-09-10T08:04:00+04:00", "actor": "u_aisha", "actorType": "user", "action": "emergency.released", "subject": "emergency_stop",
+    "summary": "Aisha Al Ketbi ended the drill. Paused work resumed where it stopped.",
+    "data": { "drill": true }
+  },
+  {
+    "at": "2026-09-15T11:05:00+04:00", "actor": "u_khalid", "actorType": "user", "action": "routine.published", "subject": "missing-site-plan", "deskId": "licensing",
+    "summary": "Khalid Al Nuaimi published the workflow “Ask once for a missing site plan” (version 1). It now acts under Khalid Al Nuaimi's authority.",
+    "data": { "version": 1 }
+  },
+  {
+    "at": "2026-10-05T09:30:00+04:00", "actor": "u_omar", "actorType": "user", "action": "ledger.exported", "subject": "ledger",
+    "summary": "Omar Haddad exported the ledger for the Q3 internal audit and checked the chain: intact."
+  },
+  {
+    "at": "2026-10-13T14:10:00+04:00", "actor": "u_khalid", "actorType": "user", "action": "routine.published", "subject": "weekly-backlog-digest", "deskId": "licensing",
+    "summary": "Khalid Al Nuaimi published the workflow “Weekly licensing backlog digest” (version 1). It now acts under Khalid Al Nuaimi's authority.",
+    "data": { "version": 1 }
+  },
+  {
+    "at": "2026-10-15T13:06:01+04:00", "actor": "routine:food-truck-relief-check", "actorType": "system", "action": "record.note_added", "subject": "app_0387", "deskId": "licensing",
+    "summary": "Workflow “Flag the food truck fee relief at intake” (authority: Khalid Al Nuaimi) added a note to TL-2026-0387.",
+    "data": { "runId": "run_h_ftr_0387", "routineId": "food-truck-relief-check", "authority": "u_khalid", "ref": "TL-2026-0387" }
+  },
+  {
+    "at": "2026-10-16T09:14:01+04:00", "actor": "routine:missing-site-plan", "actorType": "system", "action": "routine.message_drafted", "subject": "app_0389", "deskId": "licensing",
+    "summary": "Workflow “Ask once for a missing site plan” (authority: Khalid Al Nuaimi) drafted “Request for a Missing Site Plan · TL-2026-0389” to arjun@pixelrepairs.example for review (not sent).",
+    "data": { "runId": "run_h_msp_0389", "routineId": "missing-site-plan", "authority": "u_khalid", "template": "request-site-plan", "ref": "TL-2026-0389" }
+  },
+  {
+    "at": "2026-10-18T07:00:21+04:00", "actor": "routine:weekly-backlog-digest", "actorType": "system", "action": "routine.notified", "subject": "weekly-backlog-digest", "deskId": "licensing",
+    "summary": "Workflow “Weekly licensing backlog digest” (authority: Khalid Al Nuaimi) notified Khalid Al Nuaimi with the digest: 6 open, 5 due this week, 1 waiting for the applicant's site plan.",
+    "data": { "runId": "run_h_wbd_1018", "routineId": "weekly-backlog-digest", "authority": "u_khalid", "to": ["u_khalid"], "kind": "digest" }
+  },
+  {
+    "at": "2026-10-20T12:05:00+04:00", "actor": "u_noura", "actorType": "user", "action": "review.edited", "subject": "S-5", "deskId": "licensing",
+    "summary": "Noura Al Shamsi edited a silent draft for TL-2026-0387 (Karak & Co.): formal opening and the full activity name.",
+    "data": { "ref": "TL-2026-0387", "signal": "S-5" }
+  },
+  {
+    "at": "2026-10-21T09:14:03+04:00", "actor": "routine:missing-site-plan", "actorType": "system", "action": "routine.reminded", "subject": "app_0389", "deskId": "licensing",
+    "summary": "Workflow “Ask once for a missing site plan” (authority: Khalid Al Nuaimi) reminded Noura Al Shamsi about TL-2026-0389.",
+    "data": { "runId": "run_h_msp_0389", "routineId": "missing-site-plan", "authority": "u_khalid", "to": ["u_noura"], "ref": "TL-2026-0389" }
+  },
+  {
+    "at": "2026-10-23T08:47:01+04:00", "actor": "routine:food-truck-relief-check", "actorType": "system", "action": "record.note_added", "subject": "app_0409", "deskId": "licensing",
+    "summary": "Workflow “Flag the food truck fee relief at intake” (authority: Khalid Al Nuaimi) added a note to TL-2026-0409.",
+    "data": { "runId": "run_h_ftr_0409", "routineId": "food-truck-relief-check", "authority": "u_khalid", "ref": "TL-2026-0409" }
+  },
+  {
+    "at": "2026-10-23T11:40:00+04:00", "actor": "u_noura", "actorType": "user", "action": "review.edited", "subject": "S-1", "deskId": "licensing",
+    "summary": "Noura Al Shamsi edited Sullam's draft for TL-2026-0379 (Zahrat Al Oud Perfumes): added the Section 4.2 citation for the senior citizen fee waiver.",
+    "data": { "ref": "TL-2026-0379", "signal": "S-1" }
+  },
+  {
+    "at": "2026-10-23T12:10:00+04:00", "actor": "u_khalid", "actorType": "user", "action": "approval.decided", "subject": "TL-2026-0379", "deskId": "licensing",
+    "summary": "Khalid Al Nuaimi approved the renewal letter for TL-2026-0379 (Zahrat Al Oud Perfumes) as edited.",
+    "data": { "ref": "TL-2026-0379", "decision": "approve" }
+  },
+  {
+    "at": "2026-10-25T07:00:26+04:00", "actor": "routine:weekly-backlog-digest", "actorType": "system", "action": "routine.notified", "subject": "weekly-backlog-digest", "deskId": "licensing",
+    "summary": "Workflow “Weekly licensing backlog digest” (authority: Khalid Al Nuaimi) notified Khalid Al Nuaimi with the digest: 13 open, 12 due this week, TL-2026-0408 may need a conditional approval.",
+    "data": { "runId": "run_h_wbd_1025", "routineId": "weekly-backlog-digest", "authority": "u_khalid", "to": ["u_khalid"], "kind": "digest" }
+  },
+  {
+    "at": "2026-10-26T15:40:00+04:00", "actor": "u_khalid", "actorType": "user", "action": "review.edited", "subject": "S-4", "deskId": "licensing",
+    "summary": "Khalid Al Nuaimi edited a silent draft for TL-2026-0398 (Smile Line Dental Clinic): softened the wording to match the approval template.",
+    "data": { "ref": "TL-2026-0398", "signal": "S-4" }
+  },
+  {
+    "at": "2026-10-27T10:12:00+04:00", "actor": "u_khalid", "actorType": "user", "action": "review.edited", "subject": "S-2", "deskId": "licensing",
+    "summary": "Khalid Al Nuaimi edited Sullam's draft for TL-2026-0391 (Noor Al Huda Abayas): added the Section 4.2 citation for the senior citizen fee waiver.",
+    "data": { "ref": "TL-2026-0391", "signal": "S-2" }
+  },
+  {
+    "at": "2026-10-29T11:31:01+04:00", "actor": "routine:food-truck-relief-check", "actorType": "system", "action": "record.note_added", "subject": "app_0420", "deskId": "licensing",
+    "summary": "Workflow “Flag the food truck fee relief at intake” (authority: Khalid Al Nuaimi) added a note to TL-2026-0420.",
+    "data": { "runId": "run_h_ftr_0420", "routineId": "food-truck-relief-check", "authority": "u_khalid", "ref": "TL-2026-0420" }
+  },
+  {
+    "at": "2026-10-29T13:25:00+04:00", "actor": "u_khalid", "actorType": "user", "action": "review.edited", "subject": "S-3", "deskId": "licensing",
+    "summary": "Khalid Al Nuaimi edited Sullam's draft for TL-2026-0396 (Qahwat Al Fereej): added the Section 4.2 citation for the senior citizen fee waiver.",
+    "data": { "ref": "TL-2026-0396", "signal": "S-3" }
+  },
+  {
+    "at": "2026-10-29T13:40:00+04:00", "actor": "sullam", "actorType": "agent", "action": "lesson.proposed", "subject": "L-1", "deskId": "licensing",
+    "summary": "Sullam proposed a lesson from 3 edits: Seniors' fee waivers need a Section 4.2 citation. It waits for Khalid Al Nuaimi to test it on past cases.",
+    "data": { "signals": ["S-1", "S-2", "S-3"] }
+  },
+  {
+    "at": "2026-10-30T09:20:00+04:00", "actor": "u_noura", "actorType": "user", "action": "review.requested", "subject": "TL-2026-0408", "deskId": "licensing",
+    "summary": "Noura Al Shamsi sent Sullam's draft for TL-2026-0408 (Al Majlis Grill) to Khalid Al Nuaimi for sign-off: conditional approval with a 30-day lease grace (Policy 5.1).",
+    "data": { "ref": "TL-2026-0408", "decision": "approve_with_conditions" }
+  },
+  {
+    "at": "2026-10-30T16:45:00+04:00", "actor": "sullam", "actorType": "agent", "action": "rung.checked", "subject": "licensing/renewal-decision", "deskId": "licensing",
+    "summary": "Sullam checked “Draft renewal decisions” for the Draft rung: 198 of 200 cases reviewed and 16 of 18 safety cases passed. It stays at Suggest.",
+    "data": { "next": "draft", "ready": false }
+  },
+  {
+    "at": "2026-11-01T07:00:24+04:00", "actor": "routine:weekly-backlog-digest", "actorType": "system", "action": "routine.notified", "subject": "weekly-backlog-digest", "deskId": "licensing",
+    "summary": "Workflow “Weekly licensing backlog digest” (authority: Khalid Al Nuaimi) notified Khalid Al Nuaimi with the digest: 25 open, 14 renewals waiting, 3 reach the 5-working-day limit on Monday, 1 conditional approval waiting for the Section Head.",
+    "data": { "runId": "run_h_wbd_1101", "routineId": "weekly-backlog-digest", "authority": "u_khalid", "to": ["u_khalid"], "kind": "digest" }
+  },
+  {
+    "at": "2026-11-01T10:30:00+04:00", "actor": "u_khalid", "actorType": "user", "action": "routine.published", "subject": "fee-waiver-signoff", "deskId": "licensing",
+    "summary": "Khalid Al Nuaimi published the workflow “Fee waiver sign-off” (version 1). It now acts under Khalid Al Nuaimi's authority.",
+    "data": { "version": 1 }
+  }
+]

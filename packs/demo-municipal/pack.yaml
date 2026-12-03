@@ -1,0 +1,108 @@
+# Demo pack for Sullam. Everything in this pack is fictional: the municipality, people,
+# businesses, addresses, numbers and documents are invented for demonstration.
+id: demo-municipal
+version: 1.0.0
+tenant: { name: Wadi Al Noor Municipality, name_ar: بلدية وادي النور }
+terms:
+  desk: { en: Desk, ar: مكتب }
+  job: { en: Job, ar: مهمة }
+# The sample data was written as of this day. Its dates move with today, so the walk-through
+# shows the same overdue items and the same "Sullam noticed" moments on any later day.
+demo: { anchor: '2026-11-02' }
+theme: { logoText: "WN" }
+examples:         # wording the app shows as examples: suggested questions, routine ideas, a sample reference
+  ask:
+    - { en: "What does the policy say about senior citizens’ renewal fees?", ar: "ماذا تقول السياسة عن رسوم التجديد لكبار المواطنين؟" }
+    - { en: Show new licence applications, ar: اعرض طلبات الرخص الجديدة }
+    - { en: Do home-based bakeries need a licence?, ar: هل تحتاج المخابز المنزلية إلى رخصة؟ }
+  routines:
+    - en: "When a licence application moves to Under review and the site plan is missing, draft a request letter, wait 3 days, then remind the officer"
+      ar: "عندما ينتقل طلب الترخيص إلى قيد المراجعة ومخطط الموقع غير مرفق، صغ خطاب طلب المخطط ثم انتظر 3 أيام وذكّر الموظف"
+      short: { en: Missing site plan → letter → reminder, ar: مخطط ناقص ← خطاب ← تذكير }
+    - en: "Every Sunday at 7:00 send the section heads a summary of open applications"
+      ar: "كل يوم أحد الساعة 7 أرسل إلى رؤساء الأقسام ملخصًا للطلبات المفتوحة"
+      short: { en: Weekly backlog summary, ar: ملخص أسبوعي للطلبات }
+    - en: "When a new inquiry arrives, ask Sullam to draft a reply"
+      ar: "عند ورود استفسار جديد، اطلب من سُلّم صياغة رد"
+      short: { en: Draft a reply to every inquiry, ar: مسودة رد لكل استفسار }
+    - en: "When a licence application asks for a fee waiver, ask the section head to sign off within 8 hours, escalate to the director, then notify the officer"
+      ar: "عند طلب إعفاء من الرسوم في طلب ترخيص، اطلب اعتماد رئيس القسم خلال 8 ساعات وصعّد إلى المدير، ثم أشعر الموظف"
+      short: { en: Fee waiver → sign-off → escalate, ar: إعفاء ← اعتماد ← تصعيد }
+  routine_hint: { en: "For example: when an application has no site plan, ask for it once and wait 5 days", ar: "مثال: عندما يرد طلب دون مخطط موقع، اطلبه مرة واحدة ثم انتظر 5 أيام" }
+  step_prompt: { en: "For example: Draft a reply to this inquiry from approved sources and cite them.", ar: "مثال: صغ ردًا على هذا الاستفسار من المصادر المعتمدة مع ذكرها." }
+  reference: TL-2026-0408
+groups:           # how each group reads in a sentence ("notify the licensing team")
+  licensing: { en: the licensing team, ar: فريق الترخيص }
+  inquiries: { en: the citizen services team, ar: فريق خدمة المتعاملين }
+  investment: { en: the investment team, ar: فريق الاستثمار }
+personas:
+  - id: u_noura
+    name: Noura Al Shamsi
+    name_ar: نورة الشامسي
+    title: Licensing Officer
+    title_ar: موظفة ترخيص
+    email: noura.alshamsi@wadialnoor.example
+    roles: [officer]
+    groups: [licensing]
+    clearance: confidential
+    locale: ar
+  - id: u_khalid
+    name: Khalid Al Nuaimi
+    name_ar: خالد النعيمي
+    title: Head of Licensing Section
+    title_ar: رئيس قسم الترخيص
+    email: khalid.alnuaimi@wadialnoor.example
+    roles: [section_head, desk_owner]
+    groups: [licensing]
+    clearance: confidential
+    locale: en
+  - id: u_aisha
+    name: Aisha Al Ketbi
+    name_ar: عائشة الكتبي
+    title: Platform Administrator (IT)
+    title_ar: مسؤولة المنصة (تقنية المعلومات)
+    email: aisha.alketbi@wadialnoor.example
+    roles: [admin, security_admin]
+    groups: [it]
+    clearance: secret
+    locale: en
+  - id: u_omar
+    name: Omar Haddad
+    name_ar: عمر حداد
+    title: Internal Auditor
+    title_ar: مدقق داخلي
+    email: omar.haddad@wadialnoor.example
+    roles: [auditor]
+    groups: [audit]
+    clearance: confidential
+    locale: en
+  - id: u_sara
+    name: Sara Al Blooshi
+    name_ar: سارة البلوشي
+    title: Citizen Services Officer
+    title_ar: موظفة خدمة المتعاملين
+    email: sara.alblooshi@wadialnoor.example
+    roles: [officer]
+    groups: [inquiries]
+    clearance: internal
+    locale: en
+  - id: u_yousef
+    name: Yousef Al Hosani
+    name_ar: يوسف الحوسني
+    title: Investment Promotion Manager
+    title_ar: مدير ترويج الاستثمار
+    email: yousef.alhosani@wadialnoor.example
+    roles: [desk_owner]
+    groups: [investment]
+    clearance: internal
+    locale: ar
+  - id: u_mariam
+    name: Mariam Al Falasi
+    name_ar: مريم الفلاسي
+    title: Director of Municipal Services
+    title_ar: مديرة الخدمات البلدية
+    email: mariam.alfalasi@wadialnoor.example
+    roles: [director]
+    groups: [management]
+    clearance: confidential
+    locale: en

@@ -1,0 +1,167 @@
+// Sessions and the signed-in user. Client SSO (OIDC) lives in admin/identity.ts and calls
+// createSession() after it has verified the ID token.
+import type { Context, MiddlewareHandler } from 'hono';
+import { getCookie, setCookie, deleteCookie } from 'hono/cookie';
+import crypto from 'node:crypto';
+import { config } from './config.ts';
+import { all, get, run, now, uid, hydrate, J } from './db.ts';
+import { can, type User } from './policy.ts';
+
+// door: how the request reached the desktop app's server (see server/phone/door.ts); unset on a team server.
+// device: the paired phone a session belongs to.
+export type AppEnv = { Variables: { user: User; session?: string; door?: 'local' | 'phone'; device?: string } };
+
+const COOKIE = 'sullam_session';
+const DAY = 24 * 3600 * 1000;
+// A phone's session rides on every request over the network, so it is short; the phone renews it
+// quietly from its device credential, which only ever travels to the renewal address.
+const PHONE_SESSION_HOURS = 24;
+
+export function toUser(row: any): User {
+  const r = hydrate(row);
+  return {
+    id: r.id,
+    email: r.email,
+    name: r.name,
+    name_ar: r.name_ar,
+    title: r.title,
+    title_ar: r.title_ar,
+    roles: r.roles || [],
+    groups: r.groups || [],
+    clearance: r.clearance || 'internal',
+    locale: r.locale || 'en',
+  };
+}
+
+export function getUserById(id: string): User | undefined {
+  const row = get('SELECT * FROM users WHERE id = ?', id);
+  return row ? toUser(row) : undefined;
+}
+
+export function listUsers(): any[] {
+  return all('SELECT * FROM users ORDER BY name').map(hydrate);
+}
+
+/** People only: integration accounts are left out (they never sign in or get assigned work). */
+export function listPeople(): any[] {
+  return listUsers().filter((u) => !(u.roles || []).includes('service') && u.source !== 'removed');
+}
+
+export function upsertUser(u: Partial<User> & { id?: string; email?: string; name: string; source?: string; external_id?: string; title?: string; title_ar?: string }) {
+  const existing = u.id ? get('SELECT id FROM users WHERE id = ?', u.id) : u.email ? get('SELECT id FROM users WHERE email = ?', u.email) : undefined;
+  const id = (existing as any)?.id || u.id || uid('u_');
+  if (existing) {
+    run(
+      'UPDATE users SET email=COALESCE(?,email), name=?, name_ar=COALESCE(?,name_ar), title=COALESCE(?,title), title_ar=COALESCE(?,title_ar), roles_json=COALESCE(?,roles_json), groups_json=COALESCE(?,groups_json), clearance=COALESCE(?,clearance), last_seen=? WHERE id=?',
+      u.email ?? null,
+      u.name,
+      u.name_ar ?? null,
+      u.title ?? null,
+      u.title_ar ?? null,
+      u.roles ? J(u.roles) : null,
+      u.groups ? J(u.groups) : null,
+      u.clearance ?? null,
+      now(),
+      id,
+    );
+  } else {
+    run(
+      'INSERT INTO users (id, email, name, name_ar, title, title_ar, roles_json, groups_json, clearance, locale, source, external_id, created_at) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?)',
+      id,
+      u.email ?? null,
+      u.name,
+      u.name_ar ?? null,
+      u.title ?? null,
+      u.title_ar ?? null,
+      J(u.roles || ['staff']),
+      J(u.groups || []),
+      u.clearance || 'internal',
+      u.locale || 'en',
+      u.source || 'local',
+      u.external_id ?? null,
+      now(),
+    );
+  }
+  return getUserById(id)!;
+}
+
+export function createSession(c: Context, userId: string, via = 'demo', deviceId?: string) {
+  const id = crypto.randomBytes(24).toString('base64url');
+  const phone = c.get('door') === 'phone';
+  const seconds = phone ? PHONE_SESSION_HOURS * 3600 : 7 * 24 * 3600;
+  run('INSERT INTO sessions (id, user_id, created_at, expires_at, via, device_id) VALUES (?,?,?,?,?,?)', id, userId, now(), new Date(Date.now() + seconds * 1000).toISOString(), via, deviceId ?? null);
+  // Secure whenever the page is served over https (the session cookie never travels in clear): always
+  // on the phone door, and on an installation whose public address is https. The phone's is Strict as
+  // well: its pages are public and every call is to this same site, so nothing is lost.
+  setCookie(c, COOKIE, id, { httpOnly: true, sameSite: phone ? 'Strict' : 'Lax', path: '/', maxAge: seconds, secure: phone || config.server.publicUrl.startsWith('https:') });
+  run('UPDATE users SET last_seen = ? WHERE id = ?', now(), userId);
+  return id;
+}
+
+/** Removes expired sessions; run at start and every few hours so the table does not grow forever. */
+export function pruneSessions() {
+  return run('DELETE FROM sessions WHERE expires_at < ?', now()).changes;
+}
+
+export function destroySession(c: Context) {
+  const id = getCookie(c, COOKIE);
+  if (id) run('DELETE FROM sessions WHERE id = ?', id);
+  deleteCookie(c, COOKIE, { path: '/' });
+}
+
+function userFromToken(header?: string | null): User | undefined {
+  if (!header?.startsWith('Bearer ')) return undefined;
+  const token = header.slice(7).trim();
+  const hash = crypto.createHash('sha256').update(token).digest('hex');
+  const t = get<any>('SELECT * FROM api_tokens WHERE token_hash = ?', hash);
+  if (!t) return undefined;
+  // Only tokens granted the api (or *) scope may call the REST API; /mcp and /a2a check their own scopes.
+  const scopes: string[] = JSON.parse(t.scopes_json || '[]');
+  if (!scopes.includes('api') && !scopes.includes('*')) return undefined;
+  run('UPDATE api_tokens SET last_used = ? WHERE id = ?', now(), t.id);
+  return getUserById(t.user_id);
+}
+
+/** Resolves the user from the session cookie or an API token. Does not reject. */
+export const loadUser: MiddlewareHandler<AppEnv> = async (c, next) => {
+  const sid = getCookie(c, COOKIE);
+  const door = c.get('door');
+  let user: User | undefined;
+  if (sid) {
+    const s = get<any>('SELECT * FROM sessions WHERE id = ?', sid);
+    // A session stays on the door it was made at: a phone's is useless on this computer and the
+    // other way round. Revoking a phone deletes its sessions, so the next request is already refused.
+    const fits = door === 'phone' ? !!s?.device_id : door === 'local' ? !s?.device_id : true;
+    if (s && s.expires_at > now() && fits) {
+      user = getUserById(s.user_id);
+      c.set('session', sid);
+      if (s.device_id) c.set('device', s.device_id);
+    }
+  }
+  // An API token is for programs on this computer or on a team server, never for the phone door.
+  if (!user && door !== 'phone') user = userFromToken(c.req.header('authorization'));
+  if (user) c.set('user', user);
+  await next();
+};
+
+export const requireUser: MiddlewareHandler<AppEnv> = async (c, next) => {
+  if (!c.get('user')) return c.json({ error: 'Sign in first.' }, 401);
+  await next();
+};
+
+export function requirePerm(permission: string): MiddlewareHandler<AppEnv> {
+  return async (c, next) => {
+    const u = c.get('user');
+    if (!u) return c.json({ error: 'Sign in first.' }, 401);
+    if (!can(u, permission)) return c.json({ error: `Your role cannot do this (${permission}).` }, 403);
+    await next();
+  };
+}
+
+export function newApiToken(userId: string, name: string, scopes: string[] = ['mcp']) {
+  const token = 'sk_sullam_' + crypto.randomBytes(24).toString('base64url');
+  const hash = crypto.createHash('sha256').update(token).digest('hex');
+  const id = uid('tok_');
+  run('INSERT INTO api_tokens (id, name, token_hash, user_id, scopes_json, created_at) VALUES (?,?,?,?,?,?)', id, name, hash, userId, J(scopes), now());
+  return { id, token };
+}

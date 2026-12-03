@@ -1,0 +1,18 @@
+/* Pairing a phone (web/shell/Pair.tsx): one card in the middle of the screen, sized for a thumb. */
+.pair { min-height: 100dvh; display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 18px; padding: calc(20px + var(--safe-t)) calc(20px + var(--safe-r)) calc(20px + var(--safe-b)) calc(20px + var(--safe-l)); background: radial-gradient(640px 420px at 50% 0%, var(--dawn-1), transparent 72%), var(--paper); }
+.pair-lang { position: absolute; top: calc(12px + var(--safe-t)); inset-inline-end: calc(12px + var(--safe-r)); }
+.pair-card { width: min(400px, 100%); display: flex; flex-direction: column; align-items: stretch; gap: 16px; padding: 30px 24px 24px; border: 1px solid var(--line); border-radius: var(--r-l); background: var(--surface); box-shadow: var(--shadow-3); animation: rise 240ms var(--ease) both; }
+.pair-form { display: flex; flex-direction: column; gap: 12px; text-align: center; }
+.pair-form h1 { font-family: var(--display); font-size: var(--fs-title); font-weight: 600; letter-spacing: var(--display-track); line-height: 1.2; }
+:root[lang="ar"] .pair-form h1 { font-family: var(--arabic); }
+.pair-form p { color: var(--ink-2); font-size: var(--fs-body); line-height: 1.5; }
+.pair-code input { width: 100%; height: 64px; padding: 0 8px; text-align: center; font-family: var(--mono); font-size: var(--fs-display); font-weight: 600; letter-spacing: 0.3em; text-indent: 0.3em; font-variant-numeric: tabular-nums; color: var(--ink); background: var(--surface-2); border: 1px solid var(--line-2); border-radius: var(--r); outline: none; transition: border-color 140ms var(--ease), box-shadow 140ms var(--ease); }
+.pair-code input::placeholder { color: var(--line-3); }
+.pair-code input:focus { border-color: var(--accent); box-shadow: var(--focus); }
+.pair-code input[aria-invalid="true"] { border-color: var(--danger-line); }
+.pair-error { color: var(--danger); font-size: var(--fs-small); line-height: 1.45; }
+.pair-form .btn.lg { justify-content: center; }
+.pair-steps { margin: 4px 0; padding: 0; list-style: none; display: grid; gap: 4px; text-align: start; }
+.pair-steps li { display: flex; align-items: center; gap: 12px; padding: 12px; border-radius: var(--r-s); background: var(--surface-2); color: var(--ink); font-size: var(--fs-body); }
+.pair-steps li > svg { flex: none; color: var(--ink-2); }
+.pair-foot { max-width: 34ch; text-align: center; color: var(--ink-3); font-size: var(--fs-small); line-height: 1.5; }

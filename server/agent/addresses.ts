@@ -1,0 +1,103 @@
+// Where a web address came from (stage 13). Once a conversation has read outside text, a page or an email
+// can tell Sullam to open an address it builds itself, with what it read tucked inside: reading that page
+// would carry it out. So, there, an address opens without asking only when it came from the person (an
+// address or a site they wrote), or Sullam saw it in what a tool returned (a search result, a link on a
+// page): those existed before, so they cannot hold anything Sullam read. Anything else waits for the person.
+import { all, get, registerMigration, run } from '../db.ts';
+import * as S from './store.ts';
+
+registerMigration(
+  '150_known_addresses',
+  `CREATE TABLE known_addresses (job_id TEXT NOT NULL, thread_id TEXT, url TEXT NOT NULL, at TEXT NOT NULL, PRIMARY KEY (job_id, url));
+CREATE INDEX known_addresses_thread ON known_addresses(thread_id, url);`,
+);
+
+const URL_RE = /\bhttps?:\/\/[^\s"'<>()[\]{}`]+/gi;
+
+/** One form for an address: lower-case scheme and host, no "www.", no fragment, no trailing slash or punctuation. */
+export function addressKey(raw: string): string | null {
+  const s = String(raw || '')
+    .trim()
+    .replace(/[.,;:!?'"»”’]+$/, '');
+  try {
+    const u = new URL(s);
+    if (u.protocol !== 'http:' && u.protocol !== 'https:') return null;
+    const host = u.hostname.toLowerCase().replace(/^www\./, '');
+    const p = u.pathname.replace(/\/+$/, '');
+    return `${host}${u.port ? `:${u.port}` : ''}${p}${u.search}`;
+  } catch {
+    return null;
+  }
+}
+const hostKey = (raw: string) => {
+  try {
+    return new URL(raw).hostname.toLowerCase().replace(/^www\./, '');
+  } catch {
+    return null;
+  }
+};
+
+export const addressesIn = (text: string) => [...new Set((String(text || '').match(URL_RE) || []).map(addressKey).filter((x): x is string => !!x))];
+
+/** Remembers the addresses a tool's answer showed, leaving out the ones the call itself was given. */
+export function noteAddresses(job: { id: string; thread_id?: string | null }, text: string, args: unknown) {
+  const given = new Set(addressesIn(JSON.stringify(args ?? '')));
+  const at = new Date().toISOString();
+  let n = 0;
+  for (const k of addressesIn(text)) {
+    if (given.has(k)) continue;
+    run('INSERT OR IGNORE INTO known_addresses (job_id, thread_id, url, at) VALUES (?, ?, ?, ?)', job.id, job.thread_id ?? null, k, at);
+    if (++n >= 300) break;
+  }
+}
+
+/** A conversation and the ones it was branched from. */
+function threadLine(threadId: string) {
+  const ids = [threadId];
+  for (let i = 0; i < 4; i++) {
+    const up = get<{ parent_id: string | null }>('SELECT parent_id FROM threads WHERE id = ?', ids[ids.length - 1])?.parent_id;
+    if (!up || ids.includes(up)) break;
+    ids.push(up);
+  }
+  return ids;
+}
+/** The work and the work that asked it (a helper's search counts for its parent, and the other way round). */
+function jobLine(jobId: string) {
+  const ids = [jobId];
+  for (let i = 0; i < 3; i++) {
+    const up = (S.getJob(ids[ids.length - 1]) as any)?.parent_job_id;
+    if (!up || ids.includes(up)) break;
+    ids.push(up);
+  }
+  return ids;
+}
+
+/** What the person wrote in this conversation, without the context Sullam adds to a request. */
+function personWrote(threadId: string | null | undefined, jobId: string | null | undefined) {
+  const texts: string[] = [];
+  if (threadId) {
+    const ids = threadLine(threadId);
+    for (const r of all<{ content: string | null }>(`SELECT content FROM messages WHERE role = 'user' AND thread_id IN (${ids.map(() => '?').join(',')})`, ...ids)) texts.push(r.content || '');
+  }
+  for (const id of jobId ? jobLine(jobId) : []) texts.push(String((S.getJob(id) as any)?.prompt || ''));
+  return texts.map((t) => t.split('<request-context>')[0]).join('\n');
+}
+
+/** Whether this address came from the person or from what a tool showed in this conversation. */
+export function knownAddress(threadId: string | null | undefined, jobId: string | null | undefined, url: string) {
+  const k = addressKey(url);
+  if (!k) return false;
+  const jobs = jobId ? jobLine(jobId) : [];
+  if (jobs.length && get(`SELECT 1 AS x FROM known_addresses WHERE url = ? AND job_id IN (${jobs.map(() => '?').join(',')}) LIMIT 1`, k, ...jobs)) return true;
+  if (threadId) {
+    const ids = threadLine(threadId);
+    if (get(`SELECT 1 AS x FROM known_addresses WHERE url = ? AND thread_id IN (${ids.map(() => '?').join(',')}) LIMIT 1`, k, ...ids)) return true;
+  }
+  // The person's own words: the address itself, or its site written by them ("open apple.com").
+  const wrote = personWrote(threadId, jobId).toLowerCase();
+  if (addressesIn(wrote).includes(k)) return true;
+  const host = hostKey(url);
+  if (!host) return false;
+  const esc = host.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+  return new RegExp(`(^|[^a-z0-9.-])(www\\.)?${esc}([^a-z0-9-]|$)`).test(wrote);
+}

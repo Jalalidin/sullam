@@ -1,0 +1,904 @@
+// Ingest: file → passages with locators → full-text rows and vectors.
+// Supported: Markdown, plain text (and logs, YAML, XML), PDF (unpdf), Word (mammoth), OpenDocument
+// text, RTF, web pages, saved emails (.eml), JSON, PowerPoint (one passage per slide, with speaker
+// notes), CSV/TSV and Excel (row groups that repeat the header, per sheet), WebVTT and SubRip
+// transcripts (cues with timestamps and speakers), images (caption, tags and the text in the image;
+// optional SigLIP vector when a local model exists) and recordings (speech to text, transcribe.ts).
+// Scanned PDF pages are read with text recognition (ocr.ts). Readers for the newer formats are in
+// formats.ts.
+import fs from 'node:fs';
+import path from 'node:path';
+import crypto from 'node:crypto';
+import { all, get, run, tx, now, J } from '../db.ts';
+import type { DataClass } from '../config.ts';
+import { HASH_MODEL, hashEmbed, toBlob } from './embed.ts';
+import { indexText, plain, slug } from './text.ts';
+import { docById, ensureCollection, invalidate, MD_KINDS, TABLE_KINDS, type DocRow, type Kind } from './store.ts';
+import { extractEml, extractOdt, extractPptx, extractRtf, extractXlsx, htmlToMarkdown, looksLikeText, srtToVtt, zip } from './formats.ts';
+import { ocrEnabled, pageImages, recognize, type OcrResult } from './ocr.ts';
+import { readingSettings } from './reading.ts';
+import { speechEnabled, toVtt, transcribe } from './transcribe.ts';
+
+export interface ChunkIn {
+  section?: string | null;
+  heading?: string | null;
+  level?: number | null;
+  head?: boolean;
+  label: string;
+  page?: number | null;
+  t?: number | null;
+  tEnd?: number | null;
+  speaker?: string | null;
+  text: string;
+  searchable?: boolean;
+}
+
+interface Parsed {
+  kind: Kind;
+  chunks: ChunkIn[];
+  meta: Record<string, any>;
+}
+
+const EXT_KIND: Record<string, Kind> = {
+  '.md': 'md',
+  '.markdown': 'md',
+  '.txt': 'txt',
+  '.log': 'txt',
+  '.yaml': 'txt',
+  '.yml': 'txt',
+  '.xml': 'txt',
+  '.pdf': 'pdf',
+  '.docx': 'docx',
+  '.odt': 'odt',
+  '.rtf': 'rtf',
+  '.html': 'html',
+  '.htm': 'html',
+  '.eml': 'eml',
+  '.json': 'json',
+  '.pptx': 'pptx',
+  '.csv': 'csv',
+  '.tsv': 'csv',
+  '.xlsx': 'xlsx',
+  '.xlsm': 'xlsx',
+  '.vtt': 'vtt',
+  '.srt': 'vtt',
+  '.png': 'image',
+  '.jpg': 'image',
+  '.jpeg': 'image',
+  '.webp': 'image',
+  '.gif': 'image',
+  '.mp3': 'audio',
+  '.wav': 'audio',
+  '.m4a': 'audio',
+  '.aac': 'audio',
+  '.ogg': 'audio',
+  '.oga': 'audio',
+  '.opus': 'audio',
+  '.flac': 'audio',
+  '.wma': 'audio',
+  '.amr': 'audio',
+  '.mp4': 'video',
+  '.m4v': 'video',
+  '.mov': 'video',
+  '.webm': 'video',
+  '.mkv': 'video',
+  '.avi': 'video',
+  '.wmv': 'video',
+  '.3gp': 'video',
+};
+
+export const MIME: Record<string, string> = {
+  '.md': 'text/markdown; charset=utf-8',
+  '.markdown': 'text/markdown; charset=utf-8',
+  '.txt': 'text/plain; charset=utf-8',
+  '.log': 'text/plain; charset=utf-8',
+  '.yaml': 'text/yaml; charset=utf-8',
+  '.yml': 'text/yaml; charset=utf-8',
+  '.xml': 'text/xml; charset=utf-8',
+  '.pdf': 'application/pdf',
+  '.docx': 'application/vnd.openxmlformats-officedocument.wordprocessingml.document',
+  '.odt': 'application/vnd.oasis.opendocument.text',
+  '.rtf': 'application/rtf',
+  '.html': 'text/html; charset=utf-8',
+  '.htm': 'text/html; charset=utf-8',
+  '.eml': 'message/rfc822',
+  '.json': 'application/json',
+  '.pptx': 'application/vnd.openxmlformats-officedocument.presentationml.presentation',
+  '.csv': 'text/csv; charset=utf-8',
+  '.tsv': 'text/tab-separated-values; charset=utf-8',
+  '.xlsx': 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet',
+  '.xlsm': 'application/vnd.ms-excel.sheet.macroEnabled.12',
+  '.vtt': 'text/vtt; charset=utf-8',
+  '.srt': 'application/x-subrip',
+  '.png': 'image/png',
+  '.jpg': 'image/jpeg',
+  '.jpeg': 'image/jpeg',
+  '.webp': 'image/webp',
+  '.gif': 'image/gif',
+  '.mp3': 'audio/mpeg',
+  '.wav': 'audio/wav',
+  '.m4a': 'audio/mp4',
+  '.aac': 'audio/aac',
+  '.ogg': 'audio/ogg',
+  '.oga': 'audio/ogg',
+  '.opus': 'audio/ogg',
+  '.flac': 'audio/flac',
+  '.wma': 'audio/x-ms-wma',
+  '.amr': 'audio/amr',
+  '.mp4': 'video/mp4',
+  '.m4v': 'video/mp4',
+  '.mov': 'video/quicktime',
+  '.webm': 'video/webm',
+  '.mkv': 'video/x-matroska',
+  '.avi': 'video/x-msvideo',
+  '.wmv': 'video/x-ms-wmv',
+  '.3gp': 'video/3gpp',
+};
+
+/** Kinds whose passages are moments in time rather than pages or sections. */
+export const TIMED_KINDS: ReadonlySet<string> = new Set(['vtt', 'audio', 'video']);
+
+export const kindOf = (file: string): Kind | undefined => EXT_KIND[path.extname(file).toLowerCase()];
+export const SUPPORTED = Object.keys(EXT_KIND);
+
+const OLD_OFFICE: Record<string, string> = { '.doc': '.docx', '.xls': '.xlsx', '.ppt': '.pptx', '.pps': '.pptx' };
+/** Known formats Sullam cannot read: never sniff these as text, even when the bytes look readable. */
+const NEVER_SNIFF = new Set(['.msg', '.heic', '.heif', '.zip', '.rar', '.7z', '.tar', '.gz', '.svg', '.exe', '.dll', '.bin', '.iso', '.dmg']);
+export const MEDIA_EXT = new Set(['.mp3', '.wav', '.m4a', '.aac', '.ogg', '.oga', '.opus', '.flac', '.wma', '.amr', '.mp4', '.m4v', '.mov', '.webm', '.mkv', '.avi', '.wmv', '.3gp']);
+
+/** Why a file cannot be read, in words that say what to do instead. */
+export function unsupportedReason(file: string) {
+  const ext = path.extname(file).toLowerCase();
+  if (OLD_OFFICE[ext]) return `This is the older Office format (${ext}). Open it, save it as ${OLD_OFFICE[ext]} and add it again.`;
+  if (MEDIA_EXT.has(ext)) return mediaOffReason();
+  if (ext === '.msg') return 'Outlook .msg files cannot be read yet. Drag the email out as .eml, or save it as PDF.';
+  if (ext === '.heic' || ext === '.heif') return 'HEIC photos are not supported yet. Share the photo as JPEG instead.';
+  if (['.zip', '.rar', '.7z', '.tar', '.gz'].includes(ext)) return 'Archives are not opened automatically. Unzip it and add the files you need.';
+  if (ext === '.svg') return 'SVG drawings are not accepted because they can carry scripts. Export a PNG instead.';
+  return `This file type (${ext || 'no extension'}) is not supported. Supported: ${SUPPORTED.join(' ')}`;
+}
+
+export const mediaOffReason = () => 'Speech to text is switched off on this server (Settings → Reading files). Add the .vtt or .srt transcript your meeting or video tool exports instead.';
+
+/** Who is adding a file, so machine reading only uses models approved for its data class. */
+export interface ReadCtx {
+  classification?: DataClass;
+  createdBy?: string | null;
+}
+
+/** Text files: UTF-8 (with or without BOM), UTF-16 with BOM, else the usual Windows code pages (1256 Arabic, 1252 Western). */
+export function decodeText(buf: Buffer) {
+  if (buf[0] === 0xff && buf[1] === 0xfe) return new TextDecoder('utf-16le').decode(buf.subarray(2));
+  if (buf[0] === 0xfe && buf[1] === 0xff) return new TextDecoder('utf-16be').decode(buf.subarray(2));
+  try {
+    return new TextDecoder('utf-8', { fatal: true }).decode(buf).replace(/^\uFEFF/, '');
+  } catch {
+    const ar = new TextDecoder('windows-1256').decode(buf);
+    return (ar.match(/[\u0600-\u06FF]/g) || []).length > 3 ? ar : new TextDecoder('windows-1252').decode(buf);
+  }
+}
+
+/** Web pages declare their encoding in a meta tag; fall back to the text rules above. */
+function decodeHtml(buf: Buffer) {
+  const head = buf.subarray(0, 4096).toString('latin1');
+  const cs = head.match(/<meta[^>]+charset=["']?([\w-]+)/i)?.[1]?.toLowerCase();
+  if (cs && cs !== 'utf-8' && cs !== 'utf8') {
+    try {
+      return new TextDecoder(cs).decode(buf);
+    } catch {
+      /* unknown label */
+    }
+  }
+  return decodeText(buf);
+}
+
+const MAX_CHUNK = 1100;
+const toLatinDigits = (s: string) => s.replace(/[\u0660-\u0669]/g, (d) => String(d.charCodeAt(0) - 0x660));
+
+// ---- Markdown -----------------------------------------------------------------------------
+
+const HEADING = /^(#{1,6})\s+(.+?)\s*#*\s*$/;
+const SECTION_NO = /^(\d+(?:\.\d+)*)\.?\s+(.+)$/;
+const NUMBERED_PARA = /^(\d+(?:\.\d+)+)\.?\s+\S/;
+
+function introLabel(lang?: string | null) {
+  return lang === 'ar' ? 'مقدمة' : 'Intro';
+}
+
+/** Splits a Markdown document into heading sections, then numbered paragraphs (§4.2, §1.1). */
+export function parseMarkdown(src: string, lang?: string | null): ChunkIn[] {
+  const lines = src.replace(/\r\n?/g, '\n').split('\n');
+  const sections: { level: number; heading: string | null; section: string | null; body: string[] }[] = [{ level: 0, heading: null, section: null, body: [] }];
+  for (const line of lines) {
+    const h = line.match(HEADING);
+    if (h) {
+      const level = h[1].length;
+      const text = h[2].replace(/\*\*/g, '').trim();
+      // The single H1 is the document title; the viewer shows the title from metadata.
+      if (level === 1 && sections.length === 1 && !sections[0].body.join('').trim()) continue;
+      const m = toLatinDigits(text).match(SECTION_NO);
+      sections.push({ level, heading: text, section: m ? m[1] : null, body: [] });
+    } else sections[sections.length - 1].body.push(line);
+  }
+
+  const out: ChunkIn[] = [];
+  for (const s of sections) {
+    const paras = s.body
+      .join('\n')
+      .split(/\n\s*\n/)
+      .map((p) => p.replace(/^\n+|\s+$/g, ''))
+      .filter((p) => p.trim());
+    const baseLabel = s.section ? `§${s.section}` : s.heading ? s.heading.slice(0, 48) : introLabel(lang);
+    if (!paras.length) {
+      if (s.heading) out.push({ section: s.section, heading: s.heading, level: s.level, head: true, label: baseLabel, text: '', searchable: false });
+      continue;
+    }
+    // Group paragraphs; a numbered paragraph ("4.2 ...") starts its own passage.
+    const groups: { section: string | null; paras: string[] }[] = [];
+    for (const p of paras) {
+      const num = toLatinDigits(p.trimStart()).match(NUMBERED_PARA);
+      const last = groups[groups.length - 1];
+      const size = last ? last.paras.join('\n\n').length : 0;
+      if (!last || num || size + p.length > MAX_CHUNK) groups.push({ section: num ? num[1] : last ? last.section : s.section, paras: [p] });
+      else last.paras.push(p);
+    }
+    groups.forEach((g, i) => {
+      out.push({
+        section: g.section,
+        heading: s.heading,
+        level: s.level || null,
+        head: i === 0 && !!s.heading,
+        label: g.section ? `§${g.section}` : baseLabel,
+        text: g.paras.join('\n\n'),
+      });
+    });
+  }
+  return out;
+}
+
+// ---- Plain text ---------------------------------------------------------------------------
+
+function parseTxt(src: string): ChunkIn[] {
+  const paras = src
+    .replace(/\r\n?/g, '\n')
+    .split(/\n\s*\n/)
+    .map((p) => p.trim())
+    .filter(Boolean);
+  const out: ChunkIn[] = [];
+  let cur: string[] = [];
+  let startNo = 1;
+  paras.forEach((p, i) => {
+    if (cur.length && cur.join('\n\n').length + p.length > MAX_CHUNK) {
+      out.push({ label: `¶${startNo}`, text: cur.join('\n\n') });
+      cur = [];
+      startNo = i + 1;
+    }
+    cur.push(p);
+  });
+  if (cur.length) out.push({ label: `¶${startNo}`, text: cur.join('\n\n') });
+  return out;
+}
+
+// ---- PDF ----------------------------------------------------------------------------------
+
+// A page with less text than this is treated as a scan and read with text recognition.
+const SCAN_CHARS = 40;
+
+async function parsePdf(buf: Buffer, lang: string | null | undefined, ctx: ReadCtx): Promise<{ chunks: ChunkIn[]; pages: number; ocr?: Record<string, any> }> {
+  const { getDocumentProxy } = await import('unpdf');
+  // No single image above 40 megapixels: a crafted page cannot make pdf.js decode gigabytes.
+  const pdf = await getDocumentProxy(new Uint8Array(buf), { maxImageSize: 40_000_000 });
+  try {
+    const text = await pageTexts(pdf);
+    const totalPages = pdf.numPages;
+    const ocr = await readScannedPages(pdf, text, lang, ctx);
+    return { chunks: pdfChunks(text, lang, new Set(ocr?.pages || [])), pages: totalPages, ocr };
+  } finally {
+    await pdf.loadingTask.destroy().catch(() => {}); // pdf.js keeps decoded pages and fonts until told
+  }
+}
+
+/**
+ * The text of each page, the same way unpdf's extractText joins it, but one page at a time with a turn
+ * of the event loop between pages: all pages at once froze the server (1.6 s for 1,500 pages) and held
+ * every page in memory together.
+ */
+async function pageTexts(pdf: any): Promise<string[]> {
+  const out: string[] = [];
+  for (let n = 1; n <= pdf.numPages; n++) {
+    const page = await pdf.getPage(n);
+    const content = await page.getTextContent();
+    out.push(content.items.filter((it: any) => it.str != null).map((it: any) => it.str + (it.hasEOL ? '\n' : '')).join(''));
+    page.cleanup();
+    await new Promise((r) => setImmediate(r));
+  }
+  return out;
+}
+
+/** Reads pages that carry (almost) no text with OCR, in place. Returns what the Library shows about it. */
+async function readScannedPages(pdf: any, text: string[], lang: string | null | undefined, ctx: ReadCtx): Promise<Record<string, any> | undefined> {
+  const thin = text.map((t, i) => (t.replace(/\s/g, '').length < SCAN_CHARS ? i + 1 : 0)).filter(Boolean);
+  if (!thin.length) return undefined;
+  if (!ocrEnabled()) return { off: true, pages: [], notRead: thin };
+  const { maxPages } = readingSettings();
+  const pages: number[] = [];
+  const lowConfidence: number[] = [];
+  const failed: { page: number; reason: string }[] = [];
+  const results: OcrResult[] = [];
+  const t0 = Date.now();
+  for (const page of thin.slice(0, maxPages)) {
+    try {
+      const got: OcrResult[] = [];
+      for (const img of (await pageImages(pdf, page)).slice(0, 3)) {
+        const r = await recognize(img, { dataClass: ctx.classification, userId: ctx.createdBy, lang });
+        if (r?.text.trim()) got.push(r);
+      }
+      if (!got.length) continue;
+      text[page - 1] = [text[page - 1], ...got.map((r) => r.text)].filter((s) => s.trim()).join('\n');
+      pages.push(page);
+      results.push(...got);
+      const conf = got.find((r) => r.confidence != null)?.confidence;
+      if (conf != null && conf < 60) lowConfidence.push(page);
+    } catch (e) {
+      failed.push({ page, reason: (e as Error).message });
+    }
+  }
+  const weighed = results.filter((r) => r.confidence != null);
+  const chars = weighed.reduce((n, r) => n + r.text.length, 0);
+  const first = results[0];
+  return {
+    engine: first?.engine ?? null,
+    via: first?.via ?? null,
+    note: results.find((r) => r.note)?.note ?? null,
+    pages,
+    confidence: chars ? Math.round(weighed.reduce((n, r) => n + r.confidence! * r.text.length, 0) / chars) : null,
+    lowConfidence,
+    notRead: thin.slice(maxPages),
+    failed,
+    ms: Date.now() - t0,
+  };
+}
+
+function pdfChunks(text: string[], lang: string | null | undefined, ocrPages: Set<number>): ChunkIn[] {
+  const out: ChunkIn[] = [];
+  let section: string | null = null;
+  let heading: string | null = null;
+  const p = lang === 'ar' ? 'ص' : 'p.';
+  text.forEach((pageText, i) => {
+    const page = i + 1;
+    const lines = pageText.split(/\n/).map((l) => l.trim()).filter(Boolean);
+    let buf: string[] = [];
+    let bufSection = section;
+    const flush = () => {
+      const t = buf.join('\n').trim();
+      if (t) out.push({ page, section: bufSection, heading, label: `${p} ${page}${ocrPages.has(page) ? ' · OCR' : ''}${bufSection ? ` · §${bufSection}` : ''}`, text: t });
+      buf = [];
+      bufSection = section;
+    };
+    for (const line of lines) {
+      const m = line.length < 90 ? toLatinDigits(line).match(SECTION_NO) : null;
+      if (m && !/[.:;,]$/.test(line)) {
+        flush();
+        section = m[1];
+        heading = line;
+        bufSection = section;
+      }
+      if (buf.join('\n').length + line.length > MAX_CHUNK) flush();
+      buf.push(line);
+    }
+    flush();
+  });
+  return out;
+}
+
+// ---- Word ---------------------------------------------------------------------------------
+
+async function parseDocx(buf: Buffer, lang?: string | null): Promise<ChunkIn[]> {
+  await zip(buf); // size and part checks before mammoth unpacks it
+  const mammoth: any = await import('mammoth');
+  const conv = mammoth.convertToMarkdown || mammoth.default?.convertToMarkdown;
+  const res = await conv({ buffer: buf });
+  const md = String(res.value || '')
+    .replace(/\\([\\`*_{}[\]()#+\-.!])/g, '$1')
+    .replace(/__(.+?)__/g, '**$1**');
+  return parseMarkdown(md, lang);
+}
+
+// ---- CSV ----------------------------------------------------------------------------------
+
+export function parseCsvRows(src: string, delim = ','): string[][] {
+  const rows: string[][] = [];
+  let row: string[] = [];
+  let cell = '';
+  let q = false;
+  const s = src.replace(/^\uFEFF/, '');
+  for (let i = 0; i < s.length; i++) {
+    const ch = s[i];
+    if (q) {
+      if (ch === '"' && s[i + 1] === '"') (cell += '"'), i++;
+      else if (ch === '"') q = false;
+      else cell += ch;
+    } else if (ch === '"') q = true;
+    else if (ch === delim) (row.push(cell), (cell = ''));
+    else if (ch === '\n' || ch === '\r') {
+      if (ch === '\r' && s[i + 1] === '\n') i++;
+      row.push(cell);
+      cell = '';
+      if (row.some((c) => c.trim())) rows.push(row);
+      row = [];
+    } else cell += ch;
+  }
+  row.push(cell);
+  if (row.some((c) => c.trim())) rows.push(row);
+  return rows;
+}
+
+function parseCsv(src: string, lang?: string | null, delim = ','): { chunks: ChunkIn[]; meta: any } {
+  const rows = parseCsvRows(src, delim);
+  const header = rows[0] || [];
+  const body = rows.slice(1);
+  return { chunks: tableChunks(header, body, lang), meta: { columns: header, rows: body.slice(0, 2000), totalRows: body.length } };
+}
+
+/** Excel: the same row groups per sheet. Sections are "<sheet>:<from>-<to>" when there are several sheets. */
+async function parseXlsx(buf: Buffer, lang?: string | null): Promise<{ chunks: ChunkIn[]; meta: any }> {
+  const sheets = await extractXlsx(buf);
+  const many = sheets.length > 1;
+  const chunks: ChunkIn[] = [];
+  const meta = sheets.map((s, i) => {
+    // The header is the first row with at least two filled cells (titles above a table are common).
+    const hi = Math.max(0, s.rows.findIndex((r) => r.filter((c) => c.trim()).length >= 2));
+    const above = s.rows.slice(0, hi).map((r) => r.filter(Boolean).join(' ')).filter(Boolean);
+    const width = Math.max(...s.rows.map((r) => r.length));
+    const header = Array.from({ length: width }, (_, j) => s.rows[hi]?.[j]?.trim() || `Column ${j + 1}`);
+    const body = s.rows.slice(hi + 1).map((r) => Array.from({ length: width }, (_, j) => r[j] ?? ''));
+    chunks.push(...tableChunks(header, body, lang, many ? { name: s.name, n: i + 1 } : undefined, above.join(' · ')));
+    return { name: s.name, columns: header, rows: body.slice(0, 1000), totalRows: body.length };
+  });
+  return { chunks, meta: { sheets: meta, columns: meta[0].columns, rows: meta[0].rows, totalRows: meta[0].totalRows } };
+}
+
+function tableChunks(header: string[], body: string[][], lang?: string | null, sheet?: { name: string; n: number }, caption = ''): ChunkIn[] {
+  // Small tables get small groups so one row can win a search; big ones stay in blocks of 12.
+  const per = body.length <= 30 ? 3 : body.length <= 120 ? 6 : 12;
+  const out: ChunkIn[] = [];
+  const humanise = (h: string) => h.replace(/[_-]+/g, ' ');
+  // Month cells like 2026-03 also get their names, so "March" and "مارس" find the row.
+  const MONTHS_EN = ['January', 'February', 'March', 'April', 'May', 'June', 'July', 'August', 'September', 'October', 'November', 'December'];
+  const MONTHS_AR = ['يناير', 'فبراير', 'مارس', 'أبريل', 'مايو', 'يونيو', 'يوليو', 'أغسطس', 'سبتمبر', 'أكتوبر', 'نوفمبر', 'ديسمبر'];
+  const cell = (v: string) => {
+    const m = (v || '').trim().match(/^(\d{4})-(\d{2})(?:-(\d{2}))?$/);
+    const i = m ? Number(m[2]) - 1 : -1;
+    return i >= 0 && i < 12 ? `${v} (${MONTHS_EN[i]} ${m![1]}, ${MONTHS_AR[i]} ${m![1]})` : v ?? '';
+  };
+  const pre = sheet ? `${sheet.name} · ` : '';
+  const cols = lang === 'ar' ? 'الأعمدة' : 'Columns';
+  out.push({
+    label: `${pre}${cols}`,
+    heading: sheet?.name ?? null,
+    section: sheet ? `${sheet.n}:cols` : null,
+    text: `${sheet ? `${sheet.name}. ` : ''}${caption ? `${caption}. ` : ''}${cols}: ${header.map(humanise).join(', ')} (${body.length} ${lang === 'ar' ? 'صفًا' : 'rows'})`,
+  });
+  // Blank cells are left out so wide sheets stay readable.
+  for (let i = 0; i < body.length; i += per) {
+    const part = body.slice(i, i + per);
+    const text = part.map((r) => header.map((h, j) => ((r[j] ?? '').trim() ? `${humanise(h)}: ${cell(r[j])}` : '')).filter(Boolean).join(' · ')).join('\n');
+    const from = i + 1;
+    const to = i + part.length;
+    const label = from === to ? (lang === 'ar' ? `الصف ${from}` : `row ${from}`) : lang === 'ar' ? `الصفوف ${from}–${to}` : `rows ${from}–${to}`;
+    out.push({ label: `${pre}${label}`, heading: sheet?.name ?? null, section: `${sheet ? `${sheet.n}:` : ''}${from}-${to}`, text });
+  }
+  return out;
+}
+
+// ---- WebVTT -------------------------------------------------------------------------------
+
+const fmtTime = (t: number) => {
+  const s = Math.floor(t);
+  const p = (n: number) => String(n).padStart(2, '0');
+  return `${p(Math.floor(s / 3600))}:${p(Math.floor((s % 3600) / 60))}:${p(s % 60)}`;
+};
+const parseTime = (s: string) => {
+  const parts = s.trim().split(':').map(Number);
+  return parts.reduce((acc, x) => acc * 60 + x, 0);
+};
+
+export function parseVtt(src: string, lang?: string | null): { chunks: ChunkIn[]; meta: any } {
+  const blocks = src.replace(/\r\n?/g, '\n').split(/\n\s*\n/);
+  const cues: { i: number; start: number; end: number; speaker: string | null; text: string; chunk?: number }[] = [];
+  const notes: string[] = [];
+  let title = '';
+  for (const b of blocks) {
+    const lines = b.split('\n').filter((l) => l.trim());
+    if (!lines.length) continue;
+    if (lines[0].startsWith('WEBVTT')) {
+      title = lines[0].replace(/^WEBVTT\s*-?\s*/, '').trim();
+      continue;
+    }
+    if (lines[0].startsWith('NOTE')) {
+      notes.push(lines.slice(lines[0].trim() === 'NOTE' ? 1 : 0).join('\n').replace(/^NOTE\s*/, ''));
+      continue;
+    }
+    const ti = lines.findIndex((l) => l.includes('-->'));
+    if (ti < 0) continue;
+    const [a, rest] = lines[ti].split('-->');
+    const start = parseTime(a);
+    const end = parseTime(rest.trim().split(/\s+/)[0]);
+    let raw = lines.slice(ti + 1).join(' ');
+    const v = raw.match(/<v(?:\.[^\s>]+)?\s+([^>]+)>/);
+    const speaker = v ? v[1].trim() : null;
+    raw = raw.replace(/<[^>]+>/g, '').trim();
+    cues.push({ i: cues.length, start, end, speaker, text: raw });
+  }
+  const out: ChunkIn[] = [];
+  if (notes.length) out.push({ label: lang === 'ar' ? 'ملاحظات' : 'Notes', t: 0, text: notes.join('\n') });
+  let group: typeof cues = [];
+  const flush = () => {
+    if (!group.length) return;
+    const speakers = [...new Set(group.map((c) => c.speaker).filter(Boolean))] as string[];
+    const ord = out.length;
+    for (const c of group) c.chunk = ord;
+    out.push({
+      label: fmtTime(group[0].start),
+      t: group[0].start,
+      tEnd: group[group.length - 1].end,
+      speaker: speakers.join(', ') || null,
+      text: group.map((c) => (c.speaker ? `${c.speaker}: ${c.text}` : c.text)).join('\n'),
+    });
+    group = [];
+  };
+  for (const c of cues) {
+    const len = group.reduce((n, g) => n + g.text.length, 0);
+    if (group.length && (c.end - group[0].start > 75 || len + c.text.length > 800)) flush();
+    group.push(c);
+  }
+  flush();
+  const duration = cues.length ? cues[cues.length - 1].end : 0;
+  return { chunks: out, meta: { cues, notes, vttTitle: title, duration, speakers: [...new Set(cues.map((c) => c.speaker).filter(Boolean))] } };
+}
+
+// ---- Images -------------------------------------------------------------------------------
+
+/** Width and height from PNG, JPEG, GIF or WebP headers. */
+export function imageSize(b: Buffer): { width: number; height: number } | null {
+  try {
+    if (b.length > 24 && b.readUInt32BE(0) === 0x89504e47) return { width: b.readUInt32BE(16), height: b.readUInt32BE(20) };
+    if (b.length > 10 && b.toString('ascii', 0, 3) === 'GIF') return { width: b.readUInt16LE(6), height: b.readUInt16LE(8) };
+    if (b.length > 30 && b.toString('ascii', 0, 4) === 'RIFF' && b.toString('ascii', 8, 12) === 'WEBP') {
+      const chunk = b.toString('ascii', 12, 16);
+      if (chunk === 'VP8X') return { width: 1 + b.readUIntLE(24, 3), height: 1 + b.readUIntLE(27, 3) };
+      if (chunk === 'VP8 ') return { width: b.readUInt16LE(26) & 0x3fff, height: b.readUInt16LE(28) & 0x3fff };
+      if (chunk === 'VP8L') {
+        const bits = b.readUInt32LE(21);
+        return { width: (bits & 0x3fff) + 1, height: ((bits >> 14) & 0x3fff) + 1 };
+      }
+    }
+    if (b[0] === 0xff && b[1] === 0xd8) {
+      let i = 2;
+      while (i < b.length) {
+        if (b[i] !== 0xff) return null;
+        const marker = b[i + 1];
+        const len = b.readUInt16BE(i + 2);
+        if (marker >= 0xc0 && marker <= 0xcf && ![0xc4, 0xc8, 0xcc].includes(marker)) return { width: b.readUInt16BE(i + 7), height: b.readUInt16BE(i + 5) };
+        i += 2 + len;
+      }
+    }
+  } catch {
+    /* unknown format */
+  }
+  return null;
+}
+
+const humanFile = (f: string) =>
+  path
+    .basename(f, path.extname(f))
+    .replace(/[._-]+/g, ' ')
+    .replace(/\b(en|ar)\b$/i, '')
+    .trim();
+
+// ---- the pipeline -------------------------------------------------------------------------
+
+export interface IngestInput {
+  id?: string;
+  family?: string;
+  title: string;
+  title_ar?: string | null;
+  collection: string;
+  lang?: string | null;
+  version?: string | null;
+  validFrom?: string | null;
+  validTo?: string | null;
+  classification: DataClass;
+  acl: string[];
+  owner?: string | null;
+  desk?: string | null;
+  source: 'pack' | 'upload';
+  file: string; // absolute path of the stored original
+  relPath?: string | null; // pack path, for pack files
+  fileName?: string;
+  caption?: string | null;
+  tags?: string[];
+  createdBy?: string | null;
+  meta?: Record<string, any>; // extra facts kept with the document, e.g. where an imported link came from
+}
+
+/** Groups lines into passages of about MAX_CHUNK characters, labelled by line numbers (JSON, logs). */
+function parseLines(src: string, lang?: string | null): ChunkIn[] {
+  const lines = src.split('\n');
+  const out: ChunkIn[] = [];
+  let start = 0;
+  let size = 0;
+  const L = lang === 'ar' ? 'الأسطر' : 'lines';
+  const flush = (end: number) => {
+    const text = lines.slice(start, end).join('\n');
+    if (text.trim()) out.push({ label: `${L} ${start + 1}–${end}`, section: `L${start + 1}`, text });
+    start = end;
+    size = 0;
+  };
+  lines.forEach((l, i) => {
+    if (size && size + l.length > MAX_CHUNK) flush(i);
+    size += l.length + 1;
+  });
+  flush(lines.length);
+  return out;
+}
+
+function parsePptxSlides(slides: Awaited<ReturnType<typeof extractPptx>>, lang?: string | null): ChunkIn[] {
+  const ar = lang === 'ar';
+  return slides
+    .filter((s) => s.title || s.text || s.notes)
+    .map((s) => {
+      const notes = s.notes ? `${ar ? 'ملاحظات المتحدث' : 'Speaker notes'}: ${s.notes}` : '';
+      return { label: `${ar ? 'شريحة' : 'Slide'} ${s.n}`, section: `S${s.n}`, heading: s.title, level: 2, head: !!s.title, text: [s.text, notes].filter(Boolean).join('\n\n') || s.title || '' };
+    });
+}
+
+export async function parseFile(file: string, buf: Buffer, input: Pick<IngestInput, 'lang' | 'title' | 'title_ar' | 'caption' | 'tags'> & ReadCtx, opts: { sniff?: boolean } = {}): Promise<Parsed> {
+  let kind = kindOf(file);
+  // Attachments may be any readable text (code, config, exports): sniff it instead of refusing.
+  const ext = path.extname(file).toLowerCase();
+  if (!kind && opts.sniff && !MEDIA_EXT.has(ext) && !OLD_OFFICE[ext] && !NEVER_SNIFF.has(ext) && looksLikeText(buf)) kind = 'txt';
+  if (!kind) throw new Error(unsupportedReason(file));
+  const lang = input.lang;
+  if (kind === 'md') return { kind, chunks: parseMarkdown(decodeText(buf), lang), meta: {} };
+  if (kind === 'txt') return { kind, chunks: parseTxt(decodeText(buf)), meta: {} };
+  if (kind === 'pdf') {
+    const r = await parsePdf(buf, lang, input);
+    return { kind, chunks: r.chunks, meta: { pages: r.pages, ...(r.ocr ? { ocr: r.ocr } : {}) } };
+  }
+  if (kind === 'docx') return { kind, chunks: await parseDocx(buf, lang), meta: {} };
+  if (kind === 'odt') return { kind, chunks: parseMarkdown(await extractOdt(buf), lang), meta: {} };
+  if (kind === 'rtf') return { kind, chunks: parseTxt(extractRtf(buf)), meta: {} };
+  if (kind === 'html') {
+    const page = htmlToMarkdown(decodeHtml(buf));
+    return { kind, chunks: parseMarkdown(page.markdown, lang || page.lang), meta: { pageTitle: page.title, description: page.description, pageLang: page.lang } };
+  }
+  if (kind === 'eml') {
+    const m = extractEml(buf);
+    const ar = lang === 'ar';
+    const head = (
+      [
+        [ar ? 'من' : 'From', m.from],
+        [ar ? 'إلى' : 'To', m.to],
+        [ar ? 'نسخة' : 'Cc', m.cc],
+        [ar ? 'التاريخ' : 'Date', m.date],
+        [ar ? 'المرفقات' : 'Attachments', m.attachments.join(', ')],
+      ] as [string, string | null][]
+    )
+      .filter(([, v]) => v)
+      .map(([k, v]) => `- **${k}:** ${v}`)
+      .join('\n');
+    const first: ChunkIn = { label: ar ? 'الرسالة' : 'Email', heading: m.subject, level: 2, head: !!m.subject, text: head };
+    return { kind, chunks: [first, ...parseMarkdown(m.body, lang)], meta: { mail: { subject: m.subject, from: m.from, to: m.to, cc: m.cc, date: m.date, attachments: m.attachments } } };
+  }
+  if (kind === 'json') {
+    let pretty: string;
+    try {
+      pretty = JSON.stringify(JSON.parse(decodeText(buf)), null, 2);
+    } catch {
+      throw new Error('This is not valid JSON.');
+    }
+    return { kind, chunks: parseLines(pretty, lang), meta: {} };
+  }
+  if (kind === 'pptx') {
+    const slides = await extractPptx(buf);
+    return { kind, chunks: parsePptxSlides(slides, lang), meta: { slides: slides.length } };
+  }
+  if (kind === 'csv') {
+    const r = parseCsv(decodeText(buf), lang, path.extname(file).toLowerCase() === '.tsv' ? '\t' : ',');
+    return { kind, chunks: r.chunks, meta: r.meta };
+  }
+  if (kind === 'xlsx') {
+    const r = await parseXlsx(buf, lang);
+    return { kind, chunks: r.chunks, meta: r.meta };
+  }
+  if (kind === 'vtt') {
+    const src = decodeText(buf);
+    const r = parseVtt(path.extname(file).toLowerCase() === '.srt' ? srtToVtt(src) : src, lang);
+    return { kind, chunks: r.chunks, meta: r.meta };
+  }
+  if (kind === 'audio' || kind === 'video') return parseRecording(file, buf, kind, lang, input);
+  // Images: the caption, alt text, tags and title, plus any text recognition finds in the picture.
+  const size = imageSize(buf);
+  const caption = input.caption || humanFile(file);
+  const text = [caption, input.title, input.title_ar, (input.tags || []).join(', ')].filter(Boolean).join('\n');
+  const chunks: ChunkIn[] = [{ label: lang === 'ar' ? 'صورة' : 'Image', text }];
+  const meta: Record<string, any> = { ...(size || {}), caption };
+  if (ocrEnabled()) {
+    try {
+      const r = await recognize(buf, { dataClass: input.classification, userId: input.createdBy, lang });
+      // Photos without writing still produce a few stray characters; keep only real text.
+      const letters = (r?.text.match(/\p{L}/gu) || []).length;
+      if (r && letters >= 8 && (r.via === 'model' || (r.confidence ?? 0) >= 50)) {
+        chunks.push({ label: lang === 'ar' ? 'النص في الصورة' : 'Text in the image', text: r.text });
+        meta.ocr = { engine: r.engine, via: r.via, note: r.note ?? null, confidence: r.confidence, ms: r.ms };
+      }
+    } catch (e) {
+      meta.ocr = { failed: (e as Error).message };
+    }
+  }
+  return { kind, chunks, meta };
+}
+
+async function parseRecording(file: string, buf: Buffer, kind: Kind, lang: string | null | undefined, ctx: ReadCtx): Promise<Parsed> {
+  if (!speechEnabled()) throw new Error(mediaOffReason());
+  const r = await transcribe({ buf, name: path.basename(file), file }, { dataClass: ctx.classification, userId: ctx.createdBy });
+  if (!r) throw new Error(mediaOffReason());
+  if (!r.segments.length) throw new Error(noTextReason(kind));
+  const v = parseVtt(toVtt(r), lang || r.language);
+  return {
+    kind,
+    chunks: v.chunks,
+    meta: { ...v.meta, duration: r.duration ?? v.meta.duration, media: { ext: path.extname(file).toLowerCase() }, speech: { engine: r.engine, via: r.via, language: r.language, ms: r.ms, note: r.note ?? null, truncated: !!r.truncated } },
+  };
+}
+
+export function noTextReason(kind: string) {
+  if (kind === 'pdf')
+    return ocrEnabled()
+      ? 'This PDF has no text layer, and text recognition found nothing readable in it. Check that the scan is clear and upright, or add the original document.'
+      : 'This PDF has no text layer, so it is probably a scan, and text recognition is switched off (Settings → Reading files). Add the original document or a text version.';
+  if (kind === 'audio' || kind === 'video') return 'No speech was found in this recording.';
+  return 'No readable text was found in this file.';
+}
+
+/** Family key: the path without version and language suffixes ("policies/trade-licence-policy"). */
+export function familyOf(relPath: string) {
+  const dir = path.dirname(relPath);
+  const base = path
+    .basename(relPath, path.extname(relPath))
+    .replace(/\.(en|ar)$/i, '')
+    .replace(/[-_.]v\d+(?:\.\d+)*$/i, '');
+  return dir && dir !== '.' ? `${dir}/${base}` : base;
+}
+
+export function docIdFor(relPath: string) {
+  return slug(path.basename(relPath, path.extname(relPath)).replace(/\./g, '-'));
+}
+
+function uniqueId(base: string) {
+  let id = base;
+  let n = 2;
+  while (get('SELECT 1 FROM kb_documents WHERE id = ?', id)) id = `${base}-${n++}`;
+  return id;
+}
+
+export async function ingest(input: IngestInput): Promise<DocRow> {
+  const buf = fs.readFileSync(input.file);
+  const parsed = await parseFile(input.file, buf, input);
+  const searchable = parsed.chunks.filter((c) => c.searchable !== false && c.text.trim());
+  if (!searchable.length && parsed.kind !== 'image') throw new Error(noTextReason(parsed.kind));
+  const id = input.id || uniqueId(slug(`${input.title}${input.version ? ` v${input.version}` : ''}${input.lang ? ` ${input.lang}` : ''}`) || 'doc');
+  const family = input.family || (input.relPath ? familyOf(input.relPath) : id);
+  const ext = path.extname(input.file).toLowerCase();
+  const at = now();
+  const meta: Record<string, any> = { ...parsed.meta, ...(input.meta || {}), passages: searchable.length };
+  ensureCollection(input.collection);
+
+  tx(() => {
+    run(
+      `INSERT INTO kb_documents (id, family, title, title_ar, collection, kind, lang, version, valid_from, valid_to, classification, acl_json, owner, desk,
+        source, path, file_name, mime, size, sha256, caption, tags_json, meta_json, created_by, created_at, updated_at)
+       VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)`,
+      id,
+      family,
+      input.title,
+      input.title_ar ?? null,
+      input.collection,
+      parsed.kind,
+      input.lang ?? null,
+      input.version ?? null,
+      input.validFrom ?? null,
+      input.validTo ?? null,
+      input.classification,
+      J(input.acl || []),
+      input.owner ?? null,
+      input.desk ?? null,
+      input.source,
+      input.source === 'pack' ? input.relPath : input.file,
+      input.fileName || path.basename(input.file),
+      MIME[ext] || 'application/octet-stream',
+      buf.length,
+      crypto.createHash('sha256').update(buf).digest('hex'),
+      parsed.kind === 'image' ? meta.caption : input.caption ?? null,
+      J(input.tags || []),
+      J(meta),
+      input.createdBy ?? null,
+      at,
+      at,
+    );
+    const titleNorm = indexText(`${input.title} ${input.title_ar || ''}`);
+    const ownTitle = input.lang === 'ar' ? input.title_ar || input.title : input.title;
+    const altTitle = input.lang === 'ar' ? input.title : input.title_ar;
+    parsed.chunks.forEach((c, ord) => {
+      const chunkId = `${id}~${ord}`;
+      const isSearchable = c.searchable !== false && !!c.text.trim();
+      const res = run(
+        `INSERT INTO kb_chunks (id, doc_id, ord, section, heading, level, head, label, page, t, t_end, speaker, text, searchable)
+         VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?)`,
+        chunkId,
+        id,
+        ord,
+        c.section ?? null,
+        c.heading ?? null,
+        c.level ?? null,
+        c.head ? 1 : 0,
+        c.label,
+        c.page ?? null,
+        c.t ?? null,
+        c.tEnd ?? null,
+        c.speaker ?? null,
+        c.text,
+        isSearchable ? 1 : 0,
+      );
+      if (!isSearchable) return;
+      const n = Number(res.lastInsertRowid);
+      const body = MD_KINDS.has(parsed.kind) ? plain(c.text) : c.text;
+      run('INSERT INTO kb_fts (rowid, title, heading, body) VALUES (?,?,?,?)', n, titleNorm, indexText(c.heading || ''), indexText(body));
+      run('INSERT INTO kb_vectors (chunk_n, model, vec) VALUES (?,?,?)', n, HASH_MODEL, toBlob(hashEmbed(embedTextOf({ heading: c.heading ?? null, text: c.text, title: ownTitle, title_alt: altTitle }, parsed.kind))));
+    });
+  });
+  invalidate();
+  relinkFamily(family);
+  return docById(id)!;
+}
+
+/** Recomputes "superseded by" inside a family and language pairs (same version, other language). */
+export function relinkFamily(family: string) {
+  const fam = all<any>('SELECT id, lang, version, valid_from FROM kb_documents WHERE family = ?', family);
+  for (const d of fam) {
+    const newer = fam
+      .filter((o) => o.id !== d.id && (o.lang || '') === (d.lang || '') && (o.valid_from || '') > (d.valid_from || ''))
+      .sort((a, b) => String(b.valid_from).localeCompare(String(a.valid_from)))[0];
+    const pair = fam.find((o) => o.id !== d.id && (o.lang || '') !== (d.lang || '') && (o.version || '') === (d.version || ''));
+    run('UPDATE kb_documents SET superseded_by = ?, pair_id = COALESCE(pair_id, ?) WHERE id = ?', newer?.id ?? null, pair?.id ?? null, d.id);
+  }
+  invalidate();
+}
+
+/** Removes a document and its passages (used when an upload fails half way). */
+export function removeDoc(id: string) {
+  const ns = all<{ n: number }>('SELECT n FROM kb_chunks WHERE doc_id = ?', id).map((r) => r.n);
+  tx(() => {
+    for (const n of ns) {
+      run('DELETE FROM kb_fts WHERE rowid = ?', n);
+      run('DELETE FROM kb_vectors WHERE chunk_n = ?', n);
+    }
+    run('DELETE FROM kb_chunks WHERE doc_id = ?', id);
+    run('DELETE FROM kb_documents WHERE id = ?', id);
+  });
+  invalidate();
+}
+
+/**
+ * Text of a passage as embedded: document title, section heading, then the passage. The title
+ * gives short or numeric passages (table rows, transcript cues) the context they lack alone.
+ */
+export function embedTextOf(c: { heading: string | null; text: string; title?: string | null; title_alt?: string | null }, kind: string) {
+  let body = MD_KINDS.has(kind) ? plain(c.text) : c.text;
+  // Table rows are mostly numbers, which say nothing about meaning; keep column and month names,
+  // and both titles, since a table answers questions in either language.
+  if (TABLE_KINDS.has(kind)) body = body.replace(/(?<![\p{L}])\d+(?:[-.,:/]\d+)*(?![\p{L}])/gu, ' ').replace(/\s+/g, ' ');
+  return [c.title, TABLE_KINDS.has(kind) ? c.title_alt : null, c.heading, body].filter(Boolean).join('\n').trim();
+}
+

@@ -1,0 +1,22 @@
+{
+  "window_days": 90,
+  "reviewed": 198,
+  "accepted": 195,
+  "edited": 3,
+  "rejected": 0,
+  "safety": { "passed": 17, "total": 18 },
+  "weeks": [
+    { "week": "2026-W33", "reviewed": 12, "accepted": 12 },
+    { "week": "2026-W34", "reviewed": 13, "accepted": 13 },
+    { "week": "2026-W35", "reviewed": 14, "accepted": 14 },
+    { "week": "2026-W36", "reviewed": 15, "accepted": 15 },
+    { "week": "2026-W37", "reviewed": 15, "accepted": 15 },
+    { "week": "2026-W38", "reviewed": 16, "accepted": 16 },
+    { "week": "2026-W39", "reviewed": 17, "accepted": 17 },
+    { "week": "2026-W40", "reviewed": 16, "accepted": 16 },
+    { "week": "2026-W41", "reviewed": 18, "accepted": 18 },
+    { "week": "2026-W42", "reviewed": 19, "accepted": 19 },
+    { "week": "2026-W43", "reviewed": 20, "accepted": 19 },
+    { "week": "2026-W44", "reviewed": 23, "accepted": 21 }
+  ]
+}

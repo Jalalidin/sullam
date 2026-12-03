@@ -1,0 +1,21 @@
+/* The first-days checklist on Home (web/pages/home/GetStarted.tsx). */
+.getstarted { border: 1px solid var(--line); border-radius: var(--r-l); background: color-mix(in oklab, var(--surface) 88%, transparent); box-shadow: var(--shadow-1); padding: 16px 18px 8px; margin-block-end: 18px; }
+.getstarted-head { display: flex; align-items: flex-start; gap: 12px; }
+.getstarted-head h2 { margin: 0; font-size: var(--fs-read); font-weight: 650; }
+.getstarted-head p { margin: 2px 0 0; color: var(--ink-3); font-size: var(--fs-body); }
+.getstarted-steps { list-style: none; margin: 10px 0 0; padding: 0; }
+.getstarted-step { display: flex; align-items: center; gap: 12px; padding: 12px 0; border-top: 1px solid var(--line); }
+.getstarted-step b { display: block; font-size: var(--fs-body); font-weight: 600; }
+.getstarted-text { display: block; color: var(--ink-3); font-size: var(--fs-body); line-height: 1.45; margin-top: 1px; }
+.getstarted-mark { flex: none; width: 30px; height: 30px; border-radius: 50%; display: grid; place-items: center; background: var(--surface-2); color: var(--ink-3); border: 1px solid var(--line-2); }
+.getstarted-step.next .getstarted-mark { color: var(--accent); border-color: var(--accent); }
+.getstarted-step.done .getstarted-mark { background: var(--ok-soft); color: var(--ok); border-color: transparent; }
+.getstarted-step.done b { color: var(--ink-3); font-weight: 550; }
+.getstarted-links { display: flex; gap: 6px; flex: none; }
+@media (max-width: 720px) {
+  .getstarted-step { flex-wrap: wrap; }
+  .getstarted-links { width: 100%; padding-inline-start: 42px; }
+}
+/* One person's own list on Home (GetStartedMine), under the suggestions. */
+.getstarted.mine { margin: 6px 0 0; text-align: start; }
+@media (max-width: 720px) { .getstarted.mine .getstarted-step > .btn { margin-inline-start: 42px; } }

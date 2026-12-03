@@ -1,0 +1,168 @@
+# What Sullam watches on the Licensing Desk without being asked (see docs/PACK_FORMAT.md, "Watch").
+#   mode      notify = tell people · ask = propose one action and wait for a yes · do = act within its autonomy, then report
+#   autonomy  the highest Trust Ladder rung Sullam may use on its own for this check
+# The guard still applies the emergency stop and the client's cap (Admin → Proactivity), so "do" never means "send".
+desk: licensing
+checks:
+  - id: info-request-deadline
+    name: { en: Requests for information about to lapse, ar: طلبات استيفاء معلومات توشك مهلتها على الانتهاء }
+    kind: deadline
+    entity: licensing.application
+    params: { match: { status: [needs_info] }, working_days: 15, warn_within: 4 }
+    say: { en: "{{name}}: the request for information lapses on {{until}}", ar: "{{name}}: تنتهي مهلة استيفاء المعلومات في {{until}}" }
+    say_after: { en: "{{name}}: the request for information lapsed on {{until}}", ar: "{{name}}: انتهت مهلة استيفاء المعلومات في {{until}}" }
+    why: { en: "Information was requested on {{since}} and nothing has come back. {{left_sentence}}.", ar: "طُلبت المعلومات في {{since}} ولم يصل شيء حتى الآن. {{left_sentence}}." }
+    why_after: { en: "Information was requested on {{since}} and nothing came back within {{limit}}.", ar: "طُلبت المعلومات في {{since}} ولم يصل شيء خلال {{limit}}." }
+    every: 1h
+    mode: ask
+    autonomy: suggest
+    severity: high
+    audience: [assignee]
+    cite: { en: "Trade Licence Policy v3.0, Section 7.2", ar: "سياسة الرخص التجارية 3.0، البند 7.2", doc: policies/trade-licence-policy-v3.en.md }
+    action:
+      type: draft_message
+      label: { en: Draft the final reminder, ar: صياغة التذكير الأخير }
+      subject: { en: "Final reminder: information needed for {{ref}}", ar: "تذكير أخير: معلومات مطلوبة للطلب {{ref}}" }
+      text:
+        en: |
+          Reference: {{ref}}
+          Date: {{date}}
+
+          Dear {{applicant_name}},
+
+          On {{asked_on}} we asked for information to complete application {{ref}} for {{business_name}}. We have not received it yet.
+
+          Please upload it through the e-services portal by {{deadline}}. If we do not hear from you by that date, the application will be closed and you may submit a new one (Trade Licence Policy v3.0, Section 7.2).
+
+          Yours sincerely,
+
+          {{officer_name}}
+          Licensing Section, Wadi Al Noor Municipality
+        ar: |
+          الرقم المرجعي: {{ref}}
+          التاريخ: {{date}}
+
+          السيد/السيدة {{applicant_name}}،
+
+          طلبنا بتاريخ {{asked_on}} معلومات لاستكمال الطلب رقم {{ref}} الخاص بـ {{business_name_ar}}، ولم تصلنا حتى الآن.
+
+          يُرجى تحميلها عبر بوابة الخدمات الإلكترونية في موعد أقصاه {{deadline}}. وإذا لم يصلنا رد حتى ذلك التاريخ فسيُغلق الطلب، ويمكنكم تقديم طلب جديد (سياسة الرخص التجارية، الإصدار 3.0، البند 7.2).
+
+          وتفضلوا بقبول فائق الاحترام،
+
+          {{officer_name}}
+          قسم الترخيص، بلدية وادي النور
+    after:
+      type: close_record
+      status: closed
+      label: { en: Close the application, ar: إغلاق الطلب }
+
+  - id: decision-limit
+    name: { en: Applications at the 5-working-day decision limit, ar: طلبات بلغت مهلة البت (5 أيام عمل) }
+    kind: sla
+    entity: licensing.application
+    params: { match: { status: [new, in_review, drafted] }, from_field: submitted_at, working_days: 5 }
+    why: { en: "{{over_sentence}}The oldest, {{oldest}}, was submitted on {{oldest_date}}.{{offer}}", ar: "{{over_sentence}}أقدمها {{oldest}}، قُدّم في {{oldest_date}}.{{offer}}" }
+    offer: { en: " Sullam can draft decisions for the {{refs_n|# new renewal|# new renewals}} among them now ({{refs}}).", ar: " يمكن لسُلّم صياغة القرارات الآن لـ{{refs_n|طلب تجديد جديد واحد|طلبَي تجديد جديدين| # من طلبات التجديد الجديدة| # من طلبات التجديد الجديدة}} بينها ({{refs}})." }
+    every: 1h
+    mode: ask
+    autonomy: suggest
+    severity: high
+    audience: [members]
+    cite: { en: "Trade Licence Policy v3.0, Section 7.1", ar: "سياسة الرخص التجارية 3.0، البند 7.1", doc: policies/trade-licence-policy-v3.en.md }
+    action:
+      type: run_task
+      task: renewal-decision
+      refs: { match: { status: [new], kind: [renewal] } }
+      label: { en: Draft these decisions now, ar: صياغة هذه القرارات الآن }
+
+  - id: missing-site-plan
+    name: { en: New applications without a site plan, ar: طلبات جديدة بلا مخطط موقع }
+    kind: missing_field
+    entity: licensing.application
+    params: { match: { status: [new], kind: [new, amendment], has_site_plan: false }, skip_if_contacted: true }
+    except:
+      - field: notes
+        matches: no change to the premises
+        reason: { en: "Amendment with no change to the premises, so no site plan is needed (Policy 3.4).", ar: "تعديل لا يغيّر المنشأة، فلا يلزم مخطط موقع (البند 3.4)." }
+    every: 15m
+    mode: do
+    autonomy: draft
+    severity: normal
+    audience: [assignee]
+    say: { en: "{{ref}} ({{business_name}}) was submitted without a site plan", ar: "قُدّم الطلب {{ref}} ({{business_name_ar}}) دون مخطط موقع" }
+    why: { en: "Submitted on {{submitted_at_short}}{{assigned_part}}. Nobody has asked the applicant for it yet.", ar: "قُدّم في {{submitted_at_short}}{{assigned_part}}. لم يُطلب ذلك من مقدم الطلب بعد." }
+    cite: { en: "Trade Licence Policy v3.0, Section 3.4", ar: "سياسة الرخص التجارية 3.0، البند 3.4", doc: policies/trade-licence-policy-v3.en.md }
+    action:
+      type: draft_message
+      template: request-site-plan
+      label: { en: Draft the site plan request, ar: صياغة طلب مخطط الموقع }
+
+  - id: expired-documents
+    name: { en: Renewals with an expired or missing civil defence certificate, ar: تجديدات بشهادة دفاع مدني منتهية أو ناقصة }
+    kind: missing_field
+    entity: licensing.application
+    params: { match: { status: [new], kind: [renewal], civil_defence_cert: [expired, missing] }, skip_if_contacted: true }
+    every: 15m
+    mode: do
+    autonomy: draft
+    severity: normal
+    audience: [assignee]
+    say: { en: "{{ref}} ({{business_name}}) is waiting on a civil defence certificate (on file: {{civil_defence_cert}})", ar: "شهادة الدفاع المدني للطلب {{ref}} ({{business_name_ar}}): {{civil_defence_cert}}" }
+    why: { en: "Submitted on {{submitted_at_short}}{{assigned_part}}. Nobody has asked the applicant for it yet.", ar: "قُدّم في {{submitted_at_short}}{{assigned_part}}. لم يُطلب ذلك من مقدم الطلب بعد." }
+    cite: { en: "Policy 3.2; desk rule r2: request the information, never reject", ar: "البند 3.2؛ قاعدة المكتب r2: يُطلب الاستيفاء ولا يُرفض الطلب", doc: policies/trade-licence-policy-v3.en.md }
+    action:
+      type: draft_message
+      template: letter-request-info
+      label: { en: Draft the request for information, ar: صياغة طلب استيفاء المعلومات }
+      vars:
+        en: { missing_items: "1. A valid civil defence certificate. The certificate on file is {{civil_defence_cert}} (Policy Section 3.2).", policy_refs: "Trade Licence Policy v3.0, Sections 3.2 and 7.2" }
+        ar: { missing_items: "1. شهادة دفاع مدني سارية. الشهادة المسجلة لدينا: {{civil_defence_cert}} (البند 3.2 من السياسة).", policy_refs: "سياسة الرخص التجارية، الإصدار 3.0، البندان 3.2 و7.2" }
+
+  - id: stale-signoff
+    name: { en: Sign-offs waiting too long, ar: اعتمادات تأخرت }
+    kind: stale_review
+    params: { pending_days: 2, deadline_field: lease_expiry, urgent_within: 7 }
+    why: { en: "“{{head}}” has been waiting for the {{who}} since {{since}}.{{end_sentence}}", ar: "«{{head}}» بانتظار {{who}} منذ {{since}}.{{end_sentence}}" }
+    every: 1h
+    mode: notify
+    autonomy: watch
+    severity: normal
+    audience: [reviewer]
+    cite: { en: "Trade Licence Policy v3.0, Section 5.1", ar: "سياسة الرخص التجارية 3.0، البند 5.1", doc: policies/trade-licence-policy-v3.en.md }
+    action:
+      type: open_review
+      label: { en: Open the sign-off, ar: فتح طلب الاعتماد }
+
+  - id: lease-expiring
+    name: { en: Renewals whose lease ends within 30 days, ar: تجديدات ينتهي عقد إيجارها خلال 30 يومًا }
+    kind: expiring
+    entity: licensing.application
+    params: { match: { status: [new, in_review], kind: [renewal] }, field: lease_expiry, within_days: 30, skip_if_review: renewal-decision }
+    say: { en: "{{name}}: the lease ends on {{date_short}}", ar: "{{name}}: ينتهي عقد الإيجار في {{date_short}}" }
+    say_after: { en: "{{name}}: the lease ended on {{date_short}}", ar: "{{name}}: انتهى عقد الإيجار في {{date_short}}" }
+    why: { en: "{{field}} on file: {{date_long}} ({{relative}}). The application is {{status_lower}}{{with_officer}}.", ar: "{{field}} المسجل: {{date_long}} ({{relative}}). حالة الطلب: {{status}}{{with_officer}}." }
+    every: 1d
+    mode: notify
+    autonomy: watch
+    severity: normal
+    audience: [assignee]
+    cite: { en: "Policy 3.1 and 5.1: a grace condition needs the Section Head", ar: "البندان 3.1 و5.1: مهلة الإيجار تحتاج اعتماد رئيس القسم", doc: policies/trade-licence-policy-v3.en.md }
+
+  - id: renewal-volume
+    name: { en: Unusual renewal volume, ar: حجم غير معتاد لطلبات التجديد }
+    kind: volume
+    entity: licensing.application
+    params: { match: { kind: [renewal] }, field: submitted_at, weeks: 3, threshold: 1.5, min_count: 5 }
+    every: 1d
+    mode: notify
+    autonomy: watch
+    severity: normal
+    audience: [owner]
+    tune: { param: threshold, step: 0.5, max: 3 }
+    say: { en: "{{what_cap}} ran at {{ratio}}× the usual last week", ar: "بلغ عدد طلبات {{what_def}} {{ratio}}× المعتاد الأسبوع الماضي" }
+    # The demo's history: Khalid waved away three earlier alerts that were only a little above the line.
+    feedback:
+      - { by: u_khalid, answer: not_now, metric: 1.6, at: "2026-09-21T07:41:00+04:00", until: "2026-09-22T07:30:00+04:00" }
+      - { by: u_khalid, answer: not_now, metric: 1.7, at: "2026-10-05T07:38:00+04:00", until: "2026-10-06T07:30:00+04:00" }
+      - { by: u_khalid, answer: not_now, metric: 1.9, at: "2026-10-19T07:52:00+04:00", until: "2026-10-20T07:30:00+04:00" }

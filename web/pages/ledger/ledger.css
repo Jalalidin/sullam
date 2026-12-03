@@ -1,0 +1,48 @@
+/* Ledger */
+.ledger { max-width: 1040px; }
+.ledger-chain { display: flex; align-items: center; gap: 14px; padding: 14px 16px; border-radius: var(--r); border: 1px solid var(--line); background: var(--surface); margin-bottom: 12px; }
+.ledger-chain.ok { border-color: color-mix(in oklab, var(--ok) 40%, var(--line)); background: color-mix(in oklab, var(--ok-soft) 55%, var(--surface)); }
+.ledger-chain.broken { border-color: var(--danger); background: var(--danger-soft); }
+.ledger-chain-links { display: flex; align-items: center; flex: none; }
+.ledger-chain-links i { width: 16px; height: 10px; border: 2px solid var(--ink-4); border-radius: var(--r-xs); margin-inline-end: -4px; animation: none; }
+.ledger-chain.ok .ledger-chain-links i { border-color: var(--ok); }
+.ledger-chain.broken .ledger-chain-links i:nth-child(3) { border-color: var(--danger); transform: rotate(35deg) translateY(-3px); }
+@keyframes ledger-link { from { opacity: 0; transform: translateX(-6px); } to { opacity: 1; transform: none; } }
+.ledger-scope { display: flex; gap: 8px; align-items: center; color: var(--ink-2); padding: 8px 12px; border-radius: var(--r-s); background: var(--surface-2); margin-bottom: 12px; }
+.ledger-filters { display: flex; gap: 8px; flex-wrap: wrap; margin: 6px 0 16px; }
+.ledger-search { position: relative; flex: 1 1 260px; min-width: 0; }
+.ledger-search svg { position: absolute; inset-inline-start: 11px; top: 50%; transform: translateY(-50%); color: var(--ink-3); }
+.ledger-search .input { padding-inline-start: 34px; }
+.ledger-filters .select { width: auto; flex: 0 1 200px; min-width: 150px; }
+.ledger-day { margin-bottom: 18px; }
+.ledger-day-head { margin: 0 2px 8px; }
+.ledger-list { list-style: none; margin: 0; padding: 0; border: 1px solid var(--line); border-radius: var(--r); background: var(--surface); overflow: hidden; }
+.ledger-row { border-bottom: 1px solid var(--line); }
+.ledger-row:last-child { border-bottom: 0; }
+.ledger-row.fresh { animation: ledger-fresh 2.4s var(--ease) both; }
+@keyframes ledger-fresh { from { background: var(--attention-soft); } to { background: transparent; } }
+.ledger-line { display: flex; align-items: center; gap: 12px; width: 100%; padding: 10px 14px; background: transparent; border: 0; font: inherit; color: var(--ink); text-align: start; cursor: pointer; }
+.ledger-line:hover { background: var(--surface-2); }
+.ledger-row.open .ledger-line { background: var(--surface-2); }
+.ledger-seq { width: 48px; flex: none; font-size: var(--fs-small); color: var(--ink-3); }
+.ledger-actor { flex: none; display: inline-flex; }
+.ledger-agent, .ledger-system { width: 22px; height: 22px; border-radius: 50%; display: grid; place-items: center; }
+.ledger-agent { background: var(--brand-deep); color: var(--brand-deep-ink); --mark-top: var(--spark-on-dark); }
+.ledger-system { background: var(--surface-3); color: var(--ink-2); }
+.ledger-main { flex: 1; min-width: 0; display: flex; flex-direction: column; gap: 4px; }
+.ledger-summary { font-size: var(--fs-body); line-height: 1.4; overflow-wrap: anywhere; }
+.ledger-meta { display: flex; flex-wrap: wrap; align-items: center; gap: 4px 10px; font-size: var(--fs-small); color: var(--ink-3); }
+.ledger-meta > span { display: inline-flex; align-items: center; gap: 4px; }
+.ledger-action { font-size: var(--fs-micro); }
+.ledger-time { flex: none; white-space: nowrap; font-family: var(--mono); }
+.ledger-detail { padding: 4px 14px 14px 74px; padding-inline: 74px 14px; display: flex; flex-direction: column; gap: 10px; background: var(--surface-2); }
+.ledger-hash { font-size: var(--fs-micro); overflow-wrap: anywhere; }
+/* What an entry recorded, as rows (Ledger.tsx Details). */
+.ledger-details { background: var(--surface); border: 1px solid var(--line); border-radius: var(--r-xs); padding: 10px 12px; max-height: 260px; overflow-y: auto; }
+.ledger-data { font-family: var(--mono); font-size: var(--fs-small); background: var(--surface); border: 1px solid var(--line); border-radius: var(--r-xs); padding: 10px 12px; overflow-x: auto; max-height: 260px; }
+@media (max-width: 720px) {
+  .ledger-seq { display: none; }
+  .ledger-detail { padding-inline: 14px; }
+  .ledger-line { align-items: flex-start; }
+  .ledger-filters .select { flex: 1 1 140px; }
+}

@@ -1,0 +1,289 @@
+// Mail accounts signed in inside Sullam (stage 12): Gmail, iCloud or any IMAP account, with an app password the
+// person makes at their provider and pastes in Settings → Connections. Beside the Mac's Mail app this adds
+// search inside message text (the server searches), drafts that appear on the iPhone (kept in the account's
+// Drafts), attachments listed from the message itself, and it works with Mail closed. Outlook and Microsoft
+// 365 allow no app password, so they stay with the Mac's Mail app.
+//
+// Passwords are sealed (config.ts seal) and never sent back to the page. Every connection passes the
+// outgoing-traffic rule first. Checks replace the connection (setImapFactory, setSmtpFactory).
+import { ImapFlow } from 'imapflow';
+import nodemailer from 'nodemailer';
+import { all, get, registerMigration, run, uid as newId } from '../db.ts';
+import { seal, unseal } from '../config.ts';
+import { assertEgress } from '../integrations/egress.ts';
+import { extractEml } from '../kb/formats.ts';
+import type { Header, Message, Outgoing } from './apple.ts';
+
+registerMigration(
+  '143_mail_accounts',
+  `CREATE TABLE mail_accounts (id TEXT PRIMARY KEY, owner TEXT NOT NULL, kind TEXT NOT NULL, name TEXT NOT NULL, address TEXT NOT NULL,
+  imap_host TEXT NOT NULL, imap_port INTEGER NOT NULL, smtp_host TEXT NOT NULL, smtp_port INTEGER NOT NULL, smtp_secure INTEGER NOT NULL,
+  username TEXT NOT NULL, password_sealed TEXT NOT NULL, created_at TEXT NOT NULL);
+CREATE INDEX mail_accounts_owner ON mail_accounts(owner);`,
+);
+
+export type MailKind = 'gmail' | 'icloud' | 'other';
+export interface MailAccount {
+  id: string;
+  owner: string;
+  kind: MailKind;
+  name: string;
+  address: string;
+  imap_host: string;
+  imap_port: number;
+  smtp_host: string;
+  smtp_port: number;
+  smtp_secure: number;
+  username: string;
+  password_sealed: string;
+  created_at: string;
+}
+
+/** Where each provider's servers are. Outlook is not here: Microsoft allows no app password. */
+export const PRESETS: Record<Exclude<MailKind, 'other'>, { imap: [string, number]; smtp: [string, number, boolean]; help: { en: string; ar: string; link: string } }> = {
+  gmail: {
+    imap: ['imap.gmail.com', 993],
+    smtp: ['smtp.gmail.com', 465, true],
+    help: { en: 'Turn on 2-Step Verification, then make an app password at Google and paste it here.', ar: 'فعّل التحقق بخطوتين، ثم أنشئ كلمة مرور للتطبيق لدى Google والصقها هنا.', link: 'https://myaccount.google.com/apppasswords' },
+  },
+  icloud: {
+    imap: ['imap.mail.me.com', 993],
+    smtp: ['smtp.mail.me.com', 587, false],
+    help: { en: 'Make an app-specific password at Apple (Sign-In and Security) and paste it here.', ar: 'أنشئ كلمة مرور خاصة بالتطبيق لدى Apple (تسجيل الدخول والأمان) والصقها هنا.', link: 'https://account.apple.com/account/manage' },
+  },
+};
+
+// ---- the connections (replaceable in checks) ----------------------------------------------------------------
+export interface ImapLike {
+  connect(): Promise<void>;
+  logout(): Promise<void>;
+  list(): Promise<{ path: string; specialUse?: string }[]>;
+  getMailboxLock(path: string): Promise<{ release(): void }>;
+  mailbox: false | { exists: number; path: string };
+  fetch(range: string | number[], query: Record<string, unknown>, opts?: { uid?: boolean }): AsyncIterable<any>;
+  fetchOne(seq: string, query: Record<string, unknown>, opts?: { uid?: boolean }): Promise<any>;
+  search(query: Record<string, unknown>, opts?: { uid?: boolean }): Promise<number[] | false>;
+  messageFlagsAdd(range: string, flags: string[], opts?: { uid?: boolean }): Promise<unknown>;
+  messageFlagsRemove(range: string, flags: string[], opts?: { uid?: boolean }): Promise<unknown>;
+  messageMove(range: string, dest: string, opts?: { uid?: boolean }): Promise<unknown>;
+  append(path: string, content: Buffer | string, flags?: string[]): Promise<unknown>;
+}
+export interface SmtpLike {
+  sendMail(m: { envelope: { from: string; to: string[] }; raw: Buffer }): Promise<unknown>;
+}
+type ImapFactory = (a: MailAccount, pass: string) => ImapLike;
+type SmtpFactory = (a: MailAccount, pass: string) => SmtpLike;
+let imapFactory: ImapFactory = (a, pass) => new ImapFlow({ host: a.imap_host, port: a.imap_port, secure: true, auth: { user: a.username, pass }, logger: false, socketTimeout: 60_000 }) as unknown as ImapLike;
+let smtpFactory: SmtpFactory = (a, pass) => nodemailer.createTransport({ host: a.smtp_host, port: a.smtp_port, secure: !!a.smtp_secure, requireTLS: !a.smtp_secure, auth: { user: a.username, pass } }) as unknown as SmtpLike;
+export const setImapFactory = (f: ImapFactory) => (imapFactory = f);
+export const setSmtpFactory = (f: SmtpFactory) => (smtpFactory = f);
+
+// ---- accounts ----------------------------------------------------------------------------------------
+export const listAccounts = (owner: string) => all<MailAccount>('SELECT * FROM mail_accounts WHERE owner = ? ORDER BY created_at', owner);
+export const getAccount = (id: string) => get<MailAccount>('SELECT * FROM mail_accounts WHERE id = ?', id) || null;
+export const accountView = (a: MailAccount) => ({ id: a.id, kind: a.kind, name: a.name, address: a.address, imapHost: a.imap_host, smtpHost: a.smtp_host });
+
+export interface NewAccount {
+  kind: MailKind;
+  address: string;
+  password: string;
+  name?: string;
+  username?: string;
+  imapHost?: string;
+  imapPort?: number;
+  smtpHost?: string;
+  smtpPort?: number;
+  smtpSecure?: boolean;
+}
+export function draftAccount(owner: string, b: NewAccount): MailAccount {
+  const address = String(b.address || '').trim().toLowerCase();
+  if (!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(address)) throw new Error('Give the email address.');
+  const pass = String(b.password || '').replace(/\s+/g, '');
+  if (pass.length < 6) throw new Error('Paste the app password.');
+  const kind: MailKind = b.kind === 'gmail' || b.kind === 'icloud' ? b.kind : 'other';
+  const p = kind === 'other' ? null : PRESETS[kind];
+  const imapHost = p ? p.imap[0] : String(b.imapHost || '').trim();
+  const smtpHost = p ? p.smtp[0] : String(b.smtpHost || '').trim();
+  if (!imapHost || !smtpHost) throw new Error('Give the incoming (IMAP) and outgoing (SMTP) servers.');
+  for (const h of [imapHost, smtpHost]) assertEgress(`https://${h}`);
+  return {
+    id: newId('mac_'),
+    owner,
+    kind,
+    name: String(b.name || '').trim().slice(0, 60) || address,
+    address,
+    imap_host: imapHost,
+    imap_port: p ? p.imap[1] : Number(b.imapPort) || 993,
+    smtp_host: smtpHost,
+    smtp_port: p ? p.smtp[1] : Number(b.smtpPort) || 465,
+    smtp_secure: (p ? p.smtp[2] : b.smtpSecure !== false && (Number(b.smtpPort) || 465) === 465) ? 1 : 0,
+    username: String(b.username || '').trim() || address,
+    password_sealed: seal(pass)!,
+    created_at: new Date().toISOString(),
+  };
+}
+export function saveAccount(a: MailAccount) {
+  run(
+    'INSERT INTO mail_accounts (id, owner, kind, name, address, imap_host, imap_port, smtp_host, smtp_port, smtp_secure, username, password_sealed, created_at) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?)',
+    a.id, a.owner, a.kind, a.name, a.address, a.imap_host, a.imap_port, a.smtp_host, a.smtp_port, a.smtp_secure, a.username, a.password_sealed, a.created_at,
+  );
+}
+export const removeAccount = (id: string, owner: string) => run('DELETE FROM mail_accounts WHERE id = ? AND owner = ?', id, owner);
+
+/** Opens a connection, runs `fn`, and always closes it. Errors come back in plain words. */
+async function session<T>(a: MailAccount, fn: (c: ImapLike) => Promise<T>): Promise<T> {
+  assertEgress(`https://${a.imap_host}`);
+  const c = imapFactory(a, unseal(a.password_sealed) || '');
+  try {
+    await c.connect();
+  } catch (e) {
+    const m = String((e as any)?.responseText || (e as Error).message || '');
+    throw new Error(/auth|credentials|password|login/i.test(m) ? `${a.address} turned the password down. Make a new app password and add the account again.` : `Could not reach ${a.imap_host}: ${m.slice(0, 160)}`);
+  }
+  try {
+    return await fn(c);
+  } finally {
+    await c.logout().catch(() => {});
+  }
+}
+/** Signs in once, for Test and before an account is saved. */
+export const testAccount = (a: MailAccount) => session(a, async (c) => (await c.list()).length);
+
+async function boxes(c: ImapLike) {
+  const list = await c.list();
+  const use = (u: string) => list.find((b) => b.specialUse === u)?.path;
+  return { sent: use('\\Sent'), drafts: use('\\Drafts'), archive: use('\\Archive') || use('\\All'), all: list.map((b) => b.path) };
+}
+
+// ---- references: i_ + account, mailbox and the message's uid -----------------------------------------------
+export const imapRef = (accountId: string, box: string, uid: number | string) => `i_${Buffer.from(`${accountId}\u001f${box}\u001f${uid}`).toString('base64url')}`;
+export function parseImapRef(ref: string, owner: string): { account: MailAccount; box: string; uid: string } {
+  if (!/^i_[\w-]+$/.test(ref)) throw new Error('That is not a message reference from mail_list or mail_search.');
+  const [id, box, uid] = Buffer.from(ref.slice(2), 'base64url').toString('utf8').split('\u001f');
+  const account = id ? getAccount(id) : null;
+  if (!account || account.owner !== owner || !box || !/^\d+$/.test(uid || '')) throw new Error('That message is not in one of your accounts.');
+  return { account, box, uid };
+}
+
+const nameOf = (a: { name?: string; address?: string } | undefined) => (a ? (a.name ? `${a.name} <${a.address}>` : a.address || '') : '');
+function headerOf(a: MailAccount, box: string, m: any): Header {
+  const flags: Set<string> = m.flags instanceof Set ? m.flags : new Set(m.flags || []);
+  return {
+    ref: imapRef(a.id, box, m.uid),
+    account: a.name,
+    box,
+    subject: m.envelope?.subject || '(no subject)',
+    from: nameOf(m.envelope?.from?.[0]),
+    date: new Date(m.internalDate || m.envelope?.date || 0).toISOString(),
+    unread: !flags.has('\\Seen'),
+    flagged: flags.has('\\Flagged'),
+  };
+}
+
+/** The newest messages of a mailbox (the inbox by default). */
+export function imapHeaders(a: MailAccount, n = 40, box = 'INBOX'): Promise<Header[]> {
+  return session(a, async (c) => {
+    const lock = await c.getMailboxLock(box);
+    try {
+      const exists = c.mailbox ? c.mailbox.exists : 0;
+      if (!exists) return [];
+      const out: Header[] = [];
+      for await (const m of c.fetch(`${Math.max(1, exists - n + 1)}:*`, { uid: true, envelope: true, flags: true, internalDate: true })) out.push(headerOf(a, box, m));
+      return out.sort((x, y) => y.date.localeCompare(x.date));
+    } finally {
+      lock.release();
+    }
+  });
+}
+
+/** The server searches the text of every message: Gmail with its own search words, others with IMAP's. */
+export function imapSearch(a: MailAccount, opts: { query?: string; from?: string; sinceDays?: number }, n = 20): Promise<Header[]> {
+  return session(a, async (c) => {
+    const box = a.kind === 'gmail' ? (await boxes(c)).all.find((p) => /\[Gmail\]\/All Mail|^\[Google Mail\]\/All Mail/i.test(p)) || 'INBOX' : 'INBOX';
+    const lock = await c.getMailboxLock(box);
+    try {
+      const since = opts.sinceDays ? new Date(Date.now() - opts.sinceDays * 86_400_000) : undefined;
+      const q: Record<string, unknown> =
+        a.kind === 'gmail'
+          ? { gmraw: [opts.query, opts.from ? `from:${opts.from}` : '', opts.sinceDays ? `newer_than:${Math.ceil(opts.sinceDays)}d` : ''].filter(Boolean).join(' ') }
+          : { ...(opts.query ? { text: opts.query } : {}), ...(opts.from ? { from: opts.from } : {}), ...(since ? { since } : {}) };
+      const uids = ((await c.search(q, { uid: true })) || []).slice(-200);
+      if (!uids.length) return [];
+      const out: Header[] = [];
+      for await (const m of c.fetch(uids.slice(-n), { uid: true, envelope: true, flags: true, internalDate: true }, { uid: true })) out.push(headerOf(a, box, m));
+      return out.sort((x, y) => y.date.localeCompare(x.date));
+    } finally {
+      lock.release();
+    }
+  });
+}
+
+export function imapRead(ref: string, owner: string): Promise<Message & { messageId?: string; references?: string }> {
+  const r = parseImapRef(ref, owner);
+  return session(r.account, async (c) => {
+    const lock = await c.getMailboxLock(r.box);
+    try {
+      const m = await c.fetchOne(r.uid, { uid: true, source: true, envelope: true, flags: true, internalDate: true }, { uid: true });
+      if (!m?.source) throw new Error('That message is no longer there.');
+      const mail = extractEml(Buffer.from(m.source));
+      const list = (s: string | null) => (s || '').split(/,\s*/).map((x) => x.trim()).filter(Boolean);
+      const h = headerOf(r.account, r.box, m);
+      return { ...h, to: list(mail.to), cc: list(mail.cc), text: mail.body, attachments: mail.attachments, messageId: m.envelope?.messageId, references: m.envelope?.inReplyTo };
+    } finally {
+      lock.release();
+    }
+  });
+}
+
+/** The message as raw text, built once: sent through SMTP and, where the server does not file it, kept in Sent. */
+async function rawOf(a: MailAccount, m: Outgoing & { inReplyTo?: string; references?: string }): Promise<Buffer> {
+  const t = nodemailer.createTransport({ streamTransport: true, buffer: true, newline: 'windows' });
+  const info: any = await t.sendMail({ from: a.name !== a.address ? `${a.name} <${a.address}>` : a.address, to: m.to, cc: m.cc, bcc: m.bcc, subject: m.subject, text: m.body, ...(m.inReplyTo ? { inReplyTo: m.inReplyTo, references: m.references ? `${m.references} ${m.inReplyTo}` : m.inReplyTo } : {}) });
+  return info.message as Buffer;
+}
+
+export async function imapSend(a: MailAccount, m: Outgoing & { inReplyTo?: string; references?: string }) {
+  const raw = await rawOf(a, m);
+  assertEgress(`https://${a.smtp_host}`);
+  await smtpFactory(a, unseal(a.password_sealed) || '').sendMail({ envelope: { from: a.address, to: [...m.to, ...(m.cc || []), ...(m.bcc || [])] }, raw });
+  // Gmail files what it sends by itself; other servers need the copy put in Sent.
+  if (a.kind !== 'gmail')
+    await session(a, async (c) => {
+      const sent = (await boxes(c)).sent;
+      if (sent) await c.append(sent, raw, ['\\Seen']);
+    }).catch(() => {});
+}
+
+/** A draft in the account's Drafts: it shows on the iPhone and in every mail app on that account. */
+export async function imapDraft(a: MailAccount, m: Outgoing & { inReplyTo?: string; references?: string }) {
+  const raw = await rawOf(a, m);
+  return session(a, async (c) => {
+    const drafts = (await boxes(c)).drafts;
+    if (!drafts) throw new Error(`${a.address} has no Drafts mailbox.`);
+    await c.append(drafts, raw, ['\\Draft', '\\Seen']);
+    return drafts;
+  });
+}
+
+export async function imapChange(owner: string, refs: string[], action: 'read' | 'unread' | 'flag' | 'unflag' | 'archive' | 'move', dest = '') {
+  let n = 0;
+  for (const ref of refs) {
+    const r = parseImapRef(ref, owner);
+    await session(r.account, async (c) => {
+      const target = action === 'archive' ? (await boxes(c)).archive : action === 'move' ? dest : '';
+      if ((action === 'archive' || action === 'move') && !target) throw new Error(`${r.account.address} has no Archive mailbox.`);
+      const lock = await c.getMailboxLock(r.box);
+      try {
+        if (action === 'read') await c.messageFlagsAdd(r.uid, ['\\Seen'], { uid: true });
+        if (action === 'unread') await c.messageFlagsRemove(r.uid, ['\\Seen'], { uid: true });
+        if (action === 'flag') await c.messageFlagsAdd(r.uid, ['\\Flagged'], { uid: true });
+        if (action === 'unflag') await c.messageFlagsRemove(r.uid, ['\\Flagged'], { uid: true });
+        if (target) await c.messageMove(r.uid, target!, { uid: true });
+        n++;
+      } finally {
+        lock.release();
+      }
+    });
+  }
+  return n;
+}

@@ -1,0 +1,25 @@
+node_modules
+dist
+data/*
+!data/.gitkeep
+# Other local data folders and their backups (data-<pack>, data-preview, data.bak-...)
+data-*/
+data.*/
+release/
+models/*
+!models/README.md
+.env
+*.log
+.private-terms.txt
+desktop/build.json
+# A pack made for one organisation stays on the computer that builds for it: only the two samples are shared.
+packs/*
+!packs/demo-municipal/
+!packs/starter/
+# Throwaway measurements (scripts/spike): their own packages and outputs stay on this computer.
+scripts/spike/**/node_modules/
+scripts/spike/**/package-lock.json
+scripts/spike/**/out/
+
+# The Mac helper, compiled from desktop/mac-helper (desktop/build-helper.mjs)
+desktop/bin/

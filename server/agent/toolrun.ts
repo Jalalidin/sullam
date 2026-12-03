@@ -1,0 +1,449 @@
+// Which tools a piece of work is given, and running one call through policy, approvals and the step log.
+// Split out of harness.ts (stage 6E), unchanged; harness.ts re-exports it.
+import { markOutside, outsideOf, outsideSources } from './outside.ts';
+import { ask } from '../providers/router.ts';
+import type { ToolCall, ToolSpec } from '../providers/types.ts';
+import { listTools, getTool, type ToolDef, type ToolContext, type Citation, type ToolResult, type Place } from './tools.ts';
+import { decide, can } from '../policy.ts';
+import { classRank, config, type DataClass } from '../config.ts';
+import { publish } from '../events.ts';
+import { notify } from '../notify.ts';
+import { record as ledger } from '../ledger.ts';
+import { getUserById } from '../auth.ts';
+import * as S from './store.ts';
+import { changedWords, withEdits, type Draft, type DraftEdits } from '../drafts.ts';
+import { MAC_ACTING, allowedByLevelOnly, asksFirst, isAlwaysAllowed, orgRule } from './always.ts';
+import { knownAddress, noteAddresses } from './addresses.ts';
+import { argsObject, argsProblem } from './validate.ts';
+import { HELPER_NEVER, lapseClock, unattended, askedNow, StopError, DeadError, type Runtime, alive, waitFor, setJob, addStep, editStep, advancePlan } from './runtime.ts';
+
+// ---- tools ------------------------------------------------------------------------------------------
+/** A person's memory, their other conversations, their agents' work and their skills stay out of work an outside agent handed over. */
+export const MEMORY_TOOLS = new Set(['save_progress', 'remember', 'recall_memory', 'forget_memory', 'search_chats', 'read_chat', 'search_agent_work', 'agent_journal', 'my_agenda', 'set_reminder', 'list_agents', 'create_agent', 'hand_to_agent', 'change_agent', 'load_skill', 'read_skill_file', 'propose_skill']);
+/** Ways of working, not actions: offered even when the work names which tools it may use (stage 4B). */
+export const SKILL_TOOLS = new Set(['load_skill', 'read_skill_file']);
+/** Offered whatever tools the work names (its mandate): planning, asking, saving progress, skills. */
+export const mandateFree = (name: string) => name === 'update_plan' || name === 'ask_person' || name === 'save_progress' || SKILL_TOOLS.has(name);
+export function verbFor(t: Pick<ToolDef, 'name' | 'risk'>) {
+  if (t.name === 'update_plan') return 'plan';
+  if (SKILL_TOOLS.has(t.name) || t.name === 'propose_skill') return 'skill';
+  if (t.name === 'ask_person') return 'ask';
+  if (t.name === 'remember' || t.name === 'forget_memory' || t.name === 'recall_memory') return 'remember';
+  // Sullam's own browser (stages 5C and 5D): reading a page, and acting on one.
+  if (t.name.startsWith('browser_')) return t.risk === 'read' ? 'browse' : 'act';
+  if (t.risk === 'external') return 'send';
+  if (t.risk === 'write') return 'change';
+  if (t.risk === 'draft') return 'draft';
+  if (/search|find|list/.test(t.name)) return 'search';
+  return 'read';
+}
+
+export function toolsFor(rt: Runtime): ToolDef[] {
+  const allow = rt.job.mandate?.tools as string[] | undefined;
+  const byName = (a: ToolDef, b: ToolDef) => (a.name < b.name ? -1 : a.name > b.name ? 1 : 0);
+  // A helper has exactly the reading tools it was given, nothing added (stage 3C).
+  if (rt.job.origin === 'helper') return listTools((t) => !!allow?.includes(t.name) && t.risk === 'read' && t.source !== 'personal' && !HELPER_NEVER.has(t.name)).sort(byName);
+  const attached = rt.attachments.length + rt.earlier.length > 0;
+  // A desk's job keeps every module's search and read tools but only its own module's create and update
+  // tools (each carries the full record schema, a few thousand characters on every turn).
+  const own = config.agentLoop.tokenSaver ? rt.desk?.module : null;
+  const offDesk = (t: ToolDef) => !!own && t.source === 'module' && !!t.moduleId && t.moduleId !== own && t.risk !== 'read';
+  // Work that an outside agent handed to Sullam is not passed on to other outside agents (no loops).
+  const relayed = rt.job.origin === 'a2a' || rt.job.origin === 'mcp';
+  // Sorted so the tool list (the start of every request) is identical from turn to turn and cacheable.
+  const usable = (t: ToolDef) => {
+    try {
+      return !t.usable || t.usable(rt.user);
+    } catch {
+      return true;
+    }
+  };
+  const long = !!rt.job.mandate?.long;
+  const spoken = !!rt.job.mandate?.spoken;
+  // Using apps on the screen (stage 14): only in a chat the person started in the Sullam window on the Mac,
+  // never in unattended work, from the phone, or in a confidential conversation.
+  const screen = rt.job.origin === 'chat' && !!rt.job.mandate?.atMac && classRank((rt.job.data_class || 'internal') as DataClass) < classRank('confidential');
+  return listTools((t) => (t.name !== 'read_attachment' || attached) && (!t.name.startsWith('screen_') || screen) && (t.name !== 'ask_helpers' || !spoken) && (t.name !== 'save_progress' || long) && usable(t) && !offDesk(t) && !(relayed && (t.source === 'agent' || t.source === 'personal' || MEMORY_TOOLS.has(t.name))) && (!allow?.length || allow.includes(t.name) || mandateFree(t.name))).sort((a, b) =>
+    a.name < b.name ? -1 : a.name > b.name ? 1 : 0,
+  );
+}
+
+// ---- two tiers of tools (stage 6F) -------------------------------------------------------------------
+// A short core set is sent as real tool definitions; the rest are listed one line each in the instructions
+// and used through two small tools, call_tool and tool_help. The tools sent stay the same for the whole
+// piece of work (Manus's rule: never change the tool list mid-task), connectors and the browser stop
+// adding a definition each to every request, and a call through call_tool is unwrapped before it runs
+// (harness.ts answerCalls), so policy, approvals, the step log and the guards see the real tool.
+
+export const CALL_TOOL = 'call_tool';
+export const TOOL_HELP = 'tool_help';
+export const META_TOOLS = new Set([CALL_TOOL, TOOL_HELP]);
+
+/** Sent in full in 'full' mode: what nearly every request needs. */
+const CORE = new Set(['update_plan', 'ask_person', 'web_search', 'read_page', 'search_knowledge', 'read_source', 'remember', 'recall_memory', 'search_chats', 'read_chat', 'create_file', 'load_skill', 'read_attachment', 'save_progress', 'list_folder', 'find_files', 'read_file', 'write_file', 'move_file', 'save_file', 'lookup_record', 'desk_draft']);
+/** Listed only in 'tail' mode: rarely used, or many of them (each connector brings its own). */
+const AGENT_TOOLS = new Set(['create_agent', 'change_agent', 'hand_to_agent', 'list_agents', 'agent_journal', 'search_agent_work']);
+const inTail = (t: ToolDef) => t.name.startsWith('browser_') || AGENT_TOOLS.has(t.name) || t.name === 'schedule_task' || t.name === 'propose_skill' || t.source === 'mcp' || t.source === 'agent' || t.source === 'personal';
+const inCore = (rt: Runtime, t: ToolDef) => CORE.has(t.name) || (t.source === 'module' && t.risk === 'read' && !!rt.desk?.module && t.moduleId === rt.desk.module);
+
+/** The tools sent in full and those listed one line each. Helpers and work that names its tools get all in full. */
+export function toolTiers(rt: Runtime): { direct: ToolDef[]; deferred: ToolDef[] } {
+  const all = toolsFor(rt);
+  const mode = config.agentLoop.toolTiers;
+  if (mode === 'off' || rt.job.origin === 'helper' || (rt.job.mandate?.tools as string[] | undefined)?.length) return { direct: all, deferred: [] };
+  const defer = (t: ToolDef) => (mode === 'full' ? !inCore(rt, t) : inTail(t));
+  const deferred = all.filter(defer);
+  // Two meta tools for one or two listed ones save nothing.
+  if (deferred.length < 3) return { direct: all, deferred: [] };
+  return { direct: all.filter((t) => !defer(t)), deferred };
+}
+
+const META_SPECS: ToolSpec[] = [
+  {
+    name: CALL_TOOL,
+    description: 'Runs one of the tools listed under "More tools" in your instructions. The same rules and approvals apply as for any tool. Give the arguments its form asks for; if unsure of them, call tool_help first.',
+    parameters: {
+      type: 'object',
+      properties: {
+        name: { type: 'string', description: 'The tool’s name, exactly as listed.' },
+        arguments: { type: 'object', description: 'The tool’s arguments, as named fields.' },
+      },
+      required: ['name'],
+    },
+  },
+  {
+    name: TOOL_HELP,
+    description: 'Shows the full description and the arguments of up to five tools listed under "More tools".',
+    parameters: { type: 'object', properties: { names: { type: 'array', items: { type: 'string' }, maxItems: 5, description: 'Tool names, as listed.' } }, required: ['names'] },
+  },
+];
+
+/** What the model is sent as tools: the direct ones in full, and the two meta tools when anything is listed. */
+export function tierSpecs(rt: Runtime): { specs: ToolSpec[]; deferred: ToolDef[]; offered: ToolDef[] } {
+  const { direct, deferred } = toolTiers(rt);
+  const specs = [...direct.map(toSpec), ...(deferred.length ? META_SPECS : [])].sort((a, b) => (a.name < b.name ? -1 : a.name > b.name ? 1 : 0));
+  return { specs, deferred, offered: [...direct, ...deferred] };
+}
+
+/** One line per listed tool for the instructions: name(required arguments): what it does. */
+export function catalogueLines(deferred: ToolDef[]): string[] {
+  if (!deferred.length) return [];
+  // The first sentence, without asides in brackets or the browser's name (the tool's name says it), cut
+  // at a word near 60 characters: enough to choose a tool; tool_help gives the rest.
+  const purpose = (d: string) => {
+    const one = d.replace(/\s+/g, ' ').trim().replace(/^\[[^\]]*\]\s*/, '');
+    const cut = one.search(/(?<=[.!?])\s/);
+    const first = (cut > 20 ? one.slice(0, cut) : one)
+      .replace(/\s\([^)]*\)/g, '')
+      .replace(/ (open )?in Sullam’s browser/g, '')
+      .replace(/[.:]$/, '');
+    if (first.length <= 60) return first;
+    const at = first.lastIndexOf(' ', 58);
+    return first.slice(0, at > 36 ? at : 58).replace(/[,;:]$/, '').trimEnd() + '…';
+  };
+  // The person's own apps on this Mac (stage 11) are one line: their names say what each does.
+  const own = deferred.filter((t) => t.source === 'personal');
+  return [
+    '- More tools (use one with call_tool; tool_help shows its full form):',
+    ...deferred
+      .filter((t) => t.source !== 'personal')
+      .map((t) => {
+        const req = Array.isArray(t.parameters?.required) ? t.parameters.required.join(', ') : '';
+        return `  - ${t.name}(${req}): ${purpose(t.description)}`;
+      }),
+    ...(own.length ? [`  - The person's calendar, reminders, contacts, notes and mail on this Mac: ${own.map((t) => t.name).join(', ')}`] : []),
+  ];
+}
+
+/** tool_help's answer: each named tool's full description and its arguments. */
+export function toolHelp(rt: Runtime, names: unknown): { content: string; isError?: boolean } {
+  const want = (Array.isArray(names) ? names : [names]).map(String).filter(Boolean).slice(0, 5);
+  if (!want.length) return { content: 'Give the names of up to five tools from the list.', isError: true };
+  rt.offered ??= new Set(toolsFor(rt).map((x) => x.name));
+  const parts = want.map((n) => {
+    const t = getTool(n);
+    if (!t || !rt.offered!.has(n)) return `${n}: not one of the tools for this work.`;
+    return `${t.name}: ${t.description}\nArguments (JSON Schema): ${JSON.stringify(t.parameters || { type: 'object', properties: {} })}`;
+  });
+  return { content: parts.join('\n\n') };
+}
+
+/**
+ * A call through call_tool, as the call to the tool it names (same id), or the reason it cannot run: no
+ * name, or arguments that do not fit the tool's form (answered with the form, so the model can correct it).
+ */
+export function unwrapCall(c: ToolCall): { call: ToolCall; problem?: string } {
+  if (c.name !== CALL_TOOL) return { call: c };
+  const a: any = argsObject(c.arguments);
+  const name = typeof a?.name === 'string' ? a.name.trim() : '';
+  if (!name) return { call: c, problem: 'call_tool needs the name of a tool from the "More tools" list.' };
+  const args = argsObject(a.arguments ?? {});
+  const t = getTool(name);
+  const call: ToolCall = { ...c, name, arguments: (args && typeof args === 'object' ? args : {}) as Record<string, unknown> };
+  if (!t || META_TOOLS.has(name)) return { call };
+  const why = argsProblem(t.parameters, args);
+  return why ? { call, problem: `The arguments for ${name} do not fit its form: ${why}. Its form (JSON Schema): ${JSON.stringify(t.parameters)}` } : { call };
+}
+
+export const toSpec = (t: ToolDef): ToolSpec => ({ name: t.name, description: t.description, parameters: t.parameters || { type: 'object', properties: {} } });
+
+export function touch(rt: Runtime, c: DataClass) {
+  if (!c || classRank(c) <= classRank(rt.dataClass)) return;
+  rt.dataClass = c;
+  setJob(rt, { data_class: c });
+  addStep(rt, {
+    kind: 'class',
+    verb: 'class',
+    title: `Now handling ${c} information`,
+    titleAr: `يتعامل الآن مع معلومات ${({ public: 'عامة', internal: 'داخلية', confidential: 'سرية', secret: 'سرية للغاية' } as any)[c] || c}`,
+    detail: 'From here on, only models approved for this level are used.',
+    status: 'done',
+  });
+}
+
+export function makeCtx(rt: Runtime, stepCites: number[]): ToolContext {
+  return {
+    user: rt.user,
+    deskId: rt.job.desk_id,
+    jobId: rt.job.id,
+    threadId: rt.job.thread_id,
+    signal: rt.abort.signal,
+    touchClass: (c) => touch(rt, c),
+    cite: (c: Citation) => {
+      const n = S.addCitation(rt.job.id, c);
+      if (!stepCites.includes(n)) stepCites.push(n);
+      return n;
+    },
+  };
+}
+
+export function approverFor(rt: Runtime, t: ToolDef) {
+  if (t.risk === 'external' && rt.desk?.approver) return rt.desk.approver;
+  return `user:${rt.job.user_id}`;
+}
+
+export function personName(principal: string) {
+  if (principal.startsWith('user:')) return getUserById(principal.slice(5))?.name || principal;
+  if (principal.startsWith('role:')) return principal.slice(5).replace(/_/g, ' ');
+  return principal;
+}
+
+export async function requestApproval(rt: Runtime, stepId: string, t: Pick<ToolDef, 'name' | 'risk'>, args: any, preview: string, reason: string, assignee: string, draft: Draft | null = null) {
+  alive(rt);
+  // After a restart the request may already be waiting on this step: it is picked up, not asked twice.
+  const held = S.listApprovals("status = 'pending' AND step_id = ?", stepId)[0];
+  const ap = held || S.insertApproval({ job_id: rt.job.id, step_id: stepId, tool: t.name, args, preview, risk: t.risk, reason, assignee, desk_id: rt.job.desk_id, draft });
+  const who = ap.assignee === `user:${rt.job.user_id}` ? 'you' : personName(ap.assignee);
+  editStep(rt, stepId, { status: 'waiting', detail: `Waiting for ${who} to approve` });
+  setJob(rt, { status: 'waiting' });
+  if (!held) {
+    publish(`job:${rt.job.id}`, 'approval.requested', ap);
+    if (rt.job.thread_id) publish(`thread:${rt.job.thread_id}`, 'approval.requested', ap);
+    // The conversation is the requester's; another approver opens the job, which they may see.
+    const href = rt.job.thread_id && assignee === `user:${rt.job.user_id}` ? `#/chat/${rt.job.thread_id}` : `#/activity?job=${rt.job.id}`;
+    // Work nobody is watching does not wait for ever: past the person's waiting time the request counts as not done.
+    const until = unattended(rt) && assignee === `user:${rt.job.user_id}` && lapseClock ? lapseClock.until(rt.job.user_id, new Date()) : null;
+    if (until) S.setLapse('approvals', ap.id, until.toISOString());
+    notify(assignee, { kind: 'approval', title: `Approve: ${preview}`, body: reason, href, attention: true, asked: askedNow(rt), data: { approvalId: ap.id, jobId: rt.job.id, ...(until ? { lapsesAt: until.toISOString() } : {}) } });
+  }
+  const res = await waitFor<{ status: 'approved' | 'rejected' | 'expired' | 'taken'; by: string; note?: string; applySimilar?: boolean; edits?: DraftEdits; lapsed?: number }>(rt, ap.id);
+  setJob(rt, { status: 'running' });
+  return res;
+}
+
+export type Ran = ToolResult & { cites?: number[] };
+
+/**
+ * One tool call, through policy. `callId` ties the step to the model's call, so a restart can tell
+ * whether it ran. `reuse` is that step when the call is being picked up again after a restart.
+ */
+export async function runTool(rt: Runtime, call: ToolCall, callId: string | null = null, reuse?: S.StepRow): Promise<Ran> {
+  const t = getTool(call.name);
+  let args = call.arguments || {};
+  // Set when the person chose to do this step themselves (stage 9A).
+  let takenBy = '';
+  if (!t) {
+    addStep(rt, { kind: 'error', verb: 'error', title: `Asked for an unknown tool: ${call.name}`, status: 'error', tool: call.name, args, callId });
+    return { content: `There is no tool called ${call.name}. Use one of the tools provided.`, isError: true };
+  }
+  // Only a tool offered for this work runs: a name the model knows from elsewhere (a tool this person,
+  // this desk, an outside agent's request or a helper is not given) is refused like an unknown one.
+  rt.offered ??= new Set(toolsFor(rt).map((x) => x.name));
+  if (!rt.offered.has(t.name)) {
+    addStep(rt, { kind: 'tool', verb: verbFor(t), title: t.title.en, titleAr: t.title.ar || null, tool: t.name, args, callId, status: 'denied', detail: 'Not offered for this work' });
+    return { content: `Not allowed: ${call.name} is not one of the tools for this work. Use one of the tools provided.`, isError: true };
+  }
+  const allow = rt.job.mandate?.tools as string[] | undefined;
+  const cites: number[] = [];
+  const ctx = makeCtx(rt, cites);
+  (ctx as any).stepId = '';
+  // What the approval fixes (ToolDef.fix): made once; a call picked up after a restart keeps what was shown.
+  if (t.fix) {
+    if (reuse?.args && typeof reuse.args === 'object') args = reuse.args;
+    else
+      try {
+        args = t.fix(args, ctx) ?? args;
+      } catch (e) {
+        const why = (e as Error).message || 'This call cannot be made.';
+        addStep(rt, { kind: 'tool', verb: verbFor(t), title: t.title.en, titleAr: t.title.ar || null, tool: t.name, args, callId, status: 'error', detail: why });
+        return { content: `Not run: ${why}`, isError: true };
+      }
+  }
+  let preview = '';
+  try {
+    preview = t.preview?.(args, ctx) || '';
+  } catch {
+    /* preview is cosmetic */
+  }
+  const kind: S.StepKind = t.name === 'update_plan' ? 'plan' : t.name === 'ask_person' ? 'question' : 'tool';
+  const st = reuse || addStep(rt, { kind, verb: verbFor(t), title: preview || t.title.en, titleAr: t.title.ar || null, tool: t.name, args, callId });
+  if (reuse && reuse.status !== 'waiting') editStep(rt, st.id, { status: 'running' });
+  (ctx as any).stepId = st.id;
+
+  const helper = rt.job.origin === 'helper';
+  if (allow?.length && !allow.includes(t.name) && !(mandateFree(t.name) && !helper) && (kind === 'tool' || helper)) {
+    editStep(rt, st.id, { status: 'denied', detail: 'Not in the tools allowed for this job' });
+    return { content: `Not allowed: ${t.name} is outside this job's mandate.`, isError: true };
+  }
+  const guard = t.guard?.(args, ctx);
+  if (guard) {
+    editStep(rt, st.id, { status: 'denied', detail: guard });
+    return { content: `Not allowed: ${guard}`, isError: true };
+  }
+  // The place the call touches (a folder, a site), for "Always allow" there and the organisation's rules.
+  let place: Place | null = null;
+  try {
+    place = t.resource?.(args, ctx) ?? null;
+  } catch {
+    place = null;
+  }
+  // The organisation's rules come first: never, or always ask, whatever anyone allowed for themselves.
+  const org = orgRule(t.name, place);
+  if (org?.effect === 'deny') {
+    const why = `Your organisation does not allow this${place ? ` ${place.label.en}` : ''}${org.note ? `: ${org.note}` : ''}.`;
+    editStep(rt, st.id, { status: 'denied', detail: why });
+    return { content: `Not allowed: ${why}`, isError: true };
+  }
+  const mine = approverFor(rt, t) === `user:${rt.job.user_id}`;
+  // A person who chose "Ask every time" for searching the web is asked, though reading needs no approval,
+  // unless they allowed this site always.
+  // (A helper's web use was approved once, on the call that asked for the helpers.)
+  let d =
+    t.risk === 'read' && mine && !helper && asksFirst(rt.job.user_id, t.name) && !isAlwaysAllowed(rt.job.user_id, t.name, place)
+      ? { decision: 'approve' as const, reason: 'You asked Sullam to ask before it uses the web.' }
+      : decide({ risk: t.risk, rung: rt.rung, alwaysApprove: t.alwaysApprove });
+  // A tool that decides per call whether to ask (ToolDef.asks): never against a refusal above.
+  if (t.asks && d.decision !== 'deny') {
+    const why = t.asks(args, ctx);
+    d = why ? { decision: 'approve' as const, reason: why } : { decision: 'allow' as const, reason: 'Allowed by your own settings.' };
+  }
+  // An address Sullam built itself, in a conversation that read outside text, waits for the person (stage 13):
+  // it could carry what was read to someone else. A site they allowed always still opens.
+  if (t.address && d.decision === 'allow') {
+    const url = t.address(args);
+    if (url && !knownAddress(rt.job.thread_id, rt.job.id, url)) {
+      const from = outsideSources(rt.job.thread_id, rt.job.id);
+      if (from.length && !(mine && isAlwaysAllowed(rt.job.user_id, t.name, place)))
+        d = { decision: 'approve' as const, reason: `This address came from neither you nor a search or page Sullam read, and this conversation read outside text (${from.slice(0, 3).join(', ')}).` };
+    }
+  }
+    const orgAsks = org?.effect === 'ask';
+  // The card says it is the organisation that asks, so a person who allowed this always knows why.
+  if (orgAsks && d.decision !== 'deny') d = { decision: 'approve' as const, reason: `Your organisation asks for approval before this${org!.note ? `: ${org!.note}` : ''}.` };
+  // A helper never asks anyone: what would need approval is left to the work that asked for it.
+  if (helper && d.decision === 'approve') d = { decision: 'deny' as const, reason: 'A helper only reads; this needs approval, so it is left to the main work.' };
+  if (d.decision === 'deny') {
+    editStep(rt, st.id, { status: 'denied', detail: d.reason });
+    return { content: `Not allowed: ${d.reason}`, isError: true };
+  }
+  // Outside text in this conversation (a page, a message, a connector): what the person allowed always does
+  // not count here, and the card says why (stage 13). A tool that decides per call (asks) weighs it itself.
+  const outsideFrom = d.decision === 'approve' && mine && !helper ? outsideSources(rt.job.thread_id, rt.job.id) : [];
+  const tainted = outsideFrom.length > 0;
+  let edits: DraftEdits = {};
+  if (d.decision === 'approve') {
+    // A letter or message is shown in full on the card, and what the person approves is what is sent.
+    let draft: Draft | null = null;
+    try {
+      draft = t.draft?.(args, ctx) || null;
+    } catch {
+      draft = null;
+    }
+    // Approved before a restart: the person is not asked twice for the same action.
+    const earlier = reuse ? S.listApprovals("status = 'approved' AND step_id = ?", st.id)[0] : undefined;
+    // "Always allow" counts only where the person who chose it is the one who would be asked, and never
+    // against an organisation rule that asks every time.
+    const allowedAlways = !orgAsks && (!!t.remember || !!place) && mine && isAlwaysAllowed(rt.job.user_id, t.name, place);
+    // Outside text stops "Free" on this Mac and any standing permission for a tool that acts on the Mac.
+    const strict = tainted && (MAC_ACTING.has(t.name) || allowedByLevelOnly(rt.job.user_id, t.name));
+    const always = allowedAlways && !strict;
+    if (allowedAlways && strict) d = { ...d, reason: `This conversation read outside text (${outsideFrom.slice(0, 3).join(', ')}), so Sullam asks before this even though you allowed it always.` };
+    // A tool that decides per call (ToolDef.asks) is asked each time: "similar actions" does not cover a second agent.
+    if (rt.autoApprove.has(t.name) && !t.asks && !orgAsks && !strict) editStep(rt, st.id, { detail: 'Approved earlier for similar actions in this job' });
+    else if (always) editStep(rt, st.id, { detail: place && !isAlwaysAllowed(rt.job.user_id, t.name) ? `Allowed always ${place.label.en}` : 'Allowed always' });
+    else if (earlier) {
+      edits = earlier.edited || {};
+      editStep(rt, st.id, { status: 'running', detail: `Approved by ${getUserById(earlier.decided_by || '')?.name || 'you'} before the restart` });
+      ctx.personApproved = true;
+    } else {
+      const res = await requestApproval(rt, st.id, t, args, preview || t.title.en, d.reason, approverFor(rt, t), draft);
+      const by = getUserById(res.by)?.name || res.by;
+      if (res.lapsed) {
+        editStep(rt, st.id, { status: 'denied', detail: `Nobody answered within ${res.lapsed} hours` });
+        return { content: lapsedText(res.lapsed), isError: true };
+      }
+      if (res.status === 'taken' && t.takeOver) {
+        takenBy = by;
+        editStep(rt, st.id, { status: 'running', detail: `${by} is doing this step themselves` });
+      } else if (res.status !== 'approved') {
+        editStep(rt, st.id, { status: 'denied', detail: `Rejected by ${by}${res.note ? `: ${res.note}` : ''}` });
+        return { content: `${by} rejected this action${res.note ? ` with the note: "${res.note}"` : ''}. Do not try it again; tell the person what was not done.`, isError: true };
+      }
+      if (res.applySimilar && !t.asks) rt.autoApprove.add(t.name);
+      edits = res.edits || {};
+      const changed = Object.keys(edits);
+      editStep(rt, st.id, { status: 'running', detail: changed.length ? `Approved by ${by} · edited ${changedWords(changed)}` : `Approved by ${by}` });
+      ctx.personApproved = res.status === 'approved';
+    }
+    if (draft) ctx.approved = { draft: withEdits(draft, edits), edited: Object.keys(edits).length > 0 };
+  }
+
+  let res: ToolResult;
+  try {
+    res = takenBy && t.takeOver ? await t.takeOver.run(args, ctx) : await t.handler(args, ctx);
+  } catch (e) {
+    if (e instanceof StopError || e instanceof DeadError) throw e;
+    res = { content: `The tool failed: ${(e as Error).message}`, summary: (e as Error).message, isError: true };
+  }
+  const prior = S.getStep(st.id);
+  const keepDetail = takenBy ? `${takenBy} did this step themselves · ` : prior?.detail && /^(Approved|Allowed)/.test(prior.detail) ? `${prior.detail} · ` : '';
+  editStep(rt, st.id, {
+    status: res.isError ? 'error' : 'done',
+    detail: `${keepDetail}${res.summary || ''}`.trim() || null,
+    result: { summary: res.data?.summary ?? null, data: res.data ?? null },
+    citations: cites,
+  });
+  // A step the person did themselves is in the record as their decision, not as Sullam's action.
+  if (!res.isError && t.risk !== 'read' && !takenBy) {
+    ledger({
+      actor: rt.job.user_id,
+      actorType: 'agent',
+      action: 'tool.executed',
+      subject: t.name,
+      deskId: rt.job.desk_id,
+      jobId: rt.job.id,
+      summary: `Sullam for ${rt.user.name}: ${preview || t.title.en}${res.summary ? ` (${res.summary})` : ''}`,
+      data: { tool: t.name, risk: t.risk, args, ...(Object.keys(edits).length ? { editedByPerson: Object.keys(edits) } : {}) },
+    });
+  }
+  // Text from outside (the web, a connector, the person's apps) is remembered for this conversation.
+  const from = outsideOf(t, args, res);
+  if (from) markOutside(rt.job, from);
+  // Addresses a tool showed (search results, links on a page) may be opened later without asking.
+  if (!res.isError && res.content) noteAddresses(rt.job, res.content, args);
+  if (kind === 'tool' && !res.isError) advancePlan(rt);
+  return { ...res, cites };
+}
+
+
+export const lapsedText = (h: number) => `Nobody answered within ${h} hours, so this was not done. Do not try it again; say in your report what was left undone.`;

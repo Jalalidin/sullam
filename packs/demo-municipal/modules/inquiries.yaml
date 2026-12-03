@@ -1,0 +1,63 @@
+id: inquiries
+version: 1.0.0
+name: { en: Citizen inquiries, ar: استفسارات المتعاملين }
+description:
+  en: "Questions from citizens and businesses received by email, portal, phone or at the counter, answered from published policy."
+  ar: "استفسارات المواطنين والمنشآت الواردة عبر البريد الإلكتروني أو البوابة أو الهاتف أو مراكز الخدمة، ويُجاب عنها استنادًا إلى السياسات المعتمدة."
+icon: messages-square
+category: core
+entities:
+  - id: inquiry
+    label: { en: Inquiry, ar: استفسار }
+    plural: { en: Inquiries, ar: الاستفسارات }
+    titleField: ref
+    subtitleField: subject
+    keywords: [inquiry, inquiries, enquiry, question, citizen, استفسار, استفسارات, سؤال, متعامل]
+    classification: internal
+    acl: [group:inquiries, group:licensing, role:section_head, role:auditor, role:admin]
+    fields:
+      - { id: ref, type: text, label: { en: Reference, ar: المرجع }, required: true }
+      - id: channel
+        type: select
+        label: { en: Channel, ar: القناة }
+        options:
+          - { id: email, en: Email, ar: البريد الإلكتروني }
+          - { id: portal, en: Portal, ar: البوابة الإلكترونية }
+          - { id: phone, en: Phone, ar: الهاتف }
+          - { id: walk_in, en: Walk-in, ar: الحضور الشخصي }
+      - { id: citizen_name, type: text, label: { en: Name, ar: الاسم }, required: true }
+      - id: language
+        type: select
+        label: { en: Language, ar: اللغة }
+        options:
+          - { id: ar, en: Arabic, ar: العربية }
+          - { id: en, en: English, ar: الإنجليزية }
+      - { id: subject, type: text, label: { en: Subject, ar: الموضوع }, required: true }
+      - { id: question, type: longtext, label: { en: Question, ar: نص الاستفسار } }
+      - id: category
+        type: select
+        label: { en: Category, ar: التصنيف }
+        options:
+          - { id: licensing, en: Licensing, ar: الترخيص }
+          - { id: fees, en: Fees, ar: الرسوم }
+          - { id: inspections, en: Inspections, ar: التفتيش }
+          - { id: permits, en: Permits, ar: التصاريح }
+          - { id: other, en: Other, ar: أخرى }
+      - id: status
+        type: select
+        label: { en: Status, ar: الحالة }
+        required: true
+        options:
+          - { id: new, en: New, ar: جديد }
+          - { id: drafted, en: Reply drafted, ar: تمت صياغة الرد }
+          - { id: answered, en: Answered, ar: تم الرد }
+          - { id: escalated, en: Escalated, ar: محال للمختص }
+      - { id: received_at, type: datetime, label: { en: Received at, ar: تاريخ الاستلام } }
+      - { id: draft_reply, type: longtext, label: { en: Draft reply, ar: مسودة الرد } }
+      - { id: assigned_to, type: user, label: { en: Assigned to, ar: المكلَّف } }
+    views:
+      - { id: inbox, type: table, label: { en: Inbox, ar: الوارد }, columns: [ref, citizen_name, subject, channel, language, received_at, status] }
+      - { id: board, type: board, label: { en: By status, ar: حسب الحالة }, groupBy: status }
+    events: [created, updated]
+tools:
+  - { id: send_reply, entity: inquiry, risk: external, title: { en: Send reply, ar: إرسال الرد } }

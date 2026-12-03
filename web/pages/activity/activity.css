@@ -1,0 +1,35 @@
+/* Activity */
+/* Four numbers in a row, with space between them and no boxes: they are read, not acted on. */
+.act-stats { display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); gap: 14px 24px; margin-bottom: 22px; }
+@media (max-width: 720px) { .act-stats { grid-template-columns: repeat(2, minmax(0, 1fr)); } }
+.act-bar { display: flex; align-items: center; gap: 12px; flex-wrap: wrap; margin-bottom: 14px; }
+.act-bar .tabs { border-bottom: 0; flex: 1; min-width: 0; }
+.act-filters { padding-bottom: 8px; }
+.act-filters .select { height: 32px; width: auto; min-width: 140px; font-size: var(--fs-body); }
+.act-list { display: flex; flex-direction: column; border: 1px solid var(--line); border-radius: var(--r); background: var(--surface); overflow: hidden; }
+.act-row { display: flex; align-items: center; gap: 12px; width: 100%; padding: 12px 14px; border: 0; border-bottom: 1px solid var(--line); background: transparent; color: var(--ink); font: inherit; text-align: start; cursor: pointer; text-decoration: none; transition: background 120ms; }
+.act-row:last-child { border-bottom: 0; }
+.act-row:hover { background: var(--surface-2); text-decoration: none; }
+.act-row.on { background: color-mix(in oklab, var(--accent-soft) 55%, var(--surface)); box-shadow: inset 3px 0 0 var(--accent); }
+:root[dir="rtl"] .act-row.on { box-shadow: inset -3px 0 0 var(--accent); }
+.act-row.waiting .act-ico { background: var(--attention-soft); }
+.act-ico { width: 32px; height: 32px; border-radius: var(--r-s); display: grid; place-items: center; flex: none; background: var(--surface-2); }
+.act-ico.attention { background: var(--attention-soft); color: var(--attention-ink); }
+.act-main { flex: 1; min-width: 0; display: flex; flex-direction: column; gap: 4px; }
+.act-title { font-weight: 550; font-size: var(--fs-body); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.act-meta { display: flex; flex-wrap: wrap; gap: 4px 14px; font-size: var(--fs-small); color: var(--ink-3); }
+.act-meta > span { display: inline-flex; align-items: center; gap: 5px; min-width: 0; }
+.act-meta .avatar.sm { width: 16px; height: 16px; font-size: 8px; }
+.act-side { display: flex; flex-direction: column; align-items: flex-end; gap: 5px; flex: none; }
+.act-row.need .act-side { flex-direction: row; align-items: center; gap: 10px; }
+.act-when { white-space: nowrap; }
+.act-day { margin-bottom: 18px; }
+.act-day-head { margin: 4px 2px 8px; }
+.act-legend { display: flex; align-items: center; gap: 8px; margin-top: 10px; }
+@media (max-width: 720px) {
+  .act-row { align-items: flex-start; flex-wrap: wrap; }
+  .act-side { flex-direction: row; align-items: center; width: 100%; padding-inline-start: 44px; justify-content: space-between; }
+  .act-title { white-space: normal; }
+  .act-filters { width: 100%; }
+  .act-filters .select { flex: 1; min-width: 0; }
+}

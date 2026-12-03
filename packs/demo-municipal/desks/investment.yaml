@@ -1,0 +1,40 @@
+id: investment
+name: { en: Investment Promotion Desk, ar: مكتب ترويج الاستثمار }
+description:
+  en: "Investor pipeline, briefings before meetings and incentive proposals for the Director of Economic Services."
+  ar: "متابعة مسار المستثمرين، وإعداد الإحاطات قبل الاجتماعات، ومقترحات الحوافز المرفوعة إلى مدير إدارة الخدمات الاقتصادية."
+owner: u_yousef
+members: [u_yousef]
+module: crm
+icon: handshake
+inbox: { entity: opportunity, filter: { stage: [lead, qualified, proposal, negotiation] } }
+collections: [Guides, Templates]
+tasks:
+  - id: investor-briefing
+    name: { en: Prepare investor briefings, ar: إعداد إحاطات المستثمرين }
+    description:
+      en: "Prepare a one-page briefing from the CRM and the Incentives Guide, using the investor briefing template."
+      ar: "إعداد إحاطة من صفحة واحدة استنادًا إلى سجلات إدارة العلاقات ودليل الحوافز، وفق نموذج إحاطة المستثمر."
+    rung: suggest
+    ladder:
+      suggest: { min_cases: 25, min_accept: 0.85, min_lower: 0.70, safety: 1 }
+      draft: { min_cases: 100, min_accept: 0.95, min_lower: 0.90, safety: 1 }
+      act: { allowed: false, note: "Briefings always go through the desk owner" }
+starters:
+  - en: "VoltPath's EV charging deal is due to close on 30 November. Prepare a briefing?"
+    ar: "موعد إغلاق صفقة فولت باث لشحن المركبات الكهربائية 30 نوفمبر. هل أُعد إحاطة؟"
+  - en: "3 deals worth AED 174 million are in negotiation. Summarise their next steps?"
+    ar: "3 صفقات بقيمة 174 مليون درهم في مرحلة التفاوض. هل ألخص خطواتها التالية؟"
+rules:
+  - id: r1
+    text:
+      en: "Never promise an incentive. Write \"may qualify, subject to review\"."
+      ar: "لا يُوعد المستثمر بأي حافز، ويُكتب: \"قد يكون مؤهلًا، رهنًا بالمراجعة\"."
+    origin: person
+    by: u_yousef
+  - id: r2
+    text:
+      en: "Write briefings for the Director's office in Arabic."
+      ar: "تُكتب الإحاطات المرفوعة إلى مكتب المدير باللغة العربية."
+    origin: person
+    by: u_yousef

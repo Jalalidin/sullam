@@ -1,0 +1,202 @@
+[
+  {
+    "_id": "con_01",
+    "name": "Rashed Al Shehhi",
+    "title": "Chief Executive Officer",
+    "account": "acc_falconcoldchain",
+    "email": "rashed.alshehhi@falconcoldchain.example",
+    "phone": "+971 50 555 0101",
+    "language": "ar",
+    "last_contacted": "2026-10-28"
+  },
+  {
+    "_id": "con_02",
+    "name": "Anna Kowalski",
+    "title": "Head of Real Estate",
+    "account": "acc_falconcoldchain",
+    "email": "anna.kowalski@falconcoldchain.example",
+    "phone": "+971 50 555 0102",
+    "language": "en",
+    "last_contacted": "2026-10-30"
+  },
+  {
+    "_id": "con_03",
+    "name": "Lucía Ferrer",
+    "title": "Business Development Director",
+    "account": "acc_sunstead",
+    "email": "lucia.ferrer@sunstead.example",
+    "phone": "+971 52 555 0103",
+    "language": "en",
+    "last_contacted": "2026-10-21"
+  },
+  {
+    "_id": "con_04",
+    "name": "Pablo Ibarra",
+    "title": "Project Engineer",
+    "account": "acc_sunstead",
+    "email": "pablo.ibarra@sunstead.example",
+    "phone": "+971 52 555 0104",
+    "language": "en",
+    "last_contacted": "2026-10-14"
+  },
+  {
+    "_id": "con_05",
+    "name": "Dr Karim Nassar",
+    "title": "Managing Partner",
+    "account": "acc_medora",
+    "email": "karim.nassar@medora.example",
+    "phone": "+971 54 555 0105",
+    "language": "ar",
+    "last_contacted": "2026-10-07"
+  },
+  {
+    "_id": "con_06",
+    "name": "Lina Azar",
+    "title": "Expansion Manager",
+    "account": "acc_medora",
+    "email": "lina.azar@medora.example",
+    "phone": "+971 54 555 0106",
+    "language": "en",
+    "last_contacted": "2026-10-19"
+  },
+  {
+    "_id": "con_07",
+    "name": "Obaid Saif Al Mheiri",
+    "title": "Managing Director",
+    "account": "acc_baytaltamr",
+    "email": "obaid.almheiri@baytaltamr.example",
+    "phone": "+971 50 555 0107",
+    "language": "ar",
+    "last_contacted": "2026-09-29"
+  },
+  {
+    "_id": "con_08",
+    "name": "Mona Farouk",
+    "title": "Chief Financial Officer",
+    "account": "acc_baytaltamr",
+    "email": "mona.farouk@baytaltamr.example",
+    "phone": "+971 50 555 0108",
+    "language": "ar",
+    "last_contacted": "2026-09-22"
+  },
+  {
+    "_id": "con_09",
+    "name": "Joost van Dijk",
+    "title": "Founder",
+    "account": "acc_greenrow",
+    "email": "joost@greenrow.example",
+    "phone": "+971 56 555 0109",
+    "language": "en",
+    "last_contacted": "2026-10-26"
+  },
+  {
+    "_id": "con_10",
+    "name": "Faris Al Otaibi",
+    "title": "Vice President, Development",
+    "account": "acc_qafilah",
+    "email": "faris.alotaibi@qafilah.example",
+    "phone": "+971 55 555 0110",
+    "language": "ar",
+    "last_contacted": "2026-10-22"
+  },
+  {
+    "_id": "con_11",
+    "name": "Hala Qassem",
+    "title": "Investment Manager",
+    "account": "acc_qafilah",
+    "email": "hala.qassem@qafilah.example",
+    "phone": "+971 55 555 0111",
+    "language": "en",
+    "last_contacted": "2026-10-29"
+  },
+  {
+    "_id": "con_12",
+    "name": "Dr Amal Youssef",
+    "title": "Chief Executive Officer",
+    "account": "acc_manarat",
+    "email": "amal.youssef@manarat.example",
+    "phone": "+971 50 555 0112",
+    "language": "ar",
+    "last_contacted": "2026-10-12"
+  },
+  {
+    "_id": "con_13",
+    "name": "Jonas Weber",
+    "title": "Head of Middle East",
+    "account": "acc_voltpath",
+    "email": "jonas.weber@voltpath.example",
+    "phone": "+971 52 555 0113",
+    "language": "en",
+    "last_contacted": "2026-10-31"
+  },
+  {
+    "_id": "con_14",
+    "name": "Leila Hamdan",
+    "title": "Partnerships Manager",
+    "account": "acc_voltpath",
+    "email": "leila.hamdan@voltpath.example",
+    "phone": "+971 52 555 0114",
+    "language": "ar",
+    "last_contacted": "2026-10-27"
+  },
+  {
+    "_id": "con_15",
+    "name": "Tan Wei Ling",
+    "title": "Director, Site Selection",
+    "account": "acc_lumenbay",
+    "email": "weiling.tan@lumenbay.example",
+    "phone": "+971 54 555 0115",
+    "language": "en",
+    "last_contacted": "2026-10-15"
+  },
+  {
+    "_id": "con_16",
+    "name": "Arvind Shetty",
+    "title": "Head of Energy",
+    "account": "acc_lumenbay",
+    "email": "arvind.shetty@lumenbay.example",
+    "phone": "+971 54 555 0116",
+    "language": "en",
+    "last_contacted": "2026-10-15"
+  },
+  {
+    "_id": "con_17",
+    "name": "Rohan Kapoor",
+    "title": "Chief Operating Officer",
+    "account": "acc_harbourline",
+    "email": "rohan.kapoor@harbourline.example",
+    "phone": "+971 56 555 0117",
+    "language": "en",
+    "last_contacted": "2026-08-18"
+  },
+  {
+    "_id": "con_18",
+    "name": "Majid Obaid Al Mehairbi",
+    "title": "Chief Executive Officer",
+    "account": "acc_wadigate",
+    "email": "majid.almehairbi@wadigate.example",
+    "phone": "+971 50 555 0118",
+    "language": "ar",
+    "last_contacted": "2026-10-30"
+  },
+  {
+    "_id": "con_19",
+    "name": "Nour Kanaan",
+    "title": "Leasing Director",
+    "account": "acc_wadigate",
+    "email": "nour.kanaan@wadigate.example",
+    "phone": "+971 50 555 0119",
+    "language": "en",
+    "last_contacted": "2026-10-30"
+  },
+  {
+    "_id": "con_20",
+    "name": "Hicham Benali",
+    "title": "Founder",
+    "account": "acc_saharaseed",
+    "email": "hicham.benali@saharaseed.example",
+    "phone": "+971 58 555 0120",
+    "language": "ar",
+    "last_contacted": "2026-10-13"
+  }
+]

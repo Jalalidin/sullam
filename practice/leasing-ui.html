@@ -1,0 +1,193 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>{{NAME}} · Larkfield Properties</title>
+<style>
+  :root { --navy:#1d3557; --navy-2:#27456f; --ink:#1c2733; --ink-2:#4a5a6b; --muted:#7a8898; --line:#d9dfe6; --bg:#eef1f5; --card:#fff; --blue:#2f6fb3; --ok:#1f7a4d; --ok-bg:#e3f3ea; --warn:#9a5b00; --warn-bg:#fdf0d9; --bad:#b3261e; --bad-bg:#fbe4e2; --idle:#51606f; --idle-bg:#e8ecf1; }
+  * { box-sizing: border-box; }
+  html, body { margin:0; height:100%; }
+  body { font: 14px/1.45 "Segoe UI", "Helvetica Neue", Arial, sans-serif; color: var(--ink); background: var(--bg); }
+  a { color: var(--blue); text-decoration: none; } a:hover { text-decoration: underline; }
+  .top { height: 56px; background: var(--navy); color: #fff; display:flex; align-items:center; gap:14px; padding: 0 20px; }
+  .crest { width:34px; height:34px; border-radius:6px; background: linear-gradient(135deg,#c9a24b,#e6c878); display:grid; place-items:center; color: var(--navy); font-weight:700; font-size:13px; letter-spacing:.5px; }
+  .top b { font-size:15.5px; font-weight:600; display:block; line-height:1.2; }
+  .top small { opacity:.75; font-size:12px; }
+  .top .who { margin-left:auto; text-align:right; font-size:12.5px; opacity:.9; }
+  .wrap { display:grid; grid-template-columns: 208px minmax(0,1fr); min-height: calc(100% - 56px); }
+  nav { background:#fff; border-right:1px solid var(--line); padding: 14px 10px; }
+  nav a { display:flex; align-items:center; gap:10px; padding: 9px 12px; border-radius:6px; color: var(--ink-2); font-weight:500; }
+  nav a:hover { background: var(--bg); text-decoration:none; }
+  nav a.on { background:#e4ecf7; color: var(--navy); }
+  nav a i { width:8px; height:8px; border-radius:2px; background: currentColor; opacity:.55; }
+  nav .foot { margin-top: 26px; padding: 0 12px; font-size: 11.5px; color: var(--muted); line-height:1.5; }
+  main { padding: 22px 26px 60px; max-width: 1240px; }
+  .crumb { font-size:12.5px; color: var(--muted); margin-bottom: 6px; }
+  h1 { font-size: 22px; font-weight:600; margin: 0 0 16px; letter-spacing:-.2px; }
+  h2 { font-size: 14px; font-weight:600; margin: 0; }
+  .tiles { display:grid; grid-template-columns: repeat(4, minmax(0,1fr)); gap: 14px; margin-bottom: 18px; }
+  .tile { background: var(--card); border:1px solid var(--line); border-radius:8px; padding: 14px 16px; }
+  .tile span { display:block; font-size:12.5px; color: var(--ink-2); }
+  .tile b { display:block; font-size: 24px; font-weight:600; margin-top: 4px; letter-spacing:-.3px; }
+  .tile small { color: var(--muted); font-size:12px; }
+  .tile.bad b { color: var(--bad); } .tile.warn b { color: var(--warn); }
+  .card { background: var(--card); border:1px solid var(--line); border-radius:8px; margin-bottom: 18px; overflow:hidden; }
+  .card > header { display:flex; align-items:center; gap:10px; padding: 11px 16px; border-bottom:1px solid var(--line); background:#f8fafc; }
+  .card > header small { color: var(--muted); margin-left:auto; font-size:12px; }
+  table { width:100%; border-collapse: collapse; }
+  th { text-align:left; font-size:11.5px; text-transform:uppercase; letter-spacing:.4px; color: var(--muted); font-weight:600; padding: 9px 16px; border-bottom:1px solid var(--line); white-space:nowrap; }
+  td { padding: 10px 16px; border-bottom:1px solid #edf0f4; vertical-align: top; }
+  tr:last-child td { border-bottom:0; }
+  td.num, th.num { text-align:right; font-variant-numeric: tabular-nums; white-space:nowrap; }
+  td.mono { font-family: ui-monospace, "SF Mono", Menlo, Consolas, monospace; font-size: 12.5px; white-space:nowrap; }
+  tbody tr:hover td { background:#f8fafc; }
+  .pill { display:inline-block; padding: 2px 9px; border-radius: 10px; font-size: 12px; font-weight:600; white-space:nowrap; background: var(--idle-bg); color: var(--idle); }
+  .pill.ok { background: var(--ok-bg); color: var(--ok); } .pill.warn { background: var(--warn-bg); color: var(--warn); } .pill.bad { background: var(--bad-bg); color: var(--bad); }
+  .facts { display:grid; grid-template-columns: repeat(4, minmax(0,1fr)); gap: 0; }
+  .facts div { padding: 12px 16px; border-right:1px solid #edf0f4; border-bottom:1px solid #edf0f4; }
+  .facts span { display:block; font-size:11.5px; text-transform:uppercase; letter-spacing:.4px; color: var(--muted); font-weight:600; }
+  .facts b { font-weight:600; font-size:14.5px; }
+  .attn { list-style:none; margin:0; padding: 6px 0; }
+  .attn li { padding: 8px 16px 8px 40px; position:relative; }
+  .attn li::before { content:"!"; position:absolute; left:16px; top:9px; width:16px; height:16px; border-radius:50%; background: var(--warn-bg); color: var(--warn); font-size:11px; font-weight:700; display:grid; place-items:center; }
+  .none { padding: 14px 16px; color: var(--muted); }
+  .note { padding: 10px 16px; border-bottom:1px solid #edf0f4; } .note:last-child { border-bottom:0; }
+  .note small { color: var(--muted); display:block; font-size:12px; margin-bottom:2px; }
+  .act { display:flex; gap:12px; padding: 10px 16px; border-bottom:1px solid #edf0f4; align-items:baseline; } .act:last-child { border-bottom:0; }
+  .act time { color: var(--muted); font-size:12px; white-space:nowrap; width: 96px; flex:none; }
+  .act .via { margin-left:auto; flex:none; }
+  .chips { display:flex; gap:6px; flex-wrap:wrap; margin-bottom:12px; }
+  .chips a { padding: 5px 11px; border:1px solid var(--line); border-radius: 14px; background:#fff; color: var(--ink-2); font-size:12.5px; font-weight:500; }
+  .chips a.on { background: var(--navy); border-color: var(--navy); color:#fff; } .chips a:hover { text-decoration:none; }
+  @keyframes flash { 0% { background:#fff3c4; } 100% { background: transparent; } }
+  .flash td, .flash.note, .flash.act, li.flash, .tile.flash { animation: flash 2.6s ease-out 1; }
+  .cols { display:grid; grid-template-columns: minmax(0,1.6fr) minmax(0,1fr); gap: 18px; align-items:start; }
+  @media (max-width: 1000px) { .wrap { grid-template-columns: 1fr; } nav { display:none; } .tiles, .facts { grid-template-columns: repeat(2, minmax(0,1fr)); } .cols { grid-template-columns: 1fr; } }
+</style>
+</head>
+<body>
+<div class="top">
+  <div class="crest">LP</div>
+  <div><b>{{NAME}}</b><small>Larkfield Properties · Commercial leasing</small></div>
+  <div class="who">leasing.desk<br><small>Version 4.2 · practice system, sample data</small></div>
+</div>
+<div class="wrap">
+  <nav>
+    <a href="#/" data-nav="home"><i></i>Dashboard</a>
+    <a href="#/contracts" data-nav="contracts"><i></i>Contracts</a>
+    <a href="#/cheques" data-nav="cheques"><i></i>Cheque register</a>
+    <a href="#/changes" data-nav="changes"><i></i>Recent changes</a>
+    <div class="foot">Larkfield Properties and every tenant, bank and contract shown here are fictional.</div>
+  </nav>
+  <main id="main"><div class="none">Loading…</div></main>
+</div>
+<script>
+(function () {
+  var state = null, seen = {}, first = true, lastCtx = '';
+  var main = document.getElementById('main');
+  function esc(s) { return String(s == null ? '' : s).replace(/[&<>"]/g, function (c) { return { '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;' }[c]; }); }
+  function aed(n) { return 'AED ' + Number(n || 0).toLocaleString('en-US'); }
+  function words(s) { s = String(s || '').toLowerCase().replace(/_/g, ' '); return s.charAt(0).toUpperCase() + s.slice(1); }
+  var TONE = { CLEARED: 'ok', PAID: 'ok', ACTIVE: 'ok', REPLACED: 'ok', BOUNCED: 'bad', OVERDUE: 'bad', AWAITING_CLEARANCE: 'warn', DUE_SOON: 'warn', ENDING_SOON: 'warn' };
+  function pill(s) { return '<span class="pill ' + (TONE[s] || '') + '">' + esc(words(s)) + '</span>'; }
+  // A row that changed since the last refresh flashes once, so a change made from outside is easy to see.
+  function mark(key, value) {
+    var json = JSON.stringify(value), was = seen[key];
+    seen[key] = json;
+    return !first && was !== undefined && was !== json ? ' class="flash"' : (!first && was === undefined ? ' class="flash"' : '');
+  }
+  function flashClass(key, value, base) {
+    var m = mark(key, value);
+    return m ? ' class="' + base + ' flash"' : ' class="' + base + '"';
+  }
+  function table(head, rows) {
+    return '<table><thead><tr>' + head.map(function (h) { return '<th' + (h[1] ? ' class="num"' : '') + '>' + h[0] + '</th>'; }).join('') + '</tr></thead><tbody>' + rows.join('') + '</tbody></table>';
+  }
+  function activity(limit) {
+    var a = state.activity.slice(0, limit);
+    if (!a.length) return '<div class="none">No changes yet.</div>';
+    return a.map(function (x) {
+      var t = new Date(x.at), when = isNaN(t) ? x.at : t.toLocaleString('en-GB', { day: '2-digit', month: 'short', hour: '2-digit', minute: '2-digit' });
+      return '<div' + flashClass('act:' + x.at + x.action, 1, 'act') + '><time>' + esc(when) + '</time><div><b>' + esc(x.by) + '</b> · ' + esc(x.action) + ' <a href="#/contract/' + esc(x.ref) + '">' + esc(x.ref) + '</a></div><span class="pill via ' + (x.via === 'API' ? 'warn' : '') + '">' + (x.via === 'API' ? 'through the API' : 'on screen') + '</span></div>';
+    }).join('');
+  }
+  function home() {
+    var s = state.summary;
+    var needs = [];
+    state.contracts.forEach(function (c) { c.attention.forEach(function (a, i) { if (/overdue|returned/.test(a)) needs.push('<tr' + mark('need:' + c.contractNo + i, a) + '><td class="mono"><a href="#/contract/' + c.contractNo + '">' + c.contractNo + '</a></td><td>' + esc(c.tenant) + '</td><td>' + esc(a) + '</td></tr>'); }); });
+    return '<div class="crumb">Commercial leasing</div><h1>Dashboard</h1>' +
+      '<div class="tiles">' +
+      '<div class="tile"><span>Active contracts</span><b>' + s.activeContracts + '</b><small>' + aed(s.annualRent) + ' a year</small></div>' +
+      '<div' + flashClass('t:over', s.overdueAmount, 'tile bad') + '><span>Overdue</span><b>' + aed(s.overdueAmount) + '</b><small>' + s.overdueInstalments + ' instalments</small></div>' +
+      '<div' + flashClass('t:bounced', s.bouncedCheques, 'tile bad') + '><span>Returned cheques</span><b>' + s.bouncedCheques + '</b><small>' + aed(s.bouncedAmount) + '</small></div>' +
+      '<div' + flashClass('t:await', s.awaitingClearance, 'tile warn') + '><span>Awaiting clearance</span><b>' + s.awaitingClearance + '</b><small>' + aed(s.awaitingClearanceAmount) + '</small></div>' +
+      '</div><div class="cols">' +
+      '<section class="card"><header><h2>Needs attention</h2><small>' + needs.length + ' items</small></header>' + (needs.length ? table([['Contract'], ['Tenant'], ['What']], needs) : '<div class="none">Nothing needs attention.</div>') + '</section>' +
+      '<section class="card"><header><h2>Recent changes</h2><small><a href="#/changes">All</a></small></header>' + activity(6) + '</section></div>';
+  }
+  function contracts() {
+    var rows = state.contracts.map(function (c) {
+      return '<tr' + mark('c:' + c.contractNo, [c.paidToDate, c.overdue]) + '><td class="mono"><a href="#/contract/' + c.contractNo + '">' + c.contractNo + '</a></td><td>' + esc(c.tenant) + '</td><td>' + esc(c.unit) + '</td><td class="num">' + aed(c.annualRent) + '</td><td class="num">' + aed(c.paidToDate) + '</td><td class="num">' + (c.overdue ? '<b style="color:var(--bad)">' + aed(c.overdue) + '</b>' : '–') + '</td><td>' + esc(c.endDate) + '</td><td>' + pill(c.status) + '</td></tr>';
+    });
+    return '<div class="crumb">Commercial leasing</div><h1>Contracts</h1><section class="card">' + table([['Contract'], ['Tenant'], ['Unit'], ['Annual rent', 1], ['Paid to date', 1], ['Overdue', 1], ['Ends'], ['State']], rows) + '</section>';
+  }
+  function contract(no) {
+    var c = state.contracts.filter(function (x) { return x.contractNo === no; })[0];
+    if (!c) return '<h1>There is no contract ' + esc(no) + '</h1>';
+    var inst = c.instalments.map(function (i) { return '<tr' + mark('i:' + no + i.instalmentNo, i) + '><td>' + i.instalmentNo + '</td><td>' + esc(i.dueDate) + '</td><td class="num">' + aed(i.amount) + '</td><td class="num">' + aed(i.paid) + '</td><td>' + pill(i.status) + '</td><td class="mono">' + esc(i.receipt || '–') + '</td></tr>'; });
+    var chq = c.cheques.map(function (q) { return '<tr' + mark('q:' + q.chequeNo, q) + '><td class="mono">' + q.chequeNo + '</td><td>' + q.instalmentNo + '</td><td>' + esc(q.bank) + '</td><td class="num">' + aed(q.amount) + '</td><td>' + esc(q.dueDate) + '</td><td>' + pill(q.status) + (q.reason && q.status === 'BOUNCED' ? '<div style="color:var(--muted);font-size:12px;margin-top:3px">' + esc(q.reason) + '</div>' : '') + '</td></tr>'; });
+    var notes = c.notes.slice().reverse().map(function (n) { return '<div' + flashClass('n:' + no + n.at + n.text, 1, 'note') + '><small>' + esc(n.at) + ' · ' + esc(n.by) + '</small>' + esc(n.text) + '</div>'; });
+    return '<div class="crumb"><a href="#/contracts">Contracts</a> / ' + no + '</div><h1>' + esc(c.tenant) + ' <span style="color:var(--muted);font-weight:400">· ' + no + '</span></h1>' +
+      '<section class="card"><div class="facts">' +
+      '<div><span>Unit</span><b>' + esc(c.unit) + '</b></div><div><span>Period</span><b>' + esc(c.startDate) + ' → ' + esc(c.endDate) + '</b></div><div><span>Annual rent</span><b>' + aed(c.annualRent) + '</b></div><div><span>State</span><b>' + pill(c.status) + '</b></div>' +
+      '<div><span>Paid to date</span><b>' + aed(c.paidToDate) + '</b></div><div><span>Overdue</span><b style="color:' + (c.overdue ? 'var(--bad)' : 'inherit') + '">' + (c.overdue ? aed(c.overdue) : 'Nothing') + '</b></div><div><span>Paid by</span><b>' + esc(words(c.paymentMethod)) + '</b></div><div><span>Section</span><b>' + esc(c.section) + '</b></div>' +
+      '</div></section>' +
+      '<section class="card"><header><h2>Needs attention</h2><small>' + c.attention.length + '</small></header>' + (c.attention.length ? '<ul class="attn">' + c.attention.map(function (a, i) { return '<li' + mark('a:' + no + i, a) + '>' + esc(a) + '</li>'; }).join('') + '</ul>' : '<div class="none">Nothing needs attention on this contract.</div>') + '</section>' +
+      '<section class="card"><header><h2>Instalments</h2></header>' + table([['No.'], ['Due'], ['Amount', 1], ['Paid', 1], ['State'], ['Receipt']], inst) + '</section>' +
+      (chq.length ? '<section class="card"><header><h2>Cheques</h2></header>' + table([['Cheque'], ['Inst.'], ['Bank'], ['Amount', 1], ['Dated'], ['State']], chq) + '</section>' : '') +
+      '<section class="card"><header><h2>Notes</h2><small>' + c.notes.length + '</small></header>' + (notes.length ? notes.join('') : '<div class="none">No notes on file.</div>') + '</section>';
+  }
+  function cheques(filter) {
+    var all = ['', 'BOUNCED', 'AWAITING_CLEARANCE', 'NOT_YET_DUE', 'CLEARED', 'REPLACED'];
+    var chips = all.map(function (s) { return '<a href="#/cheques' + (s ? '/' + s : '') + '" class="' + (s === filter ? 'on' : '') + '">' + (s ? words(s) : 'All') + ' · ' + state.cheques.filter(function (q) { return !s || q.status === s; }).length + '</a>'; }).join('');
+    var rows = state.cheques.filter(function (q) { return !filter || q.status === filter; }).sort(function (a, b) { return a.dueDate < b.dueDate ? -1 : 1; }).map(function (q) {
+      return '<tr' + mark('r:' + q.chequeNo, q.status) + '><td class="mono">' + q.chequeNo + '</td><td class="mono"><a href="#/contract/' + q.contractNo + '">' + q.contractNo + '</a></td><td>' + esc(q.tenant) + '</td><td>' + esc(q.bank) + '</td><td class="num">' + aed(q.amount) + '</td><td>' + esc(q.dueDate) + '</td><td>' + pill(q.status) + '</td></tr>';
+    });
+    return '<div class="crumb">Commercial leasing</div><h1>Cheque register</h1><div class="chips">' + chips + '</div><section class="card">' + (rows.length ? table([['Cheque'], ['Contract'], ['Tenant'], ['Bank'], ['Amount', 1], ['Dated'], ['State']], rows) : '<div class="none">No cheques in this state.</div>') + '</section>';
+  }
+  function changes() {
+    return '<div class="crumb">Commercial leasing</div><h1>Recent changes</h1><section class="card">' + activity(40) + '</section>';
+  }
+  function render() {
+    if (!state) return;
+    var h = (location.hash || '#/').slice(1), parts = h.split('/').filter(Boolean), nav = 'home', html, ctx = ['Dashboard', ''];
+    if (parts[0] === 'contracts') { nav = 'contracts'; html = contracts(); ctx = ['Contracts list', '']; }
+    else if (parts[0] === 'contract') {
+      nav = 'contracts'; html = contract(parts[1]);
+      var c = state.contracts.filter(function (x) { return x.contractNo === parts[1]; })[0];
+      ctx = ['Contract ' + parts[1], c ? c.tenant + ', ' + c.unit : ''];
+    }
+    else if (parts[0] === 'cheques') { nav = 'cheques'; html = cheques(parts[1] || ''); ctx = ['Cheque register' + (parts[1] ? ' (' + words(parts[1]).toLowerCase() + ')' : ''), '']; }
+    else if (parts[0] === 'changes') { nav = 'changes'; html = changes(); ctx = ['Recent changes', '']; }
+    else html = home();
+    var y = window.scrollY;
+    main.innerHTML = html;
+    window.scrollTo(0, y);
+    first = false;
+    [].forEach.call(document.querySelectorAll('nav a'), function (a) { a.className = a.getAttribute('data-nav') === nav ? 'on' : ''; });
+    // Tell Sullam (when its panel is on this page) what the person is looking at.
+    if (window.Sullam && lastCtx !== ctx.join('|')) { lastCtx = ctx.join('|'); window.Sullam.setContext(ctx[0], ctx[1]); }
+  }
+  function load() {
+    fetch('/ui/state').then(function (r) { return r.json(); }).then(function (s) { var same = JSON.stringify(s) === JSON.stringify(state); state = s; if (!same) render(); }).catch(function () {});
+  }
+  window.addEventListener('hashchange', function () { first = true; seen = {}; window.scrollTo(0, 0); render(); });
+  window.addEventListener('load', function () { lastCtx = ''; render(); });
+  load();
+  setInterval(load, 1500);
+})();
+</script>
+<script src="{{SULLAM}}/embed.js" data-system="{{NAME}}" defer onload="window.dispatchEvent(new Event('hashchange'))"></script>
+</body>
+</html>

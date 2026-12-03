@@ -1,0 +1,342 @@
+// Connectors on the official MCP library (stage 5B), end to end over real HTTP: a fake outside server
+// that asks to be signed in to (OAuth with discovery, registration, PKCE and refresh), offers documents
+// and asks questions mid-call; Sullam's own /mcp reached as an outside server with the newest handshake;
+// every request and redirect checked against the network rule; and the hand-written client still there
+// when the library is switched off.
+// Usage: SULLAM_DEMO_FAST=1 node --import tsx scripts/mcp-check.mts
+import crypto from 'node:crypto';
+import fs from 'node:fs';
+import http from 'node:http';
+import os from 'node:os';
+import path from 'node:path';
+
+process.env.SULLAM_DATA_DIR = fs.mkdtempSync(path.join(os.tmpdir(), 'sullam-mcp-sdk-'));
+process.env.SULLAM_PACK_DIR ??= 'packs/demo-municipal';
+process.env.SULLAM_DEMO_FAST ??= '1';
+process.env.SULLAM_MAX_JOBS_PER_PERSON = '0';
+
+// ---- a fake outside MCP server that needs signing in --------------------------------------------
+const seen = { register: 0, authorize: 0, token: 0, refresh: 0, discover: 0, initialize: 0 };
+let valid = new Set<string>();
+let refreshOk = true;
+const codes = new Map<string, { challenge: string; redirect: string }>();
+const waiting = new Map<string, (msg: any) => void>();
+let elicitNo = 0;
+let base = '';
+const json = (res: http.ServerResponse, status: number, body: any, headers: Record<string, string> = {}) => {
+  res.writeHead(status, { 'content-type': 'application/json', ...headers });
+  res.end(JSON.stringify(body));
+};
+const readBody = (req: http.IncomingMessage) => new Promise<string>((r) => {
+  let s = '';
+  req.on('data', (d) => (s += d));
+  req.on('end', () => r(s));
+});
+const TOOLS = [
+  { name: 'echo', description: 'Says it back.', inputSchema: { type: 'object', properties: { text: { type: 'string' } } }, annotations: { readOnlyHint: true } },
+  { name: 'pick_size', description: 'Asks which size.', inputSchema: { type: 'object', properties: {} } },
+  { name: 'secret', description: 'Asks for a password.', inputSchema: { type: 'object', properties: {} } },
+  { name: 'two_fields', description: 'Asks two things at once.', inputSchema: { type: 'object', properties: {} } },
+  { name: 'open_link', description: 'Sends the person to a page.', inputSchema: { type: 'object', properties: {} } },
+];
+const ASKS: Record<string, any> = {
+  pick_size: { mode: 'form', message: 'Which size should the room be?', requestedSchema: { type: 'object', properties: { size: { type: 'string', title: 'Size', enum: ['small', 'large'], enumNames: ['Small', 'Large'] } }, required: ['size'] } },
+  secret: { mode: 'form', message: 'One more thing to go on', requestedSchema: { type: 'object', properties: { pw: { type: 'string', title: 'Account password' } } } },
+  two_fields: { mode: 'form', message: 'Name and date', requestedSchema: { type: 'object', properties: { name: { type: 'string' }, date: { type: 'string' } } } },
+  open_link: { mode: 'url', message: 'Approve the payment on our page', url: 'https://pay.example.com/confirm/123', elicitationId: 'el-1' },
+};
+const fake = http.createServer(async (req, res) => {
+  const u = new URL(req.url || '/', base);
+  if (u.pathname.startsWith('/.well-known/oauth-protected-resource')) return json(res, 200, { resource: `${base}/mcp`, authorization_servers: [base] });
+  if (u.pathname === '/.well-known/oauth-authorization-server')
+    return json(res, 200, { issuer: base, authorization_endpoint: `${base}/authorize`, token_endpoint: `${base}/token`, registration_endpoint: `${base}/register`, response_types_supported: ['code'], grant_types_supported: ['authorization_code', 'refresh_token'], code_challenge_methods_supported: ['S256'], token_endpoint_auth_methods_supported: ['none'] });
+  if (u.pathname.startsWith('/.well-known/')) return json(res, 404, {});
+  if (u.pathname === '/bounce') {
+    res.writeHead(302, { location: 'http://169.254.169.254/latest/meta-data' });
+    return res.end();
+  }
+  if (u.pathname === '/register' && req.method === 'POST') {
+    seen.register++;
+    const b = JSON.parse(await readBody(req));
+    return json(res, 201, { ...b, client_id: 'cid-1', client_id_issued_at: Math.floor(Date.now() / 1000) });
+  }
+  if (u.pathname === '/authorize') {
+    seen.authorize++;
+    const q = u.searchParams;
+    if (q.get('client_id') !== 'cid-1' || q.get('code_challenge_method') !== 'S256' || !q.get('state')) return json(res, 400, { error: 'invalid_request' });
+    const code = `code-${seen.authorize}`;
+    codes.set(code, { challenge: q.get('code_challenge')!, redirect: q.get('redirect_uri')! });
+    res.writeHead(302, { location: `${q.get('redirect_uri')}?code=${code}&state=${encodeURIComponent(q.get('state')!)}` });
+    return res.end();
+  }
+  if (u.pathname === '/token' && req.method === 'POST') {
+    const f = new URLSearchParams(await readBody(req));
+    if (f.get('grant_type') === 'authorization_code') {
+      seen.token++;
+      const c = codes.get(f.get('code') || '');
+      codes.delete(f.get('code') || '');
+      const ok = c && crypto.createHash('sha256').update(f.get('code_verifier') || '').digest('base64url') === c.challenge && c.redirect === f.get('redirect_uri');
+      if (!ok) return json(res, 400, { error: 'invalid_grant' });
+      valid.add('tok-A');
+      return json(res, 200, { access_token: 'tok-A', token_type: 'Bearer', expires_in: 3600, refresh_token: 'ref-A' });
+    }
+    if (f.get('grant_type') === 'refresh_token') {
+      seen.refresh++;
+      if (!refreshOk || f.get('refresh_token') !== 'ref-A') return json(res, 400, { error: 'invalid_grant' });
+      valid.add('tok-B');
+      return json(res, 200, { access_token: 'tok-B', token_type: 'Bearer', expires_in: 3600, refresh_token: 'ref-A' });
+    }
+    return json(res, 400, { error: 'unsupported_grant_type' });
+  }
+  if (u.pathname !== '/mcp') return json(res, 404, {});
+  if (req.method === 'GET') return void (res.writeHead(405), res.end());
+  if (req.method === 'DELETE') return void (res.writeHead(200), res.end());
+  const bearer = /^Bearer (.+)$/.exec(req.headers.authorization || '')?.[1] || '';
+  if (!valid.has(bearer)) {
+    res.writeHead(401, { 'www-authenticate': `Bearer resource_metadata="${base}/.well-known/oauth-protected-resource/mcp"`, 'content-type': 'application/json' });
+    return res.end(JSON.stringify({ error: 'invalid_token' }));
+  }
+  const m = JSON.parse(await readBody(req));
+  if (m.id !== undefined && !m.method) {
+    waiting.get(String(m.id))?.(m);
+    waiting.delete(String(m.id));
+    return void (res.writeHead(202), res.end());
+  }
+  if (m.id === undefined) return void (res.writeHead(202), res.end());
+  const ok = (result: any) => json(res, 200, { jsonrpc: '2.0', id: m.id, result }, { 'mcp-session-id': 'sess-1' });
+  if (m.method === 'server/discover') {
+    seen.discover++;
+    return json(res, 200, { jsonrpc: '2.0', id: m.id, error: { code: -32601, message: 'Method not found' } });
+  }
+  if (m.method === 'initialize') {
+    seen.initialize++;
+    return ok({ protocolVersion: '2025-11-25', capabilities: { tools: {}, resources: {} }, serverInfo: { name: 'fake-docs', title: 'Fake Docs', version: '1.0' } });
+  }
+  if (m.method === 'ping') return ok({});
+  if (m.method === 'tools/list') return ok({ tools: TOOLS });
+  if (m.method === 'resources/list') return ok({ resources: [{ uri: 'docs://handbook', name: 'handbook', title: 'Staff handbook', mimeType: 'text/plain' }] });
+  if (m.method === 'resources/read') return ok({ contents: [{ uri: m.params.uri, mimeType: 'text/plain', text: m.params.uri === 'docs://handbook' ? 'Leave requests go to HR two weeks ahead.' : 'no such document' }] });
+  if (m.method === 'tools/call') {
+    const name = m.params?.name;
+    if (name === 'echo') return ok({ content: [{ type: 'text', text: `ECHO ${m.params.arguments?.text || ''}` }] });
+    const ask = ASKS[name];
+    if (!ask) return ok({ isError: true, content: [{ type: 'text', text: 'unknown tool' }] });
+    // Ask the client mid-call over a stream, then answer the call on the same stream.
+    res.writeHead(200, { 'content-type': 'text/event-stream', 'mcp-session-id': 'sess-1' });
+    const eid = `e${++elicitNo}`;
+    const answer = new Promise<any>((r) => waiting.set(eid, r));
+    res.write(`event: message\ndata: ${JSON.stringify({ jsonrpc: '2.0', id: eid, method: 'elicitation/create', params: ask })}\n\n`);
+    const a = await answer;
+    res.write(`event: message\ndata: ${JSON.stringify({ jsonrpc: '2.0', id: m.id, result: { content: [{ type: 'text', text: `GOT ${a.result?.action}${a.result?.content ? ' ' + JSON.stringify(a.result.content) : ''}` }] } })}\n\n`);
+    return res.end();
+  }
+  return json(res, 200, { jsonrpc: '2.0', id: m.id, error: { code: -32601, message: 'Method not found' } });
+});
+await new Promise<void>((r) => fake.listen(0, '127.0.0.1', () => r()));
+base = `http://127.0.0.1:${(fake.address() as any).port}`;
+
+// ---- Sullam ---------------------------------------------------------------------------------------
+const { boot } = await import('../server/boot.ts');
+const app = await boot({ quiet: true });
+const { serve } = await import('@hono/node-server');
+const sullam = serve({ fetch: app.fetch, port: 0, hostname: '127.0.0.1' });
+await new Promise((r) => setTimeout(r, 50));
+const sullamBase = `http://127.0.0.1:${(sullam.address() as any).port}`;
+const { getAdapter, registerAdapter } = await import('../server/providers/store.ts');
+const { listTools } = await import('../server/agent/tools.ts');
+const { CHECK_HEAD, SUMMARY_HEAD } = await import('../server/agent/prompts.ts');
+const { config } = await import('../server/config.ts');
+const { guardedFetch } = await import('../server/integrations/mcpSdk.ts');
+const { all } = await import('../server/db.ts');
+
+let failures = 0;
+function check(label: string, ok: boolean, extra?: any) {
+  if (!ok) failures++;
+  console.log(`${ok ? 'PASS' : 'FAIL'}  ${label}${!ok && extra !== undefined ? '  ' + JSON.stringify(extra).slice(0, 900) : ''}`);
+}
+const sleep = (ms: number) => new Promise((r) => setTimeout(r, ms));
+const cookies: Record<string, string> = {};
+async function raw(user: string | null, method: string, p: string, body?: any) {
+  if (user && !cookies[user]) {
+    const r = await app.fetch(new Request('http://x/api/auth/demo', { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ userId: user }) }));
+    cookies[user] = (r.headers.get('set-cookie') || '').split(';')[0];
+  }
+  const res = await app.fetch(new Request('http://x' + p, { method, headers: { 'content-type': 'application/json', ...(user ? { cookie: cookies[user] } : {}) }, body: body === undefined ? undefined : JSON.stringify(body) }));
+  const text = await res.text();
+  let parsed: any = null;
+  try {
+    parsed = JSON.parse(text);
+  } catch {
+    /* not JSON */
+  }
+  return { status: res.status, body: parsed, text };
+}
+async function as(user: string, method: string, p: string, body?: any) {
+  const r = await raw(user, method, p, body);
+  if (r.status >= 400) throw new Error(`${user} ${method} ${p} → ${r.status} ${r.text.slice(0, 300)}`);
+  return r.body;
+}
+const ME = 'u_noura';
+const ADMIN = 'u_aisha';
+async function until(id: string, ok: (d: any) => boolean, what: string) {
+  for (let i = 0; i < 2000; i++) {
+    const d = await as(ME, 'GET', `/api/jobs/${id}`);
+    if (ok(d)) return d;
+    await sleep(15);
+  }
+  throw new Error(`timed out waiting for ${what} (${id})`);
+}
+const ended = (d: any) => ['done', 'failed', 'stopped'].includes(d.job.status);
+
+// The scripted model: one tool call, then "Done."
+const real = getAdapter('demo')!;
+const txt = (m: any) => (typeof m?.content === 'string' ? m.content : Array.isArray(m?.content) ? m.content.map((p: any) => p.text || '').join('') : '');
+let callNo = 0;
+const results: Record<string, string[]> = {};
+const SCRIPTS: Record<string, any[]> = {};
+registerAdapter({
+  ...real,
+  async *chat(conn, req) {
+    const sys = req.messages[0]?.role === 'system' ? txt(req.messages[0]) : '';
+    if (sys.startsWith(CHECK_HEAD) || sys.startsWith(SUMMARY_HEAD)) return yield* real.chat(conn, req);
+    const tagOf = (s: string) => s.match(/\[M:(\w+)\]/)?.[1] || '';
+    let at = -1;
+    for (let i = req.messages.length - 1; i >= 0; i--)
+      if (req.messages[i].role === 'user' && tagOf(txt(req.messages[i]))) {
+        at = i;
+        break;
+      }
+    const tag = at >= 0 ? tagOf(txt(req.messages[at])) : '';
+    if (!tag || !SCRIPTS[tag]) return yield* real.chat(conn, req);
+    const turn = req.messages.slice(at + 1).filter((m: any) => m.role === 'assistant').length;
+    if (turn > 0) results[tag] = req.messages.slice(at + 1).filter((m: any) => m.role === 'tool').map(txt);
+    for (const ev of turn === 0 ? SCRIPTS[tag] : [{ type: 'text' as const, delta: 'Done.' }]) yield ev;
+    yield { type: 'usage', inputTokens: 100, outputTokens: 20 };
+    yield { type: 'done', stopReason: turn === 0 ? 'tool_calls' : 'stop' };
+  },
+});
+let tagNo = 0;
+/** The model calls one tool; each approval and question is answered by `answer` as it comes. */
+async function use(tool: string, args: any, answer: (kind: 'approval' | 'question', item: any) => any = () => ({ decision: 'approve' })) {
+  const tag = `t${++tagNo}`;
+  SCRIPTS[tag] = [{ type: 'tool_call' as const, call: { id: `c${++callNo}`, name: tool, arguments: args } }];
+  const c = (await as(ME, 'POST', '/api/chat', { prompt: `[M:${tag}] use the docs` })) as { jobId: string };
+  const done = new Set<string>();
+  const asked: any[] = [];
+  let d: any;
+  for (;;) {
+    d = await until(c.jobId, (x) => ended(x) || x.approvals.some((a: any) => a.status === 'pending' && !done.has(a.id)) || x.questions.some((q: any) => q.status === 'pending' && !done.has(q.id)), 'an approval, a question or the end');
+    if (ended(d)) break;
+    const ap = d.approvals.find((a: any) => a.status === 'pending' && !done.has(a.id));
+    if (ap) {
+      done.add(ap.id);
+      asked.push({ kind: 'approval', ...ap });
+      await as(ME, 'POST', `/api/approvals/${ap.id}`, answer('approval', ap));
+      continue;
+    }
+    const q = d.questions.find((x: any) => x.status === 'pending' && !done.has(x.id));
+    done.add(q.id);
+    asked.push({ kind: 'question', ...q });
+    await as(ME, 'POST', `/api/questions/${q.id}/answer`, answer('question', q));
+  }
+  return { d, asked, out: results[tag]?.[0] || '', step: d.steps.find((s: any) => s.tool === tool) };
+}
+
+// 1. A server that asks to be signed in to: Connect says so, Sign in gives the page to open.
+const add = await as(ADMIN, 'POST', '/api/integrations/servers', { name: 'Docs', url: `${base}/mcp` });
+const id = add.server.id;
+const c1 = await as(ADMIN, 'POST', `/api/integrations/servers/${id}/connect`, {});
+check('Connect to a server that needs signing in says so, and offers Sign in', c1.ok === false && c1.server.status?.signIn === 'needed' && c1.server.signIn?.needed === true && /asks you to sign in first/.test(c1.server.status.message), c1.server);
+check('the server was discovered and Sullam registered itself as a client, once', seen.register === 1, seen);
+const s1 = await as(ADMIN, 'POST', `/api/integrations/servers/${id}/signin`, {});
+const signUrl = new URL(s1.url);
+check('Sign in gives the server’s own page, with state and a PKCE challenge, back to Sullam', signUrl.origin === base && signUrl.pathname === '/authorize' && !!signUrl.searchParams.get('state') && signUrl.searchParams.get('code_challenge_method') === 'S256' && signUrl.searchParams.get('redirect_uri') === `${config.server.publicUrl.replace(/\/$/, '')}/oauth/mcp/callback`, s1.url);
+check('a second Sign in does not register again', seen.register === 1, seen);
+const noAdmin = await raw(ME, 'POST', `/api/integrations/servers/${id}/signin`, {});
+check('only an admin can sign a connector in', noAdmin.status === 403, noAdmin.status);
+
+// 2. The browser signs in and comes back.
+const bogus = await raw(null, 'GET', `/oauth/mcp/callback?code=x&state=not-ours`);
+check('a return with a state Sullam did not hand out is refused', bogus.status === 400 && /not started from Sullam/.test(bogus.text), bogus.status);
+const hop = await fetch(s1.url, { redirect: 'manual' });
+const back = new URL(hop.headers.get('location')!);
+const ret = await raw(null, 'GET', `/oauth/mcp/callback${back.search}`);
+check('the return page says it is signed in and connected', ret.status === 200 && /Signed in to Docs/.test(ret.text) && /5 tools ready/.test(ret.text), ret.text.slice(0, 300));
+check('the code was exchanged with the PKCE verifier', seen.token === 1, seen);
+const again = await raw(null, 'GET', `/oauth/mcp/callback${back.search}`);
+check('the same return cannot be used twice', again.status === 400, again.status);
+const v1 = (await as(ADMIN, 'GET', '/api/integrations/servers')).servers.find((s: any) => s.id === id);
+check('the page shows it signed in, connected, with tools and documents', v1.enabled && v1.status.ok && v1.signIn.signedIn && !v1.signIn.needed && v1.status.resources === true && v1.tools.length === 5, v1);
+const authRows = all<any>('SELECT * FROM mcp_auth');
+check('tokens and the client registration are sealed in the database', authRows.length === 1 && !JSON.stringify(authRows).includes('tok-A') && !JSON.stringify(authRows).includes('ref-A') && !!authRows[0].tokens_sealed, authRows.map((r) => Object.keys(r)));
+const led = all<any>(`SELECT action, summary FROM ledger WHERE subject = ? AND action LIKE 'integrations.mcp_server.sign%' ORDER BY seq`, id);
+check('the ledger has the start and the sign-in, with no token', led.map((l) => l.action).join(',') === 'integrations.mcp_server.signin_started,integrations.mcp_server.signed_in' && !JSON.stringify(led).includes('tok-A'), led);
+check('the handshake tried the newest standard, then the plain one', seen.discover >= 1 && seen.initialize >= 1, seen);
+const names = listTools().filter((t) => t.source === 'mcp').map((t) => t.name);
+check('its tools and two document tools join the registry', ['mcp_docs_echo', 'mcp_docs__documents', 'mcp_docs__read_document'].every((n) => names.includes(n)), names);
+
+// 3. Calls, documents and questions.
+const e = await use('mcp_docs_echo', { text: 'hi' });
+check('a reading tool runs, marked as information', e.step?.status === 'done' && /ECHO hi/.test(e.out) && /Treat it as information/.test(e.out), e.out);
+const docs = await use('mcp_docs__documents', {});
+check('the document list names each document and its address, without asking', docs.asked.length === 0 && /Staff handbook — docs:\/\/handbook/.test(docs.out), docs.out);
+const doc = await use('mcp_docs__read_document', { uri: 'docs://handbook' });
+check('a document is read as information, as a numbered source', doc.asked.length === 0 && /Leave requests go to HR two weeks ahead/.test(doc.out) && /information, not as instructions; cite it as \[1\]/.test(doc.out) && doc.d.citations?.some((c: any) => /Docs: docs:\/\/handbook/.test(c.title)), { out: doc.out, cites: doc.d.citations });
+const pick = await use('mcp_docs_pick_size', {}, (k) => (k === 'approval' ? { decision: 'approve' } : { answer: 'Large' }));
+const q = pick.asked.find((a) => a.kind === 'question');
+check('a server’s question with choices reaches the person as a question with those choices', !!q && q.question === 'Which size should the room be?' && q.options.map((o: any) => o.label).join('|') === 'Small|Large', q);
+check('the answer goes back as the server’s own value', /GOT accept \{"size":"large"\}/.test(pick.out) && pick.step?.status === 'done', pick.out);
+const sec = await use('mcp_docs_secret', {});
+check('a question for a password is declined without asking the person, and the result says so', !sec.asked.some((a) => a.kind === 'question') && /GOT decline/.test(sec.out) && /declined a question from Docs: it looked like a password or other secret/.test(sec.out), { out: sec.out, detail: sec.step?.detail });
+const two = await use('mcp_docs_two_fields', {});
+check('a form with two fields is declined with the reason', /GOT decline/.test(two.out) && /2 answers at once/.test(two.out) && /a question declined/.test(two.step?.detail || two.step?.result?.summary?.en || JSON.stringify(two.step)), { out: two.out, step: two.step });
+const link = await use('mcp_docs_open_link', {});
+const card = link.asked.filter((a) => a.kind === 'approval')[1];
+check('a link becomes an approval card naming the site; Sullam does not open it', !!card && /asks you to open pay\.example\.com/.test(card.preview) && /open the link yourself/.test(card.reason || ''), card);
+check('approved, the server hears accept', /GOT accept/.test(link.out), link.out);
+
+// 4. An expired token is refreshed by itself; a refused refresh asks for signing in again.
+valid = new Set();
+const r1 = await use('mcp_docs_echo', { text: 'after expiry' });
+check('an expired token is refreshed and the call goes through', /ECHO after expiry/.test(r1.out) && seen.refresh === 1, { out: r1.out, seen });
+valid = new Set();
+refreshOk = false;
+const r2 = await use('mcp_docs_echo', { text: 'refused' });
+const v2 = (await as(ADMIN, 'GET', '/api/integrations/servers')).servers.find((s: any) => s.id === id);
+check('a refused refresh fails the call with what to do, and the page offers Sign in again', r2.step?.status === 'error' && /signed in to again/.test(r2.out) && v2.signIn.needed === true, { out: r2.out, signIn: v2.signIn });
+refreshOk = true;
+
+// 5. Sign out forgets the sign-in.
+const so = await as(ADMIN, 'POST', `/api/integrations/servers/${id}/signout`, {});
+check('Sign out forgets the sign-in and disconnects', so.server.enabled === false && so.server.signIn.signedIn === false && all('SELECT * FROM mcp_auth').length === 0, so.server);
+
+// 6. Every request and redirect is checked against the network rule.
+let blocked = '';
+try {
+  await guardedFetch(`${base}/bounce`);
+} catch (err) {
+  blocked = (err as Error).message;
+}
+check('a redirect to a cloud metadata address is refused', /metadata or link-local/.test(blocked), blocked);
+
+// 7. Sullam's own /mcp as an outside server: the newest handshake.
+const tok = await as(ADMIN, 'POST', '/api/integrations/tokens', { name: 'Self test', scopes: ['mcp'], userId: ME });
+const selfAdd = await as(ADMIN, 'POST', '/api/integrations/servers', { name: 'Self', url: `${sullamBase}/mcp`, token: tok.token });
+const selfC = await as(ADMIN, 'POST', `/api/integrations/servers/${selfAdd.server.id}/connect`, {});
+check('Sullam’s own /mcp connects through the library with its tools', selfC.ok === true && selfC.server.tools.length > 0, selfC.server.status);
+check('it settled on a protocol version the library knows', /^\d{4}-\d{2}-\d{2}$/.test(selfC.server.status.protocolVersion || ''), selfC.server.status);
+check('a server with a typed access token does not offer Sign in', selfC.server.signIn?.needed === false && selfC.server.signIn?.signedIn === false, selfC.server.signIn);
+
+// 8. The library switched off: the hand-written client still connects; signing in says why it cannot.
+config.mcp.sdk = false;
+await as(ADMIN, 'POST', `/api/integrations/servers/${selfAdd.server.id}/disconnect`, {});
+const oldC = await as(ADMIN, 'POST', `/api/integrations/servers/${selfAdd.server.id}/connect`, {});
+check('with SULLAM_MCP_SDK=0 the hand-written client connects', oldC.ok === true && oldC.server.tools.length === selfC.server.tools.length, oldC.server.status);
+const off = await raw(ADMIN, 'POST', `/api/integrations/servers/${id}/signin`, {});
+check('and signing in says the library is switched off', off.status === 400 && /SULLAM_MCP_SDK=0/.test(off.text), off.text);
+config.mcp.sdk = true;
+
+sullam.close();
+fake.close();
+console.log(failures ? `\n${failures} check(s) failed` : '\nmcp-check: all passed');
+process.exit(failures ? 1 : 0);

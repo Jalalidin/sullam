@@ -1,0 +1,32 @@
+/* Connecting a model: step 2 of first-run setup, and the card under an offline answer. */
+.connect { display: grid; gap: 12px; }
+.connect-found { display: grid; gap: 2px; padding: 12px 14px 14px; border: 1px solid var(--accent-line); border-radius: var(--r); background: var(--surface); }
+.connect-head { font-size: var(--fs-small); font-weight: 600; color: var(--ink-3); margin-bottom: 4px; }
+.connect-row { display: flex; align-items: center; gap: 10px; min-height: 40px; font-size: var(--fs-body); color: var(--ink-2); }
+.connect-row b { display: block; font-weight: 600; color: var(--ink); }
+.connect-state { display: block; font-size: var(--fs-small); color: var(--ink-3); line-height: 1.4; }
+.connect-dot { flex: none; width: 8px; height: 8px; border-radius: 50%; background: var(--line-2); }
+.connect-dot.ready, .connect-dot.on { background: var(--ok); }
+.connect-ok { flex: none; color: var(--ok); }
+.connect-err, .connect-state.connect-err { color: var(--danger); }
+.connect-use { width: 100%; justify-content: center; margin-top: 8px; }
+.connect-note { margin: 6px 0 0; text-align: center; line-height: 1.45; }
+.connect .setup-choice:disabled { opacity: 0.6; cursor: default; }
+.connect-skip { justify-self: center; padding: 6px 8px; font: inherit; font-size: var(--fs-small); font-weight: 550; color: var(--ink-2); background: none; border: 0; border-radius: var(--r-xs); cursor: pointer; }
+.connect-skip:hover { color: var(--accent-text); }
+.connect-skip:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
+.connect-skip:disabled { opacity: 0.6; cursor: default; }
+
+/* Step 2 needs a little more room than the name form. */
+.signin-card.wide { width: min(460px, 100%); }
+
+.connect-card { display: flex; align-items: flex-start; gap: 12px; margin-top: 12px; padding: 12px 14px; border: 1px solid var(--line); border-radius: var(--r); background: var(--surface); box-shadow: var(--shadow-1); }
+.connect-card-ico { flex: none; display: grid; place-items: center; width: 36px; height: 36px; border-radius: var(--r-s); background: var(--sullam-soft); color: var(--sullam-text); }
+.connect-card-txt { display: flex; flex-direction: column; gap: 3px; min-width: 0; flex: 1; }
+.connect-card-txt b { font-size: var(--fs-body); font-weight: 600; color: var(--ink); }
+.connect-card-txt > span { font-size: var(--fs-small); line-height: 1.45; color: var(--ink-3); }
+.connect-card-acts { display: flex; flex-wrap: wrap; gap: 8px; margin-top: 8px; }
+@media (max-width: 560px) {
+  .connect-card-ico { display: none; }
+  .connect-card-acts .btn { flex: 1 1 100%; justify-content: center; }
+}

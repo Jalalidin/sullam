@@ -1,0 +1,183 @@
+// Runs Sullam's checks (stage 6B): most of them side by side, the ones that measure time or speed alone
+// afterwards so a busy machine cannot make them fail, and lists every failure at the end instead of
+// stopping at the first. Each check script already keeps its own throwaway data folder.
+// Usage: node --import tsx scripts/run-checks.mts [--full] [--jobs N] [--only name,name] [--verbose]
+//   npm run test:core   the core checks
+//   npm test            the core checks, plus the ladder and any organisation's own pack in packs/ (git-ignored)
+import { spawn } from 'node:child_process';
+import fs from 'node:fs';
+import os from 'node:os';
+import path from 'node:path';
+import { fileURLToPath } from 'node:url';
+
+const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
+
+interface Step {
+  name: string;
+  args: string[];
+  env?: Record<string, string>;
+  /** Measures time (first sound, first word, memory over time): runs alone, after the others. */
+  alone?: boolean;
+  /** Only with --full. */
+  full?: boolean;
+}
+
+const FAST = { SULLAM_DEMO_FAST: '1' };
+const tsx = (file: string, ...rest: string[]) => ['--import', 'tsx', file, ...rest];
+const check = (name: string, o: Partial<Step> = {}): Step => ({ name, args: tsx(`scripts/${name}.mts`), env: FAST, ...o });
+
+// A pack made for one organisation: any folder in packs/ other than the two samples. Such packs are
+// git-ignored and stay on the computer that builds for that organisation; --full walks each one found.
+const SAMPLE_PACKS = ['demo-municipal', 'starter'];
+const ownPacks = fs
+  .readdirSync(path.join(ROOT, 'packs'), { withFileTypes: true })
+  .filter((d) => d.isDirectory() && !SAMPLE_PACKS.includes(d.name))
+  .map((d) => d.name);
+const ownPackSteps = (id: string): Step[] => [
+  { name: `lint-pack-${id}`, args: tsx('scripts/lint-pack.mts', `packs/${id}`), full: true },
+  ...(fs.existsSync(path.join(ROOT, 'packs', id, 'e2e.mts')) ? [{ name: `${id}-e2e`, args: tsx(`packs/${id}/e2e.mts`), env: FAST, full: true }] : []),
+  ...(fs.existsSync(path.join(ROOT, 'packs', id, 'e2e-lines/run-all.mts')) ? [{ name: `${id}-e2e-lines`, args: tsx(`packs/${id}/e2e-lines/run-all.mts`), env: FAST, full: true }] : []),
+];
+
+// Longest first, so the side-by-side lane finishes sooner.
+const STEPS: Step[] = [
+  check('e2e', { env: { ...FAST, SULLAM_PACK_DIR: 'packs/demo-municipal' } }),
+  check('agent-check'),
+  check('resident-check'),
+  check('mcp-local-check'),
+  check('browser-check'),
+  check('mcp-check'),
+  check('memory-check'),
+  check('chats-check'),
+  check('skills-check'),
+  check('engine-check'),
+  check('systems-check'),
+  check('reach-check'),
+  check('usage-check'),
+  check('voice-check'),
+  check('voice-ready-check'),
+  check('acp-check'),
+  check('phone-check'),
+  check('push-check'),
+  check('web-check'),
+  check('folder-check'),
+  check('mac-check'),
+  check('mail-check'),
+  check('create-check'),
+  check('code-check'),
+  check('command-check'),
+  check('mac-files-check'),
+  check('open-check'),
+  check('script-check'),
+  check('screen-check'),
+  check('secret-check'),
+  check('meeting-check'),
+  check('project-check'),
+  check('backup-check'),
+  check('phone-desktop-check', { env: {} }),
+  check('provider-check', { env: {} }),
+  check('facts-check', { env: {} }),
+  { name: 'check-pack', args: ['scripts/check-pack.mjs'] },
+  { name: 'lint-pack', args: tsx('scripts/lint-pack.mts', 'packs/demo-municipal', 'packs/starter') },
+  check('check-private', { env: {} }),
+  check('check-colors', { env: {} }),
+  check('check-wording', { env: {} }),
+  check('check-style', { env: {} }),
+  // Alone: they time things.
+  check('speed-check', { alone: true }),
+  check('soak-check', { alone: true }),
+  check('presence-check', { env: {}, alone: true }),
+  check('voice-local-check', { env: {}, alone: true }),
+  // Only with --full: the ladder practice, and each organisation's own pack found in packs/.
+  check('ladder-check', { full: true }),
+  ...ownPacks.flatMap(ownPackSteps),
+];
+
+const argv = process.argv.slice(2);
+const opt = (name: string) => {
+  const i = argv.indexOf(name);
+  return i >= 0 ? argv[i + 1] : undefined;
+};
+const full = argv.includes('--full');
+const verbose = argv.includes('--verbose');
+const only = opt('--only')?.split(',').map((s) => s.trim());
+const jobs = Math.max(1, Number(opt('--jobs')) || Math.min(6, Math.max(2, os.cpus().length - 2)));
+const steps = STEPS.filter((s) => (only ? only.includes(s.name) : full || !s.full));
+if (only && steps.length !== only.length) {
+  const known = new Set(STEPS.map((s) => s.name));
+  console.error(`Unknown check: ${only.filter((n) => !known.has(n)).join(', ')}`);
+  process.exit(2);
+}
+
+interface Result {
+  step: Step;
+  code: number | null;
+  ms: number;
+  pass: number;
+  fails: string[];
+  tail: string[];
+}
+
+function run(step: Step): Promise<Result> {
+  const t0 = Date.now();
+  return new Promise((resolve) => {
+    // No check ever fetches the real voice models by itself (voice-ready-check uses a stand-in and its own switch).
+    const child = spawn(process.execPath, step.args, { cwd: ROOT, env: { SULLAM_VOICE_AUTO_FETCH: '0', ...process.env, ...step.env }, stdio: ['ignore', 'pipe', 'pipe'] });
+    let out = '';
+    child.stdout.on('data', (d) => (out += d));
+    child.stderr.on('data', (d) => (out += d));
+    child.on('close', (code) => {
+      const lines = out.split('\n');
+      resolve({
+        step,
+        code,
+        ms: Date.now() - t0,
+        pass: lines.filter((l) => /^PASS\b/.test(l)).length,
+        fails: lines.filter((l) => /^FAIL\b/.test(l)).map((l) => l.slice(0, 400)),
+        tail: lines.filter((l) => l.trim()).slice(-15),
+      });
+      if (verbose) process.stdout.write(out);
+    });
+  });
+}
+
+const failed = (r: Result) => r.code !== 0 || r.fails.length > 0;
+const secs = (ms: number) => `${(ms / 1000).toFixed(1)} s`;
+function report(r: Result) {
+  const mark = failed(r) ? 'FAILED' : 'ok';
+  const counts = r.pass || r.fails.length ? ` · ${r.pass} passed${r.fails.length ? `, ${r.fails.length} failed` : ''}` : '';
+  console.log(`${mark.padEnd(7)}${r.step.name.padEnd(22)}${secs(r.ms).padStart(8)}${counts}${r.code !== 0 && !r.fails.length ? ` · exit ${r.code}` : ''}`);
+}
+
+async function lane(list: Step[], width: number): Promise<Result[]> {
+  const out: Result[] = [];
+  let next = 0;
+  await Promise.all(
+    Array.from({ length: Math.min(width, list.length) }, async () => {
+      while (next < list.length) {
+        const r = await run(list[next++]);
+        report(r);
+        out.push(r);
+      }
+    }),
+  );
+  return out;
+}
+
+if (full && !ownPacks.length) console.log('Note: no organisation pack in packs/ (they are git-ignored), so only the samples are walked.');
+const t0 = Date.now();
+console.log(`Running ${steps.length} checks, ${jobs} at a time; ${steps.filter((s) => s.alone).length} that measure time run alone at the end.\n`);
+const results = [...(await lane(steps.filter((s) => !s.alone), jobs)), ...(await lane(steps.filter((s) => s.alone), 1))];
+
+const bad = results.filter(failed);
+const total = results.reduce((n, r) => n + r.pass, 0);
+console.log(`\n${total} checks passed in ${results.length} scripts, ${secs(Date.now() - t0)}.`);
+if (bad.length) {
+  console.log(`\n${bad.length} script${bad.length === 1 ? '' : 's'} failed:`);
+  for (const r of bad) {
+    console.log(`\n${r.step.name}${r.code !== 0 ? ` (exit ${r.code})` : ''}`);
+    for (const f of r.fails.length ? r.fails : r.tail) console.log(`  ${f}`);
+  }
+  process.exit(1);
+}
+console.log('All checks passed.');
