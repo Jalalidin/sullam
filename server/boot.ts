@@ -75,13 +75,27 @@ setFeatures(features);
 
 let booted: Promise<typeof app> | null = null;
 
+// How long each step of boot() took, in milliseconds: the desktop app puts them in its start-up timeline
+// (desktop/logs.mjs) when the server says it listens.
+const times: Record<string, number> = {};
+/** The boot steps' durations so far (register, migrate, seed, start, ready, mount), in milliseconds. */
+export const bootTimes = () => ({ ...times });
+
 export function boot(opts: { quiet?: boolean } = {}) {
   booted ||= (async () => {
+    let last = performance.now();
+    const lap = (step: string) => {
+      const t = performance.now();
+      times[step] = Math.round(t - last);
+      last = t;
+    };
     for (const f of features) f.register?.(api);
+    lap('register');
     // An update that changes the database is preceded by a backup of it (stage 6D).
     backupBeforeUpdate(pendingMigrations());
     migrate();
     noteRestore();
+    lap('migrate');
     // A data folder keeps the pack it was created with, unless the installation names one.
     const stored = getSetting<{ id?: string; dir?: string } | null>('pack', null);
     if (stored?.dir && !config.packExplicit) {
@@ -99,12 +113,16 @@ export function boot(opts: { quiet?: boolean } = {}) {
       if (isDemo() && !signInWays().personas && config.auth.mode === 'auto')
         console.log('[sullam] demonstration pack on a server other computers can reach: choosing a sample person is off. Set SULLAM_AUTH_MODE=demo to allow it.');
     }
+    lap('seed');
     for (const f of features) await f.start?.();
+    lap('start');
     for (const f of features) await f.ready?.();
+    lap('ready');
     pruneSessions();
     setInterval(pruneSessions, 6 * 3600_000).unref();
     app.route('/api', api);
     for (const f of features) f.mountRoot?.(app);
+    lap('mount');
     return app;
   })();
   return booted;
