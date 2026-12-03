@@ -6,17 +6,21 @@
 // - "Connect to my organisation's server" (Sullam menu, or the link on first run): opens the
 //   organisation's Sullam address instead.
 // Nothing here talks to an AI provider; sign-ins happen in Sullam itself and the system browser.
-import { app, BrowserWindow, Menu, MessageChannelMain, Notification, Tray, desktopCapturer, dialog, globalShortcut, ipcMain, nativeImage, nativeTheme, powerMonitor, powerSaveBlocker, safeStorage, screen, session, shell, systemPreferences, utilityProcess } from 'electron';
+import { app, BrowserWindow, Menu, MessageChannelMain, Notification, Tray, crashReporter, desktopCapturer, dialog, globalShortcut, ipcMain, nativeImage, nativeTheme, powerMonitor, powerSaveBlocker, safeStorage, screen, session, shell, systemPreferences, utilityProcess } from 'electron';
 import { execFile, execFileSync, spawnSync } from 'node:child_process';
 import crypto from 'node:crypto';
 import fs from 'node:fs';
 import net from 'node:net';
-import os from 'node:os';
 import path from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 import * as tailscale from './tailscale.mjs';
 import { createBrowserHost } from './browser.mjs';
 import { loadSecret } from './secret.mjs';
+import { askLoginShell, mergePath } from './shell-path.mjs';
+import { appendLine, createTimeline, pruneOld } from './logs.mjs';
+import { MIN_SIZE, windowPlace } from './window-place.mjs';
+
+const MAIN_AT = performance.now(); // the start-up timeline's first step (desktop/logs.mjs)
 
 const HERE = path.dirname(fileURLToPath(import.meta.url));
 const ROOT = path.resolve(HERE, '..');
@@ -60,7 +64,8 @@ if (TRIAL) app.commandLine.appendSwitch('use-mock-keychain');
 // menu-bar icon and no keyboard shortcut, so the installed Sullam stays the only one the person sees.
 // It is reached through its own port (and a debugging port).
 const QUIET = TRIAL && process.env.SULLAM_TRIAL_SHOW !== '1';
-if (!app.requestSingleInstanceLock()) app.quit();
+const FIRST = app.requestSingleInstanceLock();
+if (!FIRST) app.quit();
 
 // ---- settings ------------------------------------------------------------------------
 const userData = app.getPath('userData');
@@ -68,6 +73,24 @@ const settingsFile = path.join(userData, 'desktop.json');
 const logDir = path.join(userData, 'logs');
 const dataDir = path.join(userData, 'data');
 fs.mkdirSync(logDir, { recursive: true });
+
+// ---- what the app keeps about itself (desktop/logs.mjs), on this computer only -----------------------
+// The start-up timeline (logs/startup.log, one line per launch), the window's troubles (logs/desktop.log), and
+// crash reports: Electron writes them to the profile's Crashpad folder, readable by this account only, and never
+// uploads them; they are deleted after 30 days. They are there for the person to attach to a support request.
+const timeline = createTimeline({ file: path.join(logDir, 'startup.log') });
+timeline.mark('main', MAIN_AT);
+const desktopLog = (line) => appendLine(path.join(logDir, 'desktop.log'), `${new Date().toISOString()} ${line}`);
+const crashDir = path.join(userData, 'Crashpad');
+if (FIRST) {
+  try {
+    fs.mkdirSync(crashDir, { recursive: true, mode: 0o700 });
+    app.setPath('crashDumps', crashDir);
+    crashReporter.start({ uploadToServer: false });
+  } catch (e) {
+    desktopLog(`crash reports are off: ${e.message}`);
+  }
+}
 
 function readSettings() {
   try {
@@ -82,22 +105,20 @@ function saveSettings(patch) {
   return next;
 }
 
-// Apps opened from the Dock get a minimal PATH, so Codex, Claude Code or Grok installed through
-// Homebrew, npm or their own installers would look missing. Ask the login shell once.
-function fixPath() {
-  if (process.platform === 'win32') return;
-  const parts = (process.env.PATH || '').split(':');
-  try {
-    const out = execFileSync(process.env.SHELL || '/bin/zsh', ['-ilc', 'printf "__SULLAM__%s__SULLAM__" "$PATH"'], { encoding: 'utf8', timeout: 5000, stdio: ['ignore', 'pipe', 'ignore'] });
-    const m = out.match(/__SULLAM__(.*)__SULLAM__/);
-    if (m) parts.unshift(...m[1].split(':'));
-  } catch {
-    /* fall back to the usual places below */
-  }
-  const home = os.homedir();
-  parts.push('/opt/homebrew/bin', '/usr/local/bin', path.join(home, '.local/bin'), path.join(home, '.grok/bin'), path.join(home, '.npm-global/bin'));
-  process.env.PATH = [...new Set(parts.filter(Boolean))].join(':');
-}
+// Apps opened from the Dock get a minimal PATH, so Codex, Claude Code or Grok installed through Homebrew, npm
+// or their own installers would look missing. The login shell is asked at once, in the background
+// (desktop/shell-path.mjs): the window opens meanwhile, and only the server, which needs the PATH to find those
+// tools, waits for the answer. A shell that has not answered within five seconds is left, and the usual places
+// are used.
+const pathReady =
+  !FIRST || process.platform === 'win32'
+    ? Promise.resolve()
+    : askLoginShell().then((r) => {
+        process.env.PATH = mergePath(process.env.PATH, r.dirs);
+        timeline.mark('path');
+        timeline.note('shell', { status: r.status, ms: r.ms });
+        if (r.status !== 'ok') desktopLog(`the login shell gave no PATH (${r.status} after ${r.ms} ms); the usual places are used`);
+      });
 
 // The server seals API keys and tokens with SULLAM_SECRET, kept in a file only this account can read
 // (desktop/secret.mjs says why it left the keychain). When the keychain is still read, once to move the
@@ -210,7 +231,8 @@ async function startServer() {
   fs.writeSync(log, `\n---- ${new Date().toISOString()} starting on ${origin}\n`);
   let secret;
   try {
-    secret = await serverSecret();
+    // The login shell's PATH (asked since the app started) goes into the server's environment.
+    [secret] = await Promise.all([serverSecret().then((v) => (timeline.mark('secret'), v)), pathReady]);
   } catch (e) {
     throw new Error(`Sullam could not read its key (${e.message}). If macOS asked for your password, choose Allow, then try again.`);
   }
@@ -231,6 +253,7 @@ async function startServer() {
   delete env.ELECTRON_RUN_AS_NODE;
   if (fs.existsSync(userConfig)) env.SULLAM_CONFIG = userConfig;
   const child = utilityProcess.fork(path.join(HERE, 'server-entry.mjs'), [], { cwd: ROOT, env, stdio: ['ignore', 'pipe', 'pipe'], serviceName: `${APP_NAME} Server` });
+  timeline.mark('fork');
   const write = (b) => {
     try {
       fs.writeSync(log, b);
@@ -241,7 +264,8 @@ async function startServer() {
   child.stdout?.on('data', write);
   child.stderr?.on('data', write);
   child.postMessage({ t: 'secrets', token, secret: secret || null });
-  const s = { child, port, token, origin, exited: false };
+  // `starting`: set until the server listens, so its word (or its exit) ends the wait below.
+  const s = { child, port, token, origin, exited: false, starting: null };
   // The channel also carries Sullam's browser (desktop/browser.mjs): its pages are windows of this app.
   const browser = createBrowserHost((m) => {
     if (!s.exited) child.postMessage(m);
@@ -252,10 +276,12 @@ async function startServer() {
     else if (m?.t === 'helper') helpers.handle(m);
     else if (m?.t === 'screen') m.op === 'begin' ? screenBegin(String(m.app || '')) : screenEnd();
     else if (m?.t === 'awake') setAwake(m.on === true);
+    else if (m?.t === 'listening') s.starting?.listening(m);
   });
   server = s;
   child.once('exit', (code) => {
     s.exited = true;
+    s.starting?.exited();
     browser.closeAll();
     helpers.stopAll();
     screenEnd();
@@ -266,18 +292,35 @@ async function startServer() {
     if (code === 75 && !quitting) return void openSullam();
     if (!quitting) showError(`Sullam stopped unexpectedly (exit code ${code}).`);
   });
-  const until = Date.now() + 90_000; // the first start seeds the demo and may load search models
-  while (Date.now() < until) {
-    if (s.exited) throw new Error('Sullam stopped while starting.');
-    try {
-      const r = await fetch(`${origin}/api/health`);
-      if (r.ok) return server;
-    } catch {
-      /* not listening yet */
+  // The server says when it listens (server/index.ts), over the channel above. Its health is asked as well, once a
+  // second, only in case that word is lost. The first start seeds the demo and may load search models: 90 s.
+  const how = await new Promise((resolve, reject) => {
+    let poll = null;
+    const limit = setTimeout(() => done(new Error('Sullam took too long to start.')), 90_000);
+    function done(err, v) {
+      clearTimeout(limit);
+      clearTimeout(poll);
+      s.starting = null;
+      if (err) reject(err);
+      else resolve(v);
     }
-    await new Promise((r) => setTimeout(r, 250));
-  }
-  throw new Error('Sullam took too long to start.');
+    s.starting = { listening: (m) => done(null, { by: 'message', boot: m.boot }), exited: () => done(new Error('Sullam stopped while starting.')) };
+    if (s.exited) return done(new Error('Sullam stopped while starting.'));
+    const ask = async () => {
+      try {
+        const r = await fetch(`${origin}/api/health`, { signal: AbortSignal.timeout(2000) });
+        if (r.ok && s.starting) return done(null, { by: 'health' });
+      } catch {
+        /* not listening yet */
+      }
+      if (s.starting) poll = setTimeout(ask, 1000);
+    };
+    poll = setTimeout(ask, 1000);
+  });
+  timeline.mark('listening');
+  timeline.note('listened', how.by);
+  if (how.boot && typeof how.boot === 'object') timeline.note('server', Object.fromEntries(Object.entries(how.boot).filter(([k, v]) => /^[a-z]{1,20}$/.test(k) && Number.isFinite(v)).slice(0, 12)));
+  return server;
 }
 
 // ---- keeping the Mac awake while Sullam works ------------------------------------------------------------
@@ -299,10 +342,15 @@ function setAwake(on) {
 // Esc stops it too, and so does locking the screen. The server says when it begins and ends; a stop goes
 // back to it. Sullam's own key presses go straight to the app (the helper posts them to it), so they never
 // reach this Esc.
+// Meanwhile the display is kept awake: Sullam's own clicks and keys do not count as the person being there, so
+// an idle display would dim, sleep and lock the Mac, and locking ends the work half-way. The person can still
+// lock the screen themselves, which stops it as before.
 let screenPanel = null;
 let screenOn = false;
+let displayAwakeId = null;
 function screenBegin(appName) {
   screenOn = true;
+  if (displayAwakeId == null) displayAwakeId = powerSaveBlocker.start('prevent-display-sleep');
   const { workArea } = screen.getPrimaryDisplay();
   const W = 360;
   const H = 44;
@@ -337,6 +385,10 @@ function screenBegin(appName) {
 }
 function screenEnd() {
   screenOn = false;
+  if (displayAwakeId != null) {
+    powerSaveBlocker.stop(displayAwakeId);
+    displayAwakeId = null;
+  }
   if (globalShortcut.isRegistered('Escape')) globalShortcut.unregister('Escape');
   if (screenPanel && !screenPanel.isDestroyed()) screenPanel.hide();
 }
@@ -424,14 +476,16 @@ let allowedOrigin = null; // the only web origin this window may show
 let pendingRoute = null;
 
 function createWindow() {
-  const { bounds } = readSettings();
+  // The size and place it last had as an ordinary window, on a display that is there now (desktop/window-place.mjs).
+  const displays = [screen.getPrimaryDisplay(), ...screen.getAllDisplays()].filter((d, i, all) => all.findIndex((o) => o.id === d.id) === i);
+  const place = windowPlace(readSettings(), displays.map((d) => d.workArea));
   win = new BrowserWindow({
-    width: bounds?.width || 1440,
-    height: bounds?.height || 900,
-    x: bounds?.x,
-    y: bounds?.y,
-    minWidth: 1024,
-    minHeight: 680,
+    width: place.width,
+    height: place.height,
+    x: place.x,
+    y: place.y,
+    minWidth: MIN_SIZE.width,
+    minHeight: MIN_SIZE.height,
     show: false,
     title: APP_NAME,
     titleBarStyle: IS_MAC ? 'hiddenInset' : 'hidden',
@@ -451,13 +505,52 @@ function createWindow() {
       additionalArguments: [`--sullam-version=${app.getVersion()}`],
     },
   });
-  win.once('ready-to-show', () => !QUIET && win.show());
-  const remember = () => win && !win.isMinimized() && !win.isFullScreen() && saveSettings({ bounds: win.getBounds() });
-  win.on('resize', debounce(remember, 400));
-  win.on('move', debounce(remember, 400));
-  win.on('closed', () => (win = null));
+  timeline.mark('window');
+  const self = win;
+  self.once('ready-to-show', () => {
+    if (QUIET) return;
+    if (place.maximized) self.maximize();
+    self.show();
+  });
+  // Its ordinary size and place (what it returns to when no longer maximised), and whether it is maximised.
+  const remember = () => {
+    if (self.isDestroyed() || self.isMinimized() || self.isFullScreen()) return;
+    saveSettings({ bounds: self.getNormalBounds(), maximized: self.isMaximized() });
+  };
+  const later = debounce(remember, 400);
+  for (const ev of ['resize', 'move', 'maximize', 'unmaximize']) self.on(ev, later);
+  // On the Mac, closing the window leaves Sullam running (as other Mac apps do) and only hides the window, so
+  // opening it again from the Dock, the menu-bar icon or a notification is immediate and keeps the chat, its
+  // scroll and what was being typed. Quitting closes it for real; elsewhere closing it quits Sullam.
+  self.on('close', (e) => {
+    remember();
+    if (!IS_MAC || quitting) return;
+    e.preventDefault();
+    if (self.isFullScreen()) {
+      self.once('leave-full-screen', () => self.hide());
+      self.setFullScreen(false);
+    } else self.hide();
+  });
+  self.on('closed', () => win === self && (win = null));
 
-  keepInside(win.webContents, true);
+  const wc = self.webContents;
+  wc.on('did-finish-load', () => wc.getURL().split(/[?#]/)[0] === WELCOME_URL && timeline.mark('welcome'));
+  // A page whose process crashed, or was ended for using too much memory, would leave an empty window: it is
+  // loaded again, once. Stopping again within a minute shows the welcome screen's error, with the log, instead.
+  let reloadedAt = 0;
+  wc.on('render-process-gone', (_e, d) => {
+    desktopLog(`window: the page stopped (${d.reason}, exit code ${d.exitCode})`);
+    if (quitting || self.isDestroyed()) return;
+    if (Date.now() - reloadedAt > 60_000) {
+      reloadedAt = Date.now();
+      desktopLog('window: loading the page again');
+      wc.reload();
+    } else showError(`Sullam's window stopped twice in a minute (${d.reason}).`, 'desktop.log');
+  });
+  self.on('unresponsive', () => desktopLog('window: the page is not answering'));
+  self.on('responsive', () => desktopLog('window: the page answers again'));
+
+  keepInside(wc, true);
 }
 
 // Both windows show Sullam and nothing else: new windows and other sites go to the system browser.
@@ -490,8 +583,13 @@ function showWelcome(view = 'choose', extra = {}) {
   const q = new URLSearchParams({ view, platform: process.platform, ...extra });
   win?.loadFile(WELCOME, { search: q.toString() });
 }
-function showError(message) {
-  showWelcome('error', { message, log: path.join(logDir, 'server.log') });
+// The log the error screen's "Show log" opens: the server's, or the window's own for a page that kept crashing.
+let errorLog = 'server.log';
+function showError(message, log = 'server.log') {
+  // An error before the first start finished ends that launch's timeline (desktop/logs.mjs).
+  timeline.write({ error: String(message).slice(0, 200) });
+  errorLog = log;
+  showWelcome('error', { message, log: path.join(logDir, log) });
 }
 
 async function openSullam() {
@@ -499,12 +597,14 @@ async function openSullam() {
   // First open: Sullam starts on this computer at once. An organisation's server is chosen later from
   // the Sullam menu, or from the link on the first-run screen (desktop:choose-server).
   if (!s.mode) s = saveSettings({ mode: 'local' });
+  timeline.note('mode', s.mode);
   if (s.mode === 'remote') {
     allowedOrigin = new URL(s.remoteUrl).origin;
     updateMenu();
     const to = pendingRoute;
     pendingRoute = null;
     await win.loadURL(s.remoteUrl + (to ? `#${to}` : ''));
+    timeline.mark('page');
     if (quickFill !== null) showQuick();
     return;
   }
@@ -517,6 +617,7 @@ async function openSullam() {
     allowedOrigin = server.origin;
     updateMenu();
     await win.loadURL(`${server.origin}/?launch=${server.token}${pendingRoute ? `#${pendingRoute}` : ''}`);
+    timeline.mark('page');
     pendingRoute = null;
     // A sullam://ask link that started the app, or came while Sullam was starting.
     if (quickFill !== null) showQuick();
@@ -746,6 +847,13 @@ const fromWindow = (e) => win && e.sender === win.webContents;
 const fromQuick = (e) => quick && !quick.isDestroyed() && e.sender === quick.webContents;
 const fromWelcome = (e) => fromWindow(e) && e.sender.getURL().split(/[?#]/)[0] === WELCOME_URL;
 
+// The page shows Sullam (preload.cjs says so once per load): the start's last step. The first one ends the
+// launch's timeline; later ones (a reload) are ignored there.
+ipcMain.on('desktop:content', (e) => {
+  if (!fromWindow(e) || !allowedOrigin || timeline.written) return;
+  timeline.mark('content');
+  timeline.write();
+});
 ipcMain.on('desktop:badge', (e, n) => {
   if (!fromWindow(e)) return;
   const count = Math.max(0, Math.min(999, Number(n) || 0));
@@ -891,7 +999,7 @@ ipcMain.handle('desktop:start', async (e, choice) => {
   return { ok: true };
 });
 ipcMain.on('desktop:retry', (e) => fromWelcome(e) && openSullam());
-ipcMain.on('desktop:show-log', (e) => fromWelcome(e) && shell.openPath(path.join(logDir, 'server.log')));
+ipcMain.on('desktop:show-log', (e) => fromWelcome(e) && shell.openPath(path.join(logDir, errorLog)));
 
 async function switchServer() {
   focusWindow();
@@ -1095,7 +1203,13 @@ app.on('second-instance', (_e, argv) => {
 });
 
 app.whenReady().then(() => {
-  fixPath();
+  timeline.mark('ready');
+  timeline.note('version', app.getVersion());
+  timeline.note('packaged', app.isPackaged);
+  // A start that never showed Sullam (a server that is not answering, a remote one that is down) still gets its line.
+  setTimeout(() => timeline.write({ unfinished: true }), 120_000).unref();
+  // Once things are quiet: crash reports older than 30 days go.
+  setTimeout(() => pruneOld(crashDir, 30, (name) => name.endsWith('.dmp')), 60_000).unref();
   app.setAboutPanelOptions({ applicationName: APP_NAME, applicationVersion: app.getVersion(), copyright: 'Installed in your own environment.' });
   if (QUIET) app.dock?.hide();
   else if (IS_MAC && app.dock) app.dock.setIcon(path.join(HERE, 'assets', 'icon.png'));
@@ -1110,6 +1224,11 @@ app.whenReady().then(() => {
   powerMonitor.on('resume', () => phoneEnabled() && void applyPhone());
   // A locked screen ends any use of an app on it (stage 14).
   powerMonitor.on('lock-screen', () => stopScreen('lock'));
+});
+
+// Electron's other processes (the GPU, the network, the server, its helpers) stopping unexpectedly, for the log.
+app.on('child-process-gone', (_e, d) => {
+  if (d.reason !== 'clean-exit' && !quitting) desktopLog(`${d.type}${d.name ? ` (${d.name})` : ''} stopped (${d.reason}, exit code ${d.exitCode})`);
 });
 
 // The server keeps running while the window is closed on macOS, like other Mac apps; quit stops it.
