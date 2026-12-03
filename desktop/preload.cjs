@@ -73,3 +73,24 @@ contextBridge.exposeInMainWorld('sullamDesktop', {
   retry: () => ipcRenderer.send('desktop:retry'),
   showLog: () => ipcRenderer.send('desktop:show-log'),
 });
+
+// The start's last step (desktop/logs.mjs): the main window's page shows Sullam (its sign-in, setup or home; the
+// same test as scripts/trial/measure-startup.mjs). Said once per page load, at the next frame after it appears.
+if (!onWelcome && arg('sullam-window') !== 'quick') {
+  const SHOWN = '.app, .signin-card';
+  const shown = () => {
+    if (!document.querySelector(SHOWN)) return false;
+    requestAnimationFrame(() => ipcRenderer.send('desktop:content'));
+    return true;
+  };
+  window.addEventListener(
+    'DOMContentLoaded',
+    () => {
+      if (shown()) return;
+      const watch = new MutationObserver(() => shown() && watch.disconnect());
+      watch.observe(document.body || document.documentElement, { childList: true, subtree: true });
+      setTimeout(() => watch.disconnect(), 120_000);
+    },
+    { once: true },
+  );
+}

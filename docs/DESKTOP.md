@@ -132,7 +132,18 @@ removes `NODE_OPTIONS`, so a setting in the person's shell cannot inject code in
 ## Window and system integration
 
 - **Window:** hidden-inset title bar with the traffic lights at 16,19, a translucent sidebar,
-  minimum size 1024 × 680, and size and position remembered between launches.
+  minimum size 1024 × 680. Its ordinary size and place (what it returns to when no longer maximised)
+  and whether it was maximised are remembered between launches (`desktop.json`: `bounds`, `maximized`).
+  The place is used only when the window's top would land on a display that is there now; after a
+  monitor was unplugged it opens centred on the main display, never larger than that display
+  (`desktop/window-place.mjs`).
+- **Closing the window (Mac):** it only hides, and Sullam keeps running, as other Mac apps do. Opening
+  it again from the Dock, the menu-bar icon, a notification or a link is immediate and keeps the
+  chat, its scroll and what was being typed. ⌘Q quits. On Windows and Linux closing it quits.
+- **A crashed page:** if the window's page crashes or is ended for using too much memory, it is
+  loaded again, once. A second crash within a minute shows the welcome screen's error with "Show
+  log" opening `logs/desktop.log`, where crashes, a page that stops answering and Electron's other
+  processes stopping are written.
 - **Lockdown:** `contextIsolation` on, `sandbox` on, `nodeIntegration` off, no `<webview>`.
   New windows and links to any other origin open in the system browser (only `http` and `https`
   links; anything else is ignored).
@@ -192,6 +203,10 @@ the app over `desktop:ui` and the choice is kept for the next start.
 Apps opened from the Dock do not see the `PATH` a person has in Terminal. At start the app asks
 the login shell once for its `PATH` and adds the usual places (Homebrew, `~/.local/bin`,
 `~/.grok/bin` and the npm global folder), so that tools installed for the command line are found.
+The question goes out as soon as the app starts, in the background: the window opens meanwhile, and
+only the server, which needs the `PATH`, waits for the answer (`desktop/shell-path.mjs`). A shell
+that has not answered within five seconds is stopped, with whatever its profile started, and the
+usual places are used; `logs/desktop.log` says so.
 
 In desktop mode only, **My AI accounts** lists the agents it finds and whether they are signed in:
 Codex, Claude Code, Grok Build (`grok agent stdio`), Gemini CLI, goose and opencode. They are
@@ -205,6 +220,9 @@ administrator (on a personal installation, the person using it) turns one on wit
 |---|---|
 | Database, Library files, models cache | `~/Library/Application Support/Sullam/data` |
 | Server log | `~/Library/Application Support/Sullam/logs/server.log` |
+| Start-up timeline, one line per launch | `~/Library/Application Support/Sullam/logs/startup.log` |
+| Window log (crashes, a page not answering, other processes stopping) | `~/Library/Application Support/Sullam/logs/desktop.log` |
+| Crash reports (kept 30 days, never uploaded; the folder is readable by this account only) | `~/Library/Application Support/Sullam/Crashpad` |
 | Sullam's own key (0600; `secret.bin` in the keychain up to 0.9.1) | `~/Library/Application Support/Sullam/secret.key` |
 | Optional settings file | `~/Library/Application Support/Sullam/sullam.config.yaml` |
 
@@ -217,8 +235,25 @@ profile only when it was packed for trying (`SULLAM_PACK_TRIAL=1 npm run desktop
 ordinary packed build refuses to start with `SULLAM_USER_DATA` set, so a trial never lands on the
 real profile and no other program can start the installed app on a profile of its own.
 
-**Quitting.** The app asks the server to stop (`SIGTERM`) and forces it after 3 seconds. A server
-that does not answer within 90 seconds of starting is reported as failed.
+**Starting.** The server tells the app when it listens, over the private channel the app started
+it with (`server/index.ts`), and the window goes to Sullam at that word; the app no longer asks
+`/api/health` every 250 ms (it asks once a second only in case the word is lost). A server that
+has not answered within 90 seconds of starting is reported as failed.
+
+**Start-up timeline.** Each launch adds one line to `logs/startup.log`: the moment each step was
+reached, in milliseconds from the start of the app's process (`main`, `ready`, `window`, `welcome`,
+`path`, `secret`, `fork`, `listening`, `page`, `content`), how the login shell answered, and the
+server's own steps (`register`, `migrate`, `seed`, `start`, `ready`, `mount`, in milliseconds each).
+`content` is the page showing Sullam (sign-in, setup or home). The file stays under 256 KB and is
+never sent anywhere. `scripts/trial/measure-startup.mjs` prints the line under each run and the
+median of each step at the end.
+
+**Crash reports.** Electron's crash reporter writes a report when a part of the app crashes (the
+window's page, the server, a helper), into the profile's `Crashpad` folder. Uploading is off: the
+reports are there for you to attach to a support request yourself, and are deleted after 30 days.
+They hold part of the crashed process's memory, so treat them like the data folder.
+
+**Quitting.** The app asks the server to stop (`SIGTERM`) and forces it after 3 seconds.
 
 ## Packaging details
 
@@ -303,6 +338,18 @@ Settings → Privacy & Security → Accessibility. **Allow pictures** asks for S
 Sullam needs only to take a picture of one window. In a chat started in the Sullam window, the first
 look at an app asks you; a panel at the top of the screen says which app Sullam is using, and Esc or
 Stop ends it. The rules (never, look only, no typing, each step asks) are in `server/screen/rules.ts`.
+
+While Sullam uses an app, the display is kept awake (a `prevent-display-sleep` power assertion,
+shown by `pmset -g assertions` as `NoDisplaySleepAssertion` for Sullam). Sullam's own clicks and
+keys do not count as you being there, so otherwise the display would dim, sleep and lock the Mac
+part-way through, and a locked screen ends the work. Locking the screen yourself still stops it.
+
+**Sullam's browser reads pages apart from their scripts.** Its reading and its steps run in an
+isolated world on the page (as browser extensions do), not in the page's own JavaScript: the same
+document, none of the page's code. A page that rewrites `innerText`, `querySelectorAll` or
+`getBoundingClientRect` for its own scripts can neither feed Sullam a false reading nor tell that it
+is being read (`server/browser/page.ts`; `scripts/browser-check.mts` tries such a page in a real
+browser when `SULLAM_BROWSER_PATH` is set).
 
 ## Known limits and release hardening
 
