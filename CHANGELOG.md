@@ -7,6 +7,11 @@ Every finished update gets a version number, an entry here, a `vX.Y.Z` git tag a
 
 ## [Unreleased]
 
+### Changed
+- Long answers stay smooth while they are written. Only the part still being written is built again as words arrive; the paragraphs, code, tables and maths already finished are kept as they are, and code colouring and maths are worked out once. On a long answer (16,000 characters with code, tables and maths), each update of the screen takes about a fifth of the time it did (1.1 ms instead of 5.7 ms, at worst under 8 ms instead of over 20), so the words show on every frame as they arrive, where long answers used to be held back by up to a tenth of a second.
+- Opening a conversation while Sullam is writing, or getting the connection back, joins the answer exactly where it is: each piece of text says where it goes, so nothing is repeated or lost. Up to 0.9.2 the page guessed from the words that overlapped, and could repeat or drop a phrase that came up twice.
+- The sidebar no longer loads its lists again each time work moves on. Sullam sends just the line that changed (its name, pin, status, whether it is read) and the sidebar puts it in place: a 20-step task used to load both lists 52 times, now not once. The lists you saw last show at once when Sullam opens, before they have loaded.
+
 ## [0.9.2] - 2026-12-02 (pre-release)
 
 No more Mac password questions when Sullam starts, and one Sullam on the Mac after each install.

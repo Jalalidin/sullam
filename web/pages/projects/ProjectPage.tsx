@@ -51,7 +51,8 @@ export function ProjectPage({ id }: { id: string }) {
   const [renaming, setRenaming] = useState(false);
   // A chat that starts, finishes or is renamed anywhere changes this list.
   useEvents([`user:${me?.user?.id}`], (ev) => {
-    if (ev.type.startsWith('job.') || ev.type.startsWith('thread')) void reload(true);
+    // thread.row is for the sidebar's list: what it says also comes as job.updated or thread.changed.
+    if (ev.type.startsWith('job.') || (ev.type.startsWith('thread') && ev.type !== 'thread.row')) void reload(true);
   });
   useEffect(() => {
     const on = () => void reload(true);

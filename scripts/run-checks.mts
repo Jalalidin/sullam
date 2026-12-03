@@ -49,6 +49,7 @@ const STEPS: Step[] = [
   check('mcp-check'),
   check('memory-check'),
   check('chats-check'),
+  check('stream-check'),
   check('skills-check'),
   check('engine-check'),
   check('systems-check'),

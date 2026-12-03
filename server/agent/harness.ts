@@ -1069,6 +1069,7 @@ async function runLoop(rt: Runtime, st: LoopState) {
       let usage: Extract<StreamEvent, { type: 'usage' }> | null = null;
       const calls: ToolCall[] = [];
       rt.partial = '';
+      rt.partialTurn = turn;
       let clean = new MarkupFilter();
       let turnFirst: number | null = null;
       rt.thought = '';
@@ -1078,9 +1079,12 @@ async function runLoop(rt: Runtime, st: LoopState) {
         if (calls.length) return;
         turnFirst ??= sinceAsked(rt);
         mark(rt, 'first', turnFirst);
+        // Each piece says where it goes in the text shown (`at`): a page that joins mid-answer, or gets a
+        // piece twice after a reconnect, puts it in place without guessing (web/pages/home/live-text.ts).
+        const at = st.carry.length + text.length - delta.length;
         rt.partial = st.carry + text;
-        if (job.thread_id) publish(`thread:${job.thread_id}`, 'message.delta', { jobId: job.id, turn, delta });
-        publish(`job:${job.id}`, 'job.delta', { turn, delta });
+        if (job.thread_id) publish(`thread:${job.thread_id}`, 'message.delta', { jobId: job.id, turn, at, delta });
+        publish(`job:${job.id}`, 'job.delta', { turn, at, delta });
       };
       // A reply carried on after the output limit keeps adding to the same answer on screen.
       if (job.thread_id && !st.carry) publish(`thread:${job.thread_id}`, 'message.turn', { jobId: job.id, turn });
