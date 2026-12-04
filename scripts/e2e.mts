@@ -695,6 +695,36 @@ if (ap) {
   check('Test on a personal draft does not reach internal addresses either', /inside the organisation's network|https/.test(dt.error || dt.message || ''), dt);
   const at = await (await raw('u_aisha', 'POST', '/api/models/draft/test', { kind: 'openai-compatible', name: 'x', baseUrl: 'http://169.254.169.254/latest', residency: 'client-network', maxClass: 'internal', model: 'x' })).json() as any;
   check('IT cannot point a model at the metadata address either', !at.ok && /metadata/.test(JSON.stringify(at)), at);
+  // A user name and password in an address: refused when saved; one saved before loses them, once, everywhere.
+  const pw = await mine('https://me:hunter2@api.example.com/v1');
+  check('a personal address with a user name and password is refused', /user name and password/.test(pw.error || ''), pw);
+  const pwOrg = await raw('u_aisha', 'POST', '/api/models/connections', { kind: 'openai-compatible', name: 'x', baseUrl: 'http://me:hunter2@models.internal/v1', residency: 'client-network', maxClass: 'internal' });
+  check('an organisation address with a user name and password is refused', pwOrg.status === 400 && /user name and password/.test(await pwOrg.text()));
+  {
+    const { run: sql, get: one, setSetting: set } = await import('../server/db.ts');
+    const { scrubStoredUserinfo, getConnection } = await import('../server/providers/store.ts');
+    const said = 'Old: Request cannot be constructed from a URL that includes credentials: http://me:hunter2@models.internal/v1/chat/completions';
+    sql("INSERT INTO connections (id, kind, name, base_url, status_json, residency, max_class, enabled, created_at, updated_at) VALUES ('conn_pw', 'openai-compatible', 'Old', 'http://me:hunter2@models.internal/v1', ?, 'client-network', 'internal', 1, '', '')", JSON.stringify({ ok: false, message: said }));
+    sql("INSERT INTO messages (id, thread_id, seq, role, content, created_at) VALUES ('m_pw', 'th_pw', 1, 'assistant', ?, '')", `Something went wrong: ${said}`);
+    check('an address saved before is used and shown without its password', getConnection('conn_pw')?.baseUrl === 'http://models.internal/v1', getConnection('conn_pw')?.baseUrl);
+    set('scrubbed_userinfo', false);
+    scrubStoredUserinfo();
+    const row = one<any>("SELECT base_url, status_json FROM connections WHERE id = 'conn_pw'");
+    const msg = one<any>("SELECT content FROM messages WHERE id = 'm_pw'");
+    check('the stored address, its test result and the chat lose the password', row.base_url === 'http://models.internal/v1' && !/hunter2/.test(row.status_json) && !/hunter2/.test(msg.content) && /models\.internal/.test(msg.content), { row, msg });
+    sql("DELETE FROM connections WHERE id = 'conn_pw'");
+    sql("DELETE FROM messages WHERE id = 'm_pw'");
+  }
+  // Two administrators changing the rules for everyone at once: a change sent from an old copy is refused.
+  {
+    const shown = await as('u_aisha', 'GET', '/api/tools/policy');
+    const first = await as('u_aisha', 'PUT', '/api/tools/policy', { rules: [{ tool: '@run_code', effect: 'deny' }], rev: shown.rev });
+    const stale = await raw('u_aisha', 'PUT', '/api/tools/policy', { rules: [{ tool: '@web', effect: 'ask' }], rev: shown.rev });
+    const body = (await stale.json()) as any;
+    check('a change to the rules made on an old copy is refused, and the current rules come back', stale.status === 409 && body.rules?.length === 1 && body.rules[0].tool === '@run_code' && body.rev === first.rev && /Someone else changed/.test(body.error), body);
+    const next = await as('u_aisha', 'PUT', '/api/tools/policy', { rules: [], rev: body.rev });
+    check('made again on the current copy, it is saved', Array.isArray(next.rules) && next.rules.length === 0 && next.rev !== body.rev, next);
+  }
 
   // One person cannot flood the models: a cap on jobs working at once (routines and waiting jobs aside).
   const { config: cfg } = await import('../server/config.ts');

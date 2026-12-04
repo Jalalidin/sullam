@@ -14,6 +14,15 @@ Every finished update gets a version number, an entry here, a `vX.Y.Z` git tag a
 ### Changed
 - The README is now a short overview with a screenshot, quick start and links. Its full content moved into `docs/INSTALL.md` (installing and configuring), `docs/GUIDE.md` (what each part does, and known limits) and `docs/DEMO.md` (the ten-minute demo). `docs/README.md` lists every document.
 
+### Fixed
+- A model address with a user name and password in it (`https://name:password@host`) is refused when it is saved: put the key in the Key field, or a header under Headers. Such an address never worked (no call is made to it), but up to 0.9.2 the password was kept unlocked in Sullam's data and repeated in the connection's test result, in the error a chat showed and in the chat itself. At the first start of this version, an address saved like that keeps everything but the user name and password, and those copies lose them too.
+- Forget in Memory removes every earlier wording of the note (the ones it replaced, and the ones a memory review merged into it), a change still waiting to replace it, and its words in saved memory reviews. Up to 0.9.2 the earlier wordings stayed in Sullam's data, and with memory reviews off they were never removed. Earlier wordings that were not forgotten now go on time (after 90 days; 30 for what a review set aside) whether or not reviews run.
+- When the model declines a request, the answer says so ("The model declined to answer this request."), instead of saying the work could not finish within the step limit; a refusal part way keeps what was said, with a line saying the model declined to go on. An empty answer is called that. Claude's refusal and OpenAI's refusal text are both shown this way.
+- After Stop, or when work fails, messages you sent meanwhile are not sent on their own: they stay under the message box as not sent, with Send now and the cross to take them back. Taking a waiting message back brings its files, skills and the Web switch back with its words.
+- Memory reviews learn only from what you wrote. Requests that routines, your agents, other apps (MCP, A2A, the API) or desk tasks put in your conversations, and Sullam carrying on alone after the step limit, are marked as not yours; a review never quotes them or learns from them.
+- Two administrators changing Rules for everyone at the same time no longer undo each other's change: a change made on an older copy of the list is refused, and the page shows the current list to change again.
+- While Sullam works, the Mac does not go to sleep on its own, so long work and running routines are not cut off. The screen still turns off and locks as usual, work waiting for you does not keep the Mac awake, and closing the lid still puts it to sleep. During a call the screen stays on.
+
 ## [0.9.2] - 2026-12-02 (pre-release)
 
 No more Mac password questions when Sullam starts, and one Sullam on the Mac after each install.

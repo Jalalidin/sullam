@@ -9,7 +9,13 @@ const file = process.env.SULLAM_MAC_WORLD;
 const world = JSON.parse(fs.readFileSync(file, 'utf8'));
 world.log ||= [];
 const input = fs.readFileSync(0, 'utf8');
-const save = () => fs.writeFileSync(file, JSON.stringify(world, null, 2));
+// Written beside the file, then renamed over it: another call reading the world meanwhile sees the old
+// file or the new one, never a half-written or empty one.
+const save = () => {
+  const next = `${file}.${process.pid}.tmp`;
+  fs.writeFileSync(next, JSON.stringify(world, null, 2));
+  fs.renameSync(next, file);
+};
 const reply = (obj, code = 0) => {
   save();
   process.stdout.write(JSON.stringify(obj) + '\n');

@@ -125,8 +125,29 @@ export async function httpError(res: Response, label: string): Promise<ProviderH
   return new ProviderHttpError(`${label}: ${hint} (HTTP ${res.status})${vm ? `. ${vm}` : '.'}`, res.status, body.slice(0, 2000));
 }
 
+// A user name and password written into an address ("https://me:secret@host/v1"). fetch refuses such an
+// address and repeats it, password included, in its error, so none may be kept, shown or written down.
+const URL_USERINFO = /\b([a-z][a-z0-9+.-]*:\/\/)[^\s/?#@"'<>]+@/gi;
+
+/** True when the address carries a user name or password. */
+export function hasUserinfo(url: string): boolean {
+  try {
+    const u = new URL(url);
+    return !!(u.username || u.password);
+  } catch {
+    return /^[a-z][a-z0-9+.-]*:\/\/[^/?#]*@/i.test(url);
+  }
+}
+
+/** Any text with the user name and password taken out of each address in it. */
+export const scrubUserinfo = (text: string) => text.replace(URL_USERINFO, '$1');
+
 /** Turns any failure into one plain sentence for the step log and the admin "Test" button. */
 export function describeError(e: unknown, label: string, ctl?: Pick<CallCtl, 'idle' | 'user'>): string {
+  return scrubUserinfo(describe(e, label, ctl));
+}
+
+function describe(e: unknown, label: string, ctl?: Pick<CallCtl, 'idle' | 'user'>): string {
   const err = e as any;
   if (err instanceof StoppedError || ctl?.user?.aborted) return 'Stopped before the model finished.';
   if (ctl?.idle()) return `${label} stopped responding (no data for ${Math.round(IDLE_MS / 1000)} s).`;
@@ -274,14 +295,14 @@ export async function* readSSE(res: Response, ctl: CallCtl, label: string): Asyn
 export async function* guardStream(label: string, signal: AbortSignal | undefined, gen: () => AsyncGenerator<StreamEvent>): AsyncGenerator<StreamEvent> {
   try {
     for await (const ev of gen()) {
-      yield ev;
+      yield ev.type === 'error' ? { ...ev, message: scrubUserinfo(ev.message) } : ev;
       if (ev.type === 'done' || ev.type === 'error') return;
       if (signal?.aborted) throw new StoppedError();
     }
   } catch (e) {
     let message: string;
     if (e instanceof StoppedError || signal?.aborted) message = 'Stopped before the model finished.';
-    else if (e instanceof FriendlyError || e instanceof ProviderHttpError || e instanceof EgressError) message = e.message;
+    else if (e instanceof FriendlyError || e instanceof ProviderHttpError || e instanceof EgressError) message = scrubUserinfo(e.message);
     else message = describeError(e, label);
     yield { type: 'error', message };
     return;

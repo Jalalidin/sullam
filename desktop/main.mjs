@@ -6,7 +6,7 @@
 // - "Connect to my organisation's server" (Sullam menu, or the link on first run): opens the
 //   organisation's Sullam address instead.
 // Nothing here talks to an AI provider; sign-ins happen in Sullam itself and the system browser.
-import { app, BrowserWindow, Menu, MessageChannelMain, Notification, Tray, desktopCapturer, dialog, globalShortcut, ipcMain, nativeImage, nativeTheme, powerMonitor, safeStorage, screen, session, shell, systemPreferences, utilityProcess } from 'electron';
+import { app, BrowserWindow, Menu, MessageChannelMain, Notification, Tray, desktopCapturer, dialog, globalShortcut, ipcMain, nativeImage, nativeTheme, powerMonitor, powerSaveBlocker, safeStorage, screen, session, shell, systemPreferences, utilityProcess } from 'electron';
 import { execFile, execFileSync, spawnSync } from 'node:child_process';
 import crypto from 'node:crypto';
 import fs from 'node:fs';
@@ -251,6 +251,7 @@ async function startServer() {
     if (m?.t === 'browser') void browser.handle(m);
     else if (m?.t === 'helper') helpers.handle(m);
     else if (m?.t === 'screen') m.op === 'begin' ? screenBegin(String(m.app || '')) : screenEnd();
+    else if (m?.t === 'awake') setAwake(m.on === true);
   });
   server = s;
   child.once('exit', (code) => {
@@ -258,6 +259,7 @@ async function startServer() {
     browser.closeAll();
     helpers.stopAll();
     screenEnd();
+    setAwake(false);
     fs.closeSync(log);
     if (server === s) server = null;
     // 75: Sullam stopped to be started again (a restore from Settings → Backups applies at the next start).
@@ -276,6 +278,20 @@ async function startServer() {
     await new Promise((r) => setTimeout(r, 250));
   }
   throw new Error('Sullam took too long to start.');
+}
+
+// ---- keeping the Mac awake while Sullam works ------------------------------------------------------------
+// The server says when work starts running and when none is left (server/agent/runtime.ts, syncAwake).
+// Meanwhile macOS does not put the Mac to sleep for being idle, so long work, routines that are running
+// and the phone's view of them carry on; the screen still turns off and locks as usual. Work waiting for
+// a person does not hold it, and closing the lid still sleeps the Mac.
+let awakeId = null;
+function setAwake(on) {
+  if (on && awakeId == null) awakeId = powerSaveBlocker.start('prevent-app-suspension');
+  else if (!on && awakeId != null) {
+    powerSaveBlocker.stop(awakeId);
+    awakeId = null;
+  }
 }
 
 // ---- using apps on the screen (stage 14) --------------------------------------------------------------
@@ -680,7 +696,8 @@ const privacyState = () => ({ platform: process.platform, microphone: micStatus(
 
 // ---- permissions: only the Sullam origin, only what the app uses -------------------------
 function lockDownSession() {
-  const ok = new Set(['media', 'notifications', 'clipboard-sanitized-write', 'fullscreen']);
+  // screen-wake-lock: a call keeps the screen on while it lasts (web/voice/audio.ts).
+  const ok = new Set(['media', 'notifications', 'clipboard-sanitized-write', 'fullscreen', 'screen-wake-lock']);
   const fromSullam = (url) => {
     try {
       return !!allowedOrigin && new URL(url).origin === allowedOrigin;

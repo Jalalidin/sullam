@@ -15,6 +15,7 @@ import { RESIDENCY_CEILING, PERSONAL_CEILING, deleteAlias, deleteConnection, get
 import { BUILTIN_CONNECTION, DEFAULT_ALIAS, availableFor, classAtMost, connectionMap, getModelsPolicy, listModelsFor, routingPreview, safeAlias, safeConnection, testConnection, type ModelsPolicy } from './service.ts';
 import { isLocalHost, personalUrlProblem } from '../integrations/egress.ts';
 import { checkCustomExtra } from './custom.ts';
+import { hasUserinfo } from './http.ts';
 import type { Alias, Connection, ProviderKind, Residency } from './types.ts';
 
 const KINDS = new Set(PROVIDERS.map((p) => p.kind));
@@ -54,6 +55,7 @@ function readConnection(body: any, existing?: Connection): Partial<Connection> &
   const name = str(body.name ?? existing?.name, 80) || info.label;
   const baseUrl = body.baseUrl !== undefined ? str(body.baseUrl, 400) : existing?.baseUrl || '';
   if (baseUrl && !/^https?:\/\//i.test(baseUrl)) throw new BadRequest('The address must start with http:// or https://');
+  if (baseUrl && hasUserinfo(baseUrl)) throw new BadRequest('Leave the user name and password out of the address. Put the key in the Key field, or a header under Headers.');
   if (info.baseUrlRequired && !baseUrl) throw new BadRequest('This provider needs an address.');
   const residency = (body.residency ?? existing?.residency ?? info.residency) as Residency;
   if (!RESIDENCIES.has(residency)) throw new BadRequest('Unknown residency.');
