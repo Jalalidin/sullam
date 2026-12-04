@@ -5,7 +5,7 @@ import { Hono } from 'hono';
 import { requireUser, getUserById, type AppEnv } from '../auth.ts';
 import { can, principals, RUNG_LABEL, type Rung } from '../policy.ts';
 import { listLedger, record, verifyChain } from '../ledger.ts';
-import { alwaysAllowed, isAlwaysAllowed, ladderView, LADDER, orgRules, rungOf, setAlwaysAllowed, setLadder, setOrgRules, type LadderId, type OrgRule, MAC_ACTING } from './always.ts';
+import { alwaysAllowed, isAlwaysAllowed, ladderView, LADDER, orgRules, orgRulesRev, rungOf, setAlwaysAllowed, setLadder, setOrgRules, setOrgRulesIf, type LadderId, type OrgRule, MAC_ACTING } from './always.ts';
 import { listGrants } from '../folders/store.ts';
 import { startJob } from './api.ts';
 import { answerQuestion, BusyError, canViewJob, decideApproval, jobBrief, jobSettled, stopJob, isLive, mayDecide, noteTap, partialText, partialThought, placeOf, queueFor, sendQueuedNow, suggestNext, withdrawQueued } from './harness.ts';
@@ -638,7 +638,7 @@ router.get('/always', (c) => c.json(alwaysView(c.get('user').id)));
 // The organisation's rules (an administrator): a kind of action never done, or always asked about,
 // optionally on one site, for everyone. They come before anyone's own "Always allow".
 const ORG_TOOLS = ['@change_files', '@run_code', '@web', '@connectors', '@send_outside', '@browser_act'];
-router.get('/tools/policy', (c) => c.json({ rules: orgRules(), canEdit: can(c.get('user'), 'admin') }));
+router.get('/tools/policy', (c) => c.json({ rules: orgRules(), canEdit: can(c.get('user'), 'admin'), rev: orgRulesRev() }));
 router.put('/tools/policy', async (c) => {
   const u = c.get('user');
   if (!can(u, 'admin')) return c.json({ error: 'Only an administrator can set the rules for everyone.' }, 403);
@@ -653,9 +653,13 @@ router.put('/tools/policy', async (c) => {
     if (site && !/^[a-z0-9.-]+\.[a-z]{2,}$/.test(site)) return c.json({ error: `"${r.site}" is not a site name like example.com.` }, 400);
     rules.push({ tool, effect: r.effect, ...(site ? { site } : {}), ...(r?.note ? { note: String(r.note).slice(0, 200) } : {}) });
   }
-  setOrgRules(rules);
+  // The page sends the whole list back with the revision it was shown: a change someone made meanwhile is not overwritten.
+  if (typeof b.rev === 'string') {
+    if (!setOrgRulesIf(rules, b.rev))
+      return c.json({ error: u.locale === 'ar' ? 'غيّر شخص آخر القواعد أثناء تعديلك. تعرض القائمة الآن تغييره؛ أعد تغييرك.' : 'Someone else changed the rules while you were editing. The list now shows their change; make yours again.', rules: orgRules(), canEdit: true, rev: orgRulesRev() }, 409);
+  } else setOrgRules(rules);
   record({ actor: u.id, actorType: 'user', action: 'tools.policy', subject: 'tools', summary: `${u.name} set ${rules.length} rule${rules.length === 1 ? '' : 's'} for everyone: ${rules.map((r) => `${r.effect === 'deny' ? 'never' : 'always ask'} ${r.tool.replace(/^@/, '').replace(/_/g, ' ')}${r.site ? ` on ${r.site}` : ''}`).join('; ') || 'none'}`, data: { rules } });
-  return c.json({ rules, canEdit: true });
+  return c.json({ rules, canEdit: true, rev: orgRulesRev() });
 });
 // The ladder in Settings → Permissions: each row is "Ask every time" or "Always allow"; the person sets it
 // for their own work. Reading shared folders and sending anything outside are fixed.

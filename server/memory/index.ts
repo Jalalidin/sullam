@@ -11,7 +11,7 @@ import { setMemoryResolver } from '../agent/harness.ts';
 import { registerTool } from '../agent/tools.ts';
 import { startDream } from './dream.ts';
 import { memoryRouter } from './routes.ts';
-import { KINDS, LIMITS, alike, countAgentNotes, countNotes, forgetNote, getMemory, getPrefs, insertNote, lastDream, listAgentNotes, listNotes, listPending, looksSecret, memoryBlock, notesAbout, openDream, ownersWithActivity, notesToRank, tidy, touchNote, wasForgotten, type Kind } from './store.ts';
+import { KINDS, LIMITS, SHARED, alike, countAgentNotes, countNotes, forgetNote, getMemory, getPrefs, insertNote, lastDream, listAgentNotes, listNotes, listPending, looksSecret, memoryBlock, notesAbout, openDream, ownersWithActivity, notesToRank, purgeRetired, tidy, touchNote, wasForgotten, type Kind } from './store.ts';
 import { prepareHint, type MemoryHint } from './meaning.ts';
 import { agentFor } from '../resident/agents.ts';
 import { ticketForJob } from '../resident/store.ts';
@@ -142,7 +142,10 @@ const NIGHT = { from: 2, to: 5 };
 export function nightly(at = new Date()) {
   if (at.getHours() < NIGHT.from || at.getHours() >= NIGHT.to) return 0;
   let started = 0;
-  for (const id of ownersWithActivity()) {
+  const owners = ownersWithActivity();
+  // History is kept for its set time whether or not reviews run: a superseded note 90 days, one a review set aside 30.
+  for (const id of [...owners, SHARED]) purgeRetired(id);
+  for (const id of owners) {
     const prefs = getPrefs(id);
     if (!prefs.enabled || prefs.dream === 'off' || openDream(id)) continue;
     const last = lastDream(id);

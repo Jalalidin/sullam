@@ -128,8 +128,8 @@ export const PICK_FILES_EVENT = 'sullam:pick-files';
 /** A message sent while Sullam was working, waiting on the server (server/agent/queue.ts). */
 export interface QueueItem {
   id: string;
-  /** steer: joins the work at its next step; after: starts when the work ends; now: stopping the work to send it. */
-  mode: 'steer' | 'after' | 'now';
+  /** steer: joins the work at its next step; after: starts when the work ends; now: stopping the work to send it; held: the work stopped or failed first, so it waits for the person. */
+  mode: 'steer' | 'after' | 'now' | 'held';
   text: string;
   files: number;
   created_at: string;
@@ -473,11 +473,17 @@ export function Composer({
       setSending(false);
     }
   };
-  // A waiting message: taken back into the box, or sent now (the work in hand stops first).
+  // A waiting message: taken back into the box with its files, skills and Web switch, or sent now (the work in hand stops first).
   const takeBack = async (q: QueueItem) => {
     try {
-      const r = await api<{ text: string }>(`threads/${threadId}/queue/${q.id}`, { method: 'DELETE' });
+      const r = await api<{ text: string; attachments?: AttachmentBrief[]; skills?: string[]; web?: boolean }>(`threads/${threadId}/queue/${q.id}`, { method: 'DELETE' });
       setText((now) => (now.trim() ? `${now}\n${r.text}` : r.text));
+      if (r.attachments?.length) tray.addReady(r.attachments);
+      for (const id of r.skills || []) {
+        const s = skillList.data?.skills.find((x) => x.id === id);
+        if (s) addSkill(s);
+      }
+      if (r.web) setWeb(true);
       ref.current?.focus();
     } catch (e) {
       toastError(e);
@@ -847,11 +853,13 @@ export function Composer({
       {threadId &&
         (queue || []).map((q) => (
           <div key={q.id} className={cx('ag-held', 'queued', q.mode)} role="status">
-            <Icon name={q.mode === 'now' ? 'send' : 'clock'} size={14} />
+            <Icon name={q.mode === 'now' ? 'send' : q.mode === 'held' ? 'circle-pause' : 'clock'} size={14} />
             <span className="grow ellipsis" dir="auto">
               {q.mode === 'now'
                 ? t(`Sending now: “${q.text}”`, `يُرسل الآن: «${q.text}»`)
-                : q.mode === 'steer'
+                : q.mode === 'held'
+                  ? t(`Not sent, because the work stopped${q.files ? ` (with ${q.files === 1 ? 'a file' : `${q.files} files`})` : ''}: “${q.text}”`, `لم تُرسل لأن العمل توقّف${q.files ? ` (مع ${q.files === 1 ? 'ملف' : `${q.files} ملفات`})` : ''}: «${q.text}»`)
+                  : q.mode === 'steer'
                   ? waitsOnYou
                     ? t(`After your answer above: “${q.text}”`, `بعد إجابتك أعلاه: «${q.text}»`)
                     : t(`Sullam reads this at its next step: “${q.text}”`, `يقرؤها سُلّم في خطوته التالية: «${q.text}»`)
@@ -859,7 +867,7 @@ export function Composer({
             </span>
             {q.mode !== 'now' && (
               <button type="button" className="btn sm ghost" onClick={() => void sendNow(q)}>
-                {t('Stop and send now', 'أوقف وأرسل الآن')}
+                {q.mode === 'held' ? t('Send now', 'أرسل الآن') : t('Stop and send now', 'أوقف وأرسل الآن')}
               </button>
             )}
             {q.mode !== 'now' && (
@@ -1146,7 +1154,13 @@ function useTray() {
     live.current.forEach(drop);
     setItems([]);
   };
+  /** Already on the server (a waiting message taken back): shown ready, nothing sent again. */
+  const addReady = (list: AttachmentBrief[]) => {
+    const add: TrayItem[] = list.slice(0, Math.max(0, room())).map((a) => ({ key: nextKey(), name: a.name, source: a.kind, state: 'ready', a }));
+    if (add.length < list.length) full();
+    if (add.length) setItems((l) => [...l, ...add]);
+  };
   useEffect(() => () => live.current.forEach(drop), []);
 
-  return { items, patch, addFiles, addLink, addText, addLibrary, remove, clear };
+  return { items, patch, addFiles, addLink, addText, addLibrary, addReady, remove, clear };
 }

@@ -78,7 +78,7 @@ export function anthropicMessages(msgs: ChatMessage[], mark?: { at: number; bloc
   return out;
 }
 
-const STOP: Record<string, 'stop' | 'tool_calls' | 'length'> = { end_turn: 'stop', stop_sequence: 'stop', tool_use: 'tool_calls', max_tokens: 'length', pause_turn: 'stop', refusal: 'stop' };
+const STOP: Record<string, 'stop' | 'tool_calls' | 'length' | 'refusal'> = { end_turn: 'stop', stop_sequence: 'stop', tool_use: 'tool_calls', max_tokens: 'length', pause_turn: 'stop', refusal: 'refusal' };
 
 const EPHEMERAL = { type: 'ephemeral' };
 

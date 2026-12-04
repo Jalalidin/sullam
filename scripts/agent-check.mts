@@ -279,6 +279,12 @@ function script(tag: string, turn: number, req: any): any[] | null {
     case 'length':
       if (turn === 0) return [...say('The first half of a long answer, '), { type: 'done', stopReason: 'length' }];
       return say('and the second half.');
+    case 'refused':
+      return [{ type: 'done', stopReason: 'refusal' }];
+    case 'refusedcut':
+      return [...say('Here is how the first part'), { type: 'done', stopReason: 'refusal' }];
+    case 'empty':
+      return [];
     case 'cutcall':
       if (turn === 0) return [call('check_fast_read', { _invalid_json: '{"n": ' }), { type: 'done', stopReason: 'length' }];
       if (turn === 1) return [call('check_fast_read', { n: 2 })];
@@ -295,6 +301,7 @@ function script(tag: string, turn: number, req: any): any[] | null {
     case 'steer2':
     case 'steer4':
     case 'steernow':
+    case 'steerheld':
       if (turn === 0) return [call('check_act', { label: tag })];
       return say(/Added by the person while you were working/.test(all) ? 'Done, with what you added.' : 'Done.');
     case 'apsteer':
@@ -661,6 +668,22 @@ async function inflight(tag: 'inflight' | 'again', option: 'done' | 'again') {
   const last = (seen.length || []).at(-1) || [];
   check('the model is asked to continue where it stopped', /Continue exactly where you stopped/.test(txt(last.at(-1))), txt(last.at(-1)));
 }
+// A refusal is said as one: not as the step limit, not checked again, not carried on alone.
+{
+  const c = await chat('[S:refused] Explain it.');
+  const d = await waitEnd(c.jobId);
+  const a = await lastAnswer(c.threadId);
+  check('a refusal with no words says the model declined', d.job.status === 'done' && a?.content === 'The model declined to answer this request.' && !a?.meta?.limit && (seen.refused || []).length === 1, { content: a?.content, meta: a?.meta, asked: (seen.refused || []).length });
+  check('a refusal is a step of its own', d.steps.some((s: any) => s.title === 'The model declined to answer' && !!s.title_ar), d.steps.map((s: any) => s.title));
+  const c2 = await chat('[S:refusedcut] Explain the rest.');
+  await waitEnd(c2.jobId);
+  const a2 = await lastAnswer(c2.threadId);
+  check('a refusal part way keeps what was said and says it stopped', /^Here is how the first part\n\n_The model stopped here and declined to go on\._$/.test(a2?.content || ''), a2?.content);
+  const c3 = await chat('[S:empty] Say something.');
+  await waitEnd(c3.jobId);
+  const a3 = await lastAnswer(c3.threadId);
+  check('an empty answer is called empty, not the step limit', /empty answer/.test(a3?.content || '') && !a3?.meta?.limit, { content: a3?.content, meta: a3?.meta });
+}
 // A tool call whose input was cut off is not run; it is asked for again.
 {
   const c = await chat('[S:cutcall] Read record two.');
@@ -682,6 +705,17 @@ async function inflight(tag: 'inflight' | 'again', option: 'done' | 'again') {
   const d = await waitEnd(j.jobId);
   const a = await lastAnswer(d.job.thread_id);
   check('a job past its time answers with what it has', d.steps.some((s: any) => s.verb === 'limit' && !!s.title_ar) && d.job.status === 'done' && a?.content === 'Out of time; here is what I have.', { steps: d.steps.map((s: any) => s.verb), a: a?.content });
+}
+// A request a routine sent is saved as the routine's, not as the person's words (memory never learns from it).
+{
+  const { startJob } = await import('../server/agent/api.ts');
+  const j = await startJob({ title: 'routine', prompt: 'Summarise the permit queue.', userId: ME, origin: 'routine' });
+  const d = await waitEnd(j.jobId);
+  const um = (await as(ME, 'GET', `/api/threads/${d.job.thread_id}`)).messages.find((m: any) => m.role === 'user');
+  const c = await chat('[S:length] Write the long answer once more.');
+  await waitEnd(c.jobId);
+  const mine = (await as(ME, 'GET', `/api/threads/${c.threadId}`)).messages.find((m: any) => m.role === 'user');
+  check("a routine's request is marked as not the person's words; the person's own is not", um?.meta?.from === 'routine' && !mine?.meta?.from, { routine: um?.meta, mine: mine?.meta });
 }
 
 // 10. One piece of work per conversation; messages while it works (stage 2A).
@@ -750,11 +784,42 @@ const liveIn = async (threadId: string) => (await as(ME, 'GET', `/api/threads/${
   }
   check('"Stop and send now" stops the work and sends the message', d.job.status === 'stopped' && th.jobs.length === 2 && th.messages.some((m: any) => m.role === 'user' && m.content === 'Stop that; do this instead.') && !th.messages.some((m: any) => m.content === 'Never mind this.'), { status: d.job.status, jobs: th.jobs.length });
 }
+// After Stop, what was sent meanwhile is held for the person, not sent on its own; taken back, its file
+// comes back with it; "Send now" sends a held one.
+{
+  gate = new Promise((r) => (openGate = r));
+  const c = await chat('[S:steerheld] Prepare the fifth draft.');
+  await until(c.jobId, (d) => d.steps.some((s: any) => s.tool === 'check_act' && s.status === 'running'), 'the draft to start');
+  const { isAwake } = await import('../server/parent.ts');
+  check('while work runs, the app is told to keep the Mac awake', isAwake() === true);
+  const note = (await as(ME, 'POST', '/api/attachments/text', { text: 'The fifth draft goes to the legal team.', name: 'routing.txt' })).attachment;
+  const withFile = await as(ME, 'POST', '/api/chat', { prompt: 'File it with this.', threadId: c.threadId, attachments: [note.id] });
+  const words = await as(ME, 'POST', '/api/chat', { prompt: 'And copy Fatima.', threadId: c.threadId });
+  await as(ME, 'POST', `/api/jobs/${c.jobId}/stop`);
+  openGate();
+  gate = null;
+  const d = await waitEnd(c.jobId);
+  await sleep(80);
+  const th = await as(ME, 'GET', `/api/threads/${c.threadId}`);
+  check('with no work running, the Mac may sleep again', isAwake() === false);
+  check('after Stop, messages sent meanwhile are held, not sent', d.job.status === 'stopped' && th.jobs.length === 1 && th.queue.length === 2 && th.queue.every((q: any) => q.mode === 'held'), { status: d.job.status, jobs: th.jobs.length, queue: th.queue });
+  const back = await as(ME, 'DELETE', `/api/threads/${c.threadId}/queue/${withFile.queued.id}`);
+  check('taken back, a message brings its file with it', back.text === 'File it with this.' && back.attachments?.length === 1 && back.attachments[0].id === note.id && back.attachments[0].name === 'routing.txt', back);
+  await as(ME, 'POST', `/api/threads/${c.threadId}/queue/${words.queued.id}`, { mode: 'now' });
+  let th2: any;
+  for (let i = 0; i < 200; i++) {
+    th2 = await as(ME, 'GET', `/api/threads/${c.threadId}`);
+    if (th2.jobs.length === 2 && th2.jobs.every((j: any) => ['done', 'failed', 'stopped'].includes(j.status))) break;
+    await sleep(20);
+  }
+  check('"Send now" sends a held message', th2.jobs.length === 2 && th2.queue.length === 0 && th2.messages.some((m: any) => m.role === 'user' && m.content === 'And copy Fatima.'), { jobs: th2.jobs.length, queue: th2.queue });
+}
 // While the work waits for an approval, a message waits too, and joins after the answer.
 {
   const c = await chat('[S:apsteer] Change the other record.');
   const d1 = await until(c.jobId, (d) => d.job.status === 'waiting' && d.approvals.some((a: any) => a.status === 'pending'), 'the approval');
   const r = await as(ME, 'POST', '/api/chat', { prompt: 'Also note the date.', threadId: c.threadId });
+  check('work waiting for a person does not keep the Mac awake', (await import('../server/parent.ts')).isAwake() === false);
   check('during an approval a message waits instead of starting a second answer', r.queued?.mode === 'steer' && (await liveIn(c.threadId)).length === 1, r);
   const ap = d1.approvals.find((a: any) => a.status === 'pending');
   try {
