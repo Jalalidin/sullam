@@ -5,6 +5,7 @@ import { Fragment, memo, useCallback, useEffect, useLayoutEffect, useMemo, useRe
 import { api, ApiError, useApi, useEvents, useOnReconnect } from '../../lib/api.ts';
 import { useI18n, isArabic } from '../../lib/i18n.tsx';
 import { firstWords, takeJustSent } from '../../lib/speed.ts';
+import { LiveText } from './live-text.ts';
 import { Link, navigate } from '../../lib/router.tsx';
 import { useSession } from '../../lib/session.tsx';
 import type { AttachmentBrief, Citation } from '../../lib/types.ts';
@@ -56,7 +57,7 @@ interface Message {
   } | null;
   created_at: string;
 }
-type Job = JobBrief & { steps: number; live: boolean; /** Answer text written so far, sent when the page loads mid-answer. */ partial?: string; /** What the model has thought so far, likewise. */ thought?: string };
+type Job = JobBrief & { steps: number; live: boolean; /** Answer text written so far, sent when the page loads mid-answer. */ partial?: string; /** The model turn that text belongs to. */ partialTurn?: number; /** What the model has thought so far, likewise. */ thought?: string };
 /** chat: an ordinary conversation. branch: a copy that continues on its own. side: a chat about another conversation. task: handed to the agent. */
 type ThreadKind = 'chat' | 'branch' | 'side' | 'task' | 'meeting' | 'agent';
 interface ThreadData {
@@ -99,107 +100,8 @@ const NONE: never[] = [];
 const LIVE_CITES = 99;
 
 // ---- the answer being written ------------------------------------------------------------------------
-// Tokens arrive many times a second. They collect here and reach the screen at most once per frame,
-// and only the answer being written listens (by job id), so the rest of the page stays still.
-class LiveText {
-  private shown = new Map<string, string>();
-  private next = new Map<string, string>();
-  private fresh = new Set<string>();
-  private subs = new Map<string, Set<() => void>>();
-  private frame = 0;
-  private painted = 0;
-  /** What the model thinks before it writes, for models that show it: the latest part only. */
-  private thoughts = new Map<string, string>();
-  private thinking = new Set<string>();
-
-  get(jobId: string) {
-    return this.shown.get(jobId) || '';
-  }
-
-  thought(jobId: string) {
-    return this.thoughts.get(jobId) || '';
-  }
-
-  think(jobId: string, delta: string) {
-    this.thoughts.set(jobId, ((this.thoughts.get(jobId) || '') + delta).slice(-600));
-    this.thinking.add(jobId);
-    if (!this.frame) this.frame = requestAnimationFrame(this.paint);
-  }
-
-  subscribe(jobId: string, fn: () => void) {
-    let set = this.subs.get(jobId);
-    if (!set) this.subs.set(jobId, (set = new Set()));
-    set.add(fn);
-    return () => {
-      set.delete(fn);
-    };
-  }
-
-  /** A new model turn began. Its first token replaces the text of the turn before, so there is no empty gap. */
-  turn(jobId: string) {
-    this.fresh.add(jobId);
-  }
-
-  push(jobId: string, delta: string) {
-    const base = this.fresh.delete(jobId) ? '' : (this.next.get(jobId) ?? this.get(jobId));
-    this.next.set(jobId, base + delta);
-    if (!this.frame) this.frame = requestAnimationFrame(this.paint);
-  }
-
-  /**
-   * The text the server had already written when this page loaded or reloaded mid-answer. It is
-   * joined with what has arrived here since, so the answer does not start in the middle.
-   */
-  seed(jobId: string, text: string) {
-    if (!text || this.fresh.has(jobId)) return;
-    const have = this.next.get(jobId) ?? this.get(jobId);
-    // Already following from the start of the turn: the tokens on their way complete it.
-    if (have && (have.startsWith(text) || text.startsWith(have))) return;
-    let k = Math.min(have.length, text.length);
-    while (k > 0 && !text.endsWith(have.slice(0, k))) k--;
-    this.next.set(jobId, text + have.slice(k));
-    if (!this.frame) this.frame = requestAnimationFrame(this.paint);
-  }
-
-  /** The finished message arrived, so the live text is no longer needed. */
-  clear(jobId: string) {
-    this.fresh.delete(jobId);
-    this.next.delete(jobId);
-    this.thoughts.delete(jobId);
-    if (this.shown.delete(jobId)) this.emit(jobId);
-  }
-
-  dispose() {
-    cancelAnimationFrame(this.frame);
-    this.frame = 0;
-  }
-
-  private paint = (now: number) => {
-    this.frame = 0;
-    // A long answer costs more to lay out, so it repaints a little less often.
-    let longest = 0;
-    for (const text of this.next.values()) longest = Math.max(longest, text.length);
-    const gap = longest > 12000 ? 120 : longest > 4000 ? 60 : 0;
-    if (now - this.painted < gap) {
-      this.frame = requestAnimationFrame(this.paint);
-      return;
-    }
-    this.painted = now;
-    for (const [jobId, text] of this.next) {
-      this.shown.set(jobId, text);
-      this.emit(jobId);
-      this.thinking.delete(jobId);
-    }
-    this.next.clear();
-    for (const jobId of this.thinking) this.emit(jobId);
-    this.thinking.clear();
-  };
-
-  private emit(jobId: string) {
-    this.subs.get(jobId)?.forEach((fn) => fn());
-  }
-}
-
+// Pieces collect in LiveText (live-text.ts) and reach the screen at most once per frame; only the answer
+// being written listens (by job id), so the rest of the page stays still.
 const noSub = () => () => {};
 function useLiveText(live: LiveText, jobId: string | null | undefined) {
   const subscribe = useCallback((fn: () => void) => (jobId ? live.subscribe(jobId, fn) : noSub()), [live, jobId]);
@@ -256,8 +158,12 @@ const merge = (prev: ThreadData | undefined, next: ThreadData): ThreadData => ({
   firstAsk: next.firstAsk,
 });
 
-/** Like useApi, but keeps the HTTP status of a failure (0 when the server was not reached). */
-function useThread(id: string, onPartial?: (jobId: string, text: string) => void, onThought?: (jobId: string, text: string) => void) {
+/**
+ * Like useApi, but keeps the HTTP status of a failure (0 when the server was not reached). The answer
+ * being written is seeded with what the server had written of it, and pieces that waited for the load
+ * go on top once it is in (`live.settle`).
+ */
+function useThread(id: string, live: LiveText, onPartial?: (jobId: string) => void, onThought?: (jobId: string, text: string) => void) {
   const [data, setData] = useState<ThreadData>();
   const [error, setError] = useState<{ status: number; text: string }>();
   const [loading, setLoading] = useState(true);
@@ -279,25 +185,38 @@ function useThread(id: string, onPartial?: (jobId: string, text: string) => void
         if (my !== seq.current) return;
         if (d.from != null) from.current = d.from;
         for (const j of d.jobs) {
-          if (j.partial) onPartialRef.current?.(j.id, j.partial);
+          if (j.live) live.seed(j.id, j.partial || '', j.partialTurn);
+          if (j.partial) onPartialRef.current?.(j.id);
           if (j.thought) onThoughtRef.current?.(j.id, j.thought);
           delete j.partial; // it changes on every load and is not part of the row
+          delete j.partialTurn;
           delete j.thought;
         }
+        live.settle();
         setData((prev) => merge(prev, d));
         setError(undefined);
       } catch (e) {
-        if (my === seq.current) setError({ status: e instanceof ApiError ? e.status : 0, text: errorText(e) });
+        if (my === seq.current) {
+          live.settle(false);
+          setError({ status: e instanceof ApiError ? e.status : 0, text: errorText(e) });
+        }
       } finally {
         if (my === seq.current) setLoading(false);
       }
     },
-    [id],
+    [id, live],
   );
   useEffect(() => {
     from.current = null;
     reload();
   }, [reload]);
+  // Pieces of the answer were missed (a dropped line, a page opened mid-answer): load it all again, quietly.
+  useEffect(() => {
+    live.onGap = () => void reload(true);
+    return () => {
+      live.onGap = null;
+    };
+  }, [live, reload]);
   /** The page before the one shown (the reload asks from further back, so the two join without a gap). */
   const loadEarlier = useCallback(() => (from.current != null ? reload(true, from.current) : Promise.resolve()), [reload]);
   /** The whole conversation on screen, for printing it. */
@@ -322,7 +241,8 @@ export function ChatPage({ id, variant = 'page' }: { id: string; variant?: 'page
   const [live] = useState(() => new LiveText());
   const { data, error, loading, reload, setData, loadEarlier, loadAll } = useThread(
     id,
-    (jobId, text) => (live.seed(jobId, text), firstWords(jobId)),
+    live,
+    (jobId) => firstWords(jobId),
     (jobId, text) => !live.thought(jobId) && live.think(jobId, text),
   );
   // The message just sent, shown at once until Sullam's own copy of it arrives.
@@ -373,12 +293,11 @@ export function ChatPage({ id, variant = 'page' }: { id: string; variant?: 'page
       if (ev.data.role === 'assistant' && ev.data.job_id) live.clear(ev.data.job_id);
       refresh();
     } else if (ev.type === 'message.turn') {
-      // Text written before a tool call was a working note: it leaves the answer area at once.
-      if (ev.data.clear) live.clear(ev.data.jobId);
-      live.turn(ev.data.jobId);
+      // Text written before a tool call was a working note: it leaves the answer area (clear).
+      live.turn(ev.data.jobId, ev.data.turn, ev.data.clear);
     }
     else if (ev.type === 'message.delta') {
-      live.push(ev.data.jobId, ev.data.delta);
+      live.push(ev.data.jobId, ev.data.delta, ev.data.at, ev.data.turn);
       firstWords(ev.data.jobId);
     }
     else if (ev.type === 'message.thinking') live.think(ev.data.jobId, ev.data.delta);
@@ -1580,7 +1499,7 @@ function Answer({ m, jobId, live, onRetry, onSecond, onBranch, onRate, bare }: {
   return (
     <div className={cx('chat-answer', !m && 'streaming')} aria-busy={!m || undefined}>
       <div className="chat-answer-body">
-        <Markdown text={text} citeCount={m ? cites.length : LIVE_CITES} onCite={m ? (n) => openCitations(cites, n) : undefined} cites={m ? cites : undefined} />
+        <Markdown text={text} live={!m} citeCount={m ? cites.length : LIVE_CITES} onCite={m ? (n) => openCitations(cites, n) : undefined} cites={m ? cites : undefined} />
         {m && cites.length > 0 && <SourceRow cites={cites} />}
         {m?.meta?.used && <ShapedLine used={m.meta.used} />}
         {m && <MadeFiles items={m.attachments} />}

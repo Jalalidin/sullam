@@ -14,7 +14,7 @@ export interface ChatRef {
   version?: boolean;
 }
 
-/** The sidebar's history and any open list of chats read again when one of them changes. */
+/** Open lists of chats (a project's, the conversation's own page) read again when one of them changes. The sidebar's history is told by the server (thread.row). */
 export const chatsChanged = () => window.dispatchEvent(new Event('sullam:threads'));
 
 /** Archive: out of the list, nothing lost, found again under Archived. No question asked; Undo is offered. */

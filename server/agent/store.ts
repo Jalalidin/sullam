@@ -7,6 +7,7 @@ import type { Citation } from './tools.ts';
 import { stripToolMarkup } from '../providers/clean.ts';
 import type { Draft, DraftEdits } from '../drafts.ts';
 import { settleNotices } from '../notify.ts';
+import { publish } from '../events.ts';
 
 registerMigration(
   '080_agent',
@@ -344,6 +345,8 @@ export function createThread(userId: string, title: string, deskId?: string | nu
     t.created_at,
     t.updated_at,
   );
+  // Lists showing the person's conversations put it in (a branch, a meeting, a new chat), wherever it was made.
+  rowChanged(t.id);
   return getThread(t.id)!;
 }
 export const getThread = (id: string) => get<ThreadRow>('SELECT * FROM threads WHERE id = ?', id);
@@ -355,7 +358,37 @@ const THREAD_LIST = `SELECT t.*, (SELECT status FROM jobs j WHERE j.thread_id = 
 export function markSeen(id: string) {
   const had = get<{ n: number }>("SELECT COUNT(*) AS n FROM messages m JOIN threads t ON t.id = m.thread_id WHERE t.id = ? AND m.role = 'assistant' AND m.created_at > COALESCE(t.seen_at, '')", id)?.n ?? 0;
   run('UPDATE threads SET seen_at = ? WHERE id = ?', now(), id);
+  if (had > 0) rowChanged(id);
   return had > 0;
+}
+
+/** A conversation's line in the person's lists (the sidebar, Tasks): what the list shows, and what decides whether it is listed. */
+export function threadRow(id: string) {
+  const t = get<ThreadListRow>(`${THREAD_LIST} WHERE t.id = ?`, id);
+  if (!t) return null;
+  return { id: t.id, title: t.title, kind: t.kind, pinned: t.pinned, archived: t.archived, project_id: t.project_id, parent_id: t.parent_id, desk_id: t.desk_id, updated_at: t.updated_at, last_status: t.last_status, unread: t.unread };
+}
+export type ThreadRowView = NonNullable<ReturnType<typeof threadRow>>;
+
+/**
+ * A conversation's line changed (a message, a title, a pin, a job that started or ended): the person's
+ * pages patch that one line (thread.row) instead of loading their lists again. Said once per step, however
+ * many changes the step made.
+ */
+const rowsDue = new Set<string>();
+export function rowChanged(id: string) {
+  if (rowsDue.has(id)) return;
+  rowsDue.add(id);
+  setImmediate(() => {
+    rowsDue.delete(id);
+    try {
+      const owner = getThread(id)?.user_id;
+      const row = owner ? threadRow(id) : null;
+      if (owner && row) publish(`user:${owner}`, 'thread.row', row);
+    } catch {
+      /* the database closed first (shutting down) */
+    }
+  });
 }
 /** A person's conversations of the given kinds, pinned first, then newest. The history lists chats and branches. */
 export function listThreads(userId: string, limit = 50, kinds: ThreadKind[] = ['chat', 'branch', 'meeting'], outsideProjects = false) {
@@ -371,10 +404,13 @@ export function touchThread(id: string, patch: Partial<Pick<ThreadRow, 'title' |
   const t = getThread(id);
   if (!t) return;
   run('UPDATE threads SET title = ?, title_auto = ?, pinned = ?, archived = ?, kind = ?, updated_at = ? WHERE id = ?', patch.title ?? t.title, patch.title ? 0 : (t.title_auto ?? 0), patch.pinned ?? t.pinned, patch.archived ?? t.archived, patch.kind ?? t.kind, now(), id);
+  rowChanged(id);
 }
 /** A title Sullam wrote from the first exchange. The conversation keeps its place in the list. */
 export function setWrittenTitle(id: string, title: string) {
-  return Number(run('UPDATE threads SET title = ?, title_auto = 0 WHERE id = ? AND title_auto = 1', title, id).changes) > 0;
+  const changed = Number(run('UPDATE threads SET title = ?, title_auto = 0 WHERE id = ? AND title_auto = 1', title, id).changes) > 0;
+  if (changed) rowChanged(id);
+  return changed;
 }
 /** The first title was already a good one (a few words): nothing to write. */
 export const keepTitle = (id: string) => run('UPDATE threads SET title_auto = 0 WHERE id = ?', id);

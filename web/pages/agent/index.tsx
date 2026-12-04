@@ -79,7 +79,8 @@ function AgentPage() {
   const page = useApi<PageData>('resident');
   const tasks = useApi<{ threads: Task[] }>('threads?kind=task&limit=40');
   useEvents(['global', `user:${me?.user?.id}`], (ev) => {
-    if (!agentEvent(ev.type) && !ev.type.startsWith('thread')) return;
+    // thread.row is for the sidebar's list: what it says also comes as job.updated or thread.changed.
+    if (ev.type === 'thread.row' || (!agentEvent(ev.type) && !ev.type.startsWith('thread'))) return;
     page.reload(true);
     if (ev.type.startsWith('job.') || ev.type.startsWith('thread')) tasks.reload(true);
   });

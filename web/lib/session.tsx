@@ -2,6 +2,7 @@
 import { createContext, useCallback, useContext, useEffect, useMemo, useState, type ReactNode } from 'react';
 import { api, hub, onPhone, renewPhoneSession, takeRenewedMe, setPhoneDoor } from './api.ts';
 import type { Me } from './types.ts';
+import { forgetLists } from './thread-rows.ts';
 import { DEFAULT_BRAND, brandVars, isHex, resolveRoles } from './palette.ts';
 
 /** Keeps the sign-in chooser's "accounts on this computer" list, newest first. */
@@ -185,6 +186,8 @@ export function SessionProvider({ children }: { children: ReactNode }) {
         // A phone has no password to sign in with again: leaving means unpairing it.
         await api(onPhone() ? 'phone/unpair' : 'auth/logout', { method: 'POST' });
         hub.close();
+        // The sidebar's lists kept on this device go with the person.
+        forgetLists();
         // The next person to sign in starts on Home, not on the page this one left open.
         window.location.hash = '#/';
         await reload();

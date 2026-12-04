@@ -1,8 +1,8 @@
 // The sidebar's list wherever the page has none of its own: the person's projects, the tasks handed to
 // the agent, then the conversation history (pinned first, then today, the last week and older). Chats
 // in a project are listed in the project, not here.
-import { useEffect, useMemo, useState } from 'react';
-import { useApi, useEvents } from '../lib/api.ts';
+import { useEffect, useMemo, useRef, useState } from 'react';
+import { useApi, useEvents, useOnReconnect } from '../lib/api.ts';
 import { useI18n } from '../lib/i18n.tsx';
 import { Link, type Route } from '../lib/router.tsx';
 import { useSession } from '../lib/session.tsx';
@@ -11,6 +11,7 @@ import { navigate } from '../lib/router.tsx';
 import { cx, Dropdown, Icon, LoadError, type MenuItem, toastError } from '../ui/index.tsx';
 import { ArchivedChats, archiveChat, chatsChanged, deleteChat, useLongPress } from './chats.tsx';
 import { MoveToProject, NameField, ProjectsGroup, projectsChanged } from './Projects.tsx';
+import { HISTORY, TASK_LIST, dropRow, keepLists, patchRows, readLists, type RowLike } from '../lib/thread-rows.ts';
 
 interface ThreadItem {
   id: string;
@@ -26,13 +27,35 @@ interface ThreadItem {
 }
 // How many tasks the sidebar lists before "All tasks".
 const TASKS = 5;
+const TASK_RULE = TASK_LIST(TASKS + 1);
+type Lists = { threads: ThreadItem[]; tasks: ThreadItem[] };
 
 export function History({ route }: { route: Route }) {
   const { t } = useI18n();
   const { me } = useSession();
-  const { data, error, reload } = useApi<{ threads: ThreadItem[] }>('threads?limit=80&projects=none');
+  const userId = me?.user?.id;
+  const loaded = useApi<{ threads: ThreadItem[] }>(`threads?limit=${HISTORY.limit}&projects=none`);
+  const { error, reload } = loaded;
   // Tasks the agent works on by itself have their own group above the chats.
-  const tasks = useApi<{ threads: ThreadItem[] }>(`threads?kind=task&limit=${TASKS + 1}`);
+  const tasks = useApi<{ threads: ThreadItem[] }>(`threads?kind=task&limit=${TASK_RULE.limit}`);
+  // The lists as they were last drawn on this device, shown at once until the first load is in.
+  const [kept] = useState(() => readLists<Lists>(userId));
+  const data = useMemo(() => loaded.data ?? (kept ? { threads: kept.threads } : undefined), [loaded.data, kept]);
+  const taskRows = tasks.data?.threads ?? kept?.tasks ?? [];
+  useEffect(() => {
+    if (loaded.data && tasks.data) keepLists(userId, { threads: loaded.data.threads, tasks: tasks.data.threads });
+  }, [userId, loaded.data, tasks.data]);
+  // Both lists again, once, after things settle: on a new live line, or when a line left a full list (one
+  // further down now belongs in it).
+  const again = useRef<ReturnType<typeof setTimeout>>(undefined);
+  const reloadSoon = () => {
+    clearTimeout(again.current);
+    again.current = setTimeout(() => {
+      reload(true);
+      tasks.reload(true);
+    }, 300);
+  };
+  useEffect(() => () => clearTimeout(again.current), []);
   const [q, setQ] = useState('');
   // Which chats to show: all, or only those waiting for the person, still working, or not yet read.
   const [only, setOnly] = useState<'all' | 'needs' | 'working' | 'unread'>('all');
@@ -54,22 +77,29 @@ export function History({ route }: { route: Route }) {
     return () => clearTimeout(id);
   }, [q]);
   const snippets = useMemo(() => new Map(said && said.q === q.trim() ? said.hits.map((h) => [h.id, nearMatch(h.snippet, q)] as const) : []), [said, q]);
-  useEvents([`user:${me?.user?.id}`], (ev) => {
-    if (ev.type.startsWith('job.') || ev.type.startsWith('thread')) {
-      reload(true);
-      tasks.reload(true);
-    }
-  });
-  // A chat renamed, pinned or archived on its own page (Chat.tsx) says so with this event.
-  useEffect(() => {
-    const changed = () => {
-      reload(true);
-      tasks.reload(true);
+  // One conversation's line changed: it is put in place in each list (thread-rows.ts). Work going on in a
+  // conversation changes its line only when it starts, waits or ends, so the lists are not loaded again.
+  const patch = (change: (list: ThreadItem[], rule: typeof HISTORY) => { list: ThreadItem[]; short: boolean }) => {
+    const apply = (rule: typeof HISTORY) => (d: { threads: ThreadItem[] } | undefined) => {
+      if (!d) return d!;
+      const r = change(d.threads, rule);
+      if (r.short) reloadSoon();
+      return r.list === d.threads ? d : { ...d, threads: r.list };
     };
-    window.addEventListener('sullam:threads', changed);
-    return () => window.removeEventListener('sullam:threads', changed);
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, []);
+    loaded.setData(apply(HISTORY));
+    tasks.setData(apply(TASK_RULE));
+  };
+  useEvents(
+    [`user:${userId}`],
+    (ev) => {
+      if (ev.type === 'thread.row') patch((list, rule) => patchRows(list, ev.data as RowLike, rule));
+      else if (ev.type === 'thread.deleted') patch((list, rule) => dropRow(list, ev.data?.id, rule));
+    },
+    !!userId,
+  );
+  // On the live line (when it first comes up, and after a drop): what changed before is read once. Changes
+  // made on this page (rename, pin, archive, branch, a move) come back as thread.row or thread.deleted.
+  useOnReconnect(reloadSoon);
   const current = route.path.startsWith('/chat/') || route.path.startsWith('/meeting/') ? route.parts[1] : null;
 
   const groups = useMemo(() => {
@@ -105,7 +135,7 @@ export function History({ route }: { route: Route }) {
     return c;
   }, [data]);
 
-  const taskList = tasks.data?.threads || [];
+  const taskList = taskRows;
   const rename = async (th: ThreadItem, title: string | null) => {
     setRenaming(null);
     if (!title) return;
