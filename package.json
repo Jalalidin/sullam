@@ -3,6 +3,15 @@
   "version": "0.9.2",
   "private": true,
   "description": "Sullam: an AI-native agent workspace that earns its autonomy. Installed inside the client's own environment.",
+  "license": "AGPL-3.0-only",
+  "homepage": "https://github.com/Jalalidin/sullam#readme",
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/Jalalidin/sullam.git"
+  },
+  "bugs": {
+    "url": "https://github.com/Jalalidin/sullam/issues"
+  },
   "type": "module",
   "main": "desktop/main.mjs",
   "engines": {

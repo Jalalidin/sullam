@@ -107,7 +107,7 @@ A pack (`packs/<name>/`) is content, not code: sample people, documents, apps, w
 
 | Question | Document |
 |---|---|
-| How do I run, build and pack it | `README.md` (Quick start, Desktop app), `docs/DESKTOP.md` |
+| How do I run, build and pack it | `docs/INSTALL.md` (Quick start, Desktop app), `docs/DESKTOP.md` |
 | How should a page look | `docs/DESIGN_SYSTEM.md` |
 | What has been checked and what is open | `docs/AUDIT.md` |
 | How is each feature tested | `docs/TEST_PLAN.md` |

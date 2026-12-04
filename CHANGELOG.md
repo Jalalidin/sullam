@@ -7,6 +7,13 @@ Every finished update gets a version number, an entry here, a `vX.Y.Z` git tag a
 
 ## [Unreleased]
 
+### Added
+- Sullam is licensed under the GNU Affero General Public License v3.0 (`LICENSE`).
+- `CONTRIBUTING.md`, `SECURITY.md` (private vulnerability reporting), issue forms and a pull request template.
+
+### Changed
+- The README is now a short overview with a screenshot, quick start and links. Its full content moved into `docs/INSTALL.md` (installing and configuring), `docs/GUIDE.md` (what each part does, and known limits) and `docs/DEMO.md` (the ten-minute demo). `docs/README.md` lists every document.
+
 ## [0.9.2] - 2026-12-02 (pre-release)
 
 No more Mac password questions when Sullam starts, and one Sullam on the Mac after each install.
