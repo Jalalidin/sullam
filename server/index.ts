@@ -3,7 +3,8 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { serve } from '@hono/node-server';
 import { serveStatic } from '@hono/node-server/serve-static';
-import { boot } from './boot.ts';
+import { boot, bootTimes } from './boot.ts';
+import { toApp } from './parent.ts';
 import { config, rootDir } from './config.ts';
 import { db, now } from './db.ts';
 import { RESTART_CODE, onRestart } from './backup.ts';
@@ -33,6 +34,8 @@ async function main() {
   }
   const server = serve({ fetch: app.fetch, port: config.server.port, hostname: config.server.host }, (info) => {
     console.log(`[sullam] ${config.tenant.name} · http://${config.server.host}:${info.port} · ${now()}`);
+    // Inside the desktop app: it opens the window on Sullam at this word, instead of asking until it answers.
+    toApp({ t: 'listening', port: info.port, boot: bootTimes() });
   });
 
   // docker stop, systemd and Ctrl-C send a signal, and Node then exits without running 'exit'
