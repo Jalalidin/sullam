@@ -225,7 +225,8 @@ export const maskSecrets = (s: string) =>
     .replace(/\b(gh[pousr]_|xox[abprs]-|glpat-)[A-Za-z0-9_\-]{8,}/g, '$1***')
     .replace(/\b\d{5,}:[A-Za-z0-9_\-]{30,}\b/g, '***')
     .replace(/\b(Bearer|Basic)\s+[A-Za-z0-9._~+/=\-]{8,}/gi, '$1 ***')
-    .replace(/\b(api[_-]?key|access[_-]?token|token|secret|password|key)=([^&\s"']+)/gi, '$1=***');
+    .replace(/\b(api[_-]?key|access[_-]?token|token|secret|password|key)=([^&\s"']+)/gi, '$1=***')
+    .replace(/\b([a-z][a-z0-9+.-]*:\/\/)[^\s/?#@"'<>]+@/gi, '$1');
 const clip = (s: unknown, n = 200) =>
   maskSecrets(String(s ?? ''))
     .replace(/\s+/g, ' ')

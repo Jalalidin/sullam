@@ -1,7 +1,7 @@
 // "Always allow": what the person chose to stop being asked about. Kept per person as a list of tool
 // names (only tools marked remember, such as run_code or one connector tool) and ladder rows ("@change_files",
 // "@connectors"). Settings → Permissions shows the ladder, "What Sullam may do on its own".
-import { getSetting, setSetting } from '../db.ts';
+import { getSetting, setSetting, setSettingIf, settingRev } from '../db.ts';
 import { macLevel } from '../mac/level.ts';
 import { getTool, type Place } from './tools.ts';
 
@@ -94,6 +94,10 @@ export const orgRules = (): OrgRule[] => {
   return Array.isArray(v) ? (v as OrgRule[]).filter((r) => r && typeof r.tool === 'string' && (r.effect === 'deny' || r.effect === 'ask')) : [];
 };
 export const setOrgRules = (rules: OrgRule[]) => setSetting(POLICY, rules);
+/** The rules' revision: sent back with a change so one made meanwhile by someone else is not overwritten. */
+export const orgRulesRev = () => settingRev(POLICY);
+/** Saves the rules unless they changed since `rev`; false when they did. */
+export const setOrgRulesIf = (rules: OrgRule[], rev: string) => setSettingIf(POLICY, rules, rev);
 
 /** The organisation's rule for this call, if any; "never" wins over "always ask". */
 export function orgRule(tool: string, place?: Place | null): OrgRule | null {

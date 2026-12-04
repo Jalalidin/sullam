@@ -5,7 +5,7 @@ import { isDemo } from '../demoFlag.ts';
 import type { Feature } from '../feature.ts';
 import { config } from '../config.ts';
 import { record } from '../ledger.ts';
-import { registerAdapter, saveAlias, saveConnection, getConnection } from './store.ts';
+import { registerAdapter, saveAlias, saveConnection, getConnection, scrubStoredUserinfo } from './store.ts';
 import { demoAdapter } from './demo.ts';
 import { openaiAdapter, xaiAdapter, compatibleAdapter } from './openai.ts';
 import { azureAdapter } from './azure.ts';
@@ -63,5 +63,8 @@ export const feature: Feature = {
   },
   seed() {
     seedModels();
+  },
+  start() {
+    scrubStoredUserinfo();
   },
 };
