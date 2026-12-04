@@ -13,7 +13,7 @@
   <a href="CHANGELOG.md"><img alt="Version" src="https://img.shields.io/github/package-json/v/Jalalidin/sullam?style=flat-square&label=version"></a>
   <a href="LICENSE"><img alt="License: AGPL-3.0" src="https://img.shields.io/badge/license-AGPL--3.0-blue?style=flat-square"></a>
   <img alt="Node.js 22.5 or later" src="https://img.shields.io/badge/node-%E2%89%A522.5-339933?style=flat-square&logo=node.js&logoColor=white">
-  <img alt="English and Arabic" src="https://img.shields.io/badge/languages-English%20%7C%20%D8%A7%D9%84%D8%B9%D8%B1%D8%A8%D9%8A%D8%A9-555?style=flat-square">
+  <img alt="English and Arabic" src="https://img.shields.io/badge/languages-English%20%7C%20Arabic-555?style=flat-square">
 </p>
 
 <p align="center">
