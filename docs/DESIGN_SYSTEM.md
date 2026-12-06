@@ -228,8 +228,9 @@ The desktop app reuses every page; `web/styles/desktop.css` only changes the fra
   inside the card (`.acct-pop`), with two-line rows (name; title and language) and only the
   data-class chip on the right. No list of people on the page itself.
 - **Chat box.** A rounded field with one bar under it: "+" on the left, then the model and
-  thinking picker, the microphone and send on the right. "Answer only" and the desk are chosen in
-  the "+" menu; each shows as a chip in the bar only while it is on. The same box is used on Home,
+  thinking picker, the microphone and send on the right. The desk is chosen in the "+" menu and
+  shows as a chip in the bar only while it is on. Answering only is not a switch in the box: in the
+  desktop app it is the Chat tab at the top of the sidebar. The same box is used on Home,
   in a conversation and in the quick-ask window. Skill chips sit above
   the text. Menus open **downwards on Home** (the box is near the top) and **upwards in a
   conversation** (the box is at the bottom), and every dropdown measures the room left in the
@@ -242,7 +243,7 @@ The desktop app reuses every page; `web/styles/desktop.css` only changes the fra
   Sullam's own copy arrives; the box empties at once and gets the words back if sending failed.
 - **Thinking shown.** A model that shows its thinking puts its latest sentence in the work line, in
   italic ink-3 with no shimmer, until the answer starts.
-- **Web.** "Search the web" sits in the + menu with Answer only; while it is on, a "Web" chip with a
+- **Web.** "Search the web" sits in the + menu; while it is on, a "Web" chip with a
   globe shows in the bar, like the other chips, and it switches itself off once the message is sent.
   On a phone the bar's gaps are 4 px so a chip, the model button, the microphone and Send share one row.
 - **Reaching you.** Settings → Reaching you opens with the rule as five numbered lines and today's count
@@ -448,7 +449,7 @@ app (the screen's own edges). How the phone reaches Sullam at all is in `docs/PH
   answer open in place; the work panel is in that menu.
 - **The reply box rests as one pill**: +, the field, the microphone and Talk or Send. Tapping into
   the field opens the full box with the model chip; anything chosen for the message (a file, a skill,
-  Web, Answer only) keeps it open.
+  Web) keeps it open.
 - **Menus are action sheets.** Below 720 px every menu (`Dropdown` in `web/ui/overlays.tsx`) comes up
   from the bottom edge over a dimmed page, with a grip and 52 px rows, and can be pulled down like a
   dialog. It is placed in an overlay of its own, so a frosted bar around its button cannot clip it.

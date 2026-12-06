@@ -455,7 +455,7 @@ export function ChatPage({ id, variant = 'page', agent }: { id: string; variant?
   useEffect(() => {
     if (meeting) navigate(`/meeting/${id}`, { replace: true });
   }, [meeting, id]);
-  // An agent's own conversation opens on the agent's page, with its details beside it.
+  // An agent's own conversation opens on the assistant's page, with its details beside it.
   const agentsOwn = !side && !agent && data?.thread.kind === 'agent_chat';
   useEffect(() => {
     if (agentsOwn) navigate(`/agent?thread=${id}`, { replace: true });
@@ -802,7 +802,7 @@ export function ChatPage({ id, variant = 'page', agent }: { id: string; variant?
         {(kind === 'task' || kind === 'agent') && (
           <Link to="/agent" className="badge outline" title={t('Sullam works on this on its own', 'يعمل سُلّم على هذه المهمة بمفرده')}>
             <Icon name="bot" size={12} />
-            {kind === 'agent' ? t('Agent', 'الوكيل') : t('Task', 'مهمة')}
+            {kind === 'agent' ? t('Assistant', 'المساعد') : t('Task', 'مهمة')}
           </Link>
         )}
         {about && (

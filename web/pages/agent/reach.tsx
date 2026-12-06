@@ -56,7 +56,7 @@ export function PhoneCard({ telegram, onChange }: { telegram: Telegram | null; o
         </span>
         {!telegram ? (
           <div className="ag2-phone-body">
-            <b>{t('Talk to your agent from Telegram', 'تحدّث إلى وكيلك من تيليجرام')}</b>
+            <b>{t('Talk to your assistant from Telegram', 'تحدّث إلى مساعدك من تيليجرام')}</b>
             <p className="small muted">{t('Ask it things on the go, get its reports, and approve or decline with a tap.', 'اسأله وأنت في الطريق، واستلم تقاريره، ووافق أو ارفض بلمسة.')}</p>
             <ol className="ag2-steps small">
               <li>

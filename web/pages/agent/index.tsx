@@ -57,10 +57,10 @@ function AgentPage({ id, route }: { id: string | null; route: Route }) {
   if (!list) return <div className="page"><Loading lines={4} /></div>;
   if (!a) {
     // An archived agent: its conversation stays, to read.
-    if (thread) return <ChatPage key={thread} id={thread} agent={{ head: <Head onMenu />, placeholder: t('This agent is archived', 'هذا الوكيل مؤرشف'), note: t('This agent is archived. What it said stays here to read.', 'هذا الوكيل مؤرشف. يبقى ما قاله هنا للقراءة.') }} />;
+    if (thread) return <ChatPage key={thread} id={thread} agent={{ head: <Head onMenu />, placeholder: t('This assistant is archived', 'هذا المساعد مؤرشف'), note: t('This assistant is archived. What it said stays here to read.', 'هذا المساعد مؤرشف. يبقى ما قاله هنا للقراءة.') }} />;
     return (
       <div className="page">
-        <p className="muted">{t('This agent is no longer here.', 'لم يعد هذا الوكيل موجودًا.')}</p>
+        <p className="muted">{t('This assistant is no longer here.', 'لم يعد هذا المساعد موجودًا.')}</p>
       </div>
     );
   }

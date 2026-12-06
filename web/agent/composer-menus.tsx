@@ -477,8 +477,6 @@ export function PlusMenu({
   canRunDesk,
   background,
   onBackground,
-  askOnly,
-  onAskOnly,
   web,
   onWeb,
   onFiles,
@@ -504,9 +502,6 @@ export function PlusMenu({
   /** Work on it in the background: on, off, or null where this box cannot start a task. */
   background: boolean | null;
   onBackground: (on: boolean) => void;
-  /** Answer only: Sullam answers from sources and changes nothing. Off, it can draft and prepare work. */
-  askOnly: boolean;
-  onAskOnly: (on: boolean) => void;
   /** Search the web first, for the next message: on, off, or null where the web is not offered. */
   web: boolean | null;
   onWeb: (on: boolean) => void;
@@ -629,11 +624,6 @@ export function PlusMenu({
               </>,
             )}
           <hr />
-          <button type="button" role="menuitemcheckbox" aria-checked={askOnly} className="pm-row" title={t('Answers from sources. Changes nothing.', 'إجابات من المصادر. لا يغيّر شيئًا.')} onClick={act(() => onAskOnly(!askOnly))} onMouseEnter={() => setSub(null)}>
-            <Icon name="message-circle" size={16} />
-            <span className="pm-label">{t('Answer only, change nothing', 'إجابة فقط دون أي تغيير')}</span>
-            {askOnly && <Icon name="check" size={15} className="pm-check" />}
-          </button>
           {web !== null && (
             <button type="button" role="menuitemcheckbox" aria-checked={web} className="pm-row" title={t('Search the web before answering, and answer from what it finds.', 'ابحث في الويب قبل الإجابة، وأجب مما تجده.')} onClick={act(() => onWeb(!web))} onMouseEnter={() => setSub(null)}>
               <Icon name="globe" size={16} />

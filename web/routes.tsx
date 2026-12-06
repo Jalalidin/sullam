@@ -34,7 +34,7 @@ const TABLE: Entry[] = [
     // The agents: Sullam working on its own between conversations. Each agent is one conversation
     // (/agent is the first one's, /agent/:id another's) with its details beside it on demand. No link
     // of its own: the agents are listed at the top of the sidebar's list (shell/Agents.tsx).
-    info: { id: 'agent', label: { en: 'Agent', ar: 'الوكيل' }, icon: 'bot', href: '/agent', order: 3 },
+    info: { id: 'agent', label: { en: 'Assistant', ar: 'المساعد' }, icon: 'bot', href: '/agent', order: 3 },
     pages: [{ path: '/agent', flush: true }, { path: '/agent/:id', flush: true }],
     load: () => import('./pages/agent/index.tsx'),
   },

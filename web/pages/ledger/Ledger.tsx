@@ -37,7 +37,7 @@ const TYPES: { id: string; en: string; ar: string; team?: boolean; solo?: [strin
   { id: 'tool.', en: 'Agent actions', ar: 'إجراءات الوكلاء', solo: ['Steps Sullam took', 'خطوات سُلّم'] },
   { id: 'approval.', en: 'Approvals', ar: 'الموافقات', solo: ['Your decisions', 'قراراتك'] },
   { id: 'memory.', en: 'Memory', ar: 'الذاكرة' },
-  { id: 'agent.', en: 'Agents and goals', ar: 'الوكلاء والأهداف' },
+  { id: 'agent.', en: 'Assistants and goals', ar: 'المساعدون والأهداف' },
   { id: 'review.', en: 'Reviews', ar: 'المراجعات', team: true },
   { id: 'lesson.', en: 'Lessons', ar: 'الدروس', team: true },
   { id: 'rung.', en: 'Trust Ladder', ar: 'سلّم الثقة', team: true },

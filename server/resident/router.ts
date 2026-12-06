@@ -26,7 +26,7 @@ const asked = (s: TicketSource) => s === 'phone' || s === 'manual' || s === 'lon
 export function gate(userId: string, source: TicketSource): Bi | null {
   if (stopActive()) return { en: 'The emergency stop is on', ar: 'إيقاف الطوارئ مفعّل' };
   if (asked(source)) return null;
-  if (R.isPaused(userId)) return { en: 'You paused the agent', ar: 'أوقفتَ الوكيل مؤقتًا' };
+  if (R.isPaused(userId)) return { en: 'You paused Sullam’s own work', ar: 'أوقفتَ عمل سُلّم الذاتي مؤقتًا' };
   // Today's limit for Sullam's own work (Settings → Usage). Work the person asked for is counted, not stopped.
   const limited = ownBlocked(userId);
   if (limited) return limited;

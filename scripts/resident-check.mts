@@ -544,7 +544,7 @@ let approveTicket: any;
   const extra: any[] = [];
   for (const n of ['Two', 'Three', 'Four']) extra.push((await raw(ME, 'POST', '/api/resident/agents', { name: n })).body.agent);
   const sixth = await raw(ME, 'POST', '/api/resident/agents', { name: 'Six' });
-  check('no more agents than the limit', extra.every(Boolean) && sixth.status === 400 && /5 agents on/.test(sixth.body.error), sixth);
+  check('no more agents than the limit', extra.every(Boolean) && sixth.status === 400 && /5 assistants on/.test(sixth.body.error), sixth);
   // A paused agent keeps its place in the list and frees its place under the limit.
   const pz = await raw(ME, 'POST', `/api/resident/agents/${extra[0].id}/pause`, { paused: true });
   const seventh = await raw(ME, 'POST', '/api/resident/agents', { name: 'Seven', purpose: 'Keeps the reading list in order' });

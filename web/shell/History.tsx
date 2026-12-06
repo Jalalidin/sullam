@@ -12,6 +12,7 @@ import { cx, Dropdown, Icon, LoadError, type MenuItem, toastError } from '../ui/
 import { ArchivedChats, archiveChat, chatsChanged, deleteChat, useLongPress } from './chats.tsx';
 import { MoveToProject, NameField, ProjectsGroup, projectsChanged } from './Projects.tsx';
 import { AgentsGroup } from './Agents.tsx';
+import { useWorkMode } from './workMode.ts';
 
 interface ThreadItem {
   id: string;
@@ -35,6 +36,8 @@ export function History({ route }: { route: Route }) {
   // Tasks the agent works on by itself have their own group above the chats.
   const tasks = useApi<{ threads: ThreadItem[] }>('threads?kind=task&limit=40');
   const [allTasks, setAllTasks] = useState(false);
+  // In Chat (desktop app) the assistants and their tasks are left out (shell/workMode.ts).
+  const chat = useWorkMode() === 'chat';
   const [q, setQ] = useState('');
   // Which chats to show: all, or only those waiting for the person, still working, or not yet read.
   const [only, setOnly] = useState<'all' | 'needs' | 'working' | 'unread'>('all');
@@ -151,9 +154,9 @@ export function History({ route }: { route: Route }) {
 
   return (
     <div className="side-body side-history">
-      <AgentsGroup route={route} />
+      {!chat && <AgentsGroup route={route} />}
       <ProjectsGroup route={route} />
-      {taskList.length > 0 && (
+      {!chat && taskList.length > 0 && (
         <div className="side-group side-tasks">
           <div className="caps">
             <span className="grow">{t('Tasks', 'المهام')}</span>

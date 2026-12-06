@@ -88,7 +88,7 @@ function Capabilities() {
             n.goals + n.workflows > 0,
             'sunrise',
             n.goals + n.workflows > 0 ? t(`${n.goals} ${n.goals === 1 ? 'goal' : 'goals'} and ${n.workflows} ${n.workflows === 1 ? 'workflow' : 'workflows'} on`, `${num(n.goals)} من الأهداف و${num(n.workflows)} من مسارات العمل مفعّلة`) : t('Nothing yet', 'لا شيء بعد'),
-            n.agents > 1 ? t(`${n.agents} agents share the work`, `${num(n.agents)} وكلاء يتقاسمون العمل`) : null,
+            n.agents > 1 ? t(`${n.agents} assistants share the work`, `${num(n.agents)} مساعدين يتقاسمون العمل`) : null,
             '/agent?tab=goals',
           )}
         </ul>

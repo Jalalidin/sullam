@@ -12,6 +12,7 @@ import { useI18n } from '../lib/i18n.tsx';
 import { navigate } from '../lib/router.tsx';
 import { useSession } from '../lib/session.tsx';
 import { desktop, inQuick } from '../lib/desktop.ts';
+import { useWorkMode } from '../shell/workMode.ts';
 import { refreshSummary } from '../lib/summary.ts';
 import { ACCEPT, LIMITS } from '../lib/files.ts';
 import type { AttachmentBrief, SearchHit } from '../lib/types.ts';
@@ -187,6 +188,8 @@ export function Composer({
 }) {
   const { t, tx, lang } = useI18n();
   const [prefs, setPrefs] = useState<Prefs>(load);
+  // Chat (desktop app only, shell/workMode.ts): Sullam answers and changes nothing.
+  const chatOnly = useWorkMode() === 'chat';
   const draftKey = threadId || (sideOf ? `side:${sideOf}` : task ? 'task' : projectId ? `project:${projectId}` : 'new');
   const [text, setText] = useState(() => initial || loadDraft(draftKey));
   const [sending, setSending] = useState(false);
@@ -423,12 +426,12 @@ export function Composer({
           prompt: threadId ? prompt : prompt + contextNote(),
           threadId: threadId || null,
           sideOf: (!threadId && sideOf) || undefined,
-          task: (!threadId && (task || (canBg && bg))) || undefined,
+          task: (!threadId && (task || (canBg && bg && !chatOnly))) || undefined,
           projectId: (!threadId && projectId) || undefined,
           deskId: deskId || null,
           aliasId: opts?.secondOpinion?.aliasId || (useAlias && !useAlias.isDefault ? useAlias.id : null),
           secondOpinion: (threadId && opts?.secondOpinion && true) || undefined,
-          rung: prefs.mode === 'ask' ? 'watch' : undefined,
+          rung: chatOnly ? 'watch' : undefined,
           web: web || undefined,
           // The thinking level belongs to the model in the box; another model starts at its own default.
           effort: (!opts?.secondOpinion && useEffort) || undefined,
@@ -760,7 +763,7 @@ export function Composer({
         : t('Add details, or just send', 'أضف التفاصيل أو أرسل مباشرة')
       : ready.length && !text
         ? t('Say what you need, or just send for a summary', 'اكتب ما تحتاجه، أو أرسل للحصول على ملخص')
-        : prefs.mode === 'ask'
+        : chatOnly
           ? t('Ask a question. Answers cite the Library and records.', 'اطرح سؤالًا. تستشهد الإجابات بالمكتبة والسجلات.')
           : ownPlaceholder
             ? ownPlaceholder
@@ -772,9 +775,9 @@ export function Composer({
   const popUp = !!compact;
   // On a phone the reply box rests as one pill (+, the field, the microphone, Talk or Send) while it is
   // empty and nothing is chosen for it; tapping into the field opens the full box (agent.css).
-  const one = narrow && !!compact && !text && !calling && !skills.length && !tray.items.length && !linkHint && !held && !queue?.length && !web && !(canBg && bg) && prefs.mode !== 'ask' && !(fixedDesk === undefined && desk) && voice.state !== 'recording' && !dict.active;
+  const one = narrow && !!compact && !text && !calling && !skills.length && !tray.items.length && !linkHint && !held && !queue?.length && !web && !(canBg && bg) && !chatOnly && !(fixedDesk === undefined && desk) && voice.state !== 'recording' && !dict.active;
   return (
-    <div className={cx('ag-composer', compact && 'compact', one && 'one', prefs.mode === 'ask' && 'ask', drag && 'dragging', voice.state === 'recording' && 'recording', dict.active && 'dictating')}>
+    <div className={cx('ag-composer', compact && 'compact', one && 'one', chatOnly && 'ask', drag && 'dragging', voice.state === 'recording' && 'recording', dict.active && 'dictating')}>
       {canTalk && !inQuick && <CallBar />}
       {menuOpen && trig?.kind === 'skill' && <SkillMenu items={skillHits} sel={sel} setSel={setSel} onPick={pickSkill} up={popUp} query={trig.query} />}
       {menuOpen && trig?.kind === 'mention' && <MentionMenu hits={mentionHits} busy={mention.busy} sel={sel} setSel={setSel} onPick={pickMention} up={popUp} query={trig.query} />}
@@ -903,10 +906,8 @@ export function Composer({
             desks={fixedDesk === undefined ? myDesks : null}
             deskId={deskId}
             canRunDesk={fixedDesk !== undefined || myDesks.length > 0}
-            background={canBg ? bg : null}
+            background={canBg && !chatOnly ? bg : null}
             onBackground={setBg}
-            askOnly={prefs.mode === 'ask'}
-            onAskOnly={(on) => save({ mode: on ? 'ask' : 'work' })}
             web={web}
             onWeb={setWeb}
             onFiles={() => fileInput.current?.click()}
@@ -926,15 +927,6 @@ export function Composer({
           />
           <input ref={fileInput} type="file" multiple accept={ACCEPT} hidden onChange={(e) => pickFiles(e.target)} />
           <input ref={photoInput} type="file" accept="image/*" capture="environment" hidden onChange={(e) => pickFiles(e.target)} />
-          {prefs.mode === 'ask' && (
-            <span className="ag-desk ag-ask" title={t('Answers from sources. Changes nothing. Switch it off here or from +.', 'إجابات من المصادر دون أي تغيير. أوقفه من هنا أو من +.')}>
-              <Icon name="message-circle" size={14} />
-              <span className="ellipsis">{t('Answer only', 'إجابة فقط')}</span>
-              <button type="button" onClick={() => save({ mode: 'work' })} aria-label={t('Let Sullam do work again', 'السماح لسُلّم بالعمل مجددًا')}>
-                <Icon name="x" size={12} />
-              </button>
-            </span>
-          )}
           {web && (
             <span className="ag-desk" title={t('Sullam searches the web before it answers this message.', 'يبحث سُلّم في الويب قبل أن يجيب عن هذه الرسالة.')}>
               <Icon name="globe" size={14} />

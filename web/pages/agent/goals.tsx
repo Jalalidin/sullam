@@ -89,7 +89,7 @@ const HOURS = [1, 2, 3, 4, 6, 12];
  * What runs by itself. For one person (stage 8B) the goals and the workflows are one list, each row saying
  * which it is, and Workflows leaves the sidebar; a team keeps the two apart.
  */
-/** owner: listed in one agent's details, a new goal is that agent's. */
+/** owner: listed in one agent's details, a new goal is that assistant's. */
 export function GoalList({ goals, templates, agents, onChange, owner }: { goals: Goal[]; templates: Template[]; agents: AgentInfo[]; onChange: () => void; owner?: string }) {
   const { t, tx } = useI18n();
   const { me } = useSession();
@@ -125,7 +125,7 @@ export function GoalList({ goals, templates, agents, onChange, owner }: { goals:
           ))}
         </div>
       ) : (
-        <p className="ag2-lead">{t('Goals are what the agent does without being asked: a brief every morning, a look at new mail, news on a topic. Start from one of these:', 'الأهداف هي ما يفعله الوكيل دون أن يُطلب منه: موجز كل صباح، أو نظرة على البريد الجديد، أو أخبار عن موضوع. ابدأ بأحدها:')}</p>
+        <p className="ag2-lead">{t('Goals are what the assistant does without being asked: a brief every morning, a look at new mail, news on a topic. Start from one of these:', 'الأهداف هي ما يفعله المساعد دون أن يُطلب منه: موجز كل صباح، أو نظرة على البريد الجديد، أو أخبار عن موضوع. ابدأ بأحدها:')}</p>
       )}
       {live.length < 3 && (
         <div className="ag2-starters">
@@ -412,7 +412,7 @@ function GoalForm({ goal, template, agents, owner, onClose, onSaved }: { goal?: 
           <textarea className="textarea" dir="auto" rows={4} value={brief} maxLength={4000} onChange={(e) => setBrief(e.target.value)} />
         </Field>
         {agents.length > 1 && (
-          <Field label={t('Agent', 'الوكيل')}>
+          <Field label={t('Assistant', 'المساعد')}>
             <select className="select" value={agentId || agents.find((a) => a.is_default)?.id || ''} onChange={(e) => setAgentId(agents.find((a) => a.id === e.target.value)?.is_default ? '' : e.target.value)}>
               {agents.map((a) => (
                 <option key={a.id} value={a.id}>
@@ -483,7 +483,7 @@ function GoalForm({ goal, template, agents, owner, onClose, onSaved }: { goal?: 
             <span className="tiny muted">{t('Runs with nothing new end quietly, with no notice.', 'المرات التي لا جديد فيها تنتهي بهدوء دون تنبيه.')}</span>
           </span>
         </label>
-        <Field label={t('Time limit', 'المهلة')} hint={t('The agent is stopped if one run takes longer.', 'يُوقَف الوكيل إذا استغرق تشغيل واحد وقتًا أطول.')}>
+        <Field label={t('Time limit', 'المهلة')} hint={t('The assistant is stopped if one run takes longer.', 'يُوقَف المساعد إذا استغرق تشغيل واحد وقتًا أطول.')}>
           <select className="select" value={minutes} onChange={(e) => setMinutes(Number(e.target.value))}>
             {[5, 10, 20, 30, 60, 120].map((m) => (
               <option key={m} value={m}>

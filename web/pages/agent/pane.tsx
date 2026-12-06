@@ -8,7 +8,7 @@ import { api, onPhone, useApi, useEvents } from '../../lib/api.ts';
 import { useI18n } from '../../lib/i18n.tsx';
 import { Link } from '../../lib/router.tsx';
 import { useSession } from '../../lib/session.tsx';
-import { cx, Icon, RelTime, Seg, Switch, rungLabel, toast, toastError } from '../../ui/index.tsx';
+import { cx, Icon, RelTime, Seg, Switch, toast, toastError } from '../../ui/index.tsx';
 import { BrowserView } from '../../agent/BrowserView.tsx';
 import { agentEvent } from '../../shell/agentStatus.ts';
 import { AgentFace, agentName, agentsChanged, type AgentBrief } from '../../shell/Agents.tsx';
@@ -150,24 +150,13 @@ export function AgentPane({ a, threadId, part, onClose }: { a: AgentBrief; threa
   );
 }
 
-/**
- * How far it goes on its own. Draft is what every agent does today: it asks before it sends or changes
- * anything. "Act and report" comes with the second check that looks at each step reaching outside.
- */
+/** How far it goes on its own, said in a sentence: it does the work and asks before anything leaves. */
 function Level() {
-  const { t, lang } = useI18n();
+  const { t } = useI18n();
   return (
     <section className="agp-sec">
       <h3>{t('How it acts', 'كيف يعمل')}</h3>
-      <div className="seg agp-level" role="radiogroup" aria-label={t('How it acts', 'كيف يعمل')}>
-        <button type="button" role="radio" aria-checked className="on">
-          {rungLabel('draft', lang)}
-        </button>
-        <button type="button" role="radio" aria-checked={false} disabled title={t('Comes with the second check, which looks at each step that reaches outside.', 'يأتي مع الفحص الثاني الذي يراجع كل خطوة تصل إلى الخارج.')}>
-          {rungLabel('act', lang)}
-        </button>
-      </div>
-      <p className="tiny muted">{t('It does the work and asks you before it sends or changes anything.', 'ينجز العمل ويستأذنك قبل أن يرسل أو يغيّر أي شيء.')}</p>
+      <p className="small">{t('It does the work on its own and asks you before it sends or changes anything.', 'ينجز العمل وحده ويستأذنك قبل أن يرسل أو يغيّر أي شيء.')}</p>
     </section>
   );
 }
@@ -266,24 +255,24 @@ function Rules({ d, onChange }: { d: PageData; onChange: () => void }) {
   if (!d.agentCap) return null;
   return (
     <section className="agp-sec">
-      <h3>{t('Agents', 'الوكلاء')}</h3>
+      <h3>{t('Assistants', 'المساعدون')}</h3>
       <label className="agp-rule">
         <span className="grow">
-          <span className="small">{t('Sullam may add agents without asking', 'يضيف سُلّم وكلاء دون سؤال')}</span>
+          <span className="small">{t('Sullam may add assistants without asking', 'يضيف سُلّم مساعدين دون سؤال')}</span>
           <span className="tiny muted">
             {d.makeAgents === 'free'
-              ? t('It adds one when a job needs a standing owner and tells you in the conversation.', 'يضيف وكيلًا حين يحتاج عملٌ إلى مسؤول دائم ويخبرك في المحادثة.')
-              : t('Now it shows you the new agent first, and one tap adds it.', 'الآن يعرض عليك الوكيل الجديد أولًا، ونقرة واحدة تضيفه.')}
+              ? t('It adds one when a job needs a standing owner and tells you in the conversation.', 'يضيف مساعدًا حين يحتاج عملٌ إلى مسؤول دائم ويخبرك في المحادثة.')
+              : t('Now it shows you the new assistant first, and one tap adds it.', 'الآن يعرض عليك المساعد الجديد أولًا، ونقرة واحدة تضيفه.')}
           </span>
         </span>
-        <Switch on={d.makeAgents === 'free'} disabled={onPhone()} onChange={(v) => void set({ makeAgents: v ? 'free' : 'ask' })} label={t('Sullam may add agents without asking', 'يضيف سُلّم وكلاء دون سؤال')} />
+        <Switch on={d.makeAgents === 'free'} disabled={onPhone()} onChange={(v) => void set({ makeAgents: v ? 'free' : 'ask' })} label={t('Sullam may add assistants without asking', 'يضيف سُلّم مساعدين دون سؤال')} />
       </label>
       <label className="agp-rule">
         <span className="grow">
-          <span className="small">{t('How many may be on', 'كم وكيلًا يعمل')}</span>
-          <span className="tiny muted">{t('Each agent that works on its own uses your AI plan.', 'كل وكيل يعمل بمفرده يستهلك من اشتراكك.')}</span>
+          <span className="small">{t('How many may be on', 'كم مساعدًا يعمل')}</span>
+          <span className="tiny muted">{t('Each assistant that works on its own uses your AI plan.', 'كل مساعد يعمل بمفرده يستهلك من اشتراكك.')}</span>
         </span>
-        <select className="select agp-cap" value={d.maxAgents} disabled={onPhone()} onChange={(e) => void set({ maxAgents: Number(e.target.value) })} aria-label={t('How many may be on', 'كم وكيلًا يعمل')}>
+        <select className="select agp-cap" value={d.maxAgents} disabled={onPhone()} onChange={(e) => void set({ maxAgents: Number(e.target.value) })} aria-label={t('How many may be on', 'كم مساعدًا يعمل')}>
           {Array.from({ length: d.agentCap.max - d.agentCap.min + 1 }, (_, i) => d.agentCap!.min + i).map((n) => (
             <option key={n} value={n} disabled={n < on}>
               {num(n)}

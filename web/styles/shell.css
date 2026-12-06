@@ -579,3 +579,9 @@ html.embed .main { padding-bottom: 0; }
 .new-agent-preview > span { display: flex; flex-direction: column; gap: 2px; min-width: 0; }
 .new-agent-preview b { font-size: var(--fs-read); font-weight: 600; overflow-wrap: anywhere; }
 
+/* Chat or Work, in the desktop app (Sidebar.tsx ModeTabs). */
+.side-mode { display: flex; flex-direction: column; gap: 5px; padding: 2px 10px 8px; }
+.side-mode .seg { display: flex; }
+.side-mode .seg button { flex: 1; justify-content: center; height: 28px; }
+.side-mode-note { padding-inline: 4px; }
+

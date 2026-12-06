@@ -187,8 +187,6 @@
 .agp-id-txt b { font-size: var(--fs-read); font-weight: 650; overflow-wrap: anywhere; }
 .agp-sec { display: flex; flex-direction: column; gap: 8px; }
 .agp-sec > h3 { font-size: var(--fs-small); font-weight: 600; color: var(--ink-3); }
-.agp-level { align-self: flex-start; }
-.agp-level button:disabled { color: var(--ink-4); cursor: not-allowed; }
 .agp-entry { display: flex; align-items: baseline; gap: 10px; padding-block: 6px; border-top: 1px solid var(--edge); }
 .agp-entry > .grow { min-width: 0; overflow-wrap: anywhere; }
 .agp-entry > .btn { align-self: center; }

@@ -1,4 +1,4 @@
-// The person's agents at the top of the sidebar's list: each with its picture, a dot while it works or
+// The person's assistants at the top of the sidebar's list: each with its picture, a dot while it works or
 // waits for them, and one for what it said that they have not read. A row opens the agent's own
 // conversation (/agent/:id); its menu pins, renames, pauses or archives it; "+" adds one.
 import { useEffect, useRef, useState } from 'react';
@@ -57,7 +57,7 @@ export function useAgents() {
   return q;
 }
 
-/** The picture beside an agent's name: the first agent's orb (with its state), or the picture the person picked. */
+/** The picture beside an agent's name: the first assistant's orb (with its state), or the picture the person picked. */
 export function AgentFace({ a, size = 20 }: { a: AgentBrief; size?: number }) {
   const s = useAgentStatus().data;
   if (a.is_default) return <Orb state={orbFor(s)} size={size} className="agent-orb" />;
@@ -91,7 +91,7 @@ export function AgentsGroup({ route }: { route: Route }) {
   const archive = async (a: AgentBrief) => {
     const ok = await confirmDialog({
       title: t(`Archive ${a.name}?`, `أرشفة ${a.name}؟`),
-      body: t('It stops working. Its routines move to your first agent; its conversation, journal and past work stay.', 'يتوقف عن العمل، وتنتقل مهامه الدورية إلى وكيلك الأول، وتبقى محادثته وسجله وعمله السابق.'),
+      body: t('It stops working. Its routines move to Sullam; its conversation, journal and past work stay.', 'يتوقف عن العمل، وتنتقل مهامه الدورية إلى سُلّم، وتبقى محادثته وسجله وعمله السابق.'),
       confirm: t('Archive', 'أرشفة'),
     });
     if (!ok) return;
@@ -113,20 +113,20 @@ export function AgentsGroup({ route }: { route: Route }) {
   return (
     <div className="side-group side-agents">
       <div className="caps">
-        <span className="grow">{t('Agents', 'الوكلاء')}</span>
+        <span className="grow">{t('Assistants', 'المساعدون')}</span>
         <button
           type="button"
           className="side-add"
-          onClick={() => (full ? toast(t(`You have ${on} agents on, which is your limit. Pause or archive one first.`, `لديك ${on} وكلاء يعملون، وهذا حدّك. أوقف أحدهم أو أرشفه أولًا.`)) : setAdding(true))}
-          title={t('New agent', 'وكيل جديد')}
-          aria-label={t('New agent', 'وكيل جديد')}
+          onClick={() => (full ? toast(t(`You have ${on} assistants on, which is your limit. Pause or archive one first.`, `لديك ${on} مساعدين يعملون، وهذا حدّك. أوقف أحدهم أو أرشفه أولًا.`)) : setAdding(true))}
+          title={t('New assistant', 'مساعد جديد')}
+          aria-label={t('New assistant', 'مساعد جديد')}
         >
           <Icon name="plus" size={14} />
         </button>
       </div>
       {list.map((a) =>
         renaming === a.id ? (
-          <NameField key={a.id} className="side-name" initial={agentName(a, t)} label={t('Name of the agent', 'اسم الوكيل')} onDone={(n) => void rename(a, n)} />
+          <NameField key={a.id} className="side-name" initial={agentName(a, t)} label={t('Name of the assistant', 'اسم المساعد')} onDone={(n) => void rename(a, n)} />
         ) : (
           <AgentRow key={a.id} a={a} on={here === a.id} items={menu(a)} />
         ),
@@ -227,14 +227,14 @@ function NewAgent({ onClose, onMade }: { onClose: () => void; onMade: (a: AgentB
     <Modal
       open
       onClose={onClose}
-      title={t('A new agent', 'وكيل جديد')}
+      title={t('A new assistant', 'مساعد جديد')}
       footer={
         <>
           <button className="btn ghost" onClick={onClose}>
             {t('Cancel', 'إلغاء')}
           </button>
           <button className="btn primary" disabled={!name.trim() || busy} onClick={make}>
-            {t('Add the agent', 'إضافة الوكيل')}
+            {t('Add the assistant', 'إضافة المساعد')}
           </button>
         </>
       }
@@ -252,7 +252,7 @@ function NewAgent({ onClose, onMade }: { onClose: () => void; onMade: (a: AgentB
         <Field label={t('Name', 'الاسم')}>
           <input className="input" dir="auto" value={name} maxLength={40} onChange={(e) => setName(e.target.value)} placeholder={t('Stall keeper', 'أمين الأجنحة')} autoFocus />
         </Field>
-        <Field label={t('Its job', 'عمله')} hint={t('In a line. The other agents see it, so each request goes to the right one.', 'في سطر. يراه الوكلاء الآخرون فيذهب كل طلب إلى صاحبه.')}>
+        <Field label={t('Its job', 'عمله')} hint={t('In a line. The other assistants see it, so each request goes to the right one.', 'في سطر. يراه المساعدون الآخرون فيذهب كل طلب إلى صاحبه.')}>
           <input className="input" dir="auto" value={job} maxLength={160} onChange={(e) => setJob(e.target.value)} placeholder={t('Looks after the stall bookings', 'يتابع حجوزات الأجنحة')} />
         </Field>
         <Field label={t('Picture', 'الصورة')}>

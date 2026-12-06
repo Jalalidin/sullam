@@ -74,14 +74,14 @@ export const agentNamed = (userId: string, name: string) => listAgents(userId).f
 
 export class AgentError extends Error {}
 
-const full = (userId: string) => `You have ${agentCap(userId)} agents on, which is your limit. Pause or archive one first, or raise the limit on the Agent page.`;
+const full = (userId: string) => `You have ${agentCap(userId)} assistants on, which is your limit. Pause or archive one first, or raise the limit in Sullam’s details.`;
 /** A name in use by any agent that is on or paused. */
 const nameTaken = (userId: string, name: string, but?: string) => listRoster(userId).some((a) => a.id !== but && a.name.toLowerCase() === name.trim().toLowerCase());
 
 export function insertAgent(p: { userId: string; name: string; purpose?: string; instructions?: string; aliasId?: string | null; tools?: string[] | null; madeBy?: 'person' | 'assistant'; madeIn?: string | null; pic?: string | null }): AgentRow {
   defaultAgent(p.userId);
   if (!agentRoom(p.userId)) throw new AgentError(full(p.userId));
-  if (nameTaken(p.userId, p.name)) throw new AgentError('Another agent has that name.');
+  if (nameTaken(p.userId, p.name)) throw new AgentError('Another assistant has that name.');
   const id = uid('agt_');
   const at = now();
   run(
@@ -106,7 +106,7 @@ export function insertAgent(p: { userId: string; name: string; purpose?: string;
 export function updateAgent(id: string, p: Partial<{ name: string; purpose: string; instructions: string; aliasId: string | null; tools: string[] | null; pic: string | null; pinned: boolean }>) {
   const a = getAgent(id);
   if (!a) return undefined;
-  if (p.name && p.name.toLowerCase() !== a.name.toLowerCase() && nameTaken(a.user_id, p.name, a.id)) throw new AgentError('Another agent has that name.');
+  if (p.name && p.name.toLowerCase() !== a.name.toLowerCase() && nameTaken(a.user_id, p.name, a.id)) throw new AgentError('Another assistant has that name.');
   run(
     'UPDATE resident_agents SET name = ?, purpose = ?, instructions = ?, alias_id = ?, tools_json = ?, pic = ?, pinned = ?, updated_at = ? WHERE id = ?',
     p.name ?? a.name,

@@ -256,11 +256,8 @@ button.chat-work-line:focus-visible { outline: none; box-shadow: var(--focus); }
 .hp-row:hover { text-decoration: none; }
 .hp-row + .hp-row::before { content: ""; position: absolute; top: 0; inset-inline: 64px 0; height: 1px; background: var(--edge); }
 .hp-row:active { background: var(--fill); }
-/* An agent's face: its initials on its own tone; while it works, a ring turns slowly around it. */
+/* An assistant's picture, which shows by itself when it is working. */
 .hp-av { position: relative; flex: none; display: grid; place-items: center; }
-.hp-av .avatar { width: 36px; height: 36px; font-size: var(--fs-small); }
-.hp-av.live::after { content: ""; position: absolute; inset: -4px; border-radius: 50%; border: 2px solid transparent; border-top-color: var(--spark); animation: spin 1.6s linear infinite; }
-@media (prefers-reduced-motion: reduce) { .hp-av.live::after { animation: none; } }
 .hp-ico { flex: none; display: grid; place-items: center; width: 36px; height: 36px; border-radius: 50%; background: var(--fill); color: var(--ink-2); }
 .hp-txt { flex: 1; min-width: 0; display: flex; flex-direction: column; gap: 2px; }
 .hp-txt b { font-weight: 600; font-size: var(--fs-body); }

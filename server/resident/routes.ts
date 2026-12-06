@@ -123,7 +123,7 @@ function readGoal(b: any, userId: string, partial: boolean) {
   }
   if (!partial || b.brief !== undefined) {
     out.brief = text(b.brief, 4000);
-    if (!out.brief) return 'Say what the agent should do';
+    if (!out.brief) return 'Say what the assistant should do';
   }
   if (!partial || b.when !== undefined) {
     const w = readWhen(b.when ?? { kind: 'manual' });
@@ -141,7 +141,7 @@ function readGoal(b: any, userId: string, partial: boolean) {
   if (b.tools !== undefined) out.tools = toolList(b.tools);
   if (b.agentId !== undefined) {
     const a = b.agentId ? getAgent(String(b.agentId)) : undefined;
-    if (b.agentId && (!a || a.user_id !== userId || a.status !== 'on')) return 'Pick one of your agents';
+    if (b.agentId && (!a || a.user_id !== userId || a.status !== 'on')) return 'Pick one of your assistants';
     // The default agent is stored as no agent, so a goal follows whichever agent is the default.
     out.agentId = a && !a.is_default ? a.id : null;
   }
@@ -214,9 +214,9 @@ residentRouter.post('/tickets', async (c) => {
   const u = c.get('user');
   const b = await body(c);
   const brief = text(b.brief, 4000);
-  if (!brief) return c.json({ error: 'Say what the agent should do' }, 400);
+  if (!brief) return c.json({ error: 'Say what the assistant should do' }, 400);
   const ag = b.agentId ? getAgent(String(b.agentId)) : undefined;
-  if (b.agentId && (!ag || ag.user_id !== u.id || ag.status !== 'on')) return c.json({ error: 'Pick one of your agents' }, 400);
+  if (b.agentId && (!ag || ag.user_id !== u.id || ag.status !== 'on')) return c.json({ error: 'Pick one of your assistants' }, 400);
   const r = submit({ userId: u.id, source: 'manual', why: 'You asked for it', brief, title: text(b.title, 120) || brief.slice(0, 80), agentId: ag?.id ?? null });
   if ('skipped' in r) return c.json({ error: u.locale === 'ar' ? r.skipped.ar : r.skipped.en }, 409);
   return c.json({ ticket: ticketView(r.ticket) });
@@ -331,7 +331,7 @@ residentRouter.post('/agents', async (c) => {
 residentRouter.patch('/agents/:id', async (c) => {
   const u = c.get('user');
   const a0 = myAgent(c);
-  if (!a0) return c.json({ error: 'Agent not found' }, 404);
+  if (!a0) return c.json({ error: 'Assistant not found' }, 404);
   const p = readAgent(await body(c), u.id, true);
   if (typeof p === 'string') return c.json({ error: p }, 400);
   try {
@@ -348,8 +348,8 @@ residentRouter.patch('/agents/:id', async (c) => {
 residentRouter.post('/agents/:id/pause', async (c) => {
   const u = c.get('user');
   const a = myAgent(c);
-  if (!a) return c.json({ error: 'Agent not found' }, 404);
-  if (a.is_default) return c.json({ error: 'The first agent stays on. Pause everything with the Pause button instead.' }, 400);
+  if (!a) return c.json({ error: 'Assistant not found' }, 404);
+  if (a.is_default) return c.json({ error: 'Sullam stays on. Pause everything with the Pause button in its details instead.' }, 400);
   const paused = (await body(c)).paused !== false;
   try {
     pauseAgent(a.id, paused);
@@ -365,8 +365,8 @@ residentRouter.post('/agents/:id/pause', async (c) => {
 residentRouter.post('/agents/:id/archive', (c) => {
   const u = c.get('user');
   const a = myAgent(c);
-  if (!a) return c.json({ error: 'Agent not found' }, 404);
-  if (a.is_default) return c.json({ error: 'The first agent stays. Change it instead.' }, 400);
+  if (!a) return c.json({ error: 'Assistant not found' }, 404);
+  if (a.is_default) return c.json({ error: 'Sullam stays. Change it instead.' }, 400);
   archiveAgent(a.id);
   record({ actor: u.id, actorType: 'user', action: 'agent.archived', subject: a.id, summary: `Archived the agent ${a.name}` });
   syncSchedules();
@@ -376,13 +376,13 @@ residentRouter.post('/agents/:id/archive', (c) => {
 /** The agent's own conversation, made with its greeting the first time it is opened. */
 residentRouter.get('/agents/:id/chat', (c) => {
   const a = myAgent(c);
-  if (!a) return c.json({ error: 'Agent not found' }, 404);
+  if (!a) return c.json({ error: 'Assistant not found' }, 404);
   return c.json({ threadId: agentChat(a), agent: agentView(getAgent(a.id)!) });
 });
 
 residentRouter.get('/agents/:id/journal', (c) => {
   const a = myAgent(c);
-  if (!a) return c.json({ error: 'Agent not found' }, 404);
+  if (!a) return c.json({ error: 'Assistant not found' }, 404);
   return c.json({ entries: listEntries(a.id, Math.min(200, Number(c.req.query('limit') || 60))).map(entryView) });
 });
 
@@ -508,7 +508,7 @@ residentRouter.patch('/prefs', async (c) => {
   if (b.maxAgents !== undefined) {
     const n = Number(b.maxAgents);
     if (!Number.isInteger(n) || n < AGENT_CAP.min || n > AGENT_CAP.max) return c.json({ error: `The limit must be ${AGENT_CAP.min} to ${AGENT_CAP.max}.` }, 400);
-    if (n < listAgents(u.id).length) return c.json({ error: `You have ${listAgents(u.id).length} agents on. Pause or archive some first.` }, 400);
+    if (n < listAgents(u.id).length) return c.json({ error: `You have ${listAgents(u.id).length} assistants on. Pause or archive some first.` }, 400);
     p.maxAgents = n;
   }
   if (b.makeAgents !== undefined) {

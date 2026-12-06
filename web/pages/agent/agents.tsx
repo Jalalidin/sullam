@@ -64,7 +64,7 @@ export function AgentForm({ agent, onClose, onSaved }: { agent?: AgentInfo; onCl
       const body = { name: agent?.is_default && name === nameOf(agent) ? agent.name : name, purpose, instructions, aliasId: alias || null, ...(agent?.is_default ? {} : { pic: writePic(pic) }) };
       if (agent) await api(`resident/agents/${agent.id}`, { method: 'PATCH', body });
       else await api('resident/agents', { body });
-      toast(agent ? t('Saved', 'تم الحفظ') : t('Agent added', 'تمت إضافة الوكيل'), { tone: 'ok' });
+      toast(agent ? t('Saved', 'تم الحفظ') : t('Assistant added', 'تمت إضافة المساعد'), { tone: 'ok' });
       onSaved();
       onClose();
     } catch (e) {
@@ -75,7 +75,7 @@ export function AgentForm({ agent, onClose, onSaved }: { agent?: AgentInfo; onCl
   };
   const archive = async () => {
     if (!agent) return;
-    const ok = await confirmDialog({ title: t('Archive this agent?', 'أرشفة هذا الوكيل؟'), body: t('It stops working. Its goals move to your first agent; its journal and past work stay.', 'يتوقف عن العمل، وتنتقل أهدافه إلى وكيلك الأول، ويبقى سجله وعمله السابق.'), confirm: t('Archive', 'أرشفة') });
+    const ok = await confirmDialog({ title: t('Archive this assistant?', 'أرشفة هذا المساعد؟'), body: t('It stops working. Its goals move to Sullam; its journal and past work stay.', 'يتوقف عن العمل، وتنتقل أهدافه إلى سُلّم، ويبقى سجله وعمله السابق.'), confirm: t('Archive', 'أرشفة') });
     if (!ok) return;
     try {
       await api(`resident/agents/${agent.id}/archive`, { body: {} });
@@ -101,7 +101,7 @@ export function AgentForm({ agent, onClose, onSaved }: { agent?: AgentInfo; onCl
       open
       onClose={onClose}
       icon={<Icon name="bot" />}
-      title={agent ? nameOf(agent) : t('A new agent', 'وكيل جديد')}
+      title={agent ? nameOf(agent) : t('A new assistant', 'مساعد جديد')}
       footer={
         <>
           {agent && !agent.is_default && (
@@ -119,17 +119,17 @@ export function AgentForm({ agent, onClose, onSaved }: { agent?: AgentInfo; onCl
             {t('Cancel', 'إلغاء')}
           </button>
           <button className="btn primary" disabled={!name.trim() || busy} onClick={save}>
-            {agent ? t('Save', 'حفظ') : t('Add the agent', 'إضافة الوكيل')}
+            {agent ? t('Save', 'حفظ') : t('Add the assistant', 'إضافة المساعد')}
           </button>
         </>
       }
     >
       <div className="ag2-form">
-        <Field label={t('Name', 'الاسم')} hint={agent?.is_default ? undefined : t('On the phone, start a message with @ and this name to ask this agent.', 'على الهاتف، ابدأ الرسالة بـ @ وهذا الاسم لتسأل هذا الوكيل.')}>
+        <Field label={t('Name', 'الاسم')} hint={agent?.is_default ? undefined : t('On the phone, start a message with @ and this name to ask this agent.', 'على الهاتف، ابدأ الرسالة بـ @ وهذا الاسم لتسأل هذا المساعد.')}>
           <input className="input" dir="auto" value={name} maxLength={40} onChange={(e) => setName(e.target.value)} placeholder={t('Research', 'البحث')} autoFocus={!agent} />
         </Field>
         {!agent?.is_default && (
-          <Field label={t('Its job', 'عمله')} hint={t('The one job this agent owns, in a line. The other agents see it, so each request goes to the right one.', 'العمل الوحيد الذي يتولاه هذا الوكيل، في سطر. يراه الوكلاء الآخرون فيذهب كل طلب إلى صاحبه.')}>
+          <Field label={t('Its job', 'عمله')} hint={t('The one job this assistant owns, in a line. The other assistants see it, so each request goes to the right one.', 'العمل الوحيد الذي يتولاه هذا المساعد، في سطر. يراه المساعدون الآخرون فيذهب كل طلب إلى صاحبه.')}>
             <input className="input" dir="auto" value={purpose} maxLength={160} onChange={(e) => setPurpose(e.target.value)} placeholder={t('Watches my inbox and tells me each morning what matters', 'يراقب بريدي ويخبرني كل صباح بالمهم')} />
           </Field>
         )}
@@ -158,12 +158,12 @@ export function AgentForm({ agent, onClose, onSaved }: { agent?: AgentInfo; onCl
             ))}
           </select>
         </Field>
-        <Field label={t('Instructions', 'التعليمات')} hint={t('What this agent is for and how it should work. It follows them in every goal and message it handles.', 'لأي عمل هذا الوكيل وكيف يعمل. يتبعها في كل هدف ورسالة يتولاها.')}>
+        <Field label={t('Instructions', 'التعليمات')} hint={t('What this assistant is for and how it should work. It follows them in every goal and message it handles.', 'لأي عمل هذا المساعد وكيف يعمل. يتبعها في كل هدف ورسالة يتولاها.')}>
           <textarea className="textarea" dir="auto" rows={5} value={instructions} maxLength={4000} onChange={(e) => setInstructions(e.target.value)} placeholder={t('Example: keep answers to five bullet points; I work Sunday to Thursday.', 'مثال: اجعل الردود خمس نقاط؛ أعمل من الأحد إلى الخميس.')} />
         </Field>
         <p className="tiny muted ag2-form-note">
           <Icon name="shield-check" size={12} />
-          {t('Every agent asks before it sends or changes anything, whatever its instructions say.', 'كل وكيل يستأذنك قبل أن يرسل أو يغيّر أي شيء، مهما قالت تعليماته.')}
+          {t('Every assistant asks before it sends or changes anything, whatever its instructions say.', 'كل مساعد يستأذنك قبل أن يرسل أو يغيّر أي شيء، مهما قالت تعليماته.')}
         </p>
       </div>
     </Modal>
