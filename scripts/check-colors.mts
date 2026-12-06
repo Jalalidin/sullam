@@ -8,7 +8,7 @@ import { join, relative } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { paletteCss } from './gen-palette.mts';
 import { faviconSvg, macIconSvg } from './gen-appicon.mts';
-import { BRAND_PRESETS, DEFAULT_BRAND, ICON_TILE, ROLES, SPARK_GLOW, avatarColors, contrast, primitives, resolveRoles, type Theme } from '../web/lib/palette.ts';
+import { AGENT_TONES, BRAND_PRESETS, DEFAULT_BRAND, ICON_TILE, ROLES, SPARK_GLOW, avatarColors, contrast, primitives, resolveRoles, type Theme } from '../web/lib/palette.ts';
 
 const root = fileURLToPath(new URL('..', import.meta.url));
 const errors: string[] = [];
@@ -67,6 +67,7 @@ for (const brand of brands)
     check(glow >= 3, `${brand} ${theme}: --spark-on-dark on the brand tile is ${glow.toFixed(2)}:1 (needs 3)`);
   }
 for (const a of avatarColors()) check(contrast('#ffffff', a) >= 4.5, `avatar ${a}: white initials only ${contrast('#ffffff', a).toFixed(2)}:1`);
+for (const [id, x] of Object.entries(AGENT_TONES)) check(contrast(x.eye, x.fill) >= 3, `agent tone ${id}: its rungs only ${contrast(x.eye, x.fill).toFixed(2)}:1`);
 
 // 3. No colour literals outside the palette layers. Masks may use #000 (it is an alpha, not a colour).
 const ALLOWED = new Set(['web/styles/palette.css', 'web/styles/tokens.css', 'web/lib/palette.ts']);

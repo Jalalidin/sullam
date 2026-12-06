@@ -134,11 +134,13 @@ router.get('/threads/:id', (c) => {
   const listed = new Set(recent.map((j) => j.id));
   const older = [...shown].filter((jid) => !listed.has(jid)).map((jid) => S.getJob(jid)).filter((j): j is S.JobRow => !!j && j.thread_id === t.id);
   const own = [...older, ...recent];
-  // A branch keeps the work behind the answers it copied, so "Worked for 12s" and Proof still open.
+  // A branch keeps the work behind the answers it copied, so "Worked for 12s" and Proof still open. An
+  // agent's own conversation shows the runs it did elsewhere the same way, live while they work.
   const have = new Set(own.map((j) => j.id));
+  const runs = t.kind === 'agent_chat';
   const copied =
-    t.branch_seq != null
-      ? [...new Set(messages.filter((m) => m.job_id && !have.has(m.job_id)).map((m) => m.job_id!))].map((id) => S.getJob(id)).filter((j): j is S.JobRow => !!j && j.user_id === t.user_id && !ACTIVE.includes(j.status))
+    t.branch_seq != null || runs
+      ? [...new Set(messages.filter((m) => m.job_id && !have.has(m.job_id)).map((m) => m.job_id!))].map((id) => S.getJob(id)).filter((j): j is S.JobRow => !!j && j.user_id === t.user_id && (runs || !ACTIVE.includes(j.status)))
       : [];
   const jobs = [...copied, ...own];
   const jobIds = jobs.map((j) => j.id);
@@ -202,7 +204,7 @@ router.delete('/threads/:id', (c) => {
   const t = S.getThread(c.req.param('id'));
   if (!t || t.user_id !== u.id) return c.json({ error: 'Conversation not found' }, 404);
   const ar = u.locale === 'ar';
-  if (t.kind === 'meeting' || t.kind === 'agent') return c.json({ error: ar ? 'لا يمكن حذف هذا النوع من المحادثات من هنا.' : 'This kind of conversation cannot be deleted from here.' }, 400);
+  if (t.kind === 'meeting' || t.kind === 'agent' || t.kind === 'agent_chat') return c.json({ error: ar ? 'لا يمكن حذف هذا النوع من المحادثات من هنا.' : 'This kind of conversation cannot be deleted from here.' }, 400);
   if (S.threadBusy(t.id)) return c.json({ error: ar ? 'ما زال Sullam يعمل في هذه المحادثة. أوقفه أولًا ثم احذفها.' : 'Sullam is still working in this conversation. Stop it first, then delete.' }, 409);
   const keepWork = !isPersonal();
   const gone = S.deleteThread(t.id, keepWork);

@@ -121,7 +121,7 @@ export function Reach() {
               <b>Telegram</b>
               <span>{tg?.paired ? (tg.forward ? t(`On, through @${tg.bot}.`, `مفعّل عبر ‎@${tg.bot}.`) : t(`Paired with @${tg.bot}, but not sending.`, `مقترن بـ ‎@${tg.bot} لكنه لا يرسل.`)) : t('Not set up.', 'غير مُعدّ.')}</span>
             </div>
-            <Link to="/agent" className="btn sm">
+            <Link to="/agent?tab=phone" className="btn sm">
               {tg?.paired ? t('Change', 'تغيير') : t('Set up', 'إعداد')}
             </Link>
           </div>

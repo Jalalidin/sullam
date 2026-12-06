@@ -12,6 +12,7 @@ Every finished update gets a version number, an entry here, a `vX.Y.Z` git tag a
 - `CONTRIBUTING.md`, `SECURITY.md` (private vulnerability reporting), issue forms and a pull request template.
 
 ### Changed
+- Each agent is now one conversation. The sidebar lists the agents at the top (Sullam first, then helpers, each with its own picture); an agent's page shows only its conversation, where work it does on its own appears live and then as its report, and its name at the top opens its details (how it acts, goals, its browser, its journal, files, and for Sullam itself reminders, long work and the phone). New helpers get a name, one job and a picture from sixteen shapes and fourteen tones. The Agent dashboard with its tabs is gone; links to it open the matching part of the details.
 - The README is now a short overview with a screenshot, quick start and links. Its full content moved into `docs/INSTALL.md` (installing and configuring), `docs/GUIDE.md` (what each part does, and known limits) and `docs/DEMO.md` (the ten-minute demo). `docs/README.md` lists every document.
 
 ## [0.9.2] - 2026-12-02 (pre-release)

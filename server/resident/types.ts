@@ -49,6 +49,12 @@ export interface AgentRow {
   made_by: 'person' | 'assistant';
   /** The conversation it was made in, when the assistant made it. */
   made_in: string | null;
+  /** Its own conversation (agent-chat.ts), made the first time it is opened or does something. */
+  thread_id?: string | null;
+  /** Its picture: a shape and a tone, "shape:tone" (web/ui/agent-pic.tsx). Null: one is chosen from its id. */
+  pic?: string | null;
+  /** Listed first under Agents. */
+  pinned?: number;
   created_at: string;
   updated_at: string;
 }

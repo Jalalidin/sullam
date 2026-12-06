@@ -154,7 +154,7 @@ function SideChats({ threadId, sideId }: { threadId: string; sideId: string | nu
 }
 
 /** The Files tab: what the person attached to the conversation, and the sources its answers used. */
-function ThreadFiles({ threadId }: { threadId: string }) {
+export function ThreadFiles({ threadId }: { threadId: string }) {
   const { t, num } = useI18n();
   const text = useAttText();
   const { data, error, loading, reload } = useApi<{ attachments: AttachmentBrief[]; sources: Citation[] }>(`threads/${threadId}/files`);

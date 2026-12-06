@@ -89,7 +89,8 @@ const HOURS = [1, 2, 3, 4, 6, 12];
  * What runs by itself. For one person (stage 8B) the goals and the workflows are one list, each row saying
  * which it is, and Workflows leaves the sidebar; a team keeps the two apart.
  */
-export function GoalList({ goals, templates, agents, onChange }: { goals: Goal[]; templates: Template[]; agents: AgentInfo[]; onChange: () => void }) {
+/** owner: listed in one agent's details, a new goal is that agent's. */
+export function GoalList({ goals, templates, agents, onChange, owner }: { goals: Goal[]; templates: Template[]; agents: AgentInfo[]; onChange: () => void; owner?: string }) {
   const { t, tx } = useI18n();
   const { me } = useSession();
   const one = me?.workspace?.kind === 'personal';
@@ -141,7 +142,7 @@ export function GoalList({ goals, templates, agents, onChange }: { goals: Goal[]
             ))}
         </div>
       )}
-      {editing && <GoalForm goal={editing.goal} template={editing.template} agents={agents} onClose={() => setEditing(null)} onSaved={onChange} />}
+      {editing && <GoalForm goal={editing.goal} template={editing.template} agents={agents} owner={owner} onClose={() => setEditing(null)} onSaved={onChange} />}
     </section>
   );
 }
@@ -327,10 +328,10 @@ export function statusText(s: Ticket['status'], t: (en: string, ar: string) => s
 }
 
 /** Add or change a goal. A starter fills it in; watching picks from what this person has shared or connected. */
-function GoalForm({ goal, template, agents, onClose, onSaved }: { goal?: Goal; template?: Template; agents: AgentInfo[]; onClose: () => void; onSaved: () => void }) {
+function GoalForm({ goal, template, agents, owner, onClose, onSaved }: { goal?: Goal; template?: Template; agents: AgentInfo[]; owner?: string; onClose: () => void; onSaved: () => void }) {
   const { t, tx } = useI18n();
   const nameOf = useAgentName();
-  const [agentId, setAgentId] = useState(goal?.agent_id ?? '');
+  const [agentId, setAgentId] = useState(goal?.agent_id ?? (owner && !agents.find((a) => a.id === owner)?.is_default ? owner : ''));
   const src = useApi<Sources>('resident/sources');
   const [title, setTitle] = useState(goal?.title ?? (template ? tx(template.title) : ''));
   const [brief, setBrief] = useState(goal?.brief ?? (template ? tx(template.brief) : ''));

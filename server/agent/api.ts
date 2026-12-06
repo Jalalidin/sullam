@@ -91,6 +91,19 @@ let agentResolver: AgentResolver | null = null;
 export function setAgentResolver(fn: AgentResolver) {
   agentResolver = fn;
 }
+/** Which of the person's agents owns a conversation (its own conversation), and the model it uses. */
+type ChatAgentResolver = (threadId: string, userId: string) => { agent: AgentBrief; aliasId: string | null } | null;
+let chatAgentResolver: ChatAgentResolver | null = null;
+export function setChatAgentResolver(fn: ChatAgentResolver) {
+  chatAgentResolver = fn;
+}
+export function chatAgent(threadId: string, userId: string) {
+  try {
+    return chatAgentResolver?.(threadId, userId) ?? null;
+  } catch {
+    return null;
+  }
+}
 export function defaultAgentBrief(userId: string): AgentBrief | null {
   try {
     return agentResolver?.(userId) ?? null;

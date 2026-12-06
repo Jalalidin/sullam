@@ -6,7 +6,9 @@ import { registerAttentionSource } from '../agent/attention.ts';
 import { registerActorNamer } from '../modules/registry.ts';
 import './store.ts';
 import { defaultAgent, journalBrief } from './agents.ts';
-import { setAgentResolver } from '../agent/api.ts';
+import { setAgentResolver, setChatAgentResolver } from '../agent/api.ts';
+import { chatAs, runSettled } from './agent-chat.ts';
+import { onSettled } from './worker.ts';
 import { registerResidentTools } from './tools.ts';
 import { registerAgentTools } from './agent-tools.ts';
 import { residentRouter } from './routes.ts';
@@ -48,6 +50,9 @@ export const feature: Feature = {
       const a = defaultAgent(userId);
       return { id: a.id, name: a.name, instructions: a.instructions, journal: journalBrief(a.id) };
     });
+    // An agent's own conversation is worked on as that agent; its runs end up there too.
+    setChatAgentResolver(chatAs);
+    onSettled(runSettled);
   },
   start() {
     syncSchedules();

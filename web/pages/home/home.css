@@ -316,3 +316,22 @@ a.chat-shaped-item:focus-visible { outline: none; box-shadow: var(--focus); bord
   body.printing-chat .chat-bubble { border: 1px solid GrayText; background: none; }
   body.printing-chat .chat-block { break-inside: avoid-page; }
 }
+
+/* An agent's own conversation (pages/agent): a run it did on its own sits above its report, and the
+   choices of a question are lettered so they can be answered by letter. */
+.chat-run-head { display: flex; align-items: center; gap: 6px; min-width: 0; min-height: 26px; color: var(--ink-3); font-size: var(--fs-small); }
+.chat-run-head > svg { flex: none; }
+.chat-run-head > .ellipsis { min-width: 0; }
+.chat-run-head b { font-weight: 600; color: var(--ink-2); }
+.chat-run-when { flex: none; }
+.chat-run-when::before { content: "·"; margin-inline-end: 6px; }
+.chat-run-head.ended > svg { color: var(--danger); }
+.chat-run-head > .btn { flex: none; }
+.chat-run-head > .btn:first-of-type { margin-inline-start: 4px; }
+.chat-run-open { flex: none; display: grid; place-items: center; width: 24px; height: 24px; border-radius: var(--r-xs); color: var(--ink-3); }
+.chat-run-open:hover { background: var(--fill); color: var(--ink); }
+.chat-run-open:focus-visible { outline: none; box-shadow: var(--focus); }
+.chat-agent .ag-options { counter-reset: choice; }
+.chat-agent .ag-options > .btn::before { counter-increment: choice; content: counter(choice, upper-alpha); display: inline-grid; place-items: center; width: 18px; height: 18px; margin-inline-start: -4px; border-radius: var(--r-2xs); background: var(--fill-2); font-size: var(--fs-micro); font-weight: 650; }
+:root[dir="rtl"] .chat-agent .ag-options > .btn::before { content: counter(choice, arabic-indic); }
+

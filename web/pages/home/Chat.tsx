@@ -1,7 +1,7 @@
 // One conversation: messages, the work behind each answer (one quiet line: the step in hand while
 // it runs, "Worked for 12s · 6 steps" afterwards), approvals and questions as cards, and cited sources.
 import { errorText } from '../../lib/errors.ts';
-import { Fragment, memo, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore, type RefObject } from 'react';
+import { Fragment, memo, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore, type ReactNode, type RefObject } from 'react';
 import { api, ApiError, useApi, useEvents, useOnReconnect } from '../../lib/api.ts';
 import { useI18n, isArabic } from '../../lib/i18n.tsx';
 import { firstWords, takeJustSent } from '../../lib/speed.ts';
@@ -53,12 +53,36 @@ interface Message {
     next?: string[];
     /** What shaped the answer (stage 7D, server/agent/harness.ts shapedBy); sent to the owner only. */
     used?: Shaped;
+    /** Work an agent did on its own, posted into its conversation (server/resident/agent-chat.ts). */
+    run?: RunMeta;
+    /** An agent's first words in its own conversation. */
+    greeting?: boolean;
   } | null;
   created_at: string;
 }
 type Job = JobBrief & { steps: number; live: boolean; /** Answer text written so far, sent when the page loads mid-answer. */ partial?: string; /** What the model has thought so far, likewise. */ thought?: string };
 /** chat: an ordinary conversation. branch: a copy that continues on its own. side: a chat about another conversation. task: handed to the agent. */
-type ThreadKind = 'chat' | 'branch' | 'side' | 'task' | 'meeting' | 'agent';
+type ThreadKind = 'chat' | 'branch' | 'side' | 'task' | 'meeting' | 'agent' | 'agent_chat';
+/** A run an agent did on its own: what started it, where the work itself is, and how it ended. */
+interface RunMeta {
+  ticket: string;
+  thread: string | null;
+  title: string;
+  source: 'goal' | 'watch' | 'phone' | 'manual' | 'long';
+  status?: string;
+  note?: { en: string; ar: string } | null;
+  /** Tried again or set aside: it asks for nothing more. */
+  settled?: boolean;
+}
+/**
+ * An agent's own page (pages/agent) shows its conversation here, with its own top bar in place of the
+ * conversation's, its name in the message box, and nothing opening beside the chat by itself.
+ */
+export interface AgentSlot {
+  head: ReactNode;
+  placeholder: string;
+  note: ReactNode;
+}
 interface ThreadData {
   thread: { id: string; title: string; desk_id: string | null; pinned: number; user_id: string; kind: ThreadKind; parent_id: string | null; branch_seq: number | null; /** Set on a copy kept from before an edit. */ version_of?: string | null; /** The project it sits in (server/projects). */ project_id: string | null };
   /** The conversation this one was branched from, or is a side chat of. */
@@ -315,7 +339,7 @@ const byJob = <T extends { job_id: string }>(rows: T[] | undefined) => {
 };
 
 /** `variant="side"` is a side chat inside the right-hand panel: no top bar, a narrow column, nothing that opens the panel. */
-export function ChatPage({ id, variant = 'page' }: { id: string; variant?: 'page' | 'side' }) {
+export function ChatPage({ id, variant = 'page', agent }: { id: string; variant?: 'page' | 'side'; agent?: AgentSlot }) {
   const side = variant === 'side';
   const { t, tx, lang } = useI18n();
   const { me } = useSession();
@@ -366,8 +390,15 @@ export function ChatPage({ id, variant = 'page' }: { id: string; variant?: 'page
     window.addEventListener('sullam:threads', refresh);
     return () => window.removeEventListener('sullam:threads', refresh);
   }, [refresh]);
-  useEvents([`thread:${id}`], (ev) => {
-    if (ev.type === 'message.added') {
+  // An agent's runs work in conversations of their own: their progress is followed by job.
+  const runJobs = useMemo(() => (data?.messages || []).filter((m) => m.meta?.run && m.job_id && !m.content).map((m) => `job:${m.job_id}`), [data?.messages]);
+  useEvents([`thread:${id}`, ...runJobs], (ev) => {
+    if (ev.type === 'message.updated') {
+      setData((d) => (d ? { ...d, messages: d.messages.map((m) => (m.id === ev.data.id ? ev.data : m)) } : d));
+      refresh();
+    } else if (ev.type === 'message.removed') {
+      setData((d) => (d ? { ...d, messages: d.messages.filter((m) => m.id !== ev.data.id) } : d));
+    } else if (ev.type === 'message.added') {
       setData((d) => (d && !d.messages.some((m) => m.id === ev.data.id) ? { ...d, messages: [...d.messages, ev.data] } : d));
       if (ev.data.role === 'user') setSending(null);
       if (ev.data.role === 'assistant' && ev.data.job_id) live.clear(ev.data.job_id);
@@ -424,6 +455,11 @@ export function ChatPage({ id, variant = 'page' }: { id: string; variant?: 'page
   useEffect(() => {
     if (meeting) navigate(`/meeting/${id}`, { replace: true });
   }, [meeting, id]);
+  // An agent's own conversation opens on the agent's page, with its details beside it.
+  const agentsOwn = !side && !agent && data?.thread.kind === 'agent_chat';
+  useEffect(() => {
+    if (agentsOwn) navigate(`/agent?thread=${id}`, { replace: true });
+  }, [agentsOwn, id]);
   useEffect(() => {
     const el = scroller.current;
     const inner = column.current;
@@ -464,7 +500,8 @@ export function ChatPage({ id, variant = 'page' }: { id: string; variant?: 'page
       else {
         const b = [...out].reverse().find((x) => x.user?.job_id && x.user.job_id === m.job_id && !x.answer);
         if (b) b.answer = m;
-        else out.push({ answer: m });
+        // A run an agent did on its own stands alone, with the work behind it.
+        else out.push({ answer: m, job: m.meta?.run && m.job_id ? jobs.get(m.job_id) : undefined });
       }
     }
     return out;
@@ -479,7 +516,9 @@ export function ChatPage({ id, variant = 'page' }: { id: string; variant?: 'page
     if (!openId || jobs.has(openId)) return;
     openJob([...data.messages].reverse().find((m) => m.job_id)?.job_id ?? null);
   }, [side, data, id, openId, jobs]);
-  const running = (data?.jobs || []).find((j) => isActive(j.status));
+  // In an agent's conversation, what it does on its own (a run shown there) does not hold up talking to it:
+  // only the person's own turns make the box wait, and a run is stopped from its own line.
+  const running = (data?.jobs || []).find((j) => isActive(j.status) && (data?.thread.kind !== 'agent_chat' || j.thread_id === id));
   const runningId = running?.id;
 
   const stop = useCallback(async () => {
@@ -714,11 +753,12 @@ export function ChatPage({ id, variant = 'page' }: { id: string; variant?: 'page
   const remove = async () => {
     if (await deleteChat({ id, title: data.thread.title }, t, personal)) navigate('/');
   };
-  const deletable = mine && kind !== 'meeting' && kind !== 'agent';
+  const deletable = mine && kind !== 'meeting' && kind !== 'agent' && kind !== 'agent_chat';
 
   return (
-    <div className={cx('chat', side && 'chat-side')}>
-      {!side && (
+    <div className={cx('chat', side && 'chat-side', agent && 'chat-agent')}>
+      {agent?.head}
+      {!side && !agent && (
       <div className="topbar chat-top">
         {/* On a narrow screen this bar is the only one, so it opens the menu (styles/phone.css). */}
         <button className="btn icon ghost topbar-menu" onClick={() => setSideOpen(true)} aria-label={t('Menu', 'القائمة')}>
@@ -928,7 +968,7 @@ export function ChatPage({ id, variant = 'page' }: { id: string; variant?: 'page
               onStop={stop}
               queue={data.queue}
               waitsOnYou={running?.status === 'waiting'}
-              placeholder={side ? (kind === 'meeting' ? t('Ask about this meeting…', 'اسأل عن هذا الاجتماع…') : t('Reply in this side chat…', 'ردّ في هذه المحادثة الجانبية…')) : kind === 'task' || kind === 'agent' ? t('Add an instruction or a follow-up…', 'أضف تعليمات أو متابعة…') : undefined}
+              placeholder={agent ? agent.placeholder : side ? (kind === 'meeting' ? t('Ask about this meeting…', 'اسأل عن هذا الاجتماع…') : t('Reply in this side chat…', 'ردّ في هذه المحادثة الجانبية…')) : kind === 'task' || kind === 'agent' ? t('Add an instruction or a follow-up…', 'أضف تعليمات أو متابعة…') : undefined}
               onSending={(text) => {
                 // While Sullam works, a message waits under the box instead of showing in the conversation.
                 if (!running || !text) setSending(text);
@@ -944,7 +984,7 @@ export function ChatPage({ id, variant = 'page' }: { id: string; variant?: 'page
                 // Its own copy normally arrives with the live updates; if they are slow, the reload brings it.
                 setTimeout(() => setSending(null), 4000);
                 // The work opens beside a wide window, unless the panel is busy with a side chat or the files.
-                if (!side && window.innerWidth >= 1280 && !(dock.open && dock.tab !== 'work')) openJob(r.jobId);
+                if (!side && !agent && window.innerWidth >= 1280 && !(dock.open && dock.tab !== 'work')) openJob(r.jobId);
               }}
             />
           ) : (
@@ -952,7 +992,9 @@ export function ChatPage({ id, variant = 'page' }: { id: string; variant?: 'page
               <Icon name="eye" size={14} /> {t('You are viewing someone else’s conversation.', 'أنت تطّلع على محادثة شخص آخر.')}
             </div>
           )}
-          {!side && (
+          {agent ? (
+            <div className="chat-note tiny muted">{agent.note}</div>
+          ) : !side && (
             <div className="chat-note tiny muted">
               {kind === 'task' || kind === 'agent' ? (
                 <>
@@ -1381,6 +1423,7 @@ const Turn = memo(
     return (
       <div className={cx('chat-block', last && 'last')}>
         {user && <UserBubble m={user} onEdit={onEdit} />}
+        {!user && answer?.meta?.run && <RunHead run={answer.meta.run} at={answer.created_at} live={!!job && isActive(job.status)} />}
         {job && <WorkTrace job={job} approvals={approvals} questions={questions} onChange={onChange} panelOpen={panelOpen} live={live} bare={bare} />}
         {job?.status === 'failed' ? <TurnError job={job} m={answer} onRetry={again} /> : answer || (job && isActive(job.status)) ? <Answer m={answer} jobId={job?.id} live={live} onRetry={again} onSecond={ask} onBranch={onBranch} onRate={onRate} bare={bare} /> : null}
       </div>
@@ -1403,6 +1446,57 @@ const Turn = memo(
     sameList(a.approvals, b.approvals) &&
     sameList(a.questions, b.questions),
 );
+
+/**
+ * Above a run an agent did on its own: what it was, and what started it. The person did not ask for it
+ * here, so it does not look like their message.
+ */
+function RunHead({ run, at, live }: { run: RunMeta; at: string; live: boolean }) {
+  const { t, rel } = useI18n();
+  const [busy, setBusy] = useState(false);
+  // Work that did not finish: try it again (it shows below as a new run) or set it aside.
+  const act = async (path: 'retry' | 'settle' | 'stop') => {
+    setBusy(true);
+    try {
+      await api(`resident/tickets/${run.ticket}/${path}`, { body: {} });
+    } catch (e) {
+      toastError(e);
+    } finally {
+      setBusy(false);
+    }
+  };
+  const why = run.source === 'goal' ? t('a routine', 'مهمة دورية') : run.source === 'watch' ? t('something new it watches', 'جديد فيما يراقبه') : run.source === 'phone' ? t('from your phone', 'من هاتفك') : t('handed over', 'سُلّمت إليه');
+  const ended = run.status === 'failed' || run.status === 'stopped';
+  return (
+    <div className={cx('chat-run-head', ended && 'ended')}>
+      <Icon name={run.source === 'watch' ? 'eye' : run.source === 'phone' ? 'smartphone' : run.source === 'goal' ? 'repeat' : 'corner-down-right'} size={13} className={run.source === 'manual' || run.source === 'long' ? 'flip-rtl' : undefined} />
+      <span className="ellipsis" dir="auto">
+        <b>{run.title}</b> · {why}
+      </span>
+      <span className="chat-run-when">{rel(at)}</span>
+      {live && (
+        <button type="button" className="btn sm ghost" disabled={busy} onClick={() => void act('stop')}>
+          {t('Stop', 'إيقاف')}
+        </button>
+      )}
+      {ended && !run.settled && (
+        <>
+          <button type="button" className="btn sm" disabled={busy} onClick={() => void act('retry')}>
+            {t('Try again', 'أعد المحاولة')}
+          </button>
+          <button type="button" className="btn sm ghost" disabled={busy} onClick={() => void act('settle')}>
+            {t('Set aside', 'تجاهل')}
+          </button>
+        </>
+      )}
+      {run.thread && (
+        <Link to={`/chat/${run.thread}`} className="chat-run-open" title={t('Open the work in a conversation of its own', 'افتح العمل في محادثة مستقلة')} aria-label={t('Open the work', 'افتح العمل')}>
+          <Icon name="arrow-up-right" size={13} className="flip-rtl" />
+        </Link>
+      )}
+    </div>
+  );
+}
 
 /** Shown under an answer that stopped at the step limit: one click carries the same work on. */
 function ContinueAfterLimit({ jobId, onContinue }: { jobId: string; onContinue: (jobId: string) => Promise<void> | void }) {

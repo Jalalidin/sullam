@@ -145,7 +145,8 @@ export interface ThreadRow {
   updated_at: string;
 }
 /** agent: one piece of work the resident agent did on its own (server/resident), in a conversation of its own. */
-export type ThreadKind = 'chat' | 'branch' | 'side' | 'task' | 'meeting' | 'agent';
+/** agent_chat: one of the person's agents' own conversation (server/resident/agent-chat.ts), listed under Agents. */
+export type ThreadKind = 'chat' | 'branch' | 'side' | 'task' | 'meeting' | 'agent' | 'agent_chat';
 export type ThreadListRow = ThreadRow & { last_status: string | null; last_job: string | null; /** Answers that came after the person last had it open. */ unread: number };
 
 export interface MessageRow {
@@ -523,6 +524,21 @@ export function addMessage(m: { threadId: string; role: 'user' | 'assistant'; co
   return getMessage(id)!;
 }
 export const getMessage = (id: string) => hydrate<MessageRow>(get('SELECT * FROM messages WHERE id = ?', id));
+/** A message whose text came later (an agent's run, posted while it worked). `at` moves it to "new" in the list. */
+export function setMessageText(id: string, content: string, meta: MessageRow['meta'], at?: string) {
+  const m = getMessage(id);
+  if (!m) return undefined;
+  run('UPDATE messages SET content = ?, meta_json = ?, created_at = ? WHERE id = ?', content, meta ? J(meta) : null, at ?? m.created_at, id);
+  run('DELETE FROM messages_fts WHERE message_id = ?', id);
+  if (content) run('INSERT INTO messages_fts (content, message_id, thread_id) VALUES (?, ?, ?)', content, id, m.thread_id);
+  touchThread(m.thread_id);
+  return getMessage(id);
+}
+/** One message taken out of a conversation (an agent's check that found nothing). */
+export function removeMessage(id: string) {
+  run('DELETE FROM messages_fts WHERE message_id = ?', id);
+  return Number(run('DELETE FROM messages WHERE id = ?', id).changes) > 0;
+}
 export const listMessages = (threadId: string) => all('SELECT * FROM messages WHERE thread_id = ? ORDER BY seq', threadId).map((r) => hydrate<MessageRow>(r));
 /** The newest messages of a conversation, oldest first, without loading a long conversation whole. */
 export const recentMessages = (threadId: string, limit: number) =>

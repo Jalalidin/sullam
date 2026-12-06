@@ -13,7 +13,6 @@ import { useLeave } from './leave.ts';
 import { setPalette, toggleSide } from './panel.ts';
 import { PresenceButton } from './Presence.tsx';
 import { History } from './History.tsx';
-import { useAgentStatus } from './agentStatus.ts';
 
 /** The links under New chat and Search: only what this person has something to open in. */
 export function useNavAreas(): AreaInfo[] {
@@ -93,7 +92,6 @@ export function Sidebar({ route, area, counts, bell, onBell, hidden, fallback }:
           {links.map((a) => {
             const n = (a.badgeKey && counts[a.badgeKey]) || 0;
             const on = area?.id === a.id;
-            if (a.id === 'agent') return <AgentLink key={a.id} a={a} on={on} warm={warm(a.id)} />;
             return (
               <Link key={a.id} to={a.href} className={cx('side-item', on && 'on')} aria-current={on ? 'page' : undefined} onPointerEnter={warm(a.id)} onFocus={warm(a.id)}>
                 <Icon name={a.icon} />
@@ -115,25 +113,6 @@ export function Sidebar({ route, area, counts, bell, onBell, hidden, fallback }:
         </button>
       </div>
     </aside>
-  );
-}
-
-/** The agent's link: a dot for what it is doing and a count of what needs you. */
-function AgentLink({ a, on, warm }: { a: AreaInfo; on: boolean; warm: () => void }) {
-  const { t, tx } = useI18n();
-  const { data: s } = useAgentStatus();
-  const state = s?.state || 'idle';
-  const title =
-    state === 'needs' ? t(`Needs you: ${s!.needsYou}`, `يحتاجك: ${s!.needsYou}`) : state === 'working' ? t(`Working: ${s!.current || ''}`, `يعمل: ${s!.current || ''}`) : state === 'paused' ? t('Paused', 'متوقف مؤقتًا') : state === 'off' ? t('Off', 'متوقف') : s?.goals ? t('Watching', 'يراقب') : t('No goals yet', 'لا أهداف بعد');
-  return (
-    <Link to={a.href} className={cx('side-item', on && 'on')} aria-current={on ? 'page' : undefined} onPointerEnter={warm} onFocus={warm} title={title}>
-      <span className={cx('side-agent', `is-${state}`, !!s?.goals && 'has-goals')}>
-        <Icon name={a.icon} />
-        <span className="side-agent-dot" aria-hidden />
-      </span>
-      <span className="label">{tx(a.label)}</span>
-      {!!s?.needsYou && <span className="side-count attn">{s.needsYou > 99 ? '99+' : s.needsYou}</span>}
-    </Link>
   );
 }
 

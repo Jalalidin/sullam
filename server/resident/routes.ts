@@ -17,6 +17,7 @@ import { connectTelegram, disconnectTelegram, newPairCode, reachView, ReachError
 import { TEMPLATES } from './templates.ts';
 import { AgentError, agentCap, archiveAgent, closeEntry, defaultAgent, getAgent, getEntry, insertAgent, listAgents, listEntries, listRoster, pauseAgent, updateAgent } from './agents.ts';
 import { agentView, entryView } from './status.ts';
+import { agentChat, renameAgentChat, runSetAside } from './agent-chat.ts';
 import { availableFor } from '../providers/service.ts';
 import { AGENT_CAP, type AgentRow, type GoalRow } from './types.ts';
 import { getNotice, getReminder, insertReminder, recentNotices, setReminder, threadNotices, upcomingReminders, type NoticeRow } from './notices.ts';
@@ -45,7 +46,10 @@ const mine = (c: Context<AppEnv>): GoalRow | null => {
 const text = (v: unknown, max: number) => (typeof v === 'string' ? v.trim().slice(0, max) : '');
 const toolList = (v: unknown) => (Array.isArray(v) ? [...new Set(v.map(String).filter(Boolean))].slice(0, 40) : null);
 
-residentRouter.get('/status', (c) => c.json(stateOf(c.get('user'))));
+residentRouter.get('/status', (c) => {
+  const u = c.get('user');
+  return c.json({ ...stateOf(u), ownPaused: !!ownBlocked(u.id) });
+});
 
 /** Everything the Agent page shows, in one request. */
 residentRouter.get('/', (c) => {
@@ -223,6 +227,7 @@ residentRouter.post('/tickets/:id/settle', (c) => {
   const t = R.getTicket(c.req.param('id'));
   if (!t || t.user_id !== c.get('user').id) return c.json({ error: 'Not found' }, 404);
   R.setTicket(t.id, { settled: 1 });
+  runSetAside(t);
   return c.json({ ok: true });
 });
 
@@ -235,6 +240,7 @@ residentRouter.post('/tickets/:id/retry', (c) => {
   const r = g && g.status !== 'archived' ? runNow(g) : submit({ userId: u.id, source: 'manual', why: 'You asked to try again', mandate: { ...t.mandate, source: { ...t.mandate.source, kind: 'manual' } } });
   if ('skipped' in r) return c.json({ error: u.locale === 'ar' ? r.skipped.ar : r.skipped.en }, 409);
   R.setTicket(t.id, { settled: 1 });
+  runSetAside(t);
   return c.json({ ticket: ticketView(r.ticket) });
 });
 
@@ -272,8 +278,15 @@ function readAlias(v: unknown, userId: string): string | null | 'bad' {
   const pick = av.aliases.find((a) => a.id === String(v) && (av.picker || a.personal || a.isDefault));
   return pick ? pick.id : 'bad';
 }
+/** A picture is a shape, a tone and maybe a face, by name ("pebble:moss"); the names themselves are the web's (ui/agent-pic.tsx). */
+const PIC = /^[a-z][a-z0-9-]{0,23}(:[a-z][a-z0-9-]{0,23}){1,2}$/;
 function readAgent(b: any, userId: string, partial: boolean) {
-  const out: { name?: string; purpose?: string; instructions?: string; aliasId?: string | null; tools?: string[] | null } = {};
+  const out: { name?: string; purpose?: string; instructions?: string; aliasId?: string | null; tools?: string[] | null; pic?: string | null; pinned?: boolean } = {};
+  if (b.pic !== undefined) {
+    if (b.pic !== null && !PIC.test(String(b.pic))) return 'Pick one of the pictures';
+    out.pic = b.pic === null ? null : String(b.pic);
+  }
+  if (b.pinned !== undefined) out.pinned = !!b.pinned;
   if (b.purpose !== undefined) out.purpose = text(b.purpose, 160);
   if (!partial || b.name !== undefined) {
     out.name = text(b.name, 40).replace(/^@+/, '');
@@ -305,9 +318,11 @@ residentRouter.post('/agents', async (c) => {
   const p = readAgent(await body(c), u.id, false);
   if (typeof p === 'string') return c.json({ error: p }, 400);
   try {
-    const a = insertAgent({ userId: u.id, name: p.name!, purpose: p.purpose, instructions: p.instructions, aliasId: p.aliasId, tools: p.tools });
+    const a = insertAgent({ userId: u.id, name: p.name!, purpose: p.purpose, instructions: p.instructions, aliasId: p.aliasId, tools: p.tools, pic: p.pic });
     record({ actor: u.id, actorType: 'user', action: 'agent.created', subject: a.id, summary: `Added the agent ${a.name}` });
-    return c.json({ agent: agentView(a) });
+    // Its own conversation, with its greeting, is there from the start.
+    agentChat(a);
+    return c.json({ agent: agentView(getAgent(a.id)!) });
   } catch (e) {
     return agentError(c, e);
   }
@@ -321,6 +336,7 @@ residentRouter.patch('/agents/:id', async (c) => {
   if (typeof p === 'string') return c.json({ error: p }, 400);
   try {
     const a = updateAgent(a0.id, p)!;
+    if (a.name !== a0.name) renameAgentChat(a);
     record({ actor: u.id, actorType: 'user', action: 'agent.changed', subject: a.id, summary: `Changed the agent ${a.name}`, data: { fields: Object.keys(p) } });
     return c.json({ agent: agentView(a) });
   } catch (e) {
@@ -355,6 +371,13 @@ residentRouter.post('/agents/:id/archive', (c) => {
   record({ actor: u.id, actorType: 'user', action: 'agent.archived', subject: a.id, summary: `Archived the agent ${a.name}` });
   syncSchedules();
   return c.json({ ok: true });
+});
+
+/** The agent's own conversation, made with its greeting the first time it is opened. */
+residentRouter.get('/agents/:id/chat', (c) => {
+  const a = myAgent(c);
+  if (!a) return c.json({ error: 'Agent not found' }, 404);
+  return c.json({ threadId: agentChat(a), agent: agentView(getAgent(a.id)!) });
 });
 
 residentRouter.get('/agents/:id/journal', (c) => {
