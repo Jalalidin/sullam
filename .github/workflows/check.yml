@@ -14,6 +14,9 @@ jobs:
     timeout-minutes: 20
     env:
       ELECTRON_SKIP_BINARY_DOWNLOAD: '1'
+      # onnxruntime-node (through @huggingface/transformers) fetches CUDA files on Linux x64 by default; that
+      # download answers 404, so npm ci fails before any check runs. The checks never use the GPU.
+      ONNXRUNTIME_NODE_INSTALL_CUDA: skip
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-node@v4

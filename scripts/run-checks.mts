@@ -20,6 +20,11 @@ interface Step {
   alone?: boolean;
   /** Only with --full. */
   full?: boolean;
+  /**
+   * Drives macOS itself: its sandbox, AppleScript, or a pretend home under /private/tmp (Sullam's file tools
+   * refuse /var, where macOS keeps temporary folders). Left out on any other system, and the run says so.
+   */
+  mac?: boolean;
 }
 
 const FAST = { SULLAM_DEMO_FAST: '1' };
@@ -66,12 +71,12 @@ const STEPS: Step[] = [
   check('mail-check'),
   check('create-check'),
   check('code-check'),
-  check('command-check'),
-  check('mac-files-check'),
-  check('open-check'),
-  check('script-check'),
-  check('screen-check'),
-  check('secret-check'),
+  check('command-check', { mac: true }),
+  check('mac-files-check', { mac: true }),
+  check('open-check', { mac: true }),
+  check('script-check', { mac: true }),
+  check('screen-check', { mac: true }),
+  check('secret-check', { mac: true }),
   check('meeting-check'),
   check('project-check'),
   check('backup-check'),
@@ -103,12 +108,15 @@ const full = argv.includes('--full');
 const verbose = argv.includes('--verbose');
 const only = opt('--only')?.split(',').map((s) => s.trim());
 const jobs = Math.max(1, Number(opt('--jobs')) || Math.min(6, Math.max(2, os.cpus().length - 2)));
-const steps = STEPS.filter((s) => (only ? only.includes(s.name) : full || !s.full));
-if (only && steps.length !== only.length) {
+const picked = STEPS.filter((s) => (only ? only.includes(s.name) : full || !s.full));
+if (only && picked.length !== only.length) {
   const known = new Set(STEPS.map((s) => s.name));
   console.error(`Unknown check: ${only.filter((n) => !known.has(n)).join(', ')}`);
   process.exit(2);
 }
+const onMac = process.platform === 'darwin';
+const notHere = picked.filter((s) => s.mac && !onMac);
+const steps = picked.filter((s) => !notHere.includes(s));
 
 interface Result {
   step: Step;
@@ -167,6 +175,7 @@ async function lane(list: Step[], width: number): Promise<Result[]> {
 
 if (full && !ownPacks.length) console.log('Note: no organisation pack in packs/ (they are git-ignored), so only the samples are walked.');
 const t0 = Date.now();
+if (notHere.length) console.log(`Left out, because they need macOS: ${notHere.map((s) => s.name).join(', ')}.`);
 console.log(`Running ${steps.length} checks, ${jobs} at a time; ${steps.filter((s) => s.alone).length} that measure time run alone at the end.\n`);
 const results = [...(await lane(steps.filter((s) => !s.alone), jobs)), ...(await lane(steps.filter((s) => s.alone), 1))];
 

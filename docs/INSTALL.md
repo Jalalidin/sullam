@@ -1,0 +1,205 @@
+# Installing and configuring Sullam
+
+Everything needed to run Sullam: on your own computer, as a desktop app, on a phone, with Docker or on a closed network, plus models, sign-in and every setting. For a short version, see the [README](../README.md#quick-start).
+
+## Quick start
+
+Requirements: Node.js 22.5 or later (Node 24 recommended). No database server is needed, because
+Sullam uses the SQLite database built into Node.
+
+```bash
+npm install
+npm run serve          # builds the web app, then starts on http://127.0.0.1:4310
+```
+
+Open http://127.0.0.1:4310. A new installation starts empty (the `packs/starter` pack) and asks one
+question first, "Who is it for?":
+
+- **Just for me**: your name, then connect a model. About a minute. Sullam opens as a personal
+  assistant: Home (what needs you, today and what happened while you were away), the Agent (with
+  everything that runs by itself, goals and workflows in one list), Library, Skills and Memory, and no
+  organisation screens. Settings can turn it into a team installation later, without losing anything.
+- **For my team or organisation**: name it and create the first administrator. That person then
+  connects a model and adds people, documents, systems and workflows.
+- **Look around with sample data**: loads the municipal demonstration with sample people, records
+  and documents. Nothing in it is real, and an administrator can start fresh later.
+
+To open the demonstration directly, start with `SULLAM_PACK_DIR=packs/demo-municipal`. A data folder
+keeps the pack it was first started with. The built-in **Sullam Demo** model works offline, so the
+whole demonstration runs without any API key. Its sample people and a guided tour are in
+[DEMO.md](DEMO.md).
+
+For development, `npm run dev` runs the API with auto-reload alongside the Vite dev server.
+
+### Desktop app
+
+```bash
+npm run build && npm run desktop     # opens the Sullam window (development run)
+npm run desktop:pack                 # writes release/Sullam-darwin-arm64/Sullam.app
+# A client edition: its own name, profile and data, and only that client's pack inside.
+npm run build && SULLAM_SHIP_PACKS=<pack> SULLAM_APP_NAME="Sullam <Client>" node desktop/pack.mjs
+```
+
+The first launch asks where Sullam should run: **On this computer** (a private server with its
+data in the app's folder) or **My organisation's server** (an https address). Packaging downloads
+Electron once; offline, set `SULLAM_ELECTRON_ZIP_DIR` to a folder that already holds the Electron
+zip. The packaged app is not notarised yet, so the first time macOS blocks it: System Settings →
+Privacy & Security → **Open Anyway**. See [DESKTOP.md](DESKTOP.md).
+
+### On your phone
+
+Sullam keeps running on your Mac; your iPhone becomes a second screen onto it, wherever you are,
+through Tailscale. Turn it on in Settings → **Phone**, scan the square with the phone, add Sullam to
+the Home Screen and type the six-digit code the Mac shows. A paired phone can chat, dictate and
+approve; only the Mac can widen what Sullam may do. See [PHONE.md](PHONE.md).
+
+### Install on another Mac
+
+A release on GitHub can carry the Mac app for Apple silicon. On the other Mac, open the repository's
+**Releases**, download `Sullam-<version>-mac-arm64.zip` from the newest release that has it, unzip it
+and move Sullam.app to Applications. To attach the app to a release:
+
+```bash
+npm run desktop:pack      # build the app for this version
+npm run release:upload    # after the GitHub release exists: zip it and attach it
+```
+
+`release:upload` refuses a client edition, so only the personal edition is ever uploaded.
+
+## Connecting real models
+
+Model connections are managed in **Admin → Models**. People see friendly model names such as
+"Auto" or "Fast", and each name points at one model on one connection, with an optional fallback.
+Every connection has a data-residency label and a highest data class it may receive, and Sullam
+refuses to send anything above that class.
+
+Supported connection types:
+
+- Anthropic (Claude), OpenAI (GPT), xAI (Grok), Google Gemini and Vertex AI
+- Azure OpenAI (deployment name plus an API key or an Entra ID token)
+- Amazon Bedrock, through its OpenAI-compatible endpoint
+- Any OpenAI-compatible server: Ollama, vLLM, LM Studio, OpenRouter or an internal gateway
+- Any Anthropic-compatible endpoint
+- **Any HTTP model API**: a model server with its own request format (an in-house gateway, Hugging
+  Face TGI, Ollama's native API and so on). The admin writes the request body as a JSON template
+  with placeholders such as `{{messages}}`, `{{last_user}}` and `{{model}}`, and says where the
+  answer is in the reply. Plain JSON, server-sent events and line-by-line streams all work. Tools
+  are described in the instructions and read back from the text, so even a model without tool
+  support can search the Library.
+- Speech-to-text models (the "Speech to text" purpose): vLLM, Speaches, OpenAI or Azure
+- The built-in offline demo model
+
+Quick option: set keys in the environment before the first start, and they become admin-managed
+connections automatically:
+
+```bash
+ANTHROPIC_API_KEY=... OPENAI_API_KEY=... XAI_API_KEY=... GEMINI_API_KEY=... npm start
+# optional: ANTHROPIC_MODEL, OPENAI_MODEL, XAI_MODEL, GEMINI_MODEL
+```
+
+**Personal accounts.** People can also add their own API key in **Admin → My AI accounts**.
+Personal connections are limited to Internal data. They must use an https address on the public
+internet: addresses inside the organisation's network are for IT only, and cloud metadata
+addresses are never called by anyone. IT can allow named hosts with `SULLAM_PERSONAL_HOSTS`.
+
+**Personal AI subscriptions (desktop app).** Providers let a person's own plan be used only by an
+app on that person's own computer, so these options appear in the desktop app's **My AI
+accounts**, which opens with one card per provider:
+
+- **ChatGPT:** "Continue with ChatGPT" signs in with OpenAI in the system browser and uses the
+  person's plan, following OpenAI's rules for locally hosted apps.
+- **Claude, Grok and Gemini:** these providers do not let other apps sign in with a plan. Sullam
+  instead works through the provider's own tool already signed in on the computer (Claude Code,
+  Grok Build, Gemini CLI, and Codex for ChatGPT too), or takes an API key. Claude Pro and Max plans
+  are not allowed in other apps; a Console sign-in or API key is.
+
+Plan-backed connections are personal: limited to Internal data and never picked by automatic
+routing. On a shared server there is still no subscription login; organisations connect through
+API keys or their enterprise agreements. See [DESKTOP.md](DESKTOP.md) and [RESEARCH_NOTES.md](RESEARCH_NOTES.md).
+
+**UAE data residency.** The in-country options are Azure OpenAI in UAE North, OpenAI's UAE
+endpoint (needs sales approval) and models hosted on the client's own servers. Claude through AWS
+Bedrock in the UAE region is processed outside the UAE.
+
+## Sign-in (SSO)
+
+The sign-in screen is a single card. People sign in with their work email and password, or with
+the organisation's single sign-on button when one is configured. An administrator adds people in
+**Admin → People** with a temporary password; each person chooses their own at first sign-in.
+Passwords are stored as salted scrypt hashes, and repeated wrong tries are slowed down.
+
+`SULLAM_AUTH_MODE` controls how people sign in:
+
+- `auto` (the default): email and password, plus single sign-on when configured. The sample-person
+  chooser appears only for a demonstration pack opened on this computer or in the desktop app.
+- `password`: email and password only
+- `oidc`: the organisation's single sign-on only
+- `demo`: sample-person chooser with no password. For showing the product, never for real data.
+- `both`: single sign-on plus the sample-person chooser
+
+First run on a server that other computers can reach asks for a setup code. It is printed in the
+server log at start, or set it yourself with `SULLAM_SETUP_CODE`.
+
+Any OpenID Connect provider works: Entra ID, Okta, Keycloak, or a UAE PASS gateway. Add it in
+**Admin → Sign-in**. Group claims map to Sullam roles.
+
+## Install with Docker
+
+```bash
+docker compose up -d                      # Sullam with the offline demo model
+docker compose --profile local-llm up -d  # adds Ollama; connect it at http://ollama:11434/v1
+```
+
+Data is kept in the `sullam-data` volume. Optional search models are mounted read-only from
+`./models`.
+
+## Air-gapped installs
+
+1. On a connected machine, run `npm run models:fetch` to download the optional search models into
+   `models/`. It honours `HF_TOKEN`, `HF_ENDPOINT` (for a mirror) and `SULLAM_MODELS_DIR`.
+2. Copy the folder, together with `node_modules` or the Docker image, into the closed network.
+3. Set `SULLAM_EGRESS=local-only`. Sullam then only calls loopback and private addresses. You can
+   add exceptions with `SULLAM_EGRESS_ALLOW=llm.gateway.internal`.
+
+Without the models folder, search uses a built-in keyword-and-hash method and still works.
+
+## Configuration
+
+Copy `sullam.config.example.yaml` to `sullam.config.yaml`, or point `SULLAM_CONFIG` at another
+path. Every value can also be set with an environment variable:
+
+| Variable | Default | Meaning |
+|---|---|---|
+| `SULLAM_TENANT_ID`, `SULLAM_TENANT_NAME` | `wadi-al-noor` | Organisation identity |
+| `SULLAM_HOST` | `127.0.0.1` | Use `0.0.0.0` inside a container |
+| `SULLAM_PORT` or `PORT` | `4310` | Listening port |
+| `SULLAM_PUBLIC_URL` | | Public address for SSO callbacks, MCP and A2A cards |
+| `SULLAM_DATA_DIR` | `data` | Database, uploads and the secrets key. Back this folder up. |
+| `SULLAM_PACK_DIR` | `packs/starter` | The organisation's pack (`packs/demo-municipal` is the demonstration) |
+| `SULLAM_MODELS_DIR` | `models` | Optional local search models |
+| `SULLAM_EMBED_MODEL` | | Pins one text embedding model |
+| `SULLAM_AUTH_MODE` | `auto` | `auto`, `password`, `oidc`, `demo` or `both` |
+| `SULLAM_PLAN_SIGNIN` | on in the desktop app | `1` lets each person use their own Claude, ChatGPT or Grok plan through that vendor's tool on this computer |
+| `SULLAM_SETUP_CODE` | generated | Code asked for on first run when the server is reachable from other computers |
+| `SULLAM_MCP_LOCAL` | on in the desktop app | `1` allows connectors that run a command on this computer; `0` switches them off |
+| `SULLAM_MCP_IDLE_S` | `600` | Seconds a connector on this computer may sit unused before it is stopped |
+| `SULLAM_MAX_UPLOAD_MB` | `200` | Largest file upload accepted |
+| `SULLAM_EGRESS` | `open` | `open` or `local-only` |
+| `SULLAM_SECRET` | generated | Key that encrypts stored API keys and client secrets |
+| `SULLAM_PROACTIVITY` | `autonomous` | Most initiative allowed: `off`, `suggest` or `autonomous` |
+| `SULLAM_PROACTIVITY_CAP` | `draft` | Highest rung Sullam may reach on its own: `suggest` or `draft` |
+| `SULLAM_SELF_IMPROVE` | `true` | Whether Sullam may propose lessons and tuning at all |
+| `SULLAM_LINK_ALLOW` | | Internal hosts pasted links may open, e.g. `intranet.example,*.wiki.example` |
+| `SULLAM_EMBED_ORIGINS` | | Sites allowed to show Sullam in a panel inside their own pages, e.g. `https://leasing.example.com` |
+| `SULLAM_EGRESS_ALLOW` | | Hosts allowed even with `local-only` egress (also the only way to allow a metadata address) |
+| `SULLAM_PERSONAL_HOSTS` | | Hosts personal model accounts may use even though they are not public https addresses |
+| `SULLAM_TOKEN_SAVER` | `true` | Trim what the agent resends each turn and let vendors cache the stable start of each request |
+| `SULLAM_MAX_JOBS_PER_PERSON` | `3` | Jobs one person can have working at once (`0` = no limit). Workflows and jobs waiting for an answer do not count |
+| `SULLAM_MAX_MODEL_CALLS` | `8` | Model requests running at once across everyone (`0` = no limit); the rest wait in line |
+| `SULLAM_MAX_TURNS` | `8` | Model turns one job may take before it must answer (2 to 40) |
+| `SULLAM_WAIT_DAYS` | `14` | A job waiting for a person's answer is stopped after this many days (`0` = never) |
+| `SULLAM_LOCAL_AGENTS` | `true` | Whether local agents declared under `agents.local` may run at all |
+| `SULLAM_OCR`, `SULLAM_SPEECH` | | Set to `off` to switch text recognition or speech-to-text off regardless of Admin |
+| `SULLAM_SPEECH_MODEL` | | Pins one Whisper folder, e.g. `onnx-community/whisper-small` |
+| `SULLAM_FFMPEG` | `ffmpeg` | Path to ffmpeg, which built-in speech-to-text uses to read recordings other than WAV |
+| `SULLAM_VOICE_LIVE_BASE` | the provider's address | For tests only: where a realtime call connects (`scripts/trial/fake-live.mjs` is a stand-in that runs on this computer) |
