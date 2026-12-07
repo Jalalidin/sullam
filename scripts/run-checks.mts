@@ -49,6 +49,7 @@ const STEPS: Step[] = [
   check('e2e', { env: { ...FAST, SULLAM_PACK_DIR: 'packs/demo-municipal' } }),
   check('agent-check'),
   check('resident-check'),
+  check('agent-chat-check'),
   check('mcp-local-check'),
   check('browser-check'),
   check('mcp-check'),

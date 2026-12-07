@@ -4,6 +4,7 @@ import { getInitiative } from '../initiative.ts';
 import { stopActive } from '../proactive/guard.ts';
 import { myApprovals, myQuestions, type AttentionItem } from '../agent/attention.ts';
 import * as A from '../agent/store.ts';
+import { all, get } from '../db.ts';
 import { getGrant } from '../folders/store.ts';
 import * as R from './store.ts';
 import { countOpen, getAgent, recentDone } from './agents.ts';
@@ -122,7 +123,30 @@ export function agentView(a: AgentRow) {
     open: countOpen(a.id),
     last: last ? { text: last.text, at: last.created_at } : null,
     created_at: a.created_at,
+    pic: a.pic ?? null,
+    pinned: !!a.pinned,
+    threadId: a.thread_id ?? null,
+    ...liveness(a),
   };
+}
+
+/**
+ * For the agent's row in the sidebar: whether it is working now (a run of its own or an answer in its
+ * conversation), whether that work waits for the person, and how many of its messages are unread.
+ */
+function liveness(a: AgentRow) {
+  const runs = all<{ status: string; job_id: string | null }>(
+    "SELECT status, job_id FROM resident_tickets WHERE user_id = ? AND (agent_id = ? OR (? = 1 AND agent_id IS NULL)) AND status IN ('queued', 'running', 'waiting')",
+    a.user_id,
+    a.id,
+    a.is_default ? 1 : 0,
+  );
+  const talk = a.thread_id ? all<{ status: string; job_id: string }>("SELECT status, id AS job_id FROM jobs WHERE thread_id = ? AND status IN ('queued', 'running', 'waiting')", a.thread_id) : [];
+  const now = [...talk, ...runs];
+  const unread = a.thread_id ? (get<{ n: number }>("SELECT COUNT(*) AS n FROM messages m JOIN threads t ON t.id = m.thread_id WHERE t.id = ? AND m.role = 'assistant' AND m.created_at > COALESCE(t.seen_at, '')", a.thread_id)?.n ?? 0) : 0;
+  // The work running now, for a look at its browser in the agent's details.
+  const liveJob = now.find((r) => r.status === 'running' && r.job_id)?.job_id ?? null;
+  return { live: now.some((r) => r.status === 'running' || r.status === 'queued'), waiting: now.some((r) => r.status === 'waiting'), unread, liveJob };
 }
 
 export const entryView = (e: JournalRow) => ({ id: e.id, kind: e.kind, text: e.text, status: e.status, due_at: e.due_at, thread_id: e.thread_id, created_at: e.created_at, closed_at: e.closed_at });

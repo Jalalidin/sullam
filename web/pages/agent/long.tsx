@@ -254,7 +254,7 @@ function LongForm({ agents, maxHours, partMinutes, onClose, onStarted }: { agent
           </select>
         </Field>
         {agents.length > 1 && (
-          <Field label={t('Agent', 'الوكيل')}>
+          <Field label={t('Assistant', 'المساعد')}>
             <select className="select" value={agentId || agents.find((a) => a.is_default)?.id || ''} onChange={(e) => setAgentId(agents.find((a) => a.id === e.target.value)?.is_default ? '' : e.target.value)}>
               {agents.map((a) => (
                 <option key={a.id} value={a.id}>

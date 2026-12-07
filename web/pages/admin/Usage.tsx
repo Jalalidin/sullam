@@ -53,7 +53,7 @@ export function Usage() {
     noticing: ['Noticing meetings and reminders', 'ملاحظة المواعيد والتذكيرات'],
     memory: ['Tidying memory', 'ترتيب الذاكرة'],
     meeting: ['Meeting notes', 'ملاحظات الاجتماعات'],
-    agent: ['Your agents, on their own', 'وكلاؤك، من تلقاء أنفسهم'],
+    agent: ['Your assistants, on their own', 'مساعدوك، من تلقاء أنفسهم'],
     routine: ['Workflows', 'سير العمل'],
     desk: ['Desks', 'المكاتب'],
     mcp: ['Other apps asking Sullam', 'تطبيقات أخرى تسأل سُلّم'],
@@ -95,7 +95,7 @@ export function Usage() {
               <span className="usage-num">{d.limits.own ? t(`${num(d.today.own)} of ${num(d.limits.own)}`, `${num(d.today.own)} من ${num(d.limits.own)}`) : num(d.today.own)}</span>
             </div>
             <Meter value={d.today.own} max={ownMax} tone={d.ownPaused ? 'attention' : undefined} label={t('Sullam’s own work today', 'عمل سُلّم الذاتي اليوم')} />
-            <span className="tiny muted">{t('Agents on their own, noticing, tidying memory, scheduled workflows.', 'الوكلاء من تلقاء أنفسهم، والملاحظة، وترتيب الذاكرة، وسير العمل المجدول.')}</span>
+            <span className="tiny muted">{t('Assistants on their own, noticing, tidying memory, scheduled workflows.', 'المساعدون من تلقاء أنفسهم، والملاحظة، وترتيب الذاكرة، وسير العمل المجدول.')}</span>
           </div>
           <div className="usage-meter">
             <div className="usage-line">

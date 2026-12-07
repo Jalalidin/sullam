@@ -47,7 +47,7 @@ export const getAgent = (id: string) => agent(get('SELECT * FROM resident_agents
 /** The person's agents that are on, the default first. */
 export const listAgents = (userId: string) => all("SELECT * FROM resident_agents WHERE user_id = ? AND status = 'on' ORDER BY is_default DESC, created_at", userId).map((r) => agent(r)!);
 /** Those and the paused ones: everything the Agent page lists. */
-export const listRoster = (userId: string) => all("SELECT * FROM resident_agents WHERE user_id = ? AND status IN ('on','paused') ORDER BY is_default DESC, status = 'paused', created_at", userId).map((r) => agent(r)!);
+export const listRoster = (userId: string) => all("SELECT * FROM resident_agents WHERE user_id = ? AND status IN ('on','paused') ORDER BY is_default DESC, pinned DESC, status = 'paused', created_at", userId).map((r) => agent(r)!);
 /** How many agents this person may have on at once. */
 export const agentCap = (userId: string) => Math.max(AGENT_CAP.min, Math.min(AGENT_CAP.max, Math.round(Number(getPrefs(userId).maxAgents) || AGENT_CAP.default)));
 /** Places left under the cap. */
@@ -74,18 +74,18 @@ export const agentNamed = (userId: string, name: string) => listAgents(userId).f
 
 export class AgentError extends Error {}
 
-const full = (userId: string) => `You have ${agentCap(userId)} agents on, which is your limit. Pause or archive one first, or raise the limit on the Agent page.`;
+const full = (userId: string) => `You have ${agentCap(userId)} assistants on, which is your limit. Pause or archive one first, or raise the limit in Sullam’s details.`;
 /** A name in use by any agent that is on or paused. */
 const nameTaken = (userId: string, name: string, but?: string) => listRoster(userId).some((a) => a.id !== but && a.name.toLowerCase() === name.trim().toLowerCase());
 
-export function insertAgent(p: { userId: string; name: string; purpose?: string; instructions?: string; aliasId?: string | null; tools?: string[] | null; madeBy?: 'person' | 'assistant'; madeIn?: string | null }): AgentRow {
+export function insertAgent(p: { userId: string; name: string; purpose?: string; instructions?: string; aliasId?: string | null; tools?: string[] | null; madeBy?: 'person' | 'assistant'; madeIn?: string | null; pic?: string | null }): AgentRow {
   defaultAgent(p.userId);
   if (!agentRoom(p.userId)) throw new AgentError(full(p.userId));
-  if (nameTaken(p.userId, p.name)) throw new AgentError('Another agent has that name.');
+  if (nameTaken(p.userId, p.name)) throw new AgentError('Another assistant has that name.');
   const id = uid('agt_');
   const at = now();
   run(
-    "INSERT INTO resident_agents (id, user_id, name, purpose, instructions, alias_id, tools_json, is_default, status, made_by, made_in, created_at, updated_at) VALUES (?,?,?,?,?,?,?,0,'on',?,?,?,?)",
+    "INSERT INTO resident_agents (id, user_id, name, purpose, instructions, alias_id, tools_json, is_default, status, made_by, made_in, pic, created_at, updated_at) VALUES (?,?,?,?,?,?,?,0,'on',?,?,?,?,?)",
     id,
     p.userId,
     p.name,
@@ -95,6 +95,7 @@ export function insertAgent(p: { userId: string; name: string; purpose?: string;
     p.tools?.length ? J(p.tools) : null,
     p.madeBy ?? 'person',
     p.madeIn ?? null,
+    p.pic ?? null,
     at,
     at,
   );
@@ -102,17 +103,19 @@ export function insertAgent(p: { userId: string; name: string; purpose?: string;
   return getAgent(id)!;
 }
 
-export function updateAgent(id: string, p: Partial<{ name: string; purpose: string; instructions: string; aliasId: string | null; tools: string[] | null }>) {
+export function updateAgent(id: string, p: Partial<{ name: string; purpose: string; instructions: string; aliasId: string | null; tools: string[] | null; pic: string | null; pinned: boolean }>) {
   const a = getAgent(id);
   if (!a) return undefined;
-  if (p.name && p.name.toLowerCase() !== a.name.toLowerCase() && nameTaken(a.user_id, p.name, a.id)) throw new AgentError('Another agent has that name.');
+  if (p.name && p.name.toLowerCase() !== a.name.toLowerCase() && nameTaken(a.user_id, p.name, a.id)) throw new AgentError('Another assistant has that name.');
   run(
-    'UPDATE resident_agents SET name = ?, purpose = ?, instructions = ?, alias_id = ?, tools_json = ?, updated_at = ? WHERE id = ?',
+    'UPDATE resident_agents SET name = ?, purpose = ?, instructions = ?, alias_id = ?, tools_json = ?, pic = ?, pinned = ?, updated_at = ? WHERE id = ?',
     p.name ?? a.name,
     p.purpose !== undefined ? p.purpose.replace(/\s+/g, ' ').trim().slice(0, 160) : a.purpose,
     p.instructions ?? a.instructions,
     p.aliasId !== undefined ? p.aliasId : a.alias_id,
     p.tools !== undefined ? (p.tools?.length ? J(p.tools) : null) : a.tools ? J(a.tools) : null,
+    p.pic !== undefined ? p.pic : (a.pic ?? null),
+    p.pinned !== undefined ? (p.pinned ? 1 : 0) : (a.pinned ?? 0),
     now(),
     id,
   );

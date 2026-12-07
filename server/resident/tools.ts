@@ -96,7 +96,7 @@ export function registerResidentTools() {
 
   registerTool({
     name: 'search_agent_work',
-    title: { en: 'Search the agents’ past work', ar: 'البحث في عمل الوكلاء السابق' },
+    title: { en: 'Search the assistants’ past work', ar: 'البحث في عمل المساعدين السابق' },
     description:
       'Search what the person’s agents did before: their runs (goals, tasks, messages from the phone) with their reports, and each agent’s journal (what it did, promised or left open). Use it before repeating work, or when the person asks what an agent did. Leave query out to list the latest.',
     parameters: {

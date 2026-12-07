@@ -1,5 +1,6 @@
-// The one sidebar. Top to bottom: Sullam (its presence), New chat, Search, a few links, then the
-// chat history, and the account at the bottom. A page with a list of its own (the library's
+// The one sidebar. Top to bottom: Sullam (its presence), in the desktop app Chat and Work, New chat,
+// Search, a few links, then the chat history, and the account at the bottom. In Chat the places where
+// work happens (the assistants, tasks, workflows, desks, activity, apps) are left out. A page with a list of its own (the library's
 // collections, a desk's tabs) shows that list where the history is. Settings pages show the
 // settings list and a way back instead of the links.
 import { Suspense, useEffect, useState, type ReactNode } from 'react';
@@ -8,21 +9,24 @@ import { Link, navigate, type Route } from '../lib/router.tsx';
 import { useI18n } from '../lib/i18n.tsx';
 import { useSession } from '../lib/session.tsx';
 import { useApi } from '../lib/api.ts';
-import { cx, Icon, Avatar, Dropdown, type MenuItem } from '../ui/index.tsx';
+import { cx, Icon, Avatar, Dropdown, Seg, type MenuItem } from '../ui/index.tsx';
+import { isDesktop } from '../lib/desktop.ts';
+import { setWorkMode, useWorkMode, WORK_AREAS, type WorkMode } from './workMode.ts';
 import { useLeave } from './leave.ts';
 import { setPalette, toggleSide } from './panel.ts';
 import { PresenceButton } from './Presence.tsx';
 import { History } from './History.tsx';
-import { useAgentStatus } from './agentStatus.ts';
 
 /** The links under New chat and Search: only what this person has something to open in. */
 export function useNavAreas(): AreaInfo[] {
   const { me, can } = useSession();
+  const chat = useWorkMode() === 'chat';
   const w = me?.workspace;
   const personal = w?.kind === 'personal';
   return AREAS.filter((a) => {
     if (a.perm && !can(a.perm)) return false;
-    // One person's workflows are in the Agent page's list with their goals (stage 8B); the page stays at /routines.
+    if (chat && WORK_AREAS.has(a.id)) return false;
+    // One person's workflows are in the Assistant page's list with their goals (stage 8B); the page stays at /routines.
     if (a.id === 'routines' && personal) return false;
     if (a.nav === 'primary') return true;
     if (a.nav !== 'team') return false;
@@ -60,6 +64,10 @@ export function Sidebar({ route, area, counts, bell, onBell, hidden, fallback }:
   useEffect(() => {
     if (!hidden) setOpened(true);
   }, [hidden]);
+  // Opening a place where work happens (a link, a notification) is Work.
+  useEffect(() => {
+    if (area && WORK_AREAS.has(area.id)) setWorkMode('work');
+  }, [area?.id]);
 
   return (
     <aside className={cx('side', settings && 'side-settings')} aria-label={t('Sidebar', 'الشريط الجانبي')} inert={hidden ? true : undefined}>
@@ -69,6 +77,8 @@ export function Sidebar({ route, area, counts, bell, onBell, hidden, fallback }:
           <Icon name="panel-left-close" className="flip-rtl" />
         </button>
       </div>
+
+      {isDesktop && !settings && <ModeTabs area={area} />}
 
       {settings ? (
         <nav className="side-nav" aria-label={t('Settings', 'الإعدادات')}>
@@ -93,7 +103,6 @@ export function Sidebar({ route, area, counts, bell, onBell, hidden, fallback }:
           {links.map((a) => {
             const n = (a.badgeKey && counts[a.badgeKey]) || 0;
             const on = area?.id === a.id;
-            if (a.id === 'agent') return <AgentLink key={a.id} a={a} on={on} warm={warm(a.id)} />;
             return (
               <Link key={a.id} to={a.href} className={cx('side-item', on && 'on')} aria-current={on ? 'page' : undefined} onPointerEnter={warm(a.id)} onFocus={warm(a.id)}>
                 <Icon name={a.icon} />
@@ -115,25 +124,6 @@ export function Sidebar({ route, area, counts, bell, onBell, hidden, fallback }:
         </button>
       </div>
     </aside>
-  );
-}
-
-/** The agent's link: a dot for what it is doing and a count of what needs you. */
-function AgentLink({ a, on, warm }: { a: AreaInfo; on: boolean; warm: () => void }) {
-  const { t, tx } = useI18n();
-  const { data: s } = useAgentStatus();
-  const state = s?.state || 'idle';
-  const title =
-    state === 'needs' ? t(`Needs you: ${s!.needsYou}`, `يحتاجك: ${s!.needsYou}`) : state === 'working' ? t(`Working: ${s!.current || ''}`, `يعمل: ${s!.current || ''}`) : state === 'paused' ? t('Paused', 'متوقف مؤقتًا') : state === 'off' ? t('Off', 'متوقف') : s?.goals ? t('Watching', 'يراقب') : t('No goals yet', 'لا أهداف بعد');
-  return (
-    <Link to={a.href} className={cx('side-item', on && 'on')} aria-current={on ? 'page' : undefined} onPointerEnter={warm} onFocus={warm} title={title}>
-      <span className={cx('side-agent', `is-${state}`, !!s?.goals && 'has-goals')}>
-        <Icon name={a.icon} />
-        <span className="side-agent-dot" aria-hidden />
-      </span>
-      <span className="label">{tx(a.label)}</span>
-      {!!s?.needsYou && <span className="side-count attn">{s.needsYou > 99 ? '99+' : s.needsYou}</span>}
-    </Link>
   );
 }
 
@@ -192,3 +182,28 @@ function MeMenu() {
     />
   );
 }
+
+/** Chat or Work (desktop app only): a plain conversation with the model, or Sullam acting on this Mac. */
+function ModeTabs({ area }: { area?: AreaInfo }) {
+  const { t } = useI18n();
+  const mode = useWorkMode();
+  const pick = (m: WorkMode) => {
+    setWorkMode(m);
+    // Chat has no assistants, tasks or workflows: leaving one of them goes to a new chat.
+    if (m === 'chat' && area && WORK_AREAS.has(area.id)) navigate('/');
+  };
+  return (
+    <div className="side-mode">
+      <Seg<WorkMode>
+        value={mode}
+        onChange={pick}
+        options={[
+          { id: 'chat', label: t('Chat', 'محادثة'), icon: 'message-circle' },
+          { id: 'work', label: t('Work', 'عمل'), icon: 'briefcase' },
+        ]}
+      />
+      <span className="tiny muted side-mode-note">{mode === 'chat' ? t('Answers only. Nothing on this Mac is changed.', 'إجابات فقط، دون تغيير أي شيء على هذا الماك.') : t('Acts for you, on this Mac too. Asks first.', 'يعمل عنك، على هذا الماك أيضًا. ويستأذن أولًا.')}</span>
+    </div>
+  );
+}
+

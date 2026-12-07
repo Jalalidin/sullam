@@ -79,7 +79,7 @@ function asksToMake(_args: unknown, ctx: ToolContext): string | null {
 export function registerAgentTools() {
   registerTool({
     name: 'list_agents',
-    title: { en: 'Look at your agents', ar: 'عرض وكلائك' },
+    title: { en: 'Look at your assistants', ar: 'عرض مساعديك' },
     description: "List the person's agents: each one's name, the job it owns, whether it is on or paused, and how many more could be added. Use it before handing work over or proposing a new agent.",
     parameters: { type: 'object', properties: {} },
     risk: 'read',
@@ -104,7 +104,7 @@ export function registerAgentTools() {
 
   registerTool({
     name: 'create_agent',
-    title: { en: 'Add an agent', ar: 'إضافة وكيل' },
+    title: { en: 'Add an assistant', ar: 'إضافة مساعد' },
     description:
       'Make a new agent that owns one standing job for the person (for example "watch my inbox and tell me each morning what matters"). Only for work that recurs or needs watching over time, never for a single task, and only when no existing agent owns that job (see list_agents). Give a short name, the job in one line, and instructions the agent will follow every time. When the job should run on a schedule, give when and at too: the agent then starts by itself at that time. Without a schedule the agent does nothing on its own until it is handed work or given a goal, and you must say so plainly.',
     parameters: {
@@ -142,7 +142,7 @@ export function registerAgentTools() {
         const a = insertAgent({ userId: ctx.user.id, name, purpose: job, instructions: clip(args?.instructions, 4000), tools, madeBy: 'assistant', madeIn: ctx.threadId || null });
         record({ actor: ctx.user.id, actorType: 'agent', action: 'agent.created', subject: a.id, jobId: ctx.jobId, summary: `Sullam added the agent ${a.name}: ${job}`, data: { by: 'assistant', asked: !!asksToMake(args, ctx) } });
         // Made without a card: the person is told at once and can undo it there.
-        if (!asksToMake(args, ctx)) notify(`user:${ctx.user.id}`, { kind: 'agent.made', title: `Sullam added an agent: ${a.name}`, body: job, href: '#/agent', attention: false, data: { agentId: a.id } });
+        if (!asksToMake(args, ctx)) notify(`user:${ctx.user.id}`, { kind: 'agent.made', title: `Sullam added an assistant: ${a.name}`, body: job, href: `#/agent/${a.id}`, attention: false, data: { agentId: a.id } });
         // Its schedule is a goal of its own, which the person can change or switch off on the Agent page.
         if (when) {
           R.insertGoal({ userId: ctx.user.id, agentId: a.id, title: job.slice(0, 120), brief: clip(args?.instructions, 4000) || job, when, watch: null, tools: null, maxMinutes: 20, quiet: false });
@@ -162,7 +162,7 @@ export function registerAgentTools() {
 
   registerTool({
     name: 'hand_to_agent',
-    title: { en: 'Hand it to an agent', ar: 'تسليمها إلى وكيل' },
+    title: { en: 'Hand it to an assistant', ar: 'تسليمها إلى مساعد' },
     description: "Give a request to the agent that owns that job. It works on its own in the background with its own instructions and notes, and its report comes back to this conversation when it is done. Write the whole request with every detail the person gave: the other agent does not see this conversation.",
     parameters: {
       type: 'object',
@@ -198,7 +198,7 @@ export function registerAgentTools() {
 
   registerTool({
     name: 'change_agent',
-    title: { en: 'Change an agent', ar: 'تعديل وكيل' },
+    title: { en: 'Change an assistant', ar: 'تعديل مساعد' },
     description: "Pause, turn on, archive or rewrite one of the person's agents, when they ask for it. The first agent cannot be paused or archived.",
     parameters: {
       type: 'object',

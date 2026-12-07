@@ -202,7 +202,7 @@ function MemoryPage() {
                     <span className="mem-count">{num(notes.length)}</span>
                     <span className="grow" />
                     <Badge tone="outline" icon="bot">
-                      {t('Read by this agent only', 'يقرؤها هذا الوكيل وحده')}
+                      {t('Read by this assistant only', 'يقرؤها هذا المساعد وحده')}
                     </Badge>
                   </div>
                   <ul className="mem-notes">

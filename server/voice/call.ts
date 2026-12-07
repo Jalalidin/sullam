@@ -41,6 +41,7 @@ import { record } from '../ledger.ts';
 import { can, type User } from '../policy.ts';
 import { listConnections, PERSONAL_CEILING, RESIDENCY_CEILING } from '../providers/store.ts';
 import { startJob } from '../agent/api.ts';
+import { chatMandate } from '../agent/toolrun.ts';
 import { BusyError, canViewJob, isLive, partialText, stopJob, titleThread } from '../agent/harness.ts';
 import * as S from '../agent/store.ts';
 import { dictationEngine } from '../kb/transcribe.ts';
@@ -437,7 +438,10 @@ interface Call {
   seenAt: number;
   /** A call on this computer with the open-source models: the session that runs it here. */
   local: LocalCall | null;
+  /** Started in the desktop app's Chat tab: its tasks answer only, from what Sullam already holds. */
+  chatOnly: boolean;
 }
+const callMandate = (call: Call) => ({ spoken: true, ...(call.chatOnly ? chatMandate() : {}) });
 const calls = new Map<string, Call>();
 /** A call the page has not been heard from for this long is over: a phone can close a page silently. */
 const SILENT_MS = Number(process.env.SULLAM_CALL_SILENT_MS || 120_000);
@@ -523,7 +527,7 @@ async function runTalkerTool(u: User, call: Call, name: string, args: any, ceili
     const request = String(args?.request || '').trim().slice(0, 4000);
     if (!request) return { result: { error: 'Say what the task is.' } };
     try {
-      const started = await startJob({ title: request, prompt: request, userId: u.id, threadId: call.threadId, origin: 'chat', mandate: { spoken: true }, whenBusy: 'reject' });
+      const started = await startJob({ title: request, prompt: request, userId: u.id, threadId: call.threadId, origin: 'chat', mandate: callMandate(call), whenBusy: 'reject' });
       started.done.catch((e) => console.warn('[voice] task failed', e));
       call.jobId = started.jobId;
       call.threadId = started.threadId;
@@ -582,7 +586,7 @@ async function startLocal(u: User, s: VoiceSettings, call: Call, lang: 'en' | 'a
     tool: (name, args) => runTalkerTool(u, call, name, args, t?.ceiling || 'internal'),
     line: (role, text) => addLine(u, call, role, text).threadId,
     startWork: async (text) => {
-      const r = await startJob({ title: text, prompt: text, userId: u.id, threadId: call.threadId, origin: 'chat', mandate: { spoken: true }, whenBusy: 'reject' });
+      const r = await startJob({ title: text, prompt: text, userId: u.id, threadId: call.threadId, origin: 'chat', mandate: callMandate(call), whenBusy: 'reject' });
       r.done.catch((e) => console.warn('[voice] task failed', e));
       return { jobId: r.jobId, threadId: r.threadId };
     },
@@ -713,7 +717,7 @@ callRouter.post('/session', async (c) => {
   if (resumed) return c.json({ callId: resumed.id, engine, name: s.name, cutIn: s.cutIn, speech: canSay() ? 'system' : 'page', stream: !!resumed.local });
 
   sweep();
-  const call: Call = { id: uid('call_'), userId: u.id, engine, threadId: ownThread(u, b.threadId), startedAt: Date.now(), jobId: null, lines: 0, seenAt: Date.now(), local: null };
+  const call: Call = { id: uid('call_'), userId: u.id, engine, threadId: ownThread(u, b.threadId), startedAt: Date.now(), jobId: null, lines: 0, seenAt: Date.now(), local: null, chatOnly: b.chatOnly === true };
   let session: Awaited<ReturnType<typeof liveFor>> | null = null;
   if (live) {
     try {

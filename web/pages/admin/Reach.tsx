@@ -87,7 +87,7 @@ export function Reach() {
           <div className="set-row">
             <div className="set-txt">
               <b>{t('Requests wait', 'مدة انتظار الطلبات')}</b>
-              <span>{t('When work you are not watching (an agent, a task in the background) needs your OK and nobody answers, it counts as “not done” after this long, outside quiet hours. You are told quietly.', 'حين يحتاج عمل لا تتابعه (وكيل، أو مهمة في الخلفية) موافقتك ولا يجيب أحد، يُحتسب «لم يُنفَّذ» بعد هذه المدة، خارج ساعات الهدوء. ويُبلغك بهدوء.')}</span>
+              <span>{t('When work you are not watching (an agent, a task in the background) needs your OK and nobody answers, it counts as “not done” after this long, outside quiet hours. You are told quietly.', 'حين يحتاج عمل لا تتابعه (مساعد، أو مهمة في الخلفية) موافقتك ولا يجيب أحد، يُحتسب «لم يُنفَّذ» بعد هذه المدة، خارج ساعات الهدوء. ويُبلغك بهدوء.')}</span>
             </div>
             <select className="select" value={p.lapseHours} onChange={(e) => void save({ lapseHours: Number(e.target.value) })} aria-label={t('Requests wait', 'مدة انتظار الطلبات')}>
               {LAPSE.map((h) => (
@@ -121,7 +121,7 @@ export function Reach() {
               <b>Telegram</b>
               <span>{tg?.paired ? (tg.forward ? t(`On, through @${tg.bot}.`, `مفعّل عبر ‎@${tg.bot}.`) : t(`Paired with @${tg.bot}, but not sending.`, `مقترن بـ ‎@${tg.bot} لكنه لا يرسل.`)) : t('Not set up.', 'غير مُعدّ.')}</span>
             </div>
-            <Link to="/agent" className="btn sm">
+            <Link to="/agent?tab=phone" className="btn sm">
               {tg?.paired ? t('Change', 'تغيير') : t('Set up', 'إعداد')}
             </Link>
           </div>

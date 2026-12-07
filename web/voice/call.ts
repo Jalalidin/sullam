@@ -12,6 +12,7 @@ import { startLive } from './providers/gemini.ts';
 import { startLocal } from './providers/local.ts';
 import { startStream } from './providers/stream.ts';
 import { startXai } from './providers/xai.ts';
+import { chatOnlyBody } from '../shell/workMode.ts';
 
 /** Fired on the window to ask the main message box to start a call (Home's address, the menu-bar icon). */
 export const TALK_EVENT = 'sullam:talk';
@@ -287,7 +288,7 @@ export const call = {
         set({ ...IDLE, problem: 'mic-silent' });
       },
     });
-    const sessionOpen = api<Session>('voice/session', { body: { threadId: opts.threadId || null, lang: opts.lang || 'en' } });
+    const sessionOpen = api<Session>('voice/session', { body: { threadId: opts.threadId || null, lang: opts.lang || 'en', ...chatOnlyBody() } });
     const [m, s] = await Promise.allSettled([micOpen, sessionOpen]);
     if (m.status === 'fulfilled') mic = m.value;
     if (my === gen && state.asking) set({ asking: false });

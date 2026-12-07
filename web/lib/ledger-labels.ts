@@ -47,9 +47,9 @@ const EXACT: Record<string, Words> = {
 const FAMILY: [string, Words][] = [
   ['agent.goal.', { en: 'Goal', ar: 'هدف' }],
   ['agent.long.', { en: 'Long work', ar: 'عمل طويل' }],
-  ['agent.ticket.', { en: 'Agent task', ar: 'مهمة وكيل' }],
+  ['agent.ticket.', { en: 'Assistant task', ar: 'مهمة مساعد' }],
   ['agent.watchdog.loop', { en: 'Work stopped going round', ar: 'إيقاف عمل يدور في حلقة' }],
-  ['agent.', { en: 'Agents', ar: 'الوكلاء' }],
+  ['agent.', { en: 'Assistants', ar: 'المساعدون' }],
   ['job.', { en: 'Work', ar: 'العمل' }],
   ['tool.', { en: 'A step Sullam took', ar: 'خطوة نفّذها سُلّم' }],
   ['approval.', { en: 'A decision', ar: 'قرار' }],

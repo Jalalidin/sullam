@@ -43,19 +43,7 @@
   .agent-sub { font-size: var(--fs-body); }
 }
 
-/* The Agent page: the orb and its line, what needs you, the box, work in hand, goals, the phone, lately. */
-.ag2-page { width: 100%; max-width: 780px; margin: 0 auto; display: flex; flex-direction: column; gap: 28px; padding-top: clamp(18px, 5vh, 48px); padding-bottom: 64px; }
-.main:has(> .ag2-page) {
-  background:
-    radial-gradient(900px 440px at 22% -120px, var(--dawn-1), transparent 70%),
-    var(--paper);
-  background-attachment: local;
-}
-.ag2-head { display: flex; align-items: center; gap: 16px; }
-.ag2-head-txt { flex: 1; min-width: 0; display: flex; flex-direction: column; gap: 3px; }
-.ag2-head h1 { font-family: var(--display); font-weight: 600; font-size: var(--fs-display); line-height: 1.1; letter-spacing: var(--display-track); }
-.ag2-line { display: flex; align-items: center; gap: 7px; min-width: 0; color: var(--ink-2); font-size: var(--fs-body); line-height: 1.45; }
-.ag2-line.attn { color: var(--attention-ink); font-weight: 550; }
+/* The parts of an agent's details (pane.tsx): routines, reminders, long work, the phone. */
 
 .ag2-section { display: flex; flex-direction: column; gap: 10px; }
 .ag2-section-head { display: flex; align-items: center; gap: 10px; min-height: 28px; padding: 0 2px; }
@@ -65,33 +53,8 @@
 .ag2-n.attn { background: var(--accent); color: var(--accent-ink); }
 .ag2-lead { color: var(--ink-2); font-size: var(--fs-body); line-height: 1.55; padding: 0 2px; }
 
-.ag2-ask .ag-composer { border-radius: var(--r-l); padding: 12px 12px 8px; }
-.ag2-needs { display: flex; flex-direction: column; gap: 12px; }
-.ag2-need { display: flex; flex-direction: column; gap: 6px; }
-.ag2-from { display: flex; align-items: center; gap: 5px; padding: 0 4px; min-width: 0; }
-.ag2-from a { color: var(--ink-2); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 
 .ag2-list { display: flex; flex-direction: column; border: 1px solid var(--edge); border-radius: var(--r-l); background: var(--surface); overflow: hidden; }
-/* One place at a time under the box: the tabs, then that place's sections. */
-.ag2-tabs { margin-bottom: -8px; }
-.ag2-tab-body { display: flex; flex-direction: column; gap: 28px; }
-.ag2-row { display: flex; align-items: center; gap: 8px; min-height: 54px; padding: 0 12px 0 0; }
-:root[dir="rtl"] .ag2-row { padding: 0 0 0 12px; }
-.ag2-row + .ag2-row { border-top: 1px solid var(--edge); }
-.ag2-row-main { flex: 1; min-width: 0; display: flex; align-items: center; gap: 12px; padding: 9px 4px 9px 14px; color: var(--ink); text-decoration: none; align-self: stretch; }
-:root[dir="rtl"] .ag2-row-main { padding: 9px 14px 9px 4px; }
-a.ag2-row-main:hover { text-decoration: none; }
-.ag2-row:has(a.ag2-row-main:hover) { background: var(--fill); }
-a.ag2-row-main:focus-visible { outline: none; box-shadow: inset var(--focus); }
-.ag2-row-ico { flex: none; width: 20px; display: grid; place-items: center; color: var(--ink-3); }
-.ag2-row-ico .spinner { width: 15px; height: 15px; border-width: 1.5px; }
-.ag2-row-ico.done { color: var(--ok); }
-.ag2-row-ico.waiting { color: var(--attention-ink); }
-.ag2-row-ico:is(.failed, .stopped) { color: var(--danger); }
-.ag2-row-txt { flex: 1; min-width: 0; display: flex; flex-direction: column; gap: 1px; }
-.ag2-row-txt b { font-size: var(--fs-body); font-weight: 550; }
-.ag2-row.quiet .ag2-row-txt b, .ag2-row.skipped .ag2-row-txt b { font-weight: 450; color: var(--ink-2); }
-.ag2-when { flex: none; }
 .ag2-more { align-self: center; }
 
 .ag2-goal { display: flex; align-items: flex-start; gap: 12px; padding: 13px 12px 13px 14px; }
@@ -138,23 +101,9 @@ a.ag2-row-main:focus-visible { outline: none; box-shadow: inset var(--focus); }
 .ag2-phone-row > .input { flex: 1; min-width: 200px; font-family: var(--mono); font-size: var(--fs-small); }
 .ag2-code { align-self: flex-start; padding: 8px 16px; border: 1px solid var(--line-2); border-radius: var(--r-s); background: var(--surface-2); font-family: var(--mono); font-size: 22px; font-weight: 600; letter-spacing: 0.22em; }
 
-/* Agents: one row each, the first letter as its mark; the form shows its journal. */
-button.ag2-row-main { background: none; border: 0; font: inherit; text-align: start; cursor: pointer; }
-.ag2-row:has(button.ag2-row-main:hover) { background: var(--fill); }
-button.ag2-row-main:focus-visible { outline: none; box-shadow: inset var(--focus); }
-.ag2-agent-mark { flex: none; width: 34px; height: 34px; border-radius: 50%; display: grid; place-items: center; background: var(--fill); color: var(--ink-2); font-weight: 650; font-size: var(--fs-small); }
-.ag2-agents-note { padding: 0 4px; }
 .ag2-form-left { margin-inline-end: auto; }
-.ag2-journal { display: flex; flex-direction: column; gap: 6px; padding-top: 4px; }
-.ag2-journal > .caps { font-size: var(--fs-micro); color: var(--ink-3); }
-.ag2-entry { display: flex; align-items: center; gap: 10px; min-height: 30px; padding: 4px 0; border-top: 1px solid var(--edge); }
-.ag2-entry-kind { flex: none; min-width: 64px; color: var(--ink-3); }
-.ag2-entry.open .ag2-entry-kind { color: var(--attention-ink); }
-.ag2-entry-txt { flex: 1; min-width: 0; overflow-wrap: anywhere; }
-.ag2-entry-txt a { color: var(--ink-2); }
 
 @media (max-width: 560px) {
-  .ag2-page { gap: 22px; padding-top: 12px; }
   .ag2-goal { flex-wrap: wrap; }
   .ag2-goal-acts { width: 100%; justify-content: flex-end; }
   .ag2-form-row { flex-direction: column; }
@@ -213,18 +162,55 @@ button.ag2-row-main:focus-visible { outline: none; box-shadow: inset var(--focus
   .ag2-long-acts { width: 100%; justify-content: flex-start; padding-inline-start: 27px; }
 }
 
-/* The roster: how many are on, small tags beside a name, and the two rules the person sets. */
-.ag2-count { margin-inline-start: 8px; font-size: var(--fs-small); font-weight: 500; color: var(--ink-3); font-variant-numeric: tabular-nums; }
-.ag2-tag { margin-inline-start: 8px; font-weight: 500; vertical-align: 1px; }
-.ag2-row.paused .ag2-agent-mark { opacity: 0.45; }
-.ag2-agent-rules { display: flex; flex-direction: column; margin-top: 4px; border: 1px solid var(--edge); border-radius: var(--r-l); background: var(--surface); }
-.ag2-rule { display: flex; align-items: center; gap: 14px; padding: 12px 14px; }
-.ag2-rule + .ag2-rule { border-top: 1px solid var(--edge); }
-.ag2-rule > span { flex: 1; min-width: 0; display: flex; flex-direction: column; gap: 2px; }
-.ag2-rule b { font-weight: 600; font-size: var(--fs-body); }
-.ag2-cap { width: auto; min-width: 76px; flex: none; }
+/* ================= An agent's page: its conversation, its details beside it on demand ================= */
+.agp { position: relative; display: flex; height: 100%; min-height: 0; }
+.agp-main { flex: 1; min-width: 0; height: 100%; }
+/* The top: only the agent's name, in the middle, which opens its details. */
+.agp-top { position: relative; justify-content: center; border-bottom: 0; background: transparent; backdrop-filter: none; -webkit-backdrop-filter: none; }
+.agp-top .topbar-menu { position: absolute; inset-inline-start: 10px; }
+.agp-pill { display: inline-flex; align-items: center; gap: 8px; max-width: min(360px, 70%); height: 36px; padding-inline: 7px 10px; border: 0; border-radius: var(--r-pill); background: transparent; color: var(--ink); font: inherit; font-size: var(--fs-body); font-weight: 600; cursor: pointer; transition: background 140ms; }
+.agp-pill:hover, .agp-pill.on { background: var(--fill); }
+.agp-pill:focus-visible { outline: none; box-shadow: var(--focus); }
+.agp-pill-chev { flex: none; color: var(--ink-3); transition: transform 160ms var(--ease); }
+.agp-pill.on .agp-pill-chev { transform: rotate(180deg); }
 
-/* Today's limit for Sullam's own work is reached. */
-.ag2-paused { display: flex; align-items: center; gap: 10px; padding: 10px 14px; border: 1px solid var(--edge); border-radius: var(--r); background: var(--surface); color: var(--ink-2); font-size: var(--fs-small); }
-.ag2-paused > svg { flex: none; }
+/* The details: beside the conversation, over it when the window is narrow. */
+.agp-pane { flex: none; display: flex; flex-direction: column; width: 360px; height: 100%; border-inline-start: 1px solid var(--line); background: var(--paper); animation: agp-in 200ms var(--ease) both; }
+@keyframes agp-in { from { opacity: 0; transform: translateX(14px); } }
+:root[dir="rtl"] .agp-pane { animation-name: agp-in-rtl; }
+@keyframes agp-in-rtl { from { opacity: 0; transform: translateX(-14px); } }
+@media (prefers-reduced-motion: reduce) { .agp-pane { animation: none; } }
+.agp-pane-top { flex: none; display: flex; align-items: center; gap: 8px; min-height: 52px; padding-block: 8px; padding-inline: 14px 10px; }
+.agp-pane-body, .agp-files { flex: 1; min-height: 0; overflow-y: auto; display: flex; flex-direction: column; gap: 24px; padding: 6px 16px 40px; }
+.agp-id { display: flex; align-items: center; gap: 12px; }
+.agp-id-txt { flex: 1; min-width: 0; display: flex; flex-direction: column; gap: 2px; }
+.agp-id-txt b { font-size: var(--fs-read); font-weight: 650; overflow-wrap: anywhere; }
+.agp-sec { display: flex; flex-direction: column; gap: 8px; }
+.agp-sec > h3 { font-size: var(--fs-small); font-weight: 600; color: var(--ink-3); }
+.agp-entry { display: flex; align-items: baseline; gap: 10px; padding-block: 6px; border-top: 1px solid var(--edge); }
+.agp-entry > .grow { min-width: 0; overflow-wrap: anywhere; }
+.agp-entry > .btn { align-self: center; }
+.agp-entry-kind { flex: none; min-width: 64px; color: var(--ink-3); }
+.agp-more { align-self: flex-start; color: var(--ink-2); }
+.agp-rule { display: flex; align-items: center; gap: 12px; padding-block: 4px; }
+.agp-rule > .grow { display: flex; flex-direction: column; gap: 2px; min-width: 0; }
+.agp-cap { flex: none; width: auto; min-width: 64px; }
+.agp-part { display: flex; flex-direction: column; gap: 24px; scroll-margin-top: 8px; }
+.agp-pause { align-items: flex-start; }
+/* The parts the first agent keeps, set for a narrow column. */
+.agp-pane .ag2-section { gap: 8px; }
+.agp-pane .ag2-section-head { min-height: 24px; padding: 0; }
+.agp-pane .ag2-section-head h2 { font-size: var(--fs-small); font-weight: 600; color: var(--ink-3); }
+.agp-pane .ag2-list { border-radius: var(--r); }
+.agp-pane .ag2-starters { grid-template-columns: 1fr; }
+.agp-pane :is(.ag2-rem, .ag2-long-main, .ag2-goal) { flex-wrap: wrap; }
+.agp-pane :is(.ag2-rem-acts, .ag2-long-acts) { width: 100%; justify-content: flex-start; padding-inline-start: 27px; }
+.agp-pane .ag2-goal-acts { width: 100%; justify-content: flex-end; }
+.agp-pane .ag2-form-row { flex-direction: column; }
+@media (max-width: 1120px) {
+  .agp-pane { position: absolute; inset-block: 0; inset-inline-end: 0; z-index: 6; box-shadow: var(--shadow-3); }
+}
+@media (max-width: 560px) {
+  .agp-pane { width: 100%; border: 0; padding-top: var(--safe-t, 0px); }
+}
 

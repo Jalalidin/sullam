@@ -15,6 +15,7 @@ import { MicError, openMic, shareComputerSound, canShareComputerSound, type Mic 
 import { micHelp } from '../../voice/mic-help.ts';
 import { openReadingSettings, unavailable } from '../../agent/dictation.tsx';
 import { clock, spokenRequest } from './meeting-words.ts';
+import { chatOnlyBody } from '../../shell/workMode.ts';
 
 interface Line {
   id: string;
@@ -219,7 +220,7 @@ function MeetingRoom({ id }: { id: string }) {
 
   const ask = async (prompt: string) => {
     try {
-      await api('chat', { body: { threadId: id, prompt } });
+      await api('chat', { body: { threadId: id, prompt, ...chatOnlyBody() } });
       setTab('ask');
     } catch (e) {
       toastError(e);

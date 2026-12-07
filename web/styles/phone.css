@@ -26,7 +26,7 @@ html.kb-open { --safe-b: 0px; }
   /* The model menu opens from the message box's end, not from the chip in the middle, so it stays on the screen. */
   :root .ag-composer-bar { position: relative; gap: 4px; }
   :root .ag-composer-bar > .mp { position: static; }
-  /* A chip that is on ("Web", "Answer only") and the model button share one row with mic and send. */
+  /* A chip that is on ("Web", a desk) and the model button share one row with mic and send. */
   :root .ag-composer-bar .ag-desk { gap: 4px; padding-inline-start: 8px; }
   :root .ag-composer-bar .mp-trigger { padding: 0 8px; gap: 4px; }
 }

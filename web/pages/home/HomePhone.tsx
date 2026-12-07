@@ -3,34 +3,23 @@
 // away, with their first words; your agents; and, on a phone, your recent chats (the Mac has them in the
 // sidebar). Only your own things, each section only when it has something: a quiet day shows nothing here.
 // Two columns from 980px. It is a glance, not a feed: everything is elsewhere in the app too.
-import { useEffect } from 'react';
+import { Fragment, useEffect } from 'react';
 import { api, useApi, useEvents } from '../../lib/api.ts';
 import { useI18n } from '../../lib/i18n.tsx';
 import { Link } from '../../lib/router.tsx';
 import { useSession } from '../../lib/session.tsx';
-import { Avatar, cx, Icon, RelTime, toastError } from '../../ui/index.tsx';
+import { cx, Icon, RelTime, toastError } from '../../ui/index.tsx';
 import { ApprovalCard, QuestionCard } from '../../agent/parts.tsx';
+import { AgentFace, agentHref, agentName, type AgentBrief } from '../../shell/Agents.tsx';
 import type { Approval, Question } from '../../agent/useJob.ts';
 
-interface AgentInfo {
-  id: string;
-  name: string;
-  purpose: string;
-  status: string;
+interface AgentInfo extends AgentBrief {
   open: number;
   last: { text: string; at: string } | null;
-}
-interface Ticket {
-  id: string;
-  agent: { id: string; name: string } | null;
-  thread_id: string | null;
-  status: string;
-  created_at: string;
 }
 interface Resident {
   needs: { approvals: (Approval & { jobTitle: string; threadId: string | null })[]; questions: (Question & { jobTitle: string; threadId: string | null })[] };
   agents: AgentInfo[];
-  tickets: Ticket[];
 }
 interface Today {
   events: { id: string; at: string; title: string; threadId: string | null }[];
@@ -77,7 +66,6 @@ export function HomePhone({ wide = false, onContent }: { wide?: boolean; onConte
   const td = today.data;
   const needs = d ? [...d.needs.approvals.map((a) => ({ kind: 'approval' as const, a })), ...d.needs.questions.map((q) => ({ kind: 'question' as const, q }))] : [];
   const agents = (d?.agents || []).filter((a) => a.status === 'on');
-  const latest = (agentId: string) => d?.tickets.find((x) => x.agent?.id === agentId && x.thread_id)?.thread_id || null;
   const shownThreads = new Set([...(td?.running || []).map((j) => j.threadId), ...(td?.finished || []).map((f) => f.id)]);
   const list = (chats.data?.threads || []).filter((c) => !shownThreads.has(c.id)).slice(0, 5);
   const dayItems = [...(td?.events || []).map((e) => ({ kind: 'event' as const, at: e.at, e })), ...(td?.reminders || []).map((r) => ({ kind: 'reminder' as const, at: r.at, r }))].sort((a, b) => a.at.localeCompare(b.at));
@@ -241,7 +229,7 @@ export function HomePhone({ wide = false, onContent }: { wide?: boolean; onConte
     <section className="hp-sec">
       <div className="hp-head">
         <h2>
-          {t('Your agents', 'وكلاؤك')}
+          {t('Your assistants', 'مساعدوك')}
           <span className="hp-count">{num(agents.length)}</span>
         </h2>
         <Link to="/agent" className="hp-all">
@@ -250,15 +238,15 @@ export function HomePhone({ wide = false, onContent }: { wide?: boolean; onConte
       </div>
       <div className="hp-list">
         {agents.map((a) => {
-          const thread = latest(a.id);
           const line = a.open > 0 ? t('Working now', 'يعمل الآن') : a.last ? a.last.text : a.purpose || t('Nothing yet', 'لا شيء بعد');
+          // Its conversation, where its work and reports are.
           return (
-            <Link key={a.id} to={thread ? `/chat/${thread}` : '/agent'} className="hp-row">
-              <span className={cx('hp-av', a.open > 0 && 'live')} aria-hidden>
-                <Avatar name={a.name} id={a.id} />
+            <Link key={a.id} to={agentHref(a)} className="hp-row">
+              <span className="hp-av" aria-hidden>
+                <AgentFace a={a} size={36} />
               </span>
               <span className="hp-txt">
-                <b className="ellipsis">{a.name}</b>
+                <b className="ellipsis">{agentName(a, t)}</b>
                 <span className={cx('ellipsis', a.open > 0 && 'hp-live')} dir="auto">
                   {line}
                 </span>
@@ -300,14 +288,14 @@ export function HomePhone({ wide = false, onContent }: { wide?: boolean; onConte
     </section>
   );
 
-  // Wide: what needs you and the day on the left, the work and your agents on the right.
+  // Wide: what needs you and the day on the left, the work and your assistants on the right.
   if (wide) {
     const left = [needsSec, todaySec].filter(Boolean);
     const right = [runningSec, awaySec, agentsSec].filter(Boolean);
     return (
       <div className={cx('hp wide', (!left.length || !right.length) && 'one')}>
-        {left.length > 0 && <div className="hp-col">{left}</div>}
-        {right.length > 0 && <div className="hp-col">{right}</div>}
+        {left.length > 0 && <div className="hp-col">{left.map((x, i) => <Fragment key={i}>{x}</Fragment>)}</div>}
+        {right.length > 0 && <div className="hp-col">{right.map((x, i) => <Fragment key={i}>{x}</Fragment>)}</div>}
       </div>
     );
   }

@@ -49,7 +49,7 @@ export function ShortcutsHost() {
         [[MOD, 'Enter'], t('Send, on a touch keyboard too', 'إرسال، على لوحة اللمس أيضًا')],
         [[MOD, 'U'], t('Add files', 'إضافة ملفات')],
         [['/'], t('Choose a skill', 'اختيار مهارة')],
-        [['@'], t('Mention a desk or an agent', 'الإشارة إلى مكتب أو وكيل')],
+        [['@'], t('Mention a desk or an assistant', 'الإشارة إلى مكتب أو مساعد')],
         [['↑', '↓'], t('Move in a list; Enter or Tab picks', 'التنقل في قائمة؛ Enter أو Tab للاختيار')],
         [['Esc'], t('Close the list', 'إغلاق القائمة')],
       ],

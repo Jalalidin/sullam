@@ -30,17 +30,23 @@ export const SUMMARY_INPUT = 48_000; // characters of old messages folded in one
  * is how many characters the summary spares on every request.
  */
 export function threadHistory(threadId: string, exceptJob: string): { msgs: ChatMessage[]; saved: number } {
-  const usable = (m: S.MessageRow) => m.job_id !== exceptJob && !!m.content;
+  // An agent's greeting is not part of what was said (resident/agent-chat.ts).
+  const usable = (m: S.MessageRow) => m.job_id !== exceptJob && !!m.content && !(m.meta as any)?.greeting;
   // A thumbs down stays with the answer it was given to, so later answers do not repeat the mistake.
   const rated = (m: S.MessageRow) => (m.role === 'assistant' && m.meta?.rating?.v === 'down' ? `\n\n(The person marked this answer as not helpful${m.meta.rating.note ? `. They said: "${clip(m.meta.rating.note, 300)}"` : ''}.)` : '');
-  const shown = (m: S.MessageRow): ChatMessage => ({ role: m.role, content: capText(m.role === 'assistant' ? dropSourceNumbers(m.content) : m.content, HISTORY_CAP) + rated(m) });
+  const one = (m: S.MessageRow): ChatMessage => ({ role: m.role, content: capText(m.role === 'assistant' ? dropSourceNumbers(m.content) : m.content, HISTORY_CAP) + rated(m) });
+  // A run an agent did on its own, posted into its conversation: a line that says so, then its report.
+  const shown = (m: S.MessageRow): ChatMessage[] => {
+    const run = (m.meta as any)?.run;
+    return run ? [{ role: 'user', content: `(Background, not a new request: you worked on "${clip(String(run.title || ''), 120)}" on your own and reported this.)` }, one(m)] : [one(m)];
+  };
   const sum = S.getThreadSummary(threadId);
   if (sum) {
     const after = S.messagesAfter(threadId, sum.upto_seq).filter(usable).slice(-HISTORY_MAX);
-    return { msgs: [{ role: 'user', content: `${SUMMARY_NOTE}\n${sum.summary}` }, ...after.map(shown)], saved: Math.max(0, sum.covered - sum.summary.length) };
+    return { msgs: [{ role: 'user', content: `${SUMMARY_NOTE}\n${sum.summary}` }, ...after.flatMap(shown)], saved: Math.max(0, sum.covered - sum.summary.length) };
   }
   const tail = S.recentMessages(threadId, HISTORY_MESSAGES + 2).filter(usable).slice(-HISTORY_MESSAGES);
-  const out = tail.map(shown);
+  const out = tail.flatMap(shown);
   const first = S.firstUserMessage(threadId);
   if (first && usable(first) && tail.length && first.seq < tail[0].seq)
     out.unshift({ role: 'user', content: `(This conversation began with the message below. Some messages after it are not shown.)\n${clip(first.content, HISTORY_CLIP)}` });

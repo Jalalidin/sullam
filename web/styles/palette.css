@@ -122,6 +122,30 @@
   --avatar-6: #242424;
   --avatar-7: #606060;
   --avatar-8: #353535;
+  --agent-graphite: #4b4d50;
+  --agent-graphite-eye: #f6f5f1;
+  --agent-stone: #a9a49b;
+  --agent-stone-eye: #22211f;
+  --agent-sand: #d9c8a5;
+  --agent-sand-eye: #2b2620;
+  --agent-ochre: #bc8d43;
+  --agent-ochre-eye: #231d14;
+  --agent-clay: #9c6b4e;
+  --agent-clay-eye: #fbf7f2;
+  --agent-olive: #77754a;
+  --agent-olive-eye: #f8f6ee;
+  --agent-moss: #5b7656;
+  --agent-moss-eye: #f4f7f1;
+  --agent-teal: #3d716d;
+  --agent-teal-eye: #f1f7f6;
+  --agent-slate: #566c8a;
+  --agent-slate-eye: #f3f5f9;
+  --agent-dusk: #4b4d78;
+  --agent-dusk-eye: #f3f3fa;
+  --agent-plum: #775270;
+  --agent-plum-eye: #faf4f8;
+  --agent-mist: #c6ccd0;
+  --agent-mist-eye: #1f2326;
 }
 
 /* Layer 2: roles. Components use only these names (see docs/DESIGN_SYSTEM.md). */

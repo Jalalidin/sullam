@@ -129,7 +129,7 @@ function NoticeCard({ n, onChange }: { n: Notice; onChange: () => void }) {
           )}
           {n.status === 'added' && n.kind === 'reminder' && !done && btn('edit', t('Change', 'تغيير'), () => setEditing((v) => !v))}
           {n.status === 'added' && n.kind === 'event' && target === 'ics' && btn('file', t('Calendar file', 'ملف التقويم'), () => saveIcs(n))}
-          {n.status === 'added' && n.kind === 'goal' && btn('open', t('Open', 'فتح'), () => navigate('/agent'))}
+          {n.status === 'added' && n.kind === 'goal' && btn('open', t('Open', 'فتح'), () => navigate('/agent?tab=goals'))}
           {n.status === 'added' && !done && btn('undo', t('Undo', 'تراجع'), () => act('undo', 'undo'))}
         </div>
       </div>

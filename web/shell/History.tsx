@@ -1,5 +1,5 @@
-// The sidebar's list wherever the page has none of its own: the person's projects, the tasks handed to
-// the agent, then the conversation history (pinned first, then today, the last week and older). Chats
+// The sidebar's list wherever the page has none of its own: the person's assistants, their projects, the
+// tasks handed to Sullam, then the conversation history (pinned first, then today, the last week and older). Chats
 // in a project are listed in the project, not here.
 import { useEffect, useMemo, useRef, useState } from 'react';
 import { useApi, useEvents, useOnReconnect } from '../lib/api.ts';
@@ -12,6 +12,8 @@ import { cx, Dropdown, Icon, LoadError, type MenuItem, toastError } from '../ui/
 import { ArchivedChats, archiveChat, chatsChanged, deleteChat, useLongPress } from './chats.tsx';
 import { MoveToProject, NameField, ProjectsGroup, projectsChanged } from './Projects.tsx';
 import { HISTORY, TASK_LIST, dropRow, keepLists, patchRows, readLists, type RowLike } from '../lib/thread-rows.ts';
+import { AgentsGroup } from './Agents.tsx';
+import { useWorkMode } from './workMode.ts';
 
 interface ThreadItem {
   id: string;
@@ -25,9 +27,9 @@ interface ThreadItem {
   /** branch: a copy of another conversation that continues on its own. */
   kind?: 'chat' | 'branch' | 'side' | 'task' | 'meeting' | 'agent';
 }
-// How many tasks the sidebar lists before "All tasks".
+// How many tasks the sidebar lists before "All", which opens the rest (up to 40) in place.
 const TASKS = 5;
-const TASK_RULE = TASK_LIST(TASKS + 1);
+const TASK_RULE = TASK_LIST(40);
 type Lists = { threads: ThreadItem[]; tasks: ThreadItem[] };
 
 export function History({ route }: { route: Route }) {
@@ -56,6 +58,9 @@ export function History({ route }: { route: Route }) {
     }, 300);
   };
   useEffect(() => () => clearTimeout(again.current), []);
+  const [allTasks, setAllTasks] = useState(false);
+  // In Chat (desktop app) the assistants and their tasks are left out (shell/workMode.ts).
+  const chat = useWorkMode() === 'chat';
   const [q, setQ] = useState('');
   // Which chats to show: all, or only those waiting for the person, still working, or not yet read.
   const [only, setOnly] = useState<'all' | 'needs' | 'working' | 'unread'>('all');
@@ -179,20 +184,19 @@ export function History({ route }: { route: Route }) {
 
   return (
     <div className="side-body side-history">
+      {!chat && <AgentsGroup route={route} />}
       <ProjectsGroup route={route} />
-      {taskList.length > 0 && (
+      {!chat && taskList.length > 0 && (
         <div className="side-group side-tasks">
           <div className="caps">
-            <Link to="/agent" className="grow side-caps-link" title={t('All tasks', 'كل المهام')}>
-              {t('Tasks', 'المهام')}
-            </Link>
+            <span className="grow">{t('Tasks', 'المهام')}</span>
             {taskList.length > TASKS && (
-              <Link to="/agent" className="side-all">
-                {t('All', 'الكل')}
-              </Link>
+              <button type="button" className="side-all" onClick={() => setAllTasks(!allTasks)} aria-expanded={allTasks}>
+                {allTasks ? t('Less', 'أقل') : t('All', 'الكل')}
+              </button>
             )}
           </div>
-          {taskList.slice(0, TASKS).map((th) => row({ ...th, kind: 'task' }, <Icon name="bot" />))}
+          {(allTasks ? taskList : taskList.slice(0, TASKS)).map((th) => row({ ...th, kind: 'task' }, <Icon name="bot" />))}
         </div>
       )}
       {counts.needs + counts.working + counts.unread > 0 && (

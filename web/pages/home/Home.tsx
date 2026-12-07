@@ -1,5 +1,6 @@
 // Home is a new chat: Sullam's greeting, one composer and a few suggestions. What is running and what
 // is waiting for a person live on the Activity page; one quiet line here says when there is something.
+// In the desktop app's Chat tab, Home is only the new chat: none of the work, and no suggestion that starts some.
 import { useEffect, useState } from 'react';
 import { api, useApi } from '../../lib/api.ts';
 import { useI18n } from '../../lib/i18n.tsx';
@@ -17,6 +18,7 @@ import { TALK_EVENT } from '../../voice/call.ts';
 import { talk as startTalk } from '../../voice/start.ts';
 import { Orb } from '../../shell/Presence.tsx';
 import { stillChecking } from '../../shell/ConnectModel.tsx';
+import { chatOnlyBody, useWorkMode } from '../../shell/workMode.ts';
 import type { SkillView } from '../../agent/composer-menus.tsx';
 
 type Bi = { en?: string; ar?: string };
@@ -48,6 +50,7 @@ export function HomePage({ route }: { route: Route }) {
   // so the page does not jump when the glance arrives.
   const narrow = useNarrow();
   const [glance, setGlance] = useState(hadGlance);
+  const chat = useWorkMode() === 'chat';
   const examples = useExamples();
   const summary = useSummary();
   const desks = useApi<{ desks: DeskBrief[] }>('desks');
@@ -60,7 +63,7 @@ export function HomePage({ route }: { route: Route }) {
   const needCount = summary.counts.needsYou || 0;
   const runCount = summary.counts.running || 0;
   const myDesks = (desks.data?.desks || []).filter((d) => d.member);
-  const starters: (Starter & { desk?: DeskBrief })[] = myDesks.flatMap((d) => d.starters.map((s) => ({ ...s, desk: d })));
+  const starters: (Starter & { desk?: DeskBrief })[] = myDesks.flatMap((d) => d.starters.filter((s) => !chat || (!s.run && !s.href)).map((s) => ({ ...s, desk: d })));
   const prompt = route.query.get('prompt');
   const autoSend = route.query.get('send') === '1';
   // Counts up when a model is connected from this page, so the box below starts again with it chosen.
@@ -101,7 +104,7 @@ export function HomePage({ route }: { route: Route }) {
     }
     const text = tx(s.prompt || s.text);
     try {
-      const r = await api<{ threadId: string }>('chat', { body: { prompt: text, deskId: s.desk?.id || null } });
+      const r = await api<{ threadId: string }>('chat', { body: { prompt: text, deskId: s.desk?.id || null, ...chatOnlyBody() } });
       navigate(`/chat/${r.threadId}`);
     } catch (e) {
       toastError(e);
@@ -119,16 +122,16 @@ export function HomePage({ route }: { route: Route }) {
     .slice(0, Math.max(0, room - pills.length));
 
   return (
-    <div className={cx('page home', glance && 'has-glance')}>
+    <div className={cx('page home', glance && !chat && 'has-glance')}>
       <section className={cx('home-hero', modelRound > 0 && 'settled')}>
         <h1 className="home-hello">
-          <Orb state={runCount ? 'working' : needCount ? 'waiting' : 'watching'} size={44} className="home-orb" />
+          <Orb state={chat ? 'watching' : runCount ? 'working' : needCount ? 'waiting' : 'watching'} size={44} className="home-orb" />
           <span>
             {hello}
             {t(',', '،')} <em>{first}</em>
           </span>
         </h1>
-        {needCount > 0 ? (
+        {chat ? null : needCount > 0 ? (
           <Link to="/activity?tab=needs" className="home-status attn">
             <span className="dot accent" />
             {t(`${num(needCount)} ${needCount === 1 ? 'thing needs' : 'things need'} you`, `${num(needCount)} ${needCount === 1 ? 'أمر ينتظرك' : 'أمور تنتظرك'}`)}
@@ -174,7 +177,7 @@ export function HomePage({ route }: { route: Route }) {
         <GetStartedMine />
         <PushAsk />
       </section>
-      <HomePhone wide={!narrow} onContent={setGlance} />
+      {!chat && <HomePhone wide={!narrow} onContent={setGlance} />}
     </div>
   );
 }

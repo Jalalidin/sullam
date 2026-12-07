@@ -4,7 +4,7 @@ import { markOutside, outsideOf, outsideSources } from './outside.ts';
 import { ask } from '../providers/router.ts';
 import type { ToolCall, ToolSpec } from '../providers/types.ts';
 import { listTools, getTool, type ToolDef, type ToolContext, type Citation, type ToolResult, type Place } from './tools.ts';
-import { decide, can } from '../policy.ts';
+import { decide, can, type Rung } from '../policy.ts';
 import { classRank, config, type DataClass } from '../config.ts';
 import { publish } from '../events.ts';
 import { notify } from '../notify.ts';
@@ -23,6 +23,17 @@ export const MEMORY_TOOLS = new Set(['save_progress', 'remember', 'recall_memory
 /** Ways of working, not actions: offered even when the work names which tools it may use (stage 4B). */
 export const SKILL_TOOLS = new Set(['load_skill', 'read_skill_file']);
 /** Offered whatever tools the work names (its mandate): planning, asking, saving progress, skills. */
+/**
+ * The desktop app's Chat tab: a plain conversation with the model. It reads only what Sullam itself holds
+ * (the Library, records, memory, earlier chats) and the web; nothing on this Mac (files, apps, the
+ * calendar, commands, the screen, Sullam's browser) and nothing that changes anything.
+ */
+const CHAT_TOOLS = new Set(['web_search', 'read_page', 'search_knowledge', 'read_source', 'search_images', 'recall_memory', 'search_chats', 'read_chat', 'lookup_record', 'read_attachment', 'read_skill_file']);
+export function chatMandate(): { rung: Rung; chatOnly: true; tools: string[] } {
+  const names = listTools((t) => t.risk === 'read' && (CHAT_TOOLS.has(t.name) || t.source === 'knowledge' || t.source === 'module')).map((t) => t.name);
+  // update_plan is always allowed; it also keeps the list from being empty, which would mean every tool.
+  return { rung: 'watch', chatOnly: true, tools: [...new Set([...names, 'update_plan'])] };
+}
 export const mandateFree = (name: string) => name === 'update_plan' || name === 'ask_person' || name === 'save_progress' || SKILL_TOOLS.has(name);
 export function verbFor(t: Pick<ToolDef, 'name' | 'risk'>) {
   if (t.name === 'update_plan') return 'plan';

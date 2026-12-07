@@ -95,10 +95,28 @@ Steps include checks, field changes, notes, letters, waits, reminders, agent wor
 contact. Any step can run "only when" a condition holds (for example, over AED 5,000). Running
 cases stay on the version they started with.
 
-## The agent (always on)
+## Assistants (always on)
 
-**Agent** sits in the sidebar of a personal workspace, with a dot that says what it is doing:
-working, needs you, or idle. It works without being asked, inside the person's own permissions.
+**Assistants** are listed at the top of the sidebar: Sullam itself first, then any helpers, each with
+a picture and a dot while it works, waits for the person or has said something new. They work
+without being asked, inside the person's own permissions, and ask before they send or change
+anything.
+
+- **One conversation per assistant.** An assistant's page is its conversation and nothing else: the
+  person hands it work there, and what it does on its own (a goal, a watch, the phone, a hand-over)
+  shows there live, then as its report. A check that found nothing leaves no trace. The assistant's
+  name at the top opens its details beside the conversation: how it acts, its goals, its browser
+  while it works, its journal and its files. Sullam's own details also hold reminders, long work,
+  the phone and the rules for adding assistants. The "+" beside "Assistants" adds a helper with a
+  name, its one job and a picture; its conversation opens with a one-line greeting.
+- **Chat and Work (desktop app only).** Two tabs under Sullam's name at the top of the sidebar.
+  **Chat** is a plain conversation with the model: Sullam answers from what it already holds (the
+  Library, records, memory, earlier chats) and the web, changes nothing and reaches nothing on the Mac
+  (files, apps, the calendar, commands, the screen, its browser). A call started in Chat follows the
+  same rule. The sidebar leaves out the assistants, tasks, workflows, desks, activity and apps.
+  **Work** is Sullam acting, on the Mac too, each step that sends or changes something still asking
+  first. A new message follows the tab; opening a place that belongs to Work switches to Work. The
+  web and the phone have no tabs: there Sullam works.
 
 - **Goals.** A standing instruction with a schedule (by hand, every few hours, daily, weekdays,
   weekly) or a watch: a shared folder, or a read-only connector tool such as an inbox or a
@@ -108,8 +126,8 @@ working, needs you, or idle. It works without being asked, inside the person's o
   over from the box) becomes a ticket with a frozen brief. At most two run at once per person, each
   in its own background task. Every minute the watchdog stops work that runs over its time, makes no
   progress for 12 minutes or repeats the same step, and starts work cut off by a restart once more.
-- **Needs you.** Approvals, questions and failures from the agent and from handed-over tasks, in one
-  list at the top of the Agent page, answered there.
+- **Needs you.** An assistant's approvals and questions are cards in its conversation, answered there; a
+  run that did not finish offers Try again and Set aside on its own line.
 - **Reach on the phone.** The person makes their own Telegram bot, pastes its token and sends the
   pairing code. Reports arrive there; approvals come with Approve and Decline buttons; a message to
   the bot is answered and kept in a "Telegram" chat; `/status`, `/pause` and `/resume` work.

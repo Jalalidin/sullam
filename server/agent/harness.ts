@@ -21,7 +21,7 @@ import { publish } from '../events.ts';
 import { notify } from '../notify.ts';
 import { record as ledger } from '../ledger.ts';
 import { getUserById } from '../auth.ts';
-import { defaultAgentBrief, setJobStarter, threadContext, type Effort, type SkillBrief, type StartJobInput, type StartedJob } from './api.ts';
+import { chatAgent, defaultAgentBrief, setJobStarter, threadContext, type Effort, type SkillBrief, type StartJobInput, type StartedJob } from './api.ts';
 import { attachmentBrief, claimAttachments, earlierNote, linkToMessage, madeBy, prepareForModel } from '../attachments/service.ts';
 import { getAttachment, threadAttachments, type AttachmentRow } from '../attachments/store.ts';
 import * as S from './store.ts';
@@ -1610,9 +1610,11 @@ export async function startChatJob(input: StartJobInput): Promise<StartedJob> {
   const carry = prev && prev.user_id === user.id && (prev.thread_id === thread.id || (!!thread.parent_id && prev.thread_id === thread.parent_id)) ? prev : undefined;
   const { spoken: _spoken, ...carried } = (carry?.mandate || {}) as NonNullable<StartJobInput['mandate']>;
   const base: StartJobInput['mandate'] = carry ? { ...carried, ...(input.mandate || {}), goal: carry.mandate?.goal || carry.prompt } : input.mandate;
+  // An agent's own conversation: everything said there is worked on as that agent, with its model unless another was picked.
+  const owner = thread.kind === 'agent_chat' && !base?.agent ? chatAgent(thread.id, user.id) : null;
   // A task works as one of the person's agents: the one named, else their default (its instructions and journal).
-  const asAgent = task && !base?.agent ? defaultAgentBrief(user.id) : null;
-  const mandate = task ? { ...(base || {}), autonomous: true, ...(asAgent ? { agent: asAgent } : {}) } : (base ?? null);
+  const asAgent = owner ? owner.agent : task && !base?.agent ? defaultAgentBrief(user.id) : null;
+  const mandate = task ? { ...(base || {}), autonomous: true, ...(asAgent ? { agent: asAgent } : {}) } : asAgent ? { ...(base || {}), agent: asAgent } : (base ?? null);
   // A conversation that hangs off another without a copy of its messages reads the other as background.
   const about = thread.parent_id && thread.branch_seq == null ? S.getThread(thread.parent_id) : undefined;
   const mine = new Set(attached.map((a) => a.id));
@@ -1645,7 +1647,7 @@ export async function startChatJob(input: StartJobInput): Promise<StartedJob> {
   linkToMessage(attached, thread.id, um.id);
   publish(`thread:${thread.id}`, 'message.added', um);
   const rt = newRuntime(job, user, rung, desk, attached, earlier);
-  rt.picked = pickedAlias(input.aliasId, user.id);
+  rt.picked = pickedAlias(input.aliasId || owner?.aliasId || null, user.id);
   if (about && about.user_id === user.id) rt.context = sideContext(about);
   // What the conversation itself brings (a meeting's transcript so far), read fresh for each job.
   const own = threadContext(thread.id, user.id);

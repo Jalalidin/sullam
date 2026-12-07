@@ -26,7 +26,7 @@ A data folder keeps the pack it was first started with, so use a new `SULLAM_DAT
 This walk-through uses the optional municipal sample (`SULLAM_PACK_DIR=packs/demo-municipal`). It
 shows a filled-in team installation; none of it is needed to use Sullam, and a personal or empty
 installation shows the same Home, Memory, Skills and Library without it (one person finds workflows
-on the Agent page).
+in Sullam's details, opened from its name at the top of its conversation).
 
 1. **Noura → Home.** Before anyone asks, the "Sullam noticed" briefing is waiting. Sullam drafted
    the missing-site-plan letter for TL-2026-0425 and the expired-certificate letter for

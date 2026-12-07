@@ -8,7 +8,7 @@ import { cx, Icon } from '../ui/index.tsx';
 
 const TABS = [
   { id: 'home', href: '/', icon: 'message-square', en: 'Chats', ar: 'المحادثات' },
-  { id: 'agent', href: '/agent', icon: 'bot', en: 'Agent', ar: 'الوكيل' },
+  { id: 'agent', href: '/agent', icon: 'bot', en: 'Assistant', ar: 'المساعد' },
   { id: 'activity', href: '/activity', icon: 'activity', en: 'Activity', ar: 'النشاط' },
   { id: 'library', href: '/library', icon: 'library-big', en: 'Library', ar: 'المكتبة' },
 ] as const;

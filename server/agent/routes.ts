@@ -16,6 +16,7 @@ import { classRank, type DataClass } from '../config.ts';
 import { macActOn } from '../mac/level.ts';
 import { onPhone } from '../phone/door.ts';
 import { getTool, listTools } from './tools.ts';
+import { chatMandate } from './toolrun.ts';
 import { skillsFor } from '../skills/store.ts';
 import { get } from '../db.ts';
 import { getAttachment, threadAttachments } from '../attachments/store.ts';
@@ -134,11 +135,13 @@ router.get('/threads/:id', (c) => {
   const listed = new Set(recent.map((j) => j.id));
   const older = [...shown].filter((jid) => !listed.has(jid)).map((jid) => S.getJob(jid)).filter((j): j is S.JobRow => !!j && j.thread_id === t.id);
   const own = [...older, ...recent];
-  // A branch keeps the work behind the answers it copied, so "Worked for 12s" and Proof still open.
+  // A branch keeps the work behind the answers it copied, so "Worked for 12s" and Proof still open. An
+  // agent's own conversation shows the runs it did elsewhere the same way, live while they work.
   const have = new Set(own.map((j) => j.id));
+  const runs = t.kind === 'agent_chat';
   const copied =
-    t.branch_seq != null
-      ? [...new Set(messages.filter((m) => m.job_id && !have.has(m.job_id)).map((m) => m.job_id!))].map((id) => S.getJob(id)).filter((j): j is S.JobRow => !!j && j.user_id === t.user_id && !ACTIVE.includes(j.status))
+    t.branch_seq != null || runs
+      ? [...new Set(messages.filter((m) => m.job_id && !have.has(m.job_id)).map((m) => m.job_id!))].map((id) => S.getJob(id)).filter((j): j is S.JobRow => !!j && j.user_id === t.user_id && (runs || !ACTIVE.includes(j.status)))
       : [];
   const jobs = [...copied, ...own];
   const jobIds = jobs.map((j) => j.id);
@@ -202,7 +205,7 @@ router.delete('/threads/:id', (c) => {
   const t = S.getThread(c.req.param('id'));
   if (!t || t.user_id !== u.id) return c.json({ error: 'Conversation not found' }, 404);
   const ar = u.locale === 'ar';
-  if (t.kind === 'meeting' || t.kind === 'agent') return c.json({ error: ar ? 'لا يمكن حذف هذا النوع من المحادثات من هنا.' : 'This kind of conversation cannot be deleted from here.' }, 400);
+  if (t.kind === 'meeting' || t.kind === 'agent' || t.kind === 'agent_chat') return c.json({ error: ar ? 'لا يمكن حذف هذا النوع من المحادثات من هنا.' : 'This kind of conversation cannot be deleted from here.' }, 400);
   if (S.threadBusy(t.id)) return c.json({ error: ar ? 'ما زال Sullam يعمل في هذه المحادثة. أوقفه أولًا ثم احذفها.' : 'Sullam is still working in this conversation. Stop it first, then delete.' }, 409);
   const keepWork = !isPersonal();
   const gone = S.deleteThread(t.id, keepWork);
@@ -377,8 +380,11 @@ router.post('/chat', async (c) => {
   // A new chat started on a project's page belongs to that project; only its owner may start one there.
   const project = b.projectId && !b.threadId ? openProject(u.id, String(b.projectId)) : null;
   if (b.projectId && !b.threadId && !project) return c.json({ error: 'Project not found' }, 404);
+  // Sent from the desktop app's Chat tab: answers only, from what Sullam already holds (toolrun.ts chatMandate).
+  const chatOnly = b.chatOnly === true;
   // Typed in the Sullam window on this Mac (not through the phone door): screen control may start (stage 14).
-  const atMac = macActOn() && !onPhone(c);
+  const atMac = macActOn() && !onPhone(c) && !chatOnly;
+  const asked = b.rung || sk.skills.length || isEffort(b.effort) || b.voice || b.web || atMac ? { ...(b.rung ? { rung: b.rung as Rung } : {}), ...(isEffort(b.effort) ? { effort: b.effort as Effort } : {}), ...(sk.skills.length ? { skills: sk.skills } : {}), ...(b.voice ? { spoken: true } : {}), ...(b.web === true ? { web: true } : {}), ...(atMac ? { atMac: true } : {}) } : undefined;
   try {
     const started = await startJob({
       projectId: project?.id ?? null,
@@ -388,11 +394,11 @@ router.post('/chat', async (c) => {
       userId: u.id,
       threadId: b.threadId || null,
       sideOf: b.sideOf ? String(b.sideOf) : null,
-      task: !!b.task,
+      task: !!b.task && !chatOnly,
       deskId: b.deskId || null,
       aliasId: b.aliasId || null,
       origin: 'chat',
-      mandate: b.rung || sk.skills.length || isEffort(b.effort) || b.voice || b.web || atMac ? { ...(b.rung ? { rung: b.rung as Rung } : {}), ...(isEffort(b.effort) ? { effort: b.effort as Effort } : {}), ...(sk.skills.length ? { skills: sk.skills } : {}), ...(b.voice ? { spoken: true } : {}), ...(b.web === true ? { web: true } : {}), ...(atMac ? { atMac: true } : {}) } : undefined,
+      mandate: chatOnly ? { ...asked, ...chatMandate() } : asked,
       display,
       secondOpinion: second,
       continueOf: b.continueOf ? String(b.continueOf) : null,

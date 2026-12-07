@@ -12,6 +12,7 @@ import { addEntry, getAgent, journalBrief } from './agents.ts';
 import type { TicketRow } from './types.ts';
 import { getLong, longPartMinutes, partBrief, setLong } from './long-store.ts';
 import { getUserById } from '../auth.ts';
+import { runStarted } from './agent-chat.ts';
 
 const clip = (s: string, n: number) => (s.length > n ? `${s.slice(0, n - 1)}…` : s);
 
@@ -81,6 +82,8 @@ export async function work(t: TicketRow): Promise<void> {
     return;
   }
   R.setTicket(t.id, { job_id: started.jobId, thread_id: started.threadId });
+  // It shows in the agent's own conversation while it works (agent-chat.ts).
+  runStarted(t, started.jobId, started.threadId);
   // What a watch found (new mail, new events, new files) is outside text for the work it starts (stage 12).
   if (t.source === 'watch' && m.found) markOutside({ id: started.jobId, thread_id: started.threadId }, `what a watch found (${m.why || 'new items'})`);
   if (lr && !lr.thread_id) setLong(lr.id, { thread_id: started.threadId });
