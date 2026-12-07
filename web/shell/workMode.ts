@@ -32,5 +32,8 @@ export const useWorkMode = () =>
     getWorkMode,
   );
 
+/** Sent with a message (or a call) from the Chat tab: the server answers only, from what Sullam already holds. */
+export const chatOnlyBody = (): { rung?: 'watch'; chatOnly?: true } => (mode === 'chat' ? { rung: 'watch', chatOnly: true } : {});
+
 /** The places that belong to Work. Opening one switches to Work; switching to Chat leaves them. */
 export const WORK_AREAS: ReadonlySet<string> = new Set(['agent', 'routines', 'activity', 'desks', 'apps']);

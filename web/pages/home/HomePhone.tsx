@@ -3,7 +3,7 @@
 // away, with their first words; your agents; and, on a phone, your recent chats (the Mac has them in the
 // sidebar). Only your own things, each section only when it has something: a quiet day shows nothing here.
 // Two columns from 980px. It is a glance, not a feed: everything is elsewhere in the app too.
-import { useEffect } from 'react';
+import { Fragment, useEffect } from 'react';
 import { api, useApi, useEvents } from '../../lib/api.ts';
 import { useI18n } from '../../lib/i18n.tsx';
 import { Link } from '../../lib/router.tsx';
@@ -287,14 +287,14 @@ export function HomePhone({ wide = false, onContent }: { wide?: boolean; onConte
     </section>
   );
 
-  // Wide: what needs you and the day on the left, the work and your agents on the right.
+  // Wide: what needs you and the day on the left, the work and your assistants on the right.
   if (wide) {
     const left = [needsSec, todaySec].filter(Boolean);
     const right = [runningSec, awaySec, agentsSec].filter(Boolean);
     return (
       <div className={cx('hp wide', (!left.length || !right.length) && 'one')}>
-        {left.length > 0 && <div className="hp-col">{left}</div>}
-        {right.length > 0 && <div className="hp-col">{right}</div>}
+        {left.length > 0 && <div className="hp-col">{left.map((x, i) => <Fragment key={i}>{x}</Fragment>)}</div>}
+        {right.length > 0 && <div className="hp-col">{right.map((x, i) => <Fragment key={i}>{x}</Fragment>)}</div>}
       </div>
     );
   }

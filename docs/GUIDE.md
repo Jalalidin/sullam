@@ -110,8 +110,10 @@ anything.
   the phone and the rules for adding assistants. The "+" beside "Assistants" adds a helper with a
   name, its one job and a picture; its conversation opens with a one-line greeting.
 - **Chat and Work (desktop app only).** Two tabs under Sullam's name at the top of the sidebar.
-  **Chat** is a plain conversation with the model: Sullam answers from what it can read and changes
-  nothing, and the sidebar leaves out the assistants, tasks, workflows, desks, activity and apps.
+  **Chat** is a plain conversation with the model: Sullam answers from what it already holds (the
+  Library, records, memory, earlier chats) and the web, changes nothing and reaches nothing on the Mac
+  (files, apps, the calendar, commands, the screen, its browser). A call started in Chat follows the
+  same rule. The sidebar leaves out the assistants, tasks, workflows, desks, activity and apps.
   **Work** is Sullam acting, on the Mac too, each step that sends or changes something still asking
   first. A new message follows the tab; opening a place that belongs to Work switches to Work. The
   web and the phone have no tabs: there Sullam works.

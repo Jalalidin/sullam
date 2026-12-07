@@ -431,7 +431,7 @@ export function Composer({
           deskId: deskId || null,
           aliasId: opts?.secondOpinion?.aliasId || (useAlias && !useAlias.isDefault ? useAlias.id : null),
           secondOpinion: (threadId && opts?.secondOpinion && true) || undefined,
-          rung: chatOnly ? 'watch' : undefined,
+          ...(chatOnly ? { rung: 'watch', chatOnly: true } : {}),
           web: web || undefined,
           // The thinking level belongs to the model in the box; another model starts at its own default.
           effort: (!opts?.secondOpinion && useEffort) || undefined,

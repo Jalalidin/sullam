@@ -16,6 +16,7 @@ import { classRank, type DataClass } from '../config.ts';
 import { macActOn } from '../mac/level.ts';
 import { onPhone } from '../phone/door.ts';
 import { getTool, listTools } from './tools.ts';
+import { chatMandate } from './toolrun.ts';
 import { skillsFor } from '../skills/store.ts';
 import { get } from '../db.ts';
 import { getAttachment, threadAttachments } from '../attachments/store.ts';
@@ -379,8 +380,11 @@ router.post('/chat', async (c) => {
   // A new chat started on a project's page belongs to that project; only its owner may start one there.
   const project = b.projectId && !b.threadId ? openProject(u.id, String(b.projectId)) : null;
   if (b.projectId && !b.threadId && !project) return c.json({ error: 'Project not found' }, 404);
+  // Sent from the desktop app's Chat tab: answers only, from what Sullam already holds (toolrun.ts chatMandate).
+  const chatOnly = b.chatOnly === true;
   // Typed in the Sullam window on this Mac (not through the phone door): screen control may start (stage 14).
-  const atMac = macActOn() && !onPhone(c);
+  const atMac = macActOn() && !onPhone(c) && !chatOnly;
+  const asked = b.rung || sk.skills.length || isEffort(b.effort) || b.voice || b.web || atMac ? { ...(b.rung ? { rung: b.rung as Rung } : {}), ...(isEffort(b.effort) ? { effort: b.effort as Effort } : {}), ...(sk.skills.length ? { skills: sk.skills } : {}), ...(b.voice ? { spoken: true } : {}), ...(b.web === true ? { web: true } : {}), ...(atMac ? { atMac: true } : {}) } : undefined;
   try {
     const started = await startJob({
       projectId: project?.id ?? null,
@@ -390,11 +394,11 @@ router.post('/chat', async (c) => {
       userId: u.id,
       threadId: b.threadId || null,
       sideOf: b.sideOf ? String(b.sideOf) : null,
-      task: !!b.task,
+      task: !!b.task && !chatOnly,
       deskId: b.deskId || null,
       aliasId: b.aliasId || null,
       origin: 'chat',
-      mandate: b.rung || sk.skills.length || isEffort(b.effort) || b.voice || b.web || atMac ? { ...(b.rung ? { rung: b.rung as Rung } : {}), ...(isEffort(b.effort) ? { effort: b.effort as Effort } : {}), ...(sk.skills.length ? { skills: sk.skills } : {}), ...(b.voice ? { spoken: true } : {}), ...(b.web === true ? { web: true } : {}), ...(atMac ? { atMac: true } : {}) } : undefined,
+      mandate: chatOnly ? { ...asked, ...chatMandate() } : asked,
       display,
       secondOpinion: second,
       continueOf: b.continueOf ? String(b.continueOf) : null,

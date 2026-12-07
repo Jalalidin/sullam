@@ -55,7 +55,7 @@ const jobEnded = (id: string) => until(() => (['done', 'failed', 'stopped'].incl
 // ---- a scripted model: [T:…] in what the person or the run asked picks the reply --------------------------
 const real = getAdapter('demo')!;
 const txt = (m: any) => (typeof m?.content === 'string' ? m.content : Array.isArray(m?.content) ? m.content.map((p: any) => p.text || '').join('') : '');
-const seen: { tag: string; system: string; messages: { role: string; text: string }[]; model: string }[] = [];
+const seen: { tag: string; system: string; messages: { role: string; text: string }[]; model: string; tools: string[] }[] = [];
 let hold: Promise<void> | null = null;
 registerAdapter({
   ...real,
@@ -63,7 +63,7 @@ registerAdapter({
     let tag = '';
     for (let i = req.messages.length - 1; i >= 0 && !tag; i--) if (req.messages[i].role === 'user') tag = txt(req.messages[i]).match(/\[T:(\w+)\]/)?.[1] || '';
     if (!tag || !req.tools?.length) return yield* real.chat(conn, req);
-    seen.push({ tag, system: req.messages.filter((m: any) => m.role === 'system').map(txt).join('\n'), messages: req.messages.filter((m: any) => m.role !== 'system').map((m: any) => ({ role: m.role, text: txt(m) })), model: String((req as any).model || '') });
+    seen.push({ tag, system: req.messages.filter((m: any) => m.role === 'system').map(txt).join('\n'), messages: req.messages.filter((m: any) => m.role !== 'system').map((m: any) => ({ role: m.role, text: txt(m) })), model: String((req as any).model || ''), tools: (req.tools || []).map((t: any) => String(t.name)) });
     if (tag === 'slow' && hold) await hold;
     if (tag === 'fail') throw Object.assign(new Error('The stall sheet could not be opened'), { status: 400 });
     const text = tag === 'quiet' ? 'Nothing to report.' : tag === 'talk' ? 'Signed, SK-77.' : 'Three stalls are booked and two are paid.';
@@ -170,6 +170,19 @@ const unread = (await raw(ME, 'GET', '/api/resident/agents')).body.agents.find((
 await raw(ME, 'GET', `/api/threads/${sk.threadId}`);
 const read = (await raw(ME, 'GET', '/api/resident/agents')).body.agents.find((a: any) => a.id === sk.id).unread;
 check('its new messages count as unread until it is opened', unread > 0 && read === 0, { unread, read });
+
+// 9. The desktop app's Chat tab: answers only, with Sullam's own reading tools and nothing on the Mac.
+const MAC_SIDE = ['read_file', 'write_file', 'list_folder', 'run_command', 'run_code', 'mac_open', 'calendar_events', 'screen_read', 'browser_open', 'mail_send', 'create_agent', 'schedule_task', 'remember'];
+const asked = await raw(ME, 'POST', '/api/chat', { prompt: 'What does the policy say about renewal fees? [T:chat]', rung: 'watch', chatOnly: true, task: true });
+const cj = await jobEnded(asked.body.jobId);
+const offered = seen.find((s) => s.tag === 'chat')?.tools || [];
+const allowed: string[] = cj.mandate?.tools || [];
+check('a message from the Chat tab answers only and is not a background task', asked.status === 200 && cj.mandate?.rung === 'watch' && cj.mandate?.chatOnly === true && !cj.mandate?.atMac && !A.getThread(asked.body.threadId)?.kind?.includes('task'), { status: asked.status, mandate: cj.mandate, kind: A.getThread(asked.body.threadId)?.kind });
+check('it may read the Library, its chats and the web', ['search_knowledge', 'search_chats', 'web_search'].every((n) => allowed.includes(n)), allowed);
+check('nothing on the Mac, and nothing that changes anything, is allowed or offered to the model', !MAC_SIDE.some((n) => allowed.includes(n) || offered.includes(n)) && offered.length > 0 && offered.every((n) => allowed.includes(n) || ['update_plan', 'ask_person', 'load_skill', 'read_skill_file'].includes(n)), { allowed, offered });
+const plain = await raw(ME, 'POST', '/api/chat', { prompt: 'And the late fee? [T:plain]' });
+const pj = await jobEnded(plain.body.jobId);
+check('a message from anywhere else keeps the full set of tools', plain.status === 200 && !pj.mandate?.chatOnly && !pj.mandate?.tools, pj.mandate);
 
 console.log(failures ? `\n${failures} failed` : '\nAll agent conversation checks passed');
 process.exit(failures ? 1 : 0);

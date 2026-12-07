@@ -6,6 +6,7 @@ import { api } from '../../lib/api.ts';
 import type { CallCtx, Engine } from '../call.ts';
 import { Listener } from '../listen.ts';
 import { isArabicText, isEcho, Sentences } from '../speech.ts';
+import { chatOnlyBody } from '../../shell/workMode.ts';
 
 const STOP = /^(stop|stop it|stop that|cancel|cancel that|never ?mind|forget it|be quiet|quiet|enough|توقف|توقفي|قف|إلغاء|الغاء|ألغ|يكفي|خلاص|اسكت)[.!؟?]*$/i;
 /** Speech has to last this long before it cuts the assistant off; a cough does not. */
@@ -162,7 +163,7 @@ export function startLocal(ctx: CallCtx): Engine {
     ctx.set({ status: 'thinking', heard: text, said: '', work: '', workAr: '', waiting: null });
     let started: { threadId: string; jobId: string };
     try {
-      started = await api<{ threadId: string; jobId: string }>('chat', { body: { prompt: text, threadId: ctx.get().threadId || undefined, aliasId: ctx.aliasId || undefined, voice: true } });
+      started = await api<{ threadId: string; jobId: string }>('chat', { body: { prompt: text, threadId: ctx.get().threadId || undefined, aliasId: ctx.aliasId || undefined, voice: true, ...chatOnlyBody() } });
     } catch (e) {
       if (stopped) return;
       speak((e as any)?.status === 429 ? say('busy') : say('failed'));

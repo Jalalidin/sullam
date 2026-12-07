@@ -18,7 +18,7 @@ import { TALK_EVENT } from '../../voice/call.ts';
 import { talk as startTalk } from '../../voice/start.ts';
 import { Orb } from '../../shell/Presence.tsx';
 import { stillChecking } from '../../shell/ConnectModel.tsx';
-import { useWorkMode } from '../../shell/workMode.ts';
+import { chatOnlyBody, useWorkMode } from '../../shell/workMode.ts';
 import type { SkillView } from '../../agent/composer-menus.tsx';
 
 type Bi = { en?: string; ar?: string };
@@ -104,7 +104,7 @@ export function HomePage({ route }: { route: Route }) {
     }
     const text = tx(s.prompt || s.text);
     try {
-      const r = await api<{ threadId: string }>('chat', { body: { prompt: text, deskId: s.desk?.id || null } });
+      const r = await api<{ threadId: string }>('chat', { body: { prompt: text, deskId: s.desk?.id || null, ...chatOnlyBody() } });
       navigate(`/chat/${r.threadId}`);
     } catch (e) {
       toastError(e);
