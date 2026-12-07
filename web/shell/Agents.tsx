@@ -45,6 +45,8 @@ export function useAgents() {
   const { me } = useSession();
   const q = useApi<{ agents: AgentBrief[]; max: number }>(me?.user ? 'resident/agents' : null);
   useEvents([`user:${me?.user?.id}`], (ev) => {
+    // thread.row is for the chat list: what it says also comes as job.updated or thread.changed.
+    if (ev.type === 'thread.row') return;
     if (ev.type === 'agent.changed' || ev.type.startsWith('job.') || ev.type.startsWith('thread') || ev.type === 'notification') q.reload(true);
   });
   const reload = useRef(q.reload);

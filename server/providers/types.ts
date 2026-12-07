@@ -116,7 +116,8 @@ export type StreamEvent =
   | { type: 'reasoning'; delta: string }
   | { type: 'tool_call'; call: ToolCall }
   | { type: 'usage'; inputTokens?: number; outputTokens?: number; cachedInputTokens?: number; cacheWriteTokens?: number }
-  | { type: 'done'; stopReason: 'stop' | 'tool_calls' | 'length' | 'error' }
+  // 'refusal': the model declined to answer (Claude's refusal stop, OpenAI's refusal text).
+  | { type: 'done'; stopReason: 'stop' | 'tool_calls' | 'length' | 'refusal' | 'error' }
   | { type: 'error'; message: string };
 
 export interface ProviderAdapter {

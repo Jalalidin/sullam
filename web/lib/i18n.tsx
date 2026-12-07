@@ -102,7 +102,13 @@ export const useI18n = () => useContext(Ctx);
 /** Detects whether a string is mostly Arabic, so mixed threads can align each message to its own language. */
 export function isArabic(s: string | null | undefined) {
   if (!s) return false;
-  const ar = (s.match(/[\u0600-\u06FF]/g) || []).length;
-  const lat = (s.match(/[A-Za-z]/g) || []).length;
+  // Counted in one pass without building lists: an answer being written asks on every paint.
+  let ar = 0;
+  let lat = 0;
+  for (let i = 0; i < s.length; i++) {
+    const c = s.charCodeAt(i);
+    if (c >= 0x0600 && c <= 0x06ff) ar++;
+    else if ((c >= 65 && c <= 90) || (c >= 97 && c <= 122)) lat++;
+  }
   return ar > lat;
 }

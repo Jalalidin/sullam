@@ -114,6 +114,7 @@ export async function* chatCompletionsStream(req: ChatRequest, o: WireOpts): Asy
   const calls: (PendingCall & { idx: number })[] = [];
   let finish = '';
   let ended = false;
+  let refused = false;
   let usage: { inputTokens?: number; outputTokens?: number; cachedInputTokens?: number } | null = null;
 
   for await (const m of readSSE(res, ctl, o.label)) {
@@ -133,6 +134,11 @@ export async function* chatCompletionsStream(req: ChatRequest, o: WireOpts): Asy
     const d = ch.delta || ch.message || {};
     const reasoning = d.reasoning_content ?? (typeof d.reasoning === 'string' ? d.reasoning : undefined);
     if (reasoning) yield { type: 'reasoning', delta: reasoning };
+    // A refusal comes as its own text; it is shown as the answer and ends the turn as a refusal.
+    if (typeof d.refusal === 'string' && d.refusal) {
+      refused = true;
+      yield { type: 'text', delta: d.refusal };
+    }
     if (typeof d.content === 'string' && d.content) yield { type: 'text', delta: d.content };
     else if (Array.isArray(d.content)) {
       const t = d.content.map((p: any) => p?.text || '').join('');
@@ -167,7 +173,7 @@ export async function* chatCompletionsStream(req: ChatRequest, o: WireOpts): Asy
   }
   for (const c of calls) if (c.name) yield { type: 'tool_call', call: { id: c.id || newCallId(), name: c.name, arguments: parseArgs(c.args), ...(c.meta ? { meta: c.meta } : {}) } };
   if (usage) yield { type: 'usage', ...usage };
-  yield { type: 'done', stopReason: calls.some((c) => c.name) ? 'tool_calls' : finish === 'length' ? 'length' : 'stop' };
+  yield { type: 'done', stopReason: calls.some((c) => c.name) ? 'tool_calls' : finish === 'length' ? 'length' : refused ? 'refusal' : 'stop' };
 }
 
 // ---- Responses API --------------------------------------------------------
@@ -240,6 +246,7 @@ export async function* responsesStream(req: ChatRequest, o: WireOpts): AsyncGene
   const reasoningItems: any[] = [];
   let status: 'completed' | 'incomplete' | null = null;
   let incompleteReason = '';
+  let refused = false;
   let usage: { inputTokens?: number; outputTokens?: number; cachedInputTokens?: number } | null = null;
 
   const slotFor = (itemId: string, seed?: any) => {
@@ -259,7 +266,10 @@ export async function* responsesStream(req: ChatRequest, o: WireOpts): AsyncGene
     const type: string = j.type || m.event;
     switch (type) {
       case 'response.output_text.delta':
+        if (j.delta) yield { type: 'text', delta: j.delta };
+        break;
       case 'response.refusal.delta':
+        refused = true;
         if (j.delta) yield { type: 'text', delta: j.delta };
         break;
       case 'response.reasoning_summary_text.delta':
@@ -316,7 +326,7 @@ export async function* responsesStream(req: ChatRequest, o: WireOpts): AsyncGene
   if (calls.length && reasoningItems.length) calls[0].meta = { ...(calls[0].meta || {}), openaiReasoning: reasoningItems };
   for (const call of calls) yield { type: 'tool_call', call };
   if (usage) yield { type: 'usage', ...usage };
-  yield { type: 'done', stopReason: calls.length ? 'tool_calls' : status === 'incomplete' && /max_output_tokens|length/.test(incompleteReason) ? 'length' : 'stop' };
+  yield { type: 'done', stopReason: calls.length ? 'tool_calls' : status === 'incomplete' && /max_output_tokens|length/.test(incompleteReason) ? 'length' : refused ? 'refusal' : 'stop' };
 }
 
 // ---- models and embeddings ------------------------------------------------

@@ -1,7 +1,7 @@
 // Settings → Tools and access: what Sullam may use beyond your own files and models. Folders on this
 // computer the person shared (desktop app), then the web: searching it and reading pages, with the
 // engines in the order they are tried, a test, and (for an administrator) a search key.
-import { errorText } from '../../lib/errors.ts';
+import { ApiError, errorText } from '../../lib/errors.ts';
 import { useEffect, useState } from 'react';
 import { api, useApi } from '../../lib/api.ts';
 import { canPickFolder, canReveal, reveal, shareFolder, type FoldersView } from '../../lib/folders.ts';
@@ -165,7 +165,7 @@ function BrowserCard({ personal }: { personal: boolean }) {
 /** The organisation's rules: a kind of action never done, or always asked about, for everyone (an administrator). */
 function RulesCard() {
   const { t, tx } = useI18n();
-  const r = useApi<{ rules: OrgRule[]; canEdit: boolean }>('tools/policy');
+  const r = useApi<{ rules: OrgRule[]; canEdit: boolean; rev?: string }>('tools/policy');
   const [tool, setTool] = useState(RULE_TOOLS[0].id);
   const [effect, setEffect] = useState<'deny' | 'ask'>('ask');
   const [site, setSite] = useState('');
@@ -173,12 +173,15 @@ function RulesCard() {
   if (!r.data) return null;
   const { rules, canEdit } = r.data;
   if (!canEdit && !rules.length) return null;
+  // The whole list goes back with the revision it was shown at: if someone else changed it meanwhile, the
+  // server refuses, and the page shows their list to change again.
   const save = async (next: OrgRule[]) => {
     setBusy(true);
     try {
-      r.setData(await api<{ rules: OrgRule[]; canEdit: boolean }>('tools/policy', { method: 'PUT', body: { rules: next } }));
+      r.setData(await api<{ rules: OrgRule[]; canEdit: boolean; rev?: string }>('tools/policy', { method: 'PUT', body: { rules: next, rev: r.data?.rev ?? '' } }));
       setSite('');
     } catch (e) {
+      if (e instanceof ApiError && e.status === 409 && Array.isArray(e.data?.rules)) r.setData(e.data);
       toastError(e);
     } finally {
       setBusy(false);

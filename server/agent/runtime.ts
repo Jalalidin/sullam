@@ -9,6 +9,7 @@ import { publish } from '../events.ts';
 import { type AttachmentRow } from '../attachments/store.ts';
 import * as S from './store.ts';
 import * as T from './transcript.ts';
+import { keepAwake } from '../parent.ts';
 
 // Helpers (stage 3C): each is a job of its own that only reads, with a few turns and minutes, and the
 // findings of all of them together are at most HELPER_CHARS characters in the asking job's view.
@@ -148,6 +149,8 @@ export interface Runtime {
   attachments: AttachmentRow[]; // attached to this message
   earlier: AttachmentRow[]; // attached earlier in the same conversation
   partial?: string; // the answer text streamed so far in the current turn
+  partialTurn?: number; // the model turn that text belongs to
+  listed?: string; // the job's status as the conversation's line in the list last said it
   waitingSince?: number; // when the job last started waiting for a person
   context?: string; // for a side chat: the conversation it is about, as the model is shown it
   resumable?: boolean; // where it stands is saved after every step, so it carries on after a restart
@@ -182,6 +185,8 @@ export const alive = (rt: Runtime) => {
 export const isLive = (jobId: string) => live.has(jobId);
 /** What a working job has written so far in this turn, for a page opened (or reloaded) mid-answer. */
 export const partialText = (jobId: string) => live.get(jobId)?.partial || '';
+/** The model turn that text belongs to, so the page can tell it from a turn it has already seen replaced. */
+export const partialTurn = (jobId: string) => live.get(jobId)?.partialTurn ?? 0;
 
 /** What a working job has thought so far in this turn, for a page opened mid-answer. */
 export const partialThought = (jobId: string) => live.get(jobId)?.thought || '';
@@ -299,18 +304,47 @@ export function jobBrief(j: S.JobRow) {
   };
 }
 
-export function emitJob(rt: Runtime) {
+/**
+ * Says how a job stands now: to its own page and its conversation always; to the person's lists (the
+ * sidebar, Activity, the agent's status) only when it changed something those show. `counters`: the
+ * change was only the token counts that every model turn updates.
+ */
+export function emitJob(rt: Runtime, counters = false) {
   const b = jobBrief(rt.job);
   publish(`job:${rt.job.id}`, 'job.updated', b);
   // A helper shows inside the work that asked for it, not in the person's list of work.
-  if (rt.job.origin !== 'helper') publish(`user:${rt.job.user_id}`, 'job.updated', b);
+  if (rt.job.origin !== 'helper' && !counters) publish(`user:${rt.job.user_id}`, 'job.updated', b);
   if (rt.job.thread_id) publish(`thread:${rt.job.thread_id}`, 'job.updated', b);
+  // Started, waiting, finished: the conversation's line in the list shows it (thread.row).
+  if (rt.job.thread_id && rt.job.origin !== 'helper' && rt.listed !== rt.job.status) {
+    rt.listed = rt.job.status;
+    S.rowChanged(rt.job.thread_id);
+  }
 }
+
+// What every model turn updates: the job's own page shows them, no list does.
+const COUNTERS = new Set<string>(['tokens_in', 'tokens_out', 'tokens_cached', 'usage']);
 
 export function setJob(rt: Runtime, patch: Partial<S.JobRow>) {
   alive(rt);
   rt.job = S.updateJob(rt.job.id, patch);
-  emitJob(rt);
+  emitJob(rt, Object.keys(patch).every((k) => COUNTERS.has(k)));
+  if (patch.status) syncAwake();
+}
+
+/**
+ * While work runs, the Sullam app keeps the Mac from going to sleep on its own (the screen may still turn
+ * off), so long work, the phone's view of it and its answer are not cut off. Work waiting for a person
+ * does not hold it.
+ */
+export function syncAwake() {
+  let on = false;
+  for (const r of live.values())
+    if (!r.dead && (r.job.status === 'running' || r.job.status === 'queued')) {
+      on = true;
+      break;
+    }
+  keepAwake(on);
 }
 
 export function addStep(rt: Runtime, s: Parameters<typeof S.insertStep>[0] extends infer P ? Omit<P & object, 'jobId'> : never) {

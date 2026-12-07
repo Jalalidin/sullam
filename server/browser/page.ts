@@ -89,8 +89,38 @@ const SNAPSHOT_JS = `(() => {
   return { title: document.title || '', url: location.href, text: (document.body && document.body.innerText || '').replace(/\\n{3,}/g, '\\n\\n').trim(), items };
 })()`;
 
+// Sullam's scripts run in a world of their own on the page (an isolated world, as browser extensions use), not in
+// the page's: they see the same document, but none of the page's own JavaScript. A hostile page can patch
+// innerText, querySelectorAll or getBoundingClientRect, or watch for Sullam's calls, in its own world only; here
+// it can neither feed Sullam a false reading nor tell that it is being read. One world per document: a new one is
+// made after the page goes to another document (its old world goes with it), and once more if the page dropped it.
+const WORLD = 'sullam-reader';
+const worlds = new WeakMap<Page, { contextId: number; frameId: string; loaderId: string }>();
+
+async function world(page: Page): Promise<number> {
+  const tree = await page.send('Page.getFrameTree');
+  const frame = tree?.frameTree?.frame;
+  if (!frame?.id) throw new Error('The page has no document to read.');
+  const had = worlds.get(page);
+  if (had && had.frameId === frame.id && had.loaderId === frame.loaderId) return had.contextId;
+  const made = await page.send('Page.createIsolatedWorld', { frameId: frame.id, worldName: WORLD });
+  if (typeof made?.executionContextId !== 'number') throw new Error('The page could not be read apart from its own scripts.');
+  worlds.set(page, { contextId: made.executionContextId, frameId: frame.id, loaderId: frame.loaderId });
+  return made.executionContextId;
+}
+
 const evaluate = async (page: Page, expression: string) => {
-  const r = await page.send('Runtime.evaluate', { expression, returnByValue: true, awaitPromise: true });
+  let r: any;
+  for (let attempt = 0; attempt < 2; attempt++) {
+    const contextId = await world(page);
+    r = await page.send('Runtime.evaluate', { expression, contextId, returnByValue: true, awaitPromise: true }).catch((e: Error) => {
+      // The world went with its document between the two calls: make a new one, once.
+      if (attempt === 0 && /context/i.test(String(e?.message))) return null;
+      throw e;
+    });
+    if (r) break;
+    worlds.delete(page);
+  }
   if (r?.exceptionDetails) throw new Error(r.exceptionDetails.exception?.description?.split('\n')[0] || 'The page refused the script.');
   return r?.result?.value;
 };

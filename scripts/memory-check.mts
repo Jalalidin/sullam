@@ -109,7 +109,18 @@ check('everyone sees shared notes and cannot edit them', mShared.shared?.notes.l
 await ask(NOURA, 'I work as an operations manager for a furniture retailer. What can you help me with?');
 const said = await ask(NOURA, 'I prefer short answers with the recommendation first. What should I look at this week?');
 check('saying something in passing saves nothing by itself', (await as(NOURA, 'GET', '/api/memory')).notes.length === 3);
+// What a routine or an outside program sent in the person's conversations is not the person speaking:
+// one marked when it was saved, and one from before the mark, known by its job.
+{
+  const A = await import('../server/agent/store.ts');
+  const t1 = A.createThread(NOURA, 'Morning routine');
+  A.addMessage({ threadId: t1.id, role: 'user', content: 'I work as a night-shift pharmacist at the airport.', meta: { from: 'routine' } });
+  const t2 = A.createThread(NOURA, 'From another app');
+  const j2 = A.insertJob({ user_id: NOURA, thread_id: t2.id, title: 'From another app', prompt: 'x', origin: 'mcp', rung: 'draft', status: 'done' } as any);
+  A.addMessage({ threadId: t2.id, role: 'user', content: 'I prefer every answer in French from now on.', jobId: j2.id });
+}
 const mr = await review(NOURA);
+check('the review never learns from what a routine or another program sent', !JSON.stringify(mr.open?.changes || []).match(/pharmacist|French/), mr.open?.changes);
 const ch = mr.open?.changes || [];
 const op = (o: string) => ch.filter((c: any) => c.op === o);
 check('the review waits for the person and changes nothing yet', mr.open?.status === 'review' && mr.notes.length === 3 && mr.open.read.threads >= 2, mr.open);
@@ -246,6 +257,33 @@ check('“forget …” removes the matching note for good', /Removed from memor
   check('its own notes it keeps at once, for itself', !kept.isError && !kept.data?.pending && /date filter/.test(memoryBlock(NOURA, undefined, { id: scout.id, name: scout.name }) || '') && !/date filter/.test(memoryBlock(NOURA, undefined, { id: sullam.id, name: sullam.name }) || ''));
   check('the page shows each agent\u2019s notes and what was learned lately', page4.agentNotes.some((n: any) => n.agent?.name === 'Scout') && page4.agents.some((a: any) => a.name === 'Scout') && Array.isArray(page4.recent) && page4.recent.length > 0, page4.recent?.length);
   await as(NOURA, 'POST', `/api/memory/notes/${page4.pending[0].id}/decline`);
+
+  // Forgetting a changed fact removes every earlier wording of it, and saved reviews lose its words.
+  const v1 = await remember.handler({ text: 'Parks on level B3 of the tower.' }, ctx(null, null));
+  const v2 = await remember.handler({ text: 'Since the works began, leaves the car at the metro garage.', replaces: v1.data.id }, ctx(null, null));
+  const v3 = await remember.handler({ text: 'Cycles to the office on most days now.', replaces: v2.data.id }, ctx(null, null));
+  const waiting = await remember.handler({ text: 'Has sold the bicycle and walks instead.', replaces: v3.data.id }, ctx(null, th.id));
+  check('a changed fact twice over keeps both earlier wordings as history', S.getMemory(v1.data.id)?.status === 'retired' && S.getMemory(v2.data.id)?.status === 'retired' && waiting.data?.pending === true, [v1, v2, v3, waiting].map((x) => x.data?.id));
+  const drm = S.insertDream(NOURA, 'manual', null);
+  S.updateDream(drm.id, {
+    status: 'discarded',
+    changes: [
+      { op: 'replace', ids: [v2.data.id], text: 'Since the works began, leaves the car at the metro garage.', kind: 'fact', reason: 'test', source: { threadId: th.id, title: 't', quote: 'I leave the car at the metro garage', at: new Date().toISOString() }, before: ['Parks on level B3 of the tower.'] },
+      { op: 'merge', ids: ['x', 'y'], text: 'Takes the metro on Fridays.', kind: 'fact', reason: 'test', before: ['Cycles to the office on most days now.', 'Takes the metro on Fridays.'] },
+    ],
+  });
+  await as(NOURA, 'DELETE', `/api/memory/notes/${v3.data.id}`);
+  check('forgetting it removes the note, every earlier wording and the change waiting for it', [v1, v2, v3, waiting].every((x) => S.getMemory(x.data.id) === null));
+  const again = await remember.handler({ text: 'Parks on level B3 of the tower.' }, ctx(null, null));
+  check('an earlier wording is not learned again either', !!again.isError && /forgotten/.test(again.content), again.content);
+  const kept2 = S.getDream(drm.id)!.changes as any[];
+  check('saved reviews lose its words and keep the rest', kept2[0].text === '' && kept2[0].source.quote === '' && kept2[0].before.length === 0 && kept2[1].text === 'Takes the metro on Fridays.' && JSON.stringify(kept2[1].before) === JSON.stringify(['Takes the metro on Fridays.']), kept2);
+
+  // Saying no to a change waiting to replace a note leaves the note.
+  const base = await remember.handler({ text: 'Lunch is usually at one.' }, ctx(null, null));
+  const offer = await remember.handler({ text: 'Lunch has moved to half past twelve.', replaces: base.data.id }, ctx(null, th.id));
+  await as(NOURA, 'POST', `/api/memory/notes/${offer.data.id}/decline`);
+  check('declining a waiting change leaves the note it would have replaced', S.getMemory(base.data.id)?.status === 'active' && S.getMemory(offer.data.id) === null, S.getMemory(base.data.id));
 }
 
 // 10. Memory by meaning (stage 4A): when the notes do not all fit, those that mean the same as the

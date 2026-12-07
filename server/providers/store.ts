@@ -1,9 +1,10 @@
 // Model connections and aliases. API keys are sealed at rest (config.seal) and only
 // unsealed in memory when a call is made. Rows with an owner are a person's own
 // connection ("My AI accounts"): never used by automatic routing, capped at internal data.
-import { registerMigration, all, get, run, now, uid, J, P } from '../db.ts';
+import { registerMigration, all, get, run, now, uid, J, P, getSetting, setSetting } from '../db.ts';
 import { seal, unseal, classRank, type DataClass } from '../config.ts';
 import type { Alias, Connection, ProviderAdapter, ProviderKind, Residency } from './types.ts';
+import { scrubUserinfo } from './http.ts';
 
 registerMigration(
   '010_models',
@@ -58,7 +59,7 @@ function toConnection(r: any, withKey = true): Connection & { status?: any; hasK
     id: r.id,
     kind: r.kind,
     name: r.name,
-    baseUrl: r.base_url,
+    baseUrl: r.base_url ? scrubUserinfo(r.base_url) : r.base_url,
     apiKey: withKey ? unseal(r.api_key_sealed) : null,
     hasKey: !!r.api_key_sealed,
     headers: P(r.headers_json, null),
@@ -101,7 +102,7 @@ export function saveConnection(c: Partial<Connection> & { kind: ProviderKind; na
       'UPDATE connections SET kind=?, name=?, base_url=?, api_key_sealed=?, headers_json=?, residency=?, max_class=?, enabled=?, extra_json=?, updated_at=? WHERE id=?',
       c.kind,
       c.name,
-      c.baseUrl ?? null,
+      c.baseUrl ? scrubUserinfo(c.baseUrl) : null,
       sealed,
       J(c.headers ?? null),
       c.residency || existing.residency,
@@ -117,7 +118,7 @@ export function saveConnection(c: Partial<Connection> & { kind: ProviderKind; na
       id,
       c.kind,
       c.name,
-      c.baseUrl ?? null,
+      c.baseUrl ? scrubUserinfo(c.baseUrl) : null,
       sealed,
       J(c.headers ?? null),
       c.residency || 'global-cloud',
@@ -142,8 +143,29 @@ export interface ConnectionStatus {
   tools?: boolean | null; // true: a tool call came back in the probe; false: none; null: not checked
 }
 export function setConnectionStatus(id: string, status: ConnectionStatus) {
+  if (status.message) status = { ...status, message: scrubUserinfo(status.message) };
   const prev = P<ConnectionStatus | null>(get<any>('SELECT status_json FROM connections WHERE id = ?', id)?.status_json, null);
   run('UPDATE connections SET status_json = ? WHERE id = ?', J({ ...(prev || {}), ...status, at: status.at || now() }), id);
+}
+
+/**
+ * Up to 0.9.2 an address could be saved with a user name and password in it. No call to it ever worked
+ * (fetch refuses such an address), but the password sat in the database unsealed and fetch's error
+ * repeated it into the connection's test result, the job's error and the chat. Run once at start:
+ * the address keeps everything but the user name and password, and those error texts lose them too.
+ */
+export function scrubStoredUserinfo() {
+  if (getSetting('scrubbed_userinfo', false)) return;
+  const hit = (t: unknown): t is string => typeof t === 'string' && /:\/\/[^\s/?#@"'<>]+@/.test(t);
+  for (const r of all<any>("SELECT id, base_url, status_json FROM connections WHERE base_url LIKE '%@%' OR status_json LIKE '%@%'")) {
+    if (hit(r.base_url) || hit(r.status_json)) run('UPDATE connections SET base_url = ?, status_json = ? WHERE id = ?', r.base_url ? scrubUserinfo(r.base_url) : r.base_url, r.status_json ? scrubUserinfo(r.status_json) : r.status_json, r.id);
+  }
+  // fetch's own words for it; nothing else Sullam writes contains them.
+  const like = '%includes credentials%';
+  for (const [table, key, col] of [['messages', 'id', 'content'], ['jobs', 'id', 'error'], ['job_steps', 'id', 'detail']] as const) {
+    for (const r of all<any>(`SELECT ${key} AS k, ${col} AS v FROM ${table} WHERE ${col} LIKE ?`, like)) if (hit(r.v)) run(`UPDATE ${table} SET ${col} = ? WHERE ${key} = ?`, scrubUserinfo(r.v), r.k);
+  }
+  setSetting('scrubbed_userinfo', true);
 }
 
 export function deleteConnection(id: string) {
