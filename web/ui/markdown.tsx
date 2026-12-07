@@ -4,12 +4,13 @@
 // Both of those are fetched the first time an answer needs them, never before.
 import { marked } from 'marked';
 import DOMPurify from 'dompurify';
-import { useLayoutEffect, useRef, useState, useSyncExternalStore, type MouseEvent } from 'react';
+import { useEffect, useLayoutEffect, useRef, useState, useSyncExternalStore, type MouseEvent } from 'react';
 import { createPortal } from 'react-dom';
 import { isArabic, useI18n } from '../lib/i18n.tsx';
 import { isDesktop, openOutside } from '../lib/desktop.ts';
 import { ICONS } from './icon-set.ts';
 import { useCitePeek } from './cite-peek.tsx';
+import { stableSplit, type Scan } from './md-stable.ts';
 import type { Citation } from '../lib/types.ts';
 
 marked.setOptions({ gfm: true, breaks: true });
@@ -64,9 +65,49 @@ function wantMath() {
 const LANG_ALIAS: Record<string, string> = { sh: 'bash', shell: 'bash', zsh: 'bash', console: 'bash', js: 'javascript', jsx: 'javascript', ts: 'typescript', tsx: 'typescript', py: 'python', yml: 'yaml', html: 'xml', svg: 'xml', vue: 'xml', md: 'markdown', 'c++': 'cpp', 'c#': 'csharp', cs: 'csharp', golang: 'go', rs: 'rust', kt: 'kotlin', rb: 'ruby', objc: 'objectivec', tex: 'latex', text: 'plaintext', txt: 'plaintext', plain: 'plaintext' };
 const langOf = (code: Element) => (/(?:^|\s)language-([\w#+.-]+)/.exec(code.className)?.[1] || '').toLowerCase();
 
-/** Tells the parts of a code block apart, when its language is named and known. */
-function paintCode(frag: DocumentFragment) {
-  for (const code of frag.querySelectorAll('pre > code')) {
+/**
+ * A small store of finished work, oldest dropped first: the same code or formula is not coloured or
+ * typeset again when an answer is drawn again (a new source count, the typesetter arriving, the answer
+ * finishing).
+ */
+class Kept<V> {
+  private map = new Map<string, V>();
+  private size = 0;
+  constructor(
+    private most: number,
+    private bytes: number,
+    private weigh: (v: V) => number,
+  ) {}
+  get(key: string) {
+    const v = this.map.get(key);
+    if (v === undefined) return undefined;
+    this.map.delete(key);
+    this.map.set(key, v);
+    return v;
+  }
+  set(key: string, v: V) {
+    if (this.map.has(key)) return;
+    this.map.set(key, v);
+    this.size += key.length + this.weigh(v);
+    for (const [k, old] of this.map) {
+      if (this.map.size <= this.most && this.size <= this.bytes) break;
+      this.map.delete(k);
+      this.size -= k.length + this.weigh(old);
+    }
+  }
+}
+const coloured = new Kept<string>(100, 4_000_000, (v) => v.length);
+// null: the typesetter could not read it, so it is shown as written.
+const typeset = new Kept<string | null>(300, 2_000_000, (v) => v?.length || 0);
+
+/**
+ * Tells the parts of a code block apart, when its language is named and known. `open`: the last block's
+ * fence is still open (the answer is still writing it), so it is coloured once it is finished.
+ */
+function paintCode(frag: DocumentFragment, open = false) {
+  const blocks = Array.from(frag.querySelectorAll('pre > code'));
+  if (open) blocks.pop();
+  for (const code of blocks) {
     const named = langOf(code);
     if (!named) continue;
     const lang = LANG_ALIAS[named] || named;
@@ -78,7 +119,11 @@ function paintCode(frag: DocumentFragment) {
     if (!hljs.getLanguage(lang)) continue;
     try {
       // The highlighter escapes the code itself: what it returns is spans around escaped text.
-      code.innerHTML = hljs.highlight(code.textContent || '', { language: lang, ignoreIllegals: true }).value;
+      const text = code.textContent || '';
+      const key = `${lang}\n${text}`;
+      let html = coloured.get(key);
+      if (html === undefined) coloured.set(key, (html = hljs.highlight(text, { language: lang, ignoreIllegals: true }).value));
+      code.innerHTML = html;
       code.classList.add('hljs');
     } catch {
       /* the code stays as plain text */
@@ -127,12 +172,20 @@ function mathNode(item: MathItem): HTMLElement {
   el.className = item.display ? 'md-math block' : 'md-math';
   el.dir = 'ltr';
   if (katex) {
-    try {
-      // trust stays off: no links, no raw HTML, no classes or ids from the text.
-      el.innerHTML = katex.renderToString(item.tex, { displayMode: item.display, throwOnError: true, strict: 'ignore', trust: false, maxSize: 20, maxExpand: 500 });
+    const key = `${item.display ? 'D' : 'I'}${item.tex}`;
+    let html = typeset.get(key);
+    if (html === undefined) {
+      try {
+        // trust stays off: no links, no raw HTML, no classes or ids from the text.
+        html = katex.renderToString(item.tex, { displayMode: item.display, throwOnError: true, strict: 'ignore', trust: false, maxSize: 20, maxExpand: 500 });
+      } catch {
+        html = null; // not TeX after all: it is shown as it was written
+      }
+      typeset.set(key, html);
+    }
+    if (html != null) {
+      el.innerHTML = html;
       return el;
-    } catch {
-      /* not TeX after all: it is shown as it was written */
     }
   } else wantMath();
   el.classList.add('raw');
@@ -223,15 +276,18 @@ function linkPhones(root: DocumentFragment) {
   }
 }
 
-/** Parses, sanitises, turns [n] into chips, and marks outside links. `copy` wraps code blocks with a slot for the copy button. */
-function build(text: string, citeCount: number, copy: boolean): DocumentFragment {
+/**
+ * Parses, sanitises, turns [n] into chips, and marks outside links. `copy` wraps code blocks with a slot
+ * for the copy button; `open`: the text ends inside a code block still being written.
+ */
+function build(text: string, citeCount: number, copy: boolean, open = false): DocumentFragment {
   const math = extractMath(text || '');
   const html = marked.parse(math.text, { async: false }) as string;
   const frag = DOMPurify.sanitize(html, { ADD_ATTR: ['target'], RETURN_DOM_FRAGMENT: true });
   if (math.items.length) placeMath(frag, math.items);
   addCites(frag, citeCount);
   linkPhones(frag);
-  paintCode(frag);
+  paintCode(frag, open);
   for (const a of frag.querySelectorAll('a[href]:not(.cite)')) {
     if (isOutside(a.getAttribute('href'))) a.setAttribute('target', '_blank');
     if (a.hasAttribute('target')) a.setAttribute('rel', 'noopener noreferrer');
@@ -272,12 +328,12 @@ const src = (n: Node) => (n.nodeType === 1 ? (n as Element).outerHTML : `#${n.te
 const codeBox = (n: Node | undefined): n is Element => !!n && n.nodeType === 1 && (n as Element).classList.contains('md-pre');
 
 /**
- * Puts the new content into el, keeping every top-level block that did not change. While an answer
- * streams only its last block is touched, so earlier text keeps its selection and nothing flickers.
+ * Puts the new blocks into el from child `from` on, keeping every top-level block that did not change, so
+ * earlier text keeps its selection and nothing flickers. Returns the elements put in.
  */
-function morph(el: HTMLElement, frag: DocumentFragment) {
-  const old = Array.from(el.childNodes);
-  const next = Array.from(frag.childNodes);
+function morph(el: HTMLElement, next: Node[], from = 0): Element[] {
+  const old = Array.from(el.childNodes).slice(from);
+  const added: Element[] = [];
   next.forEach((n, i) => {
     const o = old[i];
     const s = src(n);
@@ -299,17 +355,56 @@ function morph(el: HTMLElement, frag: DocumentFragment) {
     srcOf.set(n, s);
     if (o) el.replaceChild(n, o);
     else el.appendChild(n);
+    if (n.nodeType === 1) added.push(n as Element);
   });
   for (let i = old.length - 1; i >= next.length; i--) old[i].remove();
+  return added;
 }
 
-/** A table wider than its column lets short phrases wrap before it falls back to scrolling sideways. */
-function fitTables(el: HTMLElement) {
-  for (const table of el.querySelectorAll<HTMLElement>('table')) {
-    table.classList.remove('fit');
-    if (table.scrollWidth > table.clientWidth + 1) table.classList.add('fit');
-  }
+/**
+ * A table wider than its column lets short phrases wrap before it falls back to scrolling sideways.
+ * Measuring forces a layout, so only tables just put in are measured (and all of them when the
+ * column's width changes).
+ */
+function fitTables(roots: Iterable<Element>) {
+  for (const root of roots)
+    for (const table of root.tagName === 'TABLE' ? [root as HTMLElement] : root.querySelectorAll<HTMLElement>('table')) {
+      table.classList.remove('fit');
+      if (table.scrollWidth > table.clientWidth + 1) table.classList.add('fit');
+    }
 }
+
+/** The finished part of an answer being written, already on screen as the first `count` children. */
+interface Frozen {
+  src: string;
+  count: number;
+  scan: Scan;
+  rich: number;
+  cites: number;
+}
+
+/**
+ * An answer being written: the blocks before its last blank line that later words cannot change
+ * (md-stable.ts) are built once and kept; only what follows, usually the paragraph being written, is
+ * built again. Per paint the work follows the length of that last part, not of the whole answer.
+ */
+function paintLive(el: HTMLElement, text: string, citeCount: number, rich: number, kept: { current: Frozen | null }): Element[] {
+  const { cut, open, scan } = stableSplit(text, kept.current?.scan);
+  let k = kept.current;
+  // Drawn differently now (the code painter arrived, the source count changed) or not an addition to
+  // what was shown (a new turn): everything is built again.
+  if (!k || k.rich !== rich || k.cites !== citeCount || cut < k.src.length || !text.startsWith(k.src) || el.childNodes.length < k.count) k = null;
+  const done = k?.src.length ?? 0;
+  const nodes = cut > done ? Array.from(build(text.slice(done, cut), citeCount, true).childNodes) : [];
+  const count = (k?.count ?? 0) + nodes.length;
+  nodes.push(...Array.from(build(text.slice(cut), citeCount, true, open).childNodes));
+  const added = morph(el, nodes, k?.count ?? 0);
+  kept.current = { src: text.slice(0, cut), count, scan, rich, cites: citeCount };
+  return added;
+}
+
+/** Paint timing for scripts/measure-stream.mts: nothing is timed unless that page sets the object. */
+const timing = () => (window as { __sullamMdPerf?: { n: number; ms: number; max: number } }).__sullamMdPerf;
 
 let slotSeq = 0;
 const slotKeys = new WeakMap<Element, string>();
@@ -342,21 +437,52 @@ function CopyCode({ slot }: { slot: HTMLElement }) {
   );
 }
 
-/** `cites`: the answer's sources, so pointing at a numbered citation shows where it comes from (cite-peek.tsx). */
-export function Markdown({ text, citeCount = 0, onCite, cites, className, autoDir = true }: { text: string; citeCount?: number; onCite?: (n: number) => void; cites?: Citation[]; className?: string; autoDir?: boolean }) {
+/**
+ * `cites`: the answer's sources, so pointing at a numbered citation shows where it comes from (cite-peek.tsx).
+ * `live`: the text is an answer still being written, so its finished blocks are kept between paints.
+ */
+export function Markdown({ text, citeCount = 0, onCite, cites, className, autoDir = true, live = false }: { text: string; citeCount?: number; onCite?: (n: number) => void; cites?: Citation[]; className?: string; autoDir?: boolean; live?: boolean }) {
   const ref = useRef<HTMLDivElement>(null);
   const peek = useCitePeek(cites);
   const [slots, setSlots] = useState<HTMLElement[]>([]);
+  const frozen = useRef<Frozen | null>(null);
   // Drawn again once the code painter or the typesetter has arrived.
   const rich = useSyncExternalStore(onRich, () => richVersion);
   useLayoutEffect(() => {
     const el = ref.current;
     if (!el) return;
-    morph(el, build(text, citeCount, true));
-    fitTables(el);
+    const perf = timing();
+    const t0 = perf ? performance.now() : 0;
+    let added: Element[];
+    if (live) added = paintLive(el, text, citeCount, rich, frozen);
+    else {
+      // Finished: built whole once, which also settles anything that reads across blocks (a link defined below).
+      frozen.current = null;
+      added = morph(el, Array.from(build(text, citeCount, true).childNodes));
+    }
+    fitTables(added);
     const found = Array.from(el.querySelectorAll<HTMLElement>('.md-copy-slot'));
     setSlots((cur) => (cur.length === found.length && cur.every((s, i) => s === found[i]) ? cur : found));
-  }, [text, citeCount, rich]);
+    if (perf) {
+      const ms = performance.now() - t0;
+      perf.n++;
+      perf.ms += ms;
+      perf.max = Math.max(perf.max, ms);
+    }
+  }, [text, citeCount, rich, live]);
+  // The column got wider or narrower: every table is fitted again.
+  useEffect(() => {
+    const el = ref.current;
+    if (!el || typeof ResizeObserver === 'undefined') return;
+    let width = el.clientWidth;
+    const ro = new ResizeObserver(() => {
+      if (el.clientWidth === width) return;
+      width = el.clientWidth;
+      fitTables([el]);
+    });
+    ro.observe(el);
+    return () => ro.disconnect();
+  }, []);
   const onClick = (e: MouseEvent<HTMLDivElement>) => {
     const a = (e.target as HTMLElement).closest('a') as HTMLAnchorElement | null;
     if (!a) return;

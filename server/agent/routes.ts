@@ -8,7 +8,7 @@ import { listLedger, record, verifyChain } from '../ledger.ts';
 import { alwaysAllowed, isAlwaysAllowed, ladderView, LADDER, orgRules, orgRulesRev, rungOf, setAlwaysAllowed, setLadder, setOrgRules, setOrgRulesIf, type LadderId, type OrgRule, MAC_ACTING } from './always.ts';
 import { listGrants } from '../folders/store.ts';
 import { startJob } from './api.ts';
-import { answerQuestion, BusyError, canViewJob, decideApproval, jobBrief, jobSettled, stopJob, isLive, mayDecide, noteTap, partialText, partialThought, placeOf, queueFor, sendQueuedNow, suggestNext, withdrawQueued } from './harness.ts';
+import { answerQuestion, BusyError, canViewJob, decideApproval, jobBrief, jobSettled, stopJob, isLive, mayDecide, noteTap, partialText, partialThought, partialTurn, placeOf, queueFor, sendQueuedNow, suggestNext, withdrawQueued } from './harness.ts';
 import { activitySummary, myApprovals } from './attention.ts';
 import * as S from './store.ts';
 import { listEvents, viewOf } from './transcript.ts';
@@ -154,7 +154,7 @@ router.get('/threads/:id', (c) => {
     more,
     // The request that opened the conversation, when it is not on this page ("Make it a workflow").
     firstAsk: more ? S.firstUserMessage(t.id)?.content ?? null : null,
-    jobs: jobs.map((j) => ({ ...jobBrief(j), steps: counts.get(j.id) || 0, live: isLive(j.id), ...(isLive(j.id) ? { partial: partialText(j.id), thought: partialThought(j.id) } : {}) })),
+    jobs: jobs.map((j) => ({ ...jobBrief(j), steps: counts.get(j.id) || 0, live: isLive(j.id), ...(isLive(j.id) ? { partial: partialText(j.id), partialTurn: partialTurn(j.id), thought: partialThought(j.id) } : {}) })),
     approvals: S.listApprovals(`job_id IN (${marks})`, ...jobIds).map((a) => approvalView(u, a)),
     questions: S.listQuestions(`job_id IN (${marks})`, ...jobIds).map((q) => ({ ...q, canAnswer: q.status === 'pending' && (t.user_id === u.id || can(u, 'admin')) })),
     // Messages sent while Sullam was working, waiting for its next step or its answer.
