@@ -212,13 +212,73 @@ export function markUsed(ids: string[]) {
 // (by a later conversation, another agent or a review of old conversations) without being kept.
 const markOf = (text: string) => crypto.createHash('sha256').update([...words(text)].sort().join(' ')).digest('hex').slice(0, 24);
 export const wasForgotten = (owner: string, text: string) => !!get('SELECT 1 FROM memory_forgotten WHERE owner = ? AND mark = ?', owner, markOf(text));
-/** Forgetting is final: the note is removed, and its fingerprint is kept. */
+/**
+ * Forgetting is final: the note is removed with every earlier wording of it (the notes it superseded,
+ * back to the first, and those a review merged into it), any note waiting to replace it, and their words
+ * in saved memory reviews. Only a fingerprint of each is kept.
+ */
 export function forgetNote(id: string) {
   const m = getMemory(id);
   if (!m) return false;
-  if (m.kind !== 'brief') run('INSERT OR IGNORE INTO memory_forgotten (owner, mark, at) VALUES (?,?,?)', m.owner, markOf(m.text), now());
-  run('DELETE FROM memories WHERE id = ?', id);
+  const gone = new Map<string, Memory>([[m.id, m]]);
+  if (m.kind !== 'brief' && m.status !== 'pending') {
+    for (const v of earlierVersions(m)) gone.set(v.id, v);
+    for (const p of all<Memory>("SELECT * FROM memories WHERE replaces = ? AND status = 'pending'", m.id)) gone.set(p.id, p);
+  }
+  for (const n of gone.values()) {
+    if (n.kind !== 'brief') run('INSERT OR IGNORE INTO memory_forgotten (owner, mark, at) VALUES (?,?,?)', n.owner, markOf(n.text), now());
+    run('DELETE FROM memories WHERE id = ?', n.id);
+    run('DELETE FROM memory_vectors WHERE memory_id = ?', n.id);
+  }
+  if (m.kind !== 'brief') scrubReviews(m.owner, new Set([...gone.values()].map((n) => markOf(n.text))));
   return true;
+}
+
+/** The notes this one stands in for: each it superseded, or a review set aside when it wrote this one, and so on back. */
+function earlierVersions(m: Memory): Memory[] {
+  const out: Memory[] = [];
+  const seen = new Set([m.id]);
+  const queue = [m];
+  while (queue.length) {
+    const cur = queue.shift()!;
+    const prev = all<Memory>("SELECT * FROM memories WHERE owner = ? AND status = 'retired' AND retired_by = ?", m.owner, cur.id);
+    if (cur.replaces) prev.push(...all<Memory>("SELECT * FROM memories WHERE id = ? AND owner = ? AND status = 'retired' AND retired_by = ?", cur.replaces, m.owner, cur.id));
+    if (cur.dream_id) {
+      // A review's merge or rewrite: the notes it set aside for this wording.
+      const ids = (getDream(cur.dream_id)?.changes || []).flatMap((c) => (c.op !== 'add' && c.op !== 'retire' && c.text && markOf(c.text) === markOf(cur.text) ? c.ids : []));
+      for (const x of ids) prev.push(...all<Memory>("SELECT * FROM memories WHERE id = ? AND owner = ? AND status = 'retired' AND retired_by = ?", x, m.owner, cur.dream_id));
+    }
+    for (const p of prev) {
+      if (seen.has(p.id)) continue;
+      seen.add(p.id);
+      out.push(p);
+      queue.push(p);
+    }
+  }
+  return out;
+}
+
+/** Saved memory reviews lose the words of forgotten notes: shown before, suggested, or quoted from a conversation. */
+function scrubReviews(owner: string, marks: Set<string>) {
+  for (const r of all<{ id: string; changes_json: string | null }>('SELECT id, changes_json FROM memory_dreams WHERE owner = ?', owner)) {
+    const changes = parse<Change[]>(r.changes_json, []);
+    let hit = false;
+    for (const c of changes) {
+      if ('before' in c && c.before?.length) {
+        const kept = c.before.filter((b) => !marks.has(markOf(b)));
+        if (kept.length !== c.before.length) {
+          c.before = kept;
+          hit = true;
+        }
+      }
+      if ('text' in c && c.text && marks.has(markOf(c.text))) {
+        c.text = '';
+        if ('source' in c && c.source) c.source = { ...c.source, quote: '' };
+        hit = true;
+      }
+    }
+    if (hit) run('UPDATE memory_dreams SET changes_json = ? WHERE id = ?', JSON.stringify(changes), r.id);
+  }
 }
 /** The person wrote it again themselves: it is wanted after all. */
 export const unforget = (owner: string, text: string) => run('DELETE FROM memory_forgotten WHERE owner = ? AND mark = ?', owner, markOf(text));

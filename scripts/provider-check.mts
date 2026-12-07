@@ -314,6 +314,15 @@ await kase('Every adapter', 'a port that fetch never calls is named, not "fetch 
   check('says it is the port', /port/.test(g.error || '') && !/fetch failed/.test(g.error || ''), g.error);
 });
 
+await kase('Every adapter', 'an address with a user name and password never shows the password', async (check) => {
+  const g = await run(compatibleAdapter, conn('openai-compatible', {}, `${base.replace('http://', 'http://me:hunter2@')}/v1`), { messages: [sys, ask] });
+  check('failed', !!g.error, g);
+  check('no password in the sentence', !/hunter2/.test(g.error || ''), g.error);
+  const { hasUserinfo, scrubUserinfo } = await import('../server/providers/http.ts');
+  check('found in an address', hasUserinfo('https://me:pw@host/v1') && hasUserinfo('https://me@host') && !hasUserinfo('https://host/v1?x=a@b'));
+  check('taken out of any text', scrubUserinfo('a URL that includes credentials: https://me:pw@host/v1/chat, and http://host/?q=a@b') === 'a URL that includes credentials: https://host/v1/chat, and http://host/?q=a@b');
+});
+
 const AN2 = `${AN}, more`;
 await kase(AN2, 'a thinking block bound to another conversation: sent again dropping it, and so are later requests', async (check) => {
   replies.push({ status: 400, json: { type: 'error', error: { type: 'invalid_request_error', message: 'messages.1.content.0: The block is bound to a different conversation.' } } }, { sse: A.text }, { sse: A.text });
@@ -355,6 +364,12 @@ await kase(AN2, 'an answer cut at the output limit says so', async (check) => {
   replies.push({ sse: A.max_tokens });
   const g = await run(anth, ac(), { messages: [sys, ask] });
   check('done is length', g.done === 'length', g.done);
+});
+await kase(AN2, 'a refusal ends as a refusal, with what was said before it', async (check) => {
+  replies.push({ sse: A.text.map((e) => (e.data?.type === 'message_delta' ? { ...e, data: { ...e.data, delta: { ...e.data.delta, stop_reason: 'refusal' } } } : e)) });
+  const g = await run(anth, ac(), { messages: [sys, ask] });
+  check('done is refusal', g.done === 'refusal', g.done);
+  check('the words before it kept', g.text === 'Hello', g.text);
 });
 await kase(AN2, 'a stream that ends early is an error the harness tries again on', async (check) => {
   replies.push({ sse: A.text.slice(0, 4) });
@@ -420,6 +435,12 @@ await kase('Chat Completions', 'text and usage', async (check) => {
   check('usage', g.usage?.inputTokens === 30 && g.usage?.outputTokens === 7 && g.usage?.cachedInputTokens === 10, g.usage);
   check('path', /\/chat\/completions$/.test(seen[0]?.path || ''), seen[0]?.path);
   check('system message first', seen[0]?.body.messages?.[0]?.role === 'system', seen[0]?.body.messages);
+});
+await kase('Chat Completions', 'a refusal is shown and ends as a refusal', async (check) => {
+  replies.push({ sse: [{ data: { id: 'c1', object: 'chat.completion.chunk', choices: [{ index: 0, delta: { role: 'assistant', refusal: 'I cannot help with that.' }, finish_reason: 'stop' }] } }, { data: '[DONE]' }] });
+  const g = await run(compatibleAdapter, conn('openai-compatible'), { messages: [sys, ask] });
+  check('its words shown', g.text === 'I cannot help with that.', g.text);
+  check('done is refusal', g.done === 'refusal', g.done);
 });
 await kase('Chat Completions', 'two calls arriving in pieces', async (check) => {
   replies.push({ sse: O.chat_two_tools });

@@ -28,7 +28,7 @@ import * as S from './store.ts';
 import * as Q from './queue.ts';
 import * as T from './transcript.ts';
 import { codeSummary, compactPrompt, COMPACT_SYSTEM, keepFrom } from './compact.ts';
-import { HELPER_TURNS, HELPER_MINUTES, HELPER_NEVER, lapseClock, unattended, useOf, askedNow, firstStep, type DeskContext, deskCtx, StopError, DeadError, type Runtime, live, alive, BusyError, activeJobsFor, waitFor, takeSlot, pause, jobBrief, emitJob, setJob, addStep, editStep, advancePlan } from './runtime.ts';
+import { HELPER_TURNS, HELPER_MINUTES, HELPER_NEVER, lapseClock, unattended, useOf, askedNow, firstStep, type DeskContext, deskCtx, StopError, DeadError, type Runtime, live, alive, BusyError, activeJobsFor, waitFor, takeSlot, pause, jobBrief, emitJob, setJob, syncAwake, addStep, editStep, advancePlan } from './runtime.ts';
 import { prepareMemory, systemPrompt, promptMeasure, requestContext } from './prompt.ts';
 import { verbFor, toolsFor, touch, approverFor, requestApproval, type Ran, runTool, tierSpecs, unwrapCall, toolHelp, TOOL_HELP } from './toolrun.ts';
 import { argsObject } from './validate.ts';
@@ -318,12 +318,15 @@ function finish(rt: Runtime, status: 'done' | 'failed' | 'stopped', patch: Parti
   }
   setJob(rt, { status, ended_at: new Date().toISOString(), ...patch });
   live.delete(rt.job.id);
+  syncAwake();
   rt.markEnded();
   S.dropJobState(rt.job.id);
   if (rt.events) T.endEvents(rt.job.id, status, rt.dataClass, rt.job.final_text);
-  // What the person sent while it worked, and did not join this work, starts the next piece now.
+  // What the person sent while it worked, and did not join this work, starts the next piece now; after
+  // a Stop or a failure it is held for the person instead (queue.ts, holdWaiting).
   if (rt.job.thread_id) {
     const tid = rt.job.thread_id;
+    if (status !== 'done' && rt.job.origin !== 'helper' && Q.holdWaiting(tid)) publishQueue(tid);
     setImmediate(() => void drainQueue(tid));
   }
   const secs = rt.job.started_at ? Math.round((Date.parse(rt.job.ended_at!) - Date.parse(rt.job.started_at)) / 1000) : 0;
@@ -460,6 +463,7 @@ export interface LoopState {
   lastIn?: number; // tokens the provider counted for the last request, and the characters it held
   lastChars?: number;
   forcedRoom?: boolean; // a "too long" refusal was answered by making room once
+  refused?: boolean; // the model declined to answer (its refusal stop)
 }
 
 /** The loop's state as it is stored after each step (job_state). */
@@ -828,6 +832,13 @@ function projected(st: LoopState): number {
 const FLUSH_NOTE = 'The earlier steps of this work are about to be summarised to make room. If there is anything you will need later that is not yet saved (a finding, a decision, a figure), save it now with agent_journal or remember, then carry on.';
 const FULL_EN = 'This work filled what the model can hold, even after summarising its earlier steps. Continue carries it on from a summary of what was done.';
 const FULL_AR = 'ملأ هذا العمل ما يتسع له النموذج حتى بعد تلخيص خطواته السابقة. «تابِع» يكمله من ملخص لما أُنجز.';
+// The model declined (its own refusal stop): said as that, not as a step limit or an empty answer.
+const REFUSED_EN = 'The model declined to answer this request.';
+const REFUSED_AR = 'رفض النموذج الإجابة عن هذا الطلب.';
+const REFUSED_CUT_EN = '_The model stopped here and declined to go on._';
+const REFUSED_CUT_AR = '_توقّف النموذج هنا ورفض المتابعة._';
+const EMPTY_EN = 'The model sent back an empty answer. Try again, or choose another model.';
+const EMPTY_AR = 'أعاد النموذج إجابة فارغة. حاول مرة أخرى، أو اختر نموذجًا آخر.';
 
 /**
  * Before a model turn: when the model is getting full, make room. First old results are shortened (not
@@ -1181,6 +1192,16 @@ async function runLoop(rt: Runtime, st: LoopState) {
         checkpoint(rt, st);
         continue;
       }
+      // A refusal is the answer: no nudge, no check sent back for another round, no carrying on alone.
+      if (stop === 'refusal' && !calls.length) {
+        const ar = mostlyArabic(job.prompt);
+        const before = (st.carry + text).trim();
+        addStep(rt, { kind: 'note', verb: 'note', title: 'The model declined to answer', titleAr: 'رفض النموذج الإجابة', status: 'done' });
+        final = before ? `${before}\n\n${ar ? REFUSED_CUT_AR : REFUSED_CUT_EN}` : ar ? REFUSED_AR : REFUSED_EN;
+        st.refused = true;
+        if (turnFirst != null) mark(rt, 'answer', turnFirst);
+        break;
+      }
       if (!calls.length && !lastTurn && specs.length && !st.nudged && !st.carry && promisedOnly(text)) {
         st.nudged = true;
         rt.partial = '';
@@ -1234,7 +1255,8 @@ async function runLoop(rt: Runtime, st: LoopState) {
     }
     alive(rt);
     // Said in the language of the conversation, which is not always the language of the account.
-    final = final.trim() || (st.full ? (mostlyArabic(job.prompt) ? FULL_AR : FULL_EN) : mostlyArabic(job.prompt) ? 'لم أتمكن من إنهاء هذا ضمن حد الخطوات.' : 'I could not finish this within the step limit.');
+    const inAr = mostlyArabic(job.prompt);
+    final = final.trim() || (st.full ? (inAr ? FULL_AR : FULL_EN) : limit ? (inAr ? 'لم أتمكن من إنهاء هذا ضمن حد الخطوات.' : 'I could not finish this within the step limit.') : inAr ? EMPTY_AR : EMPTY_EN);
     // What is still open, by what it needs: the person, more work, or nothing that can be done here.
     if (open.length) {
       const ar = mostlyArabic(final);
@@ -1256,7 +1278,7 @@ async function runLoop(rt: Runtime, st: LoopState) {
     }
     rt.limit = limit;
     // The process saw everything that answer holds only when Sullam added nothing to it.
-    rt.parkPlan = !limit && !open.length && !st.full;
+    rt.parkPlan = !limit && !open.length && !st.full && !st.refused;
     finish(rt, 'done', { final_text: final });
     if (limit && !job.mandate?.long) continueAlone(rt);
     if (job.thread_id) void foldThread(job.thread_id, st.aliasId);
@@ -1523,6 +1545,7 @@ function newRuntime(job: S.JobRow, user: User, rung: Rung, desk: DeskContext | n
   const ended = new Promise<void>((r) => (markEnded = r));
   const rt: Runtime = { job, user, rung, dataClass: (job.data_class as DataClass) || 'internal', abort: new AbortController(), waiters: new Map(), autoApprove: new Set(), answers: new Map(), desk, attachments, earlier, ended, markEnded };
   live.set(job.id, rt);
+  syncAwake();
   return rt;
 }
 
@@ -1612,9 +1635,11 @@ export async function startChatJob(input: StartJobInput): Promise<StartedJob> {
   if (carry?.plan?.steps?.length) job = S.updateJob(job.id, { plan: { steps: carry.plan.steps, ...(carry.plan.doneWhen?.length ? { doneWhen: carry.plan.doneWhen } : {}) } });
   const history = threadHistory(thread.id, job.id);
   const skills = input.mandate?.skills?.map(({ id, slug, name, icon }) => ({ id, slug, name, icon }));
+  // Not the person's own words: a routine, one of their agents, another program, a desk task, or Sullam carrying on alone.
+  const from = sentFor(input);
   const meta =
-    skills?.length || input.mandate?.effort || input.mandate?.spoken || input.secondOpinion || earlierVersion
-      ? { ...(skills?.length ? { skills } : {}), ...(input.mandate?.effort ? { effort: input.mandate.effort } : {}), ...(input.mandate?.spoken ? { voice: true } : {}), ...(input.secondOpinion ? { secondOpinion: input.secondOpinion } : {}), ...(earlierVersion ? { edited: { earlier: earlierVersion } } : {}) }
+    skills?.length || input.mandate?.effort || input.mandate?.spoken || input.secondOpinion || earlierVersion || from
+      ? { ...(skills?.length ? { skills } : {}), ...(input.mandate?.effort ? { effort: input.mandate.effort } : {}), ...(input.mandate?.spoken ? { voice: true } : {}), ...(input.secondOpinion ? { secondOpinion: input.secondOpinion } : {}), ...(earlierVersion ? { edited: { earlier: earlierVersion } } : {}), ...(from ? { from } : {}) }
       : null;
   const um = S.addMessage({ threadId: thread.id, role: 'user', content: input.display?.trim() || input.prompt, jobId: job.id, attachments: attached.map((a) => ({ ...attachmentBrief(a), sent: true, threadId: thread.id })), meta });
   linkToMessage(attached, thread.id, um.id);
@@ -1657,6 +1682,13 @@ function liveOn(threadId: string): Runtime | undefined {
 }
 
 const publishQueue = (threadId: string) => publish(`thread:${threadId}`, 'thread.queue', { items: Q.queueView(threadId) });
+
+/** Who sent a job's request when it was not the person typing it; undefined when it was. */
+function sentFor(input: StartJobInput): NonNullable<S.MessageRow['meta']>['from'] {
+  if (input.mandate?.cont) return 'sullam';
+  const o = input.origin;
+  return o && o !== 'chat' ? o : undefined;
+}
 
 /** What a message does when the conversation is busy, unless the caller says. */
 function busyDefault(origin: StartJobInput['origin']): NonNullable<StartJobInput['whenBusy']> {
@@ -1728,7 +1760,7 @@ function takeSteers(rt: Runtime, st: LoopState) {
 /** The conversation is free: the next waiting message starts (words sent one after another go as one). */
 async function drainQueue(threadId: string) {
   if (liveOn(threadId)) return;
-  const items = Q.waiting(threadId);
+  const items = Q.waiting(threadId).filter((q) => q.mode !== 'held');
   if (!items.length) return;
   const first = items[0];
   const group = [first];
@@ -1755,14 +1787,15 @@ async function drainQueue(threadId: string) {
   publishQueue(threadId);
 }
 
-/** The person took a waiting message back. Returns its words, for the message box. */
-export function withdrawQueued(user: User, threadId: string, qid: string): { text: string } | { error: string; status: 404 } {
+/** The person took a waiting message back. Returns it for the message box: its words, files, skills and Web switch. */
+export function withdrawQueued(user: User, threadId: string, qid: string): { text: string; attachments: ReturnType<typeof attachmentBrief>[]; skills: string[]; web: boolean } | { error: string; status: 404 } {
   const q = Q.getQueued(qid);
   if (!q || q.thread_id !== threadId || q.user_id !== user.id || q.status !== 'waiting') return { error: 'That message is no longer waiting.', status: 404 };
   Q.settle(q.id, 'withdrawn');
   settledWith(q.id, { status: 'withdrawn', text: '' });
   publishQueue(threadId);
-  return { text: q.input.display || q.input.prompt || '' };
+  const files = (q.input.attachments || []).map((id) => getAttachment(id)).filter((a): a is AttachmentRow => !!a && a.user_id === user.id);
+  return { text: q.input.display || q.input.prompt || '', attachments: files.map(attachmentBrief), skills: (q.input.mandate?.skills || []).map((s) => s.id), web: !!q.input.mandate?.web };
 }
 
 /** "Stop and send now": the work in hand stops, and this message starts first. */

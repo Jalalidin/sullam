@@ -135,6 +135,20 @@ export function getSetting<T = any>(key: string, fallback?: T): T {
   const r = get<any>('SELECT value_json FROM settings WHERE key = ?', key);
   return r ? P(r.value_json, fallback as T) : (fallback as T);
 }
+/** When the setting was last saved: its revision, for a save that must not overwrite a change made meanwhile. */
+export const settingRev = (key: string) => get<{ updated_at: string | null }>('SELECT updated_at FROM settings WHERE key = ?', key)?.updated_at || '';
+/**
+ * Saves only if nobody saved the setting since `rev` was read (a whole list sent back from a page, so two
+ * people editing at once cannot silently undo each other). Returns false, and saves nothing, if someone did.
+ */
+export function setSettingIf(key: string, value: any, rev: string): boolean {
+  const cur = settingRev(key);
+  if (cur !== rev) return false;
+  // Each save gets a revision of its own, even within one millisecond.
+  const at = now() > cur ? now() : new Date(Date.parse(cur) + 1).toISOString();
+  run('INSERT INTO settings (key, value_json, updated_at) VALUES (?, ?, ?) ON CONFLICT(key) DO UPDATE SET value_json = excluded.value_json, updated_at = excluded.updated_at', key, J(value), at);
+  return true;
+}
 export function setSetting(key: string, value: any) {
   run(
     'INSERT INTO settings (key, value_json, updated_at) VALUES (?, ?, ?) ON CONFLICT(key) DO UPDATE SET value_json = excluded.value_json, updated_at = excluded.updated_at',

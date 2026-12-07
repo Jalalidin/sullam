@@ -9,6 +9,7 @@ import { publish } from '../events.ts';
 import { type AttachmentRow } from '../attachments/store.ts';
 import * as S from './store.ts';
 import * as T from './transcript.ts';
+import { keepAwake } from '../parent.ts';
 
 // Helpers (stage 3C): each is a job of its own that only reads, with a few turns and minutes, and the
 // findings of all of them together are at most HELPER_CHARS characters in the asking job's view.
@@ -328,6 +329,22 @@ export function setJob(rt: Runtime, patch: Partial<S.JobRow>) {
   alive(rt);
   rt.job = S.updateJob(rt.job.id, patch);
   emitJob(rt, Object.keys(patch).every((k) => COUNTERS.has(k)));
+  if (patch.status) syncAwake();
+}
+
+/**
+ * While work runs, the Sullam app keeps the Mac from going to sleep on its own (the screen may still turn
+ * off), so long work, the phone's view of it and its answer are not cut off. Work waiting for a person
+ * does not hold it.
+ */
+export function syncAwake() {
+  let on = false;
+  for (const r of live.values())
+    if (!r.dead && (r.job.status === 'running' || r.job.status === 'queued')) {
+      on = true;
+      break;
+    }
+  keepAwake(on);
 }
 
 export function addStep(rt: Runtime, s: Parameters<typeof S.insertStep>[0] extends infer P ? Omit<P & object, 'jobId'> : never) {
