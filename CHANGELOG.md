@@ -36,6 +36,10 @@ Every finished update gets a version number, an entry here, a `vX.Y.Z` git tag a
 - Memory reviews learn only from what you wrote. Requests that routines, your assistants, other apps (MCP, A2A, the API) or desk tasks put in your conversations, and Sullam carrying on alone after the step limit, are marked as not yours; a review never quotes them or learns from them.
 - Two administrators changing Rules for everyone at the same time no longer undo each other's change: a change made on an older copy of the list is refused, and the page shows the current list to change again.
 - While Sullam works, the Mac does not go to sleep on its own, so long work and running routines are not cut off. The screen still turns off and locks as usual, work waiting for you does not keep the Mac awake, and closing the lid still puts it to sleep. During a call the screen stays on.
+- Single sign-on in the Mac app. "Continue with single sign-on" sends the window to your organisation's sign-in page; until now that page was shown with the app's whole connection to the Mac (notifications, folders, the phone switch, the microphone settings), and its next step was opened in your browser instead, so the sign-in never came back to Sullam. Now the sign-in page gets none of it, its steps stay in the window, and the window returns to Sullam when you are signed in. Only a sign-in started from Sullam's own button may leave Sullam's address, only to secure (https) pages, for at most 15 minutes.
+- Any other redirect from a server to another site now opens in your browser instead of in the Sullam window, as links already did.
+- The app accepts a message from a page only when it comes from Sullam's own page in that window, not from a frame inside it or another site.
+- Choosing your organisation's server: an address that redirects elsewhere is no longer saved; the welcome screen asks for the final address.
 
 ## [0.9.2] - 2026-12-02 (pre-release)
 

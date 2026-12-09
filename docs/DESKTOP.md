@@ -146,7 +146,17 @@ removes `NODE_OPTIONS`, so a setting in the person's shell cannot inject code in
   processes stopping are written.
 - **Lockdown:** `contextIsolation` on, `sandbox` on, `nodeIntegration` off, no `<webview>`.
   New windows and links to any other origin open in the system browser (only `http` and `https`
-  links; anything else is ignored).
+  links; anything else is ignored). A server's redirect to another origin is treated the same way
+  (`desktop/guard.mjs`), with one exception below.
+- **Single sign-on in the window:** "Continue with single sign-on" goes to the server's
+  `/api/auth/oidc/start`, which redirects to the organisation's identity provider. Only a sign-in
+  started there may leave Sullam's origin, and the first step out must be that server redirect, not the
+  page going somewhere itself. Then only `https` addresses (or `http` on this computer, for testing), for
+  at most 15 minutes from reaching the provider however many steps it takes, and it ends as soon as the
+  window is back on Sullam. The
+  provider's pages never get the bridge. Until 0.9.2 a redirect was not checked at all, so the
+  provider's page loaded with the whole bridge and its own next step was sent to the system
+  browser, which broke the sign-in.
 - **Permissions:** only microphone and camera (for voice notes), notifications, sanitised
   clipboard writes and full screen, and only for the Sullam origin. Everything else is refused.
   The microphone also needs macOS: the app reads macOS's answer first, shows macOS's own question
@@ -154,8 +164,13 @@ removes `NODE_OPTIONS`, so a setting in the person's shell cannot inject code in
   can say what to do instead of waiting (0.7.2). Settings → Tools and access shows macOS's answer
   and the app's signing, opens System Settings → Privacy & Security → Microphone, and offers "Ask
   again" (`tccutil reset Microphone app.sullam.desktop`).
-- **Messages between the page and the app:** each message is checked against the window that sent
-  it. Only the welcome screen may ask to start, retry or show the log.
+- **Messages between the page and the app:** a message counts only when it comes from the main
+  frame of the expected window while that frame shows Sullam's own origin (or, for the welcome
+  screen and the screen panel, their own files). Before exposing anything, the preload asks the app
+  whether the page is one of Sullam's; any other page gets no bridge. Only the welcome screen may ask
+  to start, retry or show the log. `scripts/desktop-guard-check.mts` covers these rules.
+- **Choosing an organisation's server:** if its address redirects to another origin, the welcome
+  screen asks for the final address instead of saving one the window would then refuse.
 - **Dock badge:** the "Needs you" count, capped at 999.
 - **Notifications:** shown only when the window is not focused, and clicking one opens the
   relevant page inside Sullam (links must start with `/`).

@@ -5,7 +5,9 @@
 //   only this window may talk to it.
 // - "Connect to my organisation's server" (Sullam menu, or the link on first run): opens the
 //   organisation's Sullam address instead.
-// Nothing here talks to an AI provider; sign-ins happen in Sullam itself and the system browser.
+// Nothing here talks to an AI provider. Sign-ins to AI accounts and connected systems happen in the
+// system browser; an organisation's single sign-on runs in the main window (guard.mjs), and the
+// identity provider's pages never get the bridge.
 import { app, BrowserWindow, Menu, MessageChannelMain, Notification, Tray, crashReporter, desktopCapturer, dialog, globalShortcut, ipcMain, nativeImage, nativeTheme, powerMonitor, powerSaveBlocker, safeStorage, screen, session, shell, systemPreferences, utilityProcess } from 'electron';
 import { execFile, execFileSync, spawnSync } from 'node:child_process';
 import crypto from 'node:crypto';
@@ -19,6 +21,7 @@ import { loadSecret } from './secret.mjs';
 import { askLoginShell, mergePath } from './shell-path.mjs';
 import { appendLine, createTimeline, pruneOld } from './logs.mjs';
 import { MIN_SIZE, windowPlace } from './window-place.mjs';
+import { afterNavigation, navDecision, originOf, trustedSender } from './guard.mjs';
 
 const MAIN_AT = performance.now(); // the start-up timeline's first step (desktop/logs.mjs)
 
@@ -28,6 +31,7 @@ const IS_MAC = process.platform === 'darwin';
 const PREFERRED_PORT = 47310;
 const WELCOME = path.join(HERE, 'welcome.html');
 const WELCOME_URL = pathToFileURL(WELCOME).href;
+const PANEL_URL = pathToFileURL(path.join(HERE, 'panel.html')).href;
 
 // A client edition (desktop/build.json, written by pack.mjs) carries its own name and pack, so it
 // keeps its own profile and data apart from any other Sullam on the same computer.
@@ -398,7 +402,7 @@ function stopScreen(why) {
   screenEnd();
 }
 ipcMain.on('panel:stop', (e) => {
-  if (screenPanel && !screenPanel.isDestroyed() && e.sender === screenPanel.webContents) stopScreen('stop');
+  if (screenPanel && !screenPanel.isDestroyed() && trustedSender(e, screenPanel.webContents, { files: [PANEL_URL] })) stopScreen('stop');
 });
 
 function stopServer() {
@@ -550,21 +554,31 @@ function createWindow() {
   self.on('unresponsive', () => desktopLog('window: the page is not answering'));
   self.on('responsive', () => desktopLog('window: the page answers again'));
 
-  keepInside(wc, true);
+  keepInside(wc, { welcome: true, signIn: true });
 }
 
-// Both windows show Sullam and nothing else: new windows and other sites go to the system browser.
-function keepInside(wc, welcome = false) {
+// Both windows show Sullam and nothing else: new windows and other sites go to the system browser,
+// whether the page asked to go there or a server redirected it. The one exception is single sign-on in
+// the main window: Sullam's own sign-in start sends the window to the organisation's identity provider,
+// which may show its pages there until it sends the person back (guard.mjs). Those pages get no bridge.
+function keepInside(wc, { welcome = false, signIn = false } = {}) {
+  const files = welcome ? [WELCOME_URL] : [];
+  let sso = null;
+  const decide = (e, url, kind) => {
+    const d = navDecision({ url, kind, origin: allowedOrigin, files, sso, signIn });
+    sso = d.sso;
+    if (d.action === 'allow') return;
+    e.preventDefault();
+    openOutside(url);
+  };
   wc.setWindowOpenHandler(({ url }) => {
     openOutside(url);
     return { action: 'deny' };
   });
-  wc.on('will-navigate', (e, url) => {
-    if (welcome && url.split(/[?#]/)[0] === WELCOME_URL) return;
-    if (allowedOrigin && new URL(url).origin === allowedOrigin) return;
-    e.preventDefault();
-    openOutside(url);
-  });
+  wc.on('will-navigate', (e, url) => decide(e, e.url ?? url, 'navigate'));
+  // A server's redirect never fires will-navigate. Frames inside a page are left to the page's CSP.
+  wc.on('will-redirect', (e, url, _inPlace, isMainFrame) => (e.isMainFrame ?? isMainFrame) && decide(e, e.url ?? url, 'redirect'));
+  wc.on('did-navigate', (_e, url) => (sso = afterNavigation({ url, origin: allowedOrigin, files, sso })));
   wc.on('will-attach-webview', (e) => e.preventDefault());
 }
 
@@ -603,7 +617,16 @@ async function openSullam() {
     updateMenu();
     const to = pendingRoute;
     pendingRoute = null;
-    await win.loadURL(s.remoteUrl + (to ? `#${to}` : ''));
+    try {
+      await win.loadURL(s.remoteUrl + (to ? `#${to}` : ''));
+    } catch (e) {
+      // Unreachable (Chromium's error page, still at Sullam's address), or the server redirected the window to
+      // another address, which keepInside refuses (the load is aborted and the window stays where it was). A
+      // navigation the page itself made while loading also aborts this load; that one is fine.
+      if (win && (e.code !== 'ERR_ABORTED' || originOf(win.webContents.getURL()) !== allowedOrigin)) {
+        return showError(`Sullam at ${allowedOrigin} could not be opened (${e.code || e.message}). If your organisation's address has changed, choose it again from the Sullam menu.`);
+      }
+    }
     timeline.mark('page');
     if (quickFill !== null) showQuick();
     return;
@@ -843,9 +866,16 @@ function lockDownSession() {
 }
 
 // ---- bridge (see preload.cjs) ------------------------------------------------------------
-const fromWindow = (e) => win && e.sender === win.webContents;
-const fromQuick = (e) => quick && !quick.isDestroyed() && e.sender === quick.webContents;
-const fromWelcome = (e) => fromWindow(e) && e.sender.getURL().split(/[?#]/)[0] === WELCOME_URL;
+// A message counts only from the main frame of the expected window while it shows Sullam itself
+// (guard.mjs): not from a frame inside the page, and not from another site that ended up in the window.
+const fromWindow = (e) => !!win && trustedSender(e, win.webContents, { origin: allowedOrigin });
+const fromQuick = (e) => !!quick && !quick.isDestroyed() && trustedSender(e, quick.webContents, { origin: allowedOrigin });
+const fromWelcome = (e) => !!win && trustedSender(e, win.webContents, { files: [WELCOME_URL] });
+
+// The preload asks this before it exposes the bridge, so any other page in a window gets none.
+ipcMain.on('desktop:may-bridge', (e) => {
+  e.returnValue = fromWindow(e) || fromWelcome(e) || fromQuick(e);
+});
 
 // The page shows Sullam (preload.cjs says so once per load): the start's last step. The first one ends the
 // launch's timeline; later ones (a reload) are ignored there.
@@ -984,13 +1014,17 @@ ipcMain.handle('desktop:start', async (e, choice) => {
     }
     const local = ['localhost', '127.0.0.1', '[::1]'].includes(u.hostname);
     if (u.protocol !== 'https:' && !(u.protocol === 'http:' && local)) return { error: 'Use an https:// address. Plain http is allowed only for this computer.' };
+    let moved = null;
     try {
       const r = await fetch(new URL('/api/health', u), { signal: AbortSignal.timeout(8000) });
       const j = await r.json();
       if (!j?.ok) throw new Error();
+      if (originOf(r.url) !== u.origin) moved = originOf(r.url);
     } catch {
       return { error: `No Sullam answered at ${u.origin}. Check the address or your network.` };
     }
+    // The window stays on the address chosen here and refuses redirects elsewhere, so ask for the final one.
+    if (moved) return { error: `${u.origin} sends Sullam on to ${moved}. Enter ${moved} instead.` };
     saveSettings({ mode: 'remote', remoteUrl: u.origin + u.pathname.replace(/\/+$/, '') + '/' });
     if (server && phoneEnabled()) await tailscale.disable(server.port); // nothing is left pointing at a stopped server
     await stopServer(); // the local copy is not needed while connected elsewhere
