@@ -1,10 +1,14 @@
 // "What Sullam can do" (stage 8D): one sheet built from what is switched on for you now (server/agent/routes.ts
 // /capabilities): the AI that answers, what it can reach, the skills it knows, what it does by itself and what
-// it may do without asking. Each line says where to change it. Opened from ⌘K and Settings → General.
-import { useApi } from '../lib/api.ts';
+// it may do without asking. Each line says where to change it; its own browser, while off, is switched on
+// from its line. Opened from ⌘K and Settings → General.
+import type { ReactNode } from 'react';
+import { onPhone, useApi } from '../lib/api.ts';
+import { errorText } from '../lib/errors.ts';
 import { useI18n, type Bi } from '../lib/i18n.tsx';
 import { Link } from '../lib/router.tsx';
-import { cx, Icon, LoadError, Loading, closeSheet, openSheet } from '../ui/index.tsx';
+import { cx, Icon, LoadError, Loading, Spinner, closeSheet, openSheet } from '../ui/index.tsx';
+import { useReady } from './useReady.ts';
 
 interface Caps {
   model: { name: string; plan: boolean } | null;
@@ -33,9 +37,12 @@ function Title() {
 function Capabilities() {
   const { t, tx, num } = useI18n();
   const q = useApi<Caps>('capabilities');
+  // What one tap switches on (server/agent/ready.ts). Switched on at the computer Sullam runs on, so a phone keeps the link to Settings.
+  const ready = useReady(!onPhone());
   const d = q.data;
   if (!d) return q.error ? <LoadError error={q.error} onRetry={q.reload} /> : <Loading lines={8} />;
-  const row = (on: boolean, icon: string, what: string, detail: string | null, to: string) => (
+  // `more.action` stands in for the link to Settings; `more.note` is a line under the row.
+  const row = (on: boolean, icon: string, what: string, detail: string | null, to: string, more?: { action?: ReactNode; note?: ReactNode }) => (
     <li className={cx('cando-row', !on && 'off')}>
       <span className="cando-ico" aria-hidden>
         <Icon name={on ? icon : 'circle-off'} size={15} />
@@ -47,12 +54,37 @@ function Capabilities() {
             {detail}
           </span>
         )}
+        {more?.note}
       </span>
-      <Link to={to} className="btn sm ghost" onClick={closeSheet}>
-        {on ? t('Change', 'تغيير') : t('Turn on', 'تفعيل')}
-      </Link>
+      {more?.action || (
+        <Link to={to} className="btn sm ghost" onClick={closeSheet}>
+          {on ? t('Change', 'تغيير') : t('Turn on', 'تفعيل')}
+        </Link>
+      )}
     </li>
   );
+  // Its own browser, while off: switched on here when this person may. After a refusal the row says why and goes back to the link.
+  const browser = ready.view?.canSwitch ? ready.view.capabilities.find((c) => c.id === 'browser') : undefined;
+  const browserRefused = ready.failed.browser !== undefined;
+  const switchBrowser = async () => {
+    if (!(await ready.switchOn('browser'))) return;
+    q.setData({ ...d, can: { ...d.can, browser: 'act' } });
+    void q.reload(true);
+  };
+  const browserMore = {
+    action:
+      d.can.browser === 'off' && browser && !browser.on && !browserRefused ? (
+        <button type="button" className="btn sm" disabled={!!ready.busy} onClick={switchBrowser}>
+          {ready.busy === 'browser' ? <Spinner /> : null}
+          {t('Switch on', 'تفعيل')}
+        </button>
+      ) : undefined,
+    note: browserRefused ? (
+      <span className="tiny danger-text" role="alert" dir="auto">
+        {errorText(ready.failed.browser)}
+      </span>
+    ) : undefined,
+  };
   const n = d.byItself;
   return (
     <div className="cando">
@@ -64,7 +96,7 @@ function Capabilities() {
         <h3 className="cando-head caps">{t('Can reach', 'يستطيع الوصول إلى')}</h3>
         <ul>
           {row(d.can.web, 'search', t('The web: search and read pages', 'الويب: البحث وقراءة الصفحات'), null, '/settings/tools')}
-          {row(d.can.browser !== 'off', 'monitor', t('Its own browser', 'متصفحه الخاص'), d.can.browser === 'act' ? t('Reads pages and acts on them, asking before anything that counts', 'يقرأ الصفحات ويتصرف فيها، ويسأل قبل أي أمر مهم') : d.can.browser === 'read' ? t('Reads pages', 'يقرأ الصفحات') : null, '/settings/tools')}
+          {row(d.can.browser !== 'off', 'monitor', t('Its own browser', 'متصفحه الخاص'), d.can.browser === 'act' ? t('Reads pages and acts on them, asking before anything that counts', 'يقرأ الصفحات ويتصرف فيها، ويسأل قبل أي أمر مهم') : d.can.browser === 'read' ? t('Reads pages', 'يقرأ الصفحات') : null, '/settings/tools', browserMore)}
           {row(d.can.folders.length > 0, 'folder-open', t('Folders on this computer', 'مجلدات على هذا الجهاز'), d.can.folders.join(', ') || null, '/settings/tools')}
           {row(d.can.code, 'square-terminal', t('Running code', 'تشغيل الشيفرة'), null, '/settings/tools')}
           {row(d.can.library, 'library', t('Your library', 'مكتبتك'), null, '/library')}

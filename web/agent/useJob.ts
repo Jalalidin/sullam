@@ -62,9 +62,12 @@ export interface Question {
   question: string;
   why: string | null;
   options: { id: string; label: string; recommended?: boolean }[];
-  status: 'pending' | 'answered' | 'expired';
+  /** 'assumed': Sullam went on with the suggested answer and said so; the person can still change it. */
+  status: 'pending' | 'answered' | 'expired' | 'assumed';
   answer: string | null;
   canAnswer?: boolean;
+  /** An assumed answer this person may still change. */
+  canChange?: boolean;
   created_at: string;
 }
 

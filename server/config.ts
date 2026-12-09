@@ -46,6 +46,7 @@ export interface SullamConfig {
   // maxJobsPerPerson caps how many jobs one person can have working at once (0 = no cap); routines
   // and jobs waiting for a person's answer do not count.
   // taskTurns is the turn budget of a task handed to the agent to finish on its own (never below maxTurns).
+  // actTurns is the budget of work at the person's own "Act and report" (server/agent/level.ts; never below either).
   // loopGuard: a step repeated three times running (or two steps taken in turn) is not run again, and an action
   // already done in the job is not done twice (harness.ts, answerCalls). Off only to test the watchdog behind it.
   // eventLog: what the model was shown is kept as an append-only log (server/agent/transcript.ts) and a
@@ -63,7 +64,7 @@ export interface SullamConfig {
    * for a server install; Settings → Voice changes it. `minFreeGb`: never when the disk has less free.
    */
   voiceFetch: { auto: boolean; delayMs: number; minFreeGb: number };
-  agentLoop: { tokenSaver: boolean; maxJobsPerPerson: number; maxModelCalls: number; maxTurns: number; taskTurns: number; waitDays: number; loopGuard: boolean; eventLog: boolean; keepTranscripts: 'all' | 'internal' | 'none'; compactAt: number; flushBeforeCompact: boolean; helpers: number; toolTiers: 'off' | 'tail' | 'full' };
+  agentLoop: { tokenSaver: boolean; maxJobsPerPerson: number; maxModelCalls: number; maxTurns: number; taskTurns: number; actTurns: number; waitDays: number; loopGuard: boolean; eventLog: boolean; keepTranscripts: 'all' | 'internal' | 'none'; compactAt: number; flushBeforeCompact: boolean; helpers: number; toolTiers: 'off' | 'tail' | 'full'; actCeiling: 'draft' | 'act' | null };
   // Outside agents. Local agents (programs on this server that speak the Agent Client Protocol) are
   // declared here by IT only; admins can switch them on and set limits but never change the command.
   agents: { allowLocal: boolean; local: LocalAgentDecl[] };
@@ -157,6 +158,8 @@ export const config: SullamConfig = {
     // 20: enough for work with tools (search, read, compare, write) to finish in one go; "Continue" covers the rest.
     maxTurns: Math.min(40, Math.max(2, count(env.SULLAM_MAX_TURNS ?? raw.agentLoop?.maxTurns, 20))),
     taskTurns: Math.min(120, Math.max(4, count(env.SULLAM_TASK_TURNS ?? raw.agentLoop?.taskTurns, 30))),
+    // Work at the person's own "Act and report": real tasks on websites take many small steps.
+    actTurns: Math.min(200, Math.max(4, count(env.SULLAM_ACT_TURNS ?? raw.agentLoop?.actTurns, 80))),
     waitDays: count(env.SULLAM_WAIT_DAYS ?? raw.agentLoop?.waitDays, 14),
     loopGuard: flag(env.SULLAM_LOOP_GUARD, raw.agentLoop?.loopGuard, true),
     eventLog: flag(env.SULLAM_EVENT_LOG, raw.agentLoop?.eventLog, true),
@@ -168,6 +171,9 @@ export const config: SullamConfig = {
     // Two tiers of tools (stage 6F): 'tail' lists the browser, agent management, scheduling, proposals,
     // connectors and outside agents one line each; 'full' lists everything outside a short core set.
     toolTiers: oneOf(env.SULLAM_TOOL_TIERS || raw.agentLoop?.toolTiers, ['off', 'tail', 'full'], 'full'),
+    // The most a person's own level may be (server/agent/level.ts): 'act' lets them choose "Act and report" for
+    // their own chats and tasks, 'draft' never. Left out: a personal workspace may, a team's may not.
+    actCeiling: (['draft', 'act'] as const).find((k) => k === (env.SULLAM_ACT_CEILING || raw.agentLoop?.actCeiling)) || null,
   },
   agents: {
     allowLocal: flag(env.SULLAM_LOCAL_AGENTS, raw.agents?.allowLocal, true),

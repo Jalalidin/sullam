@@ -11,7 +11,7 @@ import * as R from './store.ts';
 import { agentFor, mandateAgent } from './agents.ts';
 import { work } from './worker.ts';
 import { describeWhen } from './when.ts';
-import { longPartMinutes } from './long-store.ts';
+import { getLong, longPartMinutes } from './long-store.ts';
 import { underPressure } from './upkeep.ts';
 import type { Bi, GoalRow, Mandate, TicketRow, TicketSource } from './types.ts';
 
@@ -78,7 +78,10 @@ export function submit(s: Submit): Submitted {
 function mandateFor(s: Submit): Mandate {
   const g = s.goal;
   // In Suggest mode work started on its own may only propose: every draft and change is asked for.
-  const rung: Rung = !asked(s.source) && getInitiative().mode === 'suggest' ? 'suggest' : 'draft';
+  // A part of a mission the person started at "Act and report" may work at that level; the harness still
+  // holds it to the person's level as it is when each step runs (server/agent/rules.ts).
+  const lw = s.long ? getLong(s.long.id) : undefined;
+  const rung: Rung = lw?.mission?.level === 'act' ? 'act' : !asked(s.source) && getInitiative().mode === 'suggest' ? 'suggest' : 'draft';
   const { agent, tools } = mandateAgent(agentFor(s.userId, s.agentId ?? g?.agent_id), g?.tools ?? null);
   return {
     v: 1,

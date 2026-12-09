@@ -10,12 +10,14 @@ import { getUserById } from '../auth.ts';
 import { subscribe } from '../events.ts';
 import { record } from '../ledger.ts';
 import { startJob } from '../agent/api.ts';
-import { answerQuestion, decideApproval, BusyError } from '../agent/harness.ts';
+import { decideApproval, BusyError } from '../agent/harness.ts';
+import { answerAndTell } from '../agent/tell.ts';
 import * as A from '../agent/store.ts';
 import { keepRef, onPush, refsOf, type NoticeRow } from '../notify.ts';
 import { hasPushSubs } from '../push/store.ts';
 import { get } from '../db.ts';
 import { pause } from './router.ts';
+import { MAC_ONLY_AR, MAC_ONLY_ERROR, MAC_ONLY_TOOLS } from '../phone/door.ts';
 import * as R from './store.ts';
 import { stateOf } from './status.ts';
 import { changed } from './store.ts';
@@ -174,14 +176,11 @@ export function phoneMessage(n: NoticeRow): { text: string; buttons?: Button[][]
     case 'approval': {
       const ap = n.data?.approvalId ? A.getApproval(n.data.approvalId) : undefined;
       if (!ap || ap.status !== 'pending') return null;
+      // Switching something on is the Mac's to say yes to (phone/door.ts); here it can only be declined.
+      const macOnly = MAC_ONLY_TOOLS.has(ap.tool);
       return {
-        text: `${T(u, 'Needs your OK', 'يحتاج موافقتك')}\n\n${ap.preview}${ap.reason ? `\n\n${ap.reason}` : ''}${waits(u, ap.lapses_at)}`,
-        buttons: [
-          [
-            { text: T(u, 'Approve', 'موافقة'), data: `ap:${ap.id}:y` },
-            { text: T(u, 'Decline', 'رفض'), data: `ap:${ap.id}:n` },
-          ],
-        ],
+        text: `${T(u, 'Needs your OK', 'يحتاج موافقتك')}\n\n${ap.preview}${ap.reason ? `\n\n${ap.reason}` : ''}${macOnly ? `\n\n${T(u, 'To say yes, open Sullam on your Mac.', 'للموافقة، افتح سُلّم على جهاز Mac.')}` : ''}${waits(u, ap.lapses_at)}`,
+        buttons: [[...(macOnly ? [] : [{ text: T(u, 'Approve', 'موافقة'), data: `ap:${ap.id}:y` }]), { text: T(u, 'Decline', 'رفض'), data: `ap:${ap.id}:n` }]],
       };
     }
     case 'question': {
@@ -365,13 +364,16 @@ async function handle(userId: string, u: any) {
     if (!s.chatId || cq.message?.chat?.id !== s.chatId) return;
     const [kind, id, choice] = String(cq.data || '').split(':');
     let said = '';
-    if (kind === 'ap') {
+    if (kind === 'ap' && choice === 'y' && MAC_ONLY_TOOLS.has(A.getApproval(id)?.tool || '')) {
+      said = T(userId, MAC_ONLY_ERROR.error, MAC_ONLY_AR);
+    } else if (kind === 'ap') {
       const r: any = decideApproval(user, id, choice === 'y' ? 'approve' : 'reject', 'From Telegram');
       said = r.error ? r.error : choice === 'y' ? T(userId, 'Approved', 'تمت الموافقة') : T(userId, 'Declined', 'تم الرفض');
     } else if (kind === 'q') {
       const q = A.getQuestion(id);
       const opt = q?.options[Number(choice)];
-      const r: any = q && opt ? answerQuestion(user, id, opt.label) : { error: 'No such question' };
+      // A late answer reaches the work, as from the chat (agent/tell.ts).
+      const r: any = q && opt ? await answerAndTell(user, id, opt.label) : { error: 'No such question' };
       said = r.error ? r.error : `${T(userId, 'Answered', 'تمت الإجابة')}: ${opt!.label}`;
     } else if (phoneActions.has(kind)) {
       said = await Promise.resolve(phoneActions.get(kind)!(userId, id, choice)).catch((e) => (e as Error).message);

@@ -13,8 +13,26 @@ interface Note {
   notes: string;
   finished: boolean;
 }
+interface Parked {
+  what: string;
+  why: string;
+  site?: string | null;
+  at: string;
+}
+/** A mission: long work Sullam started from a chat, with written terms (server/agent/missions.ts). */
+interface MissionView {
+  level: 'act' | 'draft';
+  termsLines: string[];
+  parked: Parked[];
+  sentToday: number;
+  originThread: string | null;
+  assumed: number;
+  allowed: number;
+  refused: number;
+}
 interface LongRun {
   id: string;
+  mission: MissionView | null;
   title: string;
   brief: string;
   status: 'running' | 'asking' | 'done' | 'stopped';
@@ -137,12 +155,28 @@ function LongRow({ r, agents, onChange }: { r: LongRun; agents: AgentInfo[]; onC
             : t('Stopped', 'أُوقف');
   const done = r.note.done.length;
   const when = live || asking ? t(`ends ${rel(r.deadlineAt)}`, `ينتهي ${rel(r.deadlineAt)}`) : rel(r.endedAt);
+  const m = r.mission;
+  const waiting = m?.parked.length || 0;
+  // The site a step was left on, opened in Sullam's browser for the person (at the Mac).
+  const openSite = async (site: string) => {
+    setBusy(`site:${site}`);
+    try {
+      await api('browser/window', { body: { url: site } });
+      toast(t(`Sullam’s browser is open on ${site}.`, `متصفح سُلّم مفتوح على ${site}.`), { tone: 'ok' });
+    } catch (e) {
+      toastError(e);
+    } finally {
+      setBusy('');
+    }
+  };
   return (
     <div className={cx('ag2-long', asking && 'asking', live && 'live')}>
       <div className="ag2-long-main">
         <Icon name={live ? 'hourglass' : asking ? 'hand' : r.reason === 'finished' ? 'circle-check' : 'circle-pause'} size={15} className="ag2-long-icon" />
         <div className="ag2-long-txt">
-          <b dir="auto">{r.title}</b>
+          <b dir="auto">
+            {m && <span className="badge outline">{m.level === 'act' ? t('Mission · Act and report', 'مهمة · تنفيذ وإبلاغ') : t('Mission · Draft', 'مهمة · مسودة')}</span>} {r.title}
+          </b>
           <span className="tiny muted">
             {state}
             {' · '}
@@ -151,6 +185,15 @@ function LongRow({ r, agents, onChange }: { r: LongRun; agents: AgentInfo[]; onC
             {when}
             {agent && ` · ${nameOf(agent)}`}
           </span>
+          {m && (
+            <span className="tiny muted">
+              {waiting ? t(`${waiting} waiting for you`, `${waiting} بانتظارك`) : t('nothing waiting for you', 'لا شيء بانتظارك')}
+              {m.assumed > 0 && ` · ${t(`${m.assumed} assumed`, `${m.assumed} مُفترض`)}`}
+              {m.allowed > 0 && ` · ${t(`${m.allowed} allowed by the second check`, `${m.allowed} سمح بها الفحص الثاني`)}`}
+              {m.refused > 0 && ` · ${t(`${m.refused} refused`, `${m.refused} مرفوض`)}`}
+              {m.sentToday > 0 && ` · ${t(`${m.sentToday} sent today`, `${m.sentToday} أُرسل اليوم`)}`}
+            </span>
+          )}
           {(live || asking) && r.note.next[0] && (
             <span className="tiny ag2-long-next" dir="auto">
               {t('Next:', 'التالي:')} {r.note.next[0]}
@@ -166,7 +209,7 @@ function LongRow({ r, agents, onChange }: { r: LongRun; agents: AgentInfo[]; onC
           )}
           {r.threadId && (
             <a className="btn sm ghost" href={`#/chat/${r.threadId}`}>
-              {t('Open chat', 'فتح المحادثة')}
+              {m ? t('Its work', 'عمله') : t('Open chat', 'فتح المحادثة')}
             </a>
           )}
           {(live || asking) && (
@@ -177,6 +220,34 @@ function LongRow({ r, agents, onChange }: { r: LongRun; agents: AgentInfo[]; onC
           )}
         </div>
       </div>
+      {waiting > 0 && (
+        <div className="ag2-long-note col gap-4">
+          <h4>{t('Waiting for you', 'بانتظارك')}</h4>
+          <ul dir="auto" className="col gap-4">
+            {m!.parked.map((p, i) => (
+              <li key={i}>
+                <b>{p.what}</b>
+                <span className="tiny muted"> · {p.why}</span>
+                {p.site && (
+                  <button className="ag-link" disabled={!!busy} onClick={() => void openSite(p.site!)}>
+                    <Icon name="log-in" size={12} /> {t(`Open ${p.site}`, `افتح ${p.site}`)}
+                  </button>
+                )}
+              </li>
+            ))}
+          </ul>
+        </div>
+      )}
+      {m && (
+        <details className="ag2-long-note">
+          <summary>{t('Its terms', 'شروطه')}</summary>
+          <ul dir="auto">
+            {m.termsLines.map((x, i) => (
+              <li key={i}>{x}</li>
+            ))}
+          </ul>
+        </details>
+      )}
       {(done > 0 || r.note.next.length > 0 || r.note.notes) && (
         <details className="ag2-long-note">
           <summary>{t('Progress note', 'ملاحظة التقدّم')}</summary>

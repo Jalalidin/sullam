@@ -47,6 +47,8 @@ export interface StartJobInput {
    * wait: this starts when the work in hand ends (a part of an agent's long work).
    */
   whenBusy?: 'steer' | 'after' | 'stop' | 'reject' | 'wait';
+  /** The prompt is fixed words from Sullam ("Do it anyway"), not the person's: never read as theirs by the second check or memory. */
+  fixedWords?: boolean;
   /**
    * After a restart the job carries on where it stopped (every kind of work, docs/CORE_ROADMAP.md stage
    * 2C), unless its starter waits for its answer in memory and cannot pick it up again: 'stop'.

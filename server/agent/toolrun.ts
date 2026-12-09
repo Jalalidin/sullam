@@ -14,6 +14,9 @@ import * as S from './store.ts';
 import { changedWords, withEdits, type Draft, type DraftEdits } from '../drafts.ts';
 import { MAC_ACTING, allowedByLevelOnly, asksFirst, isAlwaysAllowed, orgRule } from './always.ts';
 import { knownAddress, noteAddresses } from './addresses.ts';
+import { PERSON_ONLY, reachesOutside, refusedText, rungNow, underCheck } from './rules.ts';
+import { countSent, missionOf, parkFor, parkedText, sentToday, siteAllowed, stepKind, termsLines } from './missions.ts';
+import { allowedBefore, checkTripped, secondCheck } from './reviewer.ts';
 import { argsObject, argsProblem } from './validate.ts';
 import { HELPER_NEVER, lapseClock, unattended, askedNow, StopError, DeadError, type Runtime, alive, waitFor, setJob, addStep, editStep, advancePlan } from './runtime.ts';
 
@@ -74,7 +77,7 @@ export function toolsFor(rt: Runtime): ToolDef[] {
   // Using apps on the screen (stage 14): only in a chat the person started in the Sullam window on the Mac,
   // never in unattended work, from the phone, or in a confidential conversation.
   const screen = rt.job.origin === 'chat' && !!rt.job.mandate?.atMac && classRank((rt.job.data_class || 'internal') as DataClass) < classRank('confidential');
-  return listTools((t) => (t.name !== 'read_attachment' || attached) && (!t.name.startsWith('screen_') || screen) && (t.name !== 'ask_helpers' || !spoken) && (t.name !== 'save_progress' || long) && usable(t) && !offDesk(t) && !(relayed && (t.source === 'agent' || t.source === 'personal' || MEMORY_TOOLS.has(t.name))) && (!allow?.length || allow.includes(t.name) || mandateFree(t.name))).sort((a, b) =>
+  return listTools((t) => (t.name !== 'read_attachment' || attached) && (!t.name.startsWith('screen_') || screen) && (t.name !== 'ask_helpers' || !spoken) && (t.name !== 'save_progress' || long) && (t.name !== 'start_mission' || (!long && rt.job.origin === 'chat' && !rt.job.parent_job_id)) && usable(t) && !offDesk(t) && !(relayed && (t.source === 'agent' || t.source === 'personal' || MEMORY_TOOLS.has(t.name))) && (!allow?.length || allow.includes(t.name) || mandateFree(t.name))).sort((a, b) =>
     a.name < b.name ? -1 : a.name > b.name ? 1 : 0,
   );
 }
@@ -328,6 +331,22 @@ export async function runTool(rt: Runtime, call: ToolCall, callId: string | null
   } catch {
     place = null;
   }
+  // A mission acts only on the sites its terms name (server/agent/missions.ts); reading stays open.
+  const mission = missionOf(rt.job);
+  // A page with no site of its own (a blank page, a file) is not one of them either.
+  // A step inside a frame from another site acts on that site too.
+  const offSite = !mission
+    ? ''
+    : !siteAllowed(mission.terms, String(args?.site || ''))
+    ? String(args?.site || 'a page with no site')
+    : args?.frameSite && !siteAllowed(mission.terms, String(args.frameSite))
+    ? String(args.frameSite)
+    : '';
+  if (mission && t.name.startsWith('browser_') && t.risk !== 'read' && offSite) {
+    const why = `This mission acts only on ${mission.terms.sites.join(', ')}, and ${offSite} is not one of them.`;
+    editStep(rt, st.id, { status: 'denied', detail: why });
+    return { content: `Not allowed: ${why} Do not try it another way; note it in save_progress if it matters.`, isError: true };
+  }
   // The organisation's rules come first: never, or always ask, whatever anyone allowed for themselves.
   const org = orgRule(t.name, place);
   if (org?.effect === 'deny') {
@@ -336,17 +355,35 @@ export async function runTool(rt: Runtime, call: ToolCall, callId: string | null
     return { content: `Not allowed: ${why}`, isError: true };
   }
   const mine = approverFor(rt, t) === `user:${rt.job.user_id}`;
+  // The level this step is judged at, and whether the second check stands in for the person (rules.ts).
+  // After three refusals running, this work is back at Draft: the person is asked, nothing runs unlooked-at.
+  const rung = underCheck(rt) && checkTripped(rt.job.id) ? 'draft' : rungNow(rt);
+  const checked = rung === 'act' && underCheck(rt) && mine && !helper;
+  ctx.acting = checked;
+  // Who gives the OK a step needs: the person, or at "Act and report" the second check.
+  let via: 'person' | 'check' = 'person';
   // A person who chose "Ask every time" for searching the web is asked, though reading needs no approval,
   // unless they allowed this site always.
   // (A helper's web use was approved once, on the call that asked for the helpers.)
   let d =
     t.risk === 'read' && mine && !helper && asksFirst(rt.job.user_id, t.name) && !isAlwaysAllowed(rt.job.user_id, t.name, place)
       ? { decision: 'approve' as const, reason: 'You asked Sullam to ask before it uses the web.' }
-      : decide({ risk: t.risk, rung: rt.rung, alwaysApprove: t.alwaysApprove });
+      : decide({ risk: t.risk, rung, alwaysApprove: t.alwaysApprove });
   // A tool that decides per call whether to ask (ToolDef.asks): never against a refusal above.
   if (t.asks && d.decision !== 'deny') {
     const why = t.asks(args, ctx);
     d = why ? { decision: 'approve' as const, reason: why } : { decision: 'allow' as const, reason: 'Allowed by your own settings.' };
+  }
+  if (checked && t.risk !== 'read' && d.decision !== 'deny') {
+    // A tool's own rule asks the person, unless the tool says the second check may decide.
+    if (t.asks) via = d.decision === 'approve' && t.check?.(args, ctx) ? 'check' : 'person';
+    // What policy sends to a person every time goes to the second check, except what stays theirs at every level.
+    else if (d.decision === 'approve' && t.alwaysApprove && !PERSON_ONLY.has(t.name)) via = 'check';
+    // What reaches outside is looked at before it runs, though the level allows it.
+    if (d.decision === 'allow' && reachesOutside(t)) {
+      d = { decision: 'approve' as const, reason: 'This reaches outside, so the second check looks at it first.' };
+      via = 'check';
+    }
   }
   // An address Sullam built itself, in a conversation that read outside text, waits for the person (stage 13):
   // it could carry what was read to someone else. A site they allowed always still opens.
@@ -354,13 +391,31 @@ export async function runTool(rt: Runtime, call: ToolCall, callId: string | null
     const url = t.address(args);
     if (url && !knownAddress(rt.job.thread_id, rt.job.id, url)) {
       const from = outsideSources(rt.job.thread_id, rt.job.id);
-      if (from.length && !(mine && isAlwaysAllowed(rt.job.user_id, t.name, place)))
+      if (from.length && !(mine && isAlwaysAllowed(rt.job.user_id, t.name, place))) {
         d = { decision: 'approve' as const, reason: `This address came from neither you nor a search or page Sullam read, and this conversation read outside text (${from.slice(0, 3).join(', ')}).` };
+        if (checked) via = 'check';
+      }
     }
   }
-    const orgAsks = org?.effect === 'ask';
+  // A mission's terms say which kinds of outside step the second check may allow, and how many sends a day.
+  // Only the browser's acting tools set riskyKind themselves (their fix drops whatever the call said).
+  const outKind = mission ? stepKind(args, reachesOutside(t), !!t.fix && t.name.startsWith('browser_')) : null;
+  if (mission && checked && via === 'check' && d.decision === 'approve' && outKind) {
+    if (!mission.terms.may.includes(outKind)) {
+      d = { decision: 'approve' as const, reason: 'This mission’s terms leave this kind of step to you.' };
+      via = 'person';
+    } else if (outKind === 'send' && mission.terms.perDay && sentToday(mission) >= mission.terms.perDay) {
+      const why = `Today’s limit for this mission (${mission.terms.perDay}) is reached.`;
+      editStep(rt, st.id, { status: 'denied', detail: why });
+      return { content: `Not done: ${why} Send nothing more today. Prepare the rest, list it in save_progress under next, and stop sending until tomorrow.`, isError: true };
+    }
+  }
+  const orgAsks = org?.effect === 'ask';
   // The card says it is the organisation that asks, so a person who allowed this always knows why.
-  if (orgAsks && d.decision !== 'deny') d = { decision: 'approve' as const, reason: `Your organisation asks for approval before this${org!.note ? `: ${org!.note}` : ''}.` };
+  if (orgAsks && d.decision !== 'deny') {
+    d = { decision: 'approve' as const, reason: `Your organisation asks for approval before this${org!.note ? `: ${org!.note}` : ''}.` };
+    via = 'person';
+  }
   // A helper never asks anyone: what would need approval is left to the work that asked for it.
   if (helper && d.decision === 'approve') d = { decision: 'deny' as const, reason: 'A helper only reads; this needs approval, so it is left to the main work.' };
   if (d.decision === 'deny') {
@@ -390,14 +445,49 @@ export async function runTool(rt: Runtime, call: ToolCall, callId: string | null
     const always = allowedAlways && !strict;
     if (allowedAlways && strict) d = { ...d, reason: `This conversation read outside text (${outsideFrom.slice(0, 3).join(', ')}), so Sullam asks before this even though you allowed it always.` };
     // A tool that decides per call (ToolDef.asks) is asked each time: "similar actions" does not cover a second agent.
-    if (rt.autoApprove.has(t.name) && !t.asks && !orgAsks && !strict) editStep(rt, st.id, { detail: 'Approved earlier for similar actions in this job' });
-    else if (always) editStep(rt, st.id, { detail: place && !isAlwaysAllowed(rt.job.user_id, t.name) ? `Allowed always ${place.label.en}` : 'Allowed always' });
-    else if (earlier) {
+    // Asked of the person unless something below already answers it.
+    let ask = true;
+    let reason = d.reason;
+    if (rt.autoApprove.has(t.name) && !t.asks && !orgAsks && !strict) {
+      editStep(rt, st.id, { detail: 'Approved earlier for similar actions in this job' });
+      ask = false;
+    } else if (always) {
+      editStep(rt, st.id, { detail: place && !isAlwaysAllowed(rt.job.user_id, t.name) ? `Allowed always ${place.label.en}` : 'Allowed always' });
+      ask = false;
+    } else if (earlier) {
       edits = earlier.edited || {};
       editStep(rt, st.id, { status: 'running', detail: `Approved by ${getUserById(earlier.decided_by || '')?.name || 'you'} before the restart` });
       ctx.personApproved = true;
-    } else {
-      const res = await requestApproval(rt, st.id, t, args, preview || t.title.en, d.reason, approverFor(rt, t), draft);
+      ask = false;
+    } else if (via === 'check' && reuse && allowedBefore(st.id)) {
+      editStep(rt, st.id, { status: 'running', detail: 'Allowed by the second check before the restart' });
+      ctx.reviewed = true;
+      ask = false;
+    } else if (via === 'check') {
+      // "Act and report": the second check decides in the person's place (server/agent/reviewer.ts).
+      editStep(rt, st.id, { status: 'running', detail: 'The second check is looking at this step' });
+      const v = await secondCheck(rt, { stepId: st.id, tool: t, args, preview: preview || t.title.en, why: d.reason, place, draft, from: outsideFrom, ...(mission ? { terms: termsLines(mission.terms) } : {}) });
+      if (v.decision === 'deny') {
+        editStep(rt, st.id, { status: 'denied', detail: `Refused by the second check${v.reason ? `: ${v.reason}` : ''}`, result: { summary: null, data: { review: v.id } } });
+        return { content: refusedText(v.reason), isError: true };
+      }
+      if (v.decision === 'allow') {
+        editStep(rt, st.id, { status: 'running', detail: v.overruled ? 'Allowed by you after the second check refused it' : `Allowed by the second check${v.reason ? `: ${v.reason}` : ''}` });
+        ctx.reviewed = true;
+        ask = false;
+        if (mission && outKind === 'send') countSent(mission);
+      } else reason = `The second check leaves this to you${v.reason ? `: ${v.reason}` : '.'}`;
+    }
+    // A mission at "Act and report" does not wait for the person: the step is written down for them and the
+    // work goes on (server/agent/missions.ts).
+    if (ask && mission && checked) {
+      const site = typeof args?.site === 'string' ? args.site : place?.kind === 'site' ? place.value : null;
+      parkFor(mission, { what: preview || t.title.en, why: reason, site, jobId: rt.job.id });
+      editStep(rt, st.id, { status: 'denied', detail: `Left for you: ${reason}` });
+      return { content: parkedText(reason), isError: true };
+    }
+    if (ask) {
+      const res = await requestApproval(rt, st.id, t, args, preview || t.title.en, reason, approverFor(rt, t), draft);
       const by = getUserById(res.by)?.name || res.by;
       if (res.lapsed) {
         editStep(rt, st.id, { status: 'denied', detail: `Nobody answered within ${res.lapsed} hours` });
@@ -426,6 +516,8 @@ export async function runTool(rt: Runtime, call: ToolCall, callId: string | null
     if (e instanceof StopError || e instanceof DeadError) throw e;
     res = { content: `The tool failed: ${(e as Error).message}`, summary: (e as Error).message, isError: true };
   }
+  // Something was switched on: the tools for this work are worked out again (here, and before the next model turn).
+  if (res.retool && !res.isError) rt.offered = undefined;
   const prior = S.getStep(st.id);
   const keepDetail = takenBy ? `${takenBy} did this step themselves · ` : prior?.detail && /^(Approved|Allowed)/.test(prior.detail) ? `${prior.detail} · ` : '';
   editStep(rt, st.id, {
@@ -444,7 +536,7 @@ export async function runTool(rt: Runtime, call: ToolCall, callId: string | null
       deskId: rt.job.desk_id,
       jobId: rt.job.id,
       summary: `Sullam for ${rt.user.name}: ${preview || t.title.en}${res.summary ? ` (${res.summary})` : ''}`,
-      data: { tool: t.name, risk: t.risk, args, ...(Object.keys(edits).length ? { editedByPerson: Object.keys(edits) } : {}) },
+      data: { tool: t.name, risk: t.risk, args, ...(Object.keys(edits).length ? { editedByPerson: Object.keys(edits) } : {}), ...(ctx.reviewed ? { secondCheck: true } : {}) },
     });
   }
   // Text from outside (the web, a connector, the person's apps) is remembered for this conversation.

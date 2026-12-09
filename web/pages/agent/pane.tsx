@@ -1,5 +1,5 @@
 // An agent's details, beside its conversation, opened from its name at the top. Nothing here is needed to
-// talk to it: how far it goes on its own, what it does by itself (its routines), a look at its browser
+// talk to it: how far it goes on its own (Draft, or "Act and report"), what it does by itself (its routines), a look at its browser
 // while it works, what it keeps in its journal, and the files in its conversation. The first agent also
 // keeps what belongs to Sullam as a whole: reminders, things it noticed, long work, the phone and the
 // rules for adding agents.
@@ -12,6 +12,7 @@ import { cx, Icon, RelTime, Seg, Switch, toast, toastError } from '../../ui/inde
 import { BrowserView } from '../../agent/BrowserView.tsx';
 import { agentEvent } from '../../shell/agentStatus.ts';
 import { AgentFace, agentName, agentsChanged, type AgentBrief } from '../../shell/Agents.tsx';
+import { actHeldWhy, useActLevel } from '../../agent/useActLevel.ts';
 import { ThreadFiles } from '../../shell/Dock.tsx';
 import { GoalList, type Goal, type Template } from './goals.tsx';
 import { AgentForm, type AgentInfo } from './agents.tsx';
@@ -150,13 +151,54 @@ export function AgentPane({ a, threadId, part, onClose }: { a: AgentBrief; threa
   );
 }
 
-/** How far it goes on its own, said in a sentence: it does the work and asks before anything leaves. */
+/**
+ * How far it goes on its own, said in a sentence, with the one switch that changes it: "Act and report"
+ * (server/agent/level.ts). One setting for the person, so every assistant's pane shows the same. It is raised at
+ * the computer Sullam runs on only; from a phone it can only be lowered.
+ */
 function Level() {
   const { t } = useI18n();
+  const { view, busy, error, choose } = useActLevel();
+  const acts = view?.level === 'act';
+  const on = view?.chosen === 'act';
+  const why = view ? actHeldWhy(view, t) : null;
+  const sentence = acts
+    ? t('It does the work and tells you afterwards. A second check looks at each step that reaches outside; paying, signing in and deleting stay yours.', 'ينجز العمل ثم يخبرك. فحص ثانٍ يراجع كل خطوة تصل إلى الخارج، ويبقى الدفع وتسجيل الدخول والحذف بيدك.')
+    : t('It does the work on its own and asks you before it sends or changes anything.', 'ينجز العمل وحده ويستأذنك قبل أن يرسل أو يغيّر أي شيء.');
   return (
     <section className="agp-sec">
       <h3>{t('How it acts', 'كيف يعمل')}</h3>
-      <p className="small">{t('It does the work on its own and asks you before it sends or changes anything.', 'ينجز العمل وحده ويستأذنك قبل أن يرسل أو يغيّر أي شيء.')}</p>
+      {view?.offered ? (
+        <label className="agp-rule">
+          <span className="grow">
+            <span className="small">{t('Act and report', 'تنفيذ وإبلاغ')}</span>
+            <span className="tiny muted">{sentence}</span>
+          </span>
+          <Switch on={on} disabled={busy || (onPhone() && !on)} onChange={(v) => void choose(v ? 'act' : 'draft')} label={t('Act and report', 'تنفيذ وإبلاغ')} />
+        </label>
+      ) : (
+        <p className="small">{sentence}</p>
+      )}
+      {why && (
+        <p className="tiny muted" role="status">
+          {why}{' '}
+          {view?.paused && (
+            <button type="button" className="ag-link" disabled={busy} onClick={() => void choose('act')}>
+              {t('Start it again', 'شغّله من جديد')}
+            </button>
+          )}
+        </p>
+      )}
+      {error && (
+        <p className="tiny" role="alert">
+          {error}
+        </p>
+      )}
+      {view?.offered && (
+        <Link to="/settings/tools" className="tiny agp-more">
+          {t('What always stays your decision', 'ما يبقى قرارك دائمًا')}
+        </Link>
+      )}
     </section>
   );
 }

@@ -8,13 +8,18 @@ import { listLedger, record, verifyChain } from '../ledger.ts';
 import { alwaysAllowed, isAlwaysAllowed, ladderView, LADDER, orgRules, orgRulesRev, rungOf, setAlwaysAllowed, setLadder, setOrgRules, setOrgRulesIf, type LadderId, type OrgRule, MAC_ACTING } from './always.ts';
 import { listGrants } from '../folders/store.ts';
 import { startJob } from './api.ts';
-import { answerQuestion, BusyError, canViewJob, decideApproval, jobBrief, jobSettled, stopJob, isLive, mayDecide, noteTap, partialText, partialThought, partialTurn, placeOf, queueFor, sendQueuedNow, suggestNext, withdrawQueued } from './harness.ts';
+import { BusyError, canViewJob, decideApproval, jobBrief, jobSettled, stopJob, isLive, mayDecide, noteTap, partialText, partialThought, partialTurn, placeOf, queueFor, sendQueuedNow, suggestNext, withdrawQueued } from './harness.ts';
 import { activitySummary, myApprovals } from './attention.ts';
 import * as S from './store.ts';
 import { listEvents, viewOf } from './transcript.ts';
 import { classRank, type DataClass } from '../config.ts';
 import { macActOn } from '../mac/level.ts';
-import { onPhone } from '../phone/door.ts';
+import { actOffered, levelView, setActLevel, type ActLevel } from './level.ts';
+import { getReview, overrule, resumeReviews, reviewPaused, reviewsOf, reviewsOfJob } from './reviewer.ts';
+import { capabilitiesFor, maySwitch, switchOn } from './ready.ts';
+import { missionLive } from './missions.ts';
+import { answerAndTell, tellWork } from './tell.ts';
+import { MAC_ONLY_ERROR, MAC_ONLY_TOOLS, onPhone } from '../phone/door.ts';
 import { getTool, listTools } from './tools.ts';
 import { chatMandate } from './toolrun.ts';
 import { skillsFor } from '../skills/store.ts';
@@ -148,6 +153,13 @@ router.get('/threads/:id', (c) => {
   const marks = jobIds.map(() => '?').join(',') || "''";
   const parent = t.parent_id ? S.getThread(t.parent_id) : undefined;
   const counts = S.stepCounts(jobIds, true);
+  // What a finished turn left running (a mission), shown under its answer so the person can stop it without
+  // opening the steps. Only the owner gets these, with whether it still runs.
+  const outcomes = t.user_id === u.id ? S.jobOutcomes(jobs.filter((j) => !ACTIVE.includes(j.status)).map((j) => j.id)) : new Map<string, S.JobOutcome[]>();
+  const outcomesOf = (id: string) => {
+    const o = outcomes.get(id);
+    return o?.length ? { outcomes: o.map((x) => ({ ...x, live: missionLive(x.id) })) } : {};
+  };
   return c.json({
     thread: t,
     parent: parent && (parent.user_id === u.id || can(u, 'admin')) ? threadBrief(parent) : null,
@@ -157,9 +169,9 @@ router.get('/threads/:id', (c) => {
     more,
     // The request that opened the conversation, when it is not on this page ("Make it a workflow").
     firstAsk: more ? S.firstUserMessage(t.id)?.content ?? null : null,
-    jobs: jobs.map((j) => ({ ...jobBrief(j), steps: counts.get(j.id) || 0, live: isLive(j.id), ...(isLive(j.id) ? { partial: partialText(j.id), partialTurn: partialTurn(j.id), thought: partialThought(j.id) } : {}) })),
+    jobs: jobs.map((j) => ({ ...jobBrief(j), steps: counts.get(j.id) || 0, live: isLive(j.id), ...outcomesOf(j.id), ...(isLive(j.id) ? { partial: partialText(j.id), partialTurn: partialTurn(j.id), thought: partialThought(j.id) } : {}) })),
     approvals: S.listApprovals(`job_id IN (${marks})`, ...jobIds).map((a) => approvalView(u, a)),
-    questions: S.listQuestions(`job_id IN (${marks})`, ...jobIds).map((q) => ({ ...q, canAnswer: q.status === 'pending' && (t.user_id === u.id || can(u, 'admin')) })),
+    questions: S.listQuestions(`job_id IN (${marks})`, ...jobIds).map((q) => ({ ...q, canAnswer: q.status === 'pending' && (t.user_id === u.id || can(u, 'admin')), canChange: q.status === 'assumed' && (t.user_id === u.id || can(u, 'admin')) })),
     // Messages sent while Sullam was working, waiting for its next step or its answer.
     queue: t.user_id === u.id ? queueFor(t.id) : [],
     // What this conversation read from outside (a page, a message, a connector), for the badge in its header.
@@ -460,7 +472,7 @@ function jobDetail(u: any, j: S.JobRow) {
     helpers: S.listHelpers(j.id).map((h) => ({ id: h.id, title: h.title, status: h.status, data_class: h.data_class, call: h.parent_call, error: h.error, started_at: h.started_at, ended_at: h.ended_at })),
     citations: S.listCitations(j.id),
     approvals: S.listApprovals('job_id = ?', j.id).map((a) => approvalView(u, a)),
-    questions: S.listQuestions('job_id = ?', j.id).map((q) => ({ ...q, canAnswer: q.status === 'pending' && (j.user_id === u.id || can(u, 'admin')) })),
+    questions: S.listQuestions('job_id = ?', j.id).map((q) => ({ ...q, canAnswer: q.status === 'pending' && (j.user_id === u.id || can(u, 'admin')), canChange: q.status === 'assumed' && (j.user_id === u.id || can(u, 'admin')) })),
   };
 }
 
@@ -593,6 +605,8 @@ router.get('/approvals', (c) => {
 router.post('/approvals/:id', async (c) => {
   const b = await c.req.json().catch(() => ({}));
   if (b.decision !== 'approve' && b.decision !== 'reject' && b.decision !== 'takeover') return c.json({ error: 'decision must be approve, reject or takeover' }, 400);
+  // Switching something on widens what Sullam may do: that card is answered at the computer it runs on (server/agent/ready.ts).
+  if (b.decision === 'approve' && onPhone(c) && MAC_ONLY_TOOLS.has(S.getApproval(c.req.param('id'))?.tool || '')) return c.json(MAC_ONLY_ERROR, 403);
   const r = decideApproval(c.get('user'), c.req.param('id'), b.decision, b.note ? String(b.note).slice(0, 500) : undefined, !!b.applySimilar, b.edits, b.always === 'place' ? 'place' : !!b.always);
   return 'error' in r ? err(c, r as any) : c.json(r);
 });
@@ -603,8 +617,10 @@ router.post('/questions/:id/answer', async (c) => {
   const opt = q?.options.find((o) => o.id === b.optionId);
   const answer = String(opt?.label || b.answer || '').trim();
   if (!answer) return c.json({ error: 'Pick an option or type an answer.' }, 400);
-  const r = answerQuestion(c.get('user'), c.req.param('id'), answer.slice(0, 1000), !!b.applySimilar);
-  return 'error' in r ? err(c, r as any) : c.json(r);
+  // A late answer (Sullam went on with its own) reaches the work too (tell.ts).
+  const r = await answerAndTell(c.get('user'), c.req.param('id'), answer.slice(0, 1000), !!b.applySimilar);
+  if ('error' in r) return err(c, r as any);
+  return c.json(r);
 });
 
 router.get('/activity/summary', (c) => c.json(activitySummary(c.get('user'))));
@@ -640,6 +656,64 @@ const alwaysView = (userId: string) => ({
     }),
 });
 router.get('/always', (c) => c.json(alwaysView(c.get('user').id)));
+
+// How far Sullam goes in this person's own chats and tasks (server/agent/level.ts): Draft, or Act and report.
+// Raised only at the computer Sullam runs on (server/phone/door.ts); lowered from anywhere.
+const levelFor = (userId: string) => ({ ...levelView(userId), paused: reviewPaused(userId) });
+router.get('/act/level', (c) => c.json(levelFor(c.get('user').id)));
+router.put('/act/level', async (c) => {
+  const u = c.get('user');
+  const b = (await c.req.json().catch(() => ({}))) as any;
+  if (b?.level !== 'draft' && b?.level !== 'act') return c.json({ error: 'Choose draft or act.' }, 400);
+  if (b.level === 'act' && !actOffered()) return c.json({ error: u.locale === 'ar' ? 'هذا المستوى غير متاح في مساحة العمل هذه.' : 'This level is not offered in this workspace.' }, 400);
+  setActLevel(u.id, b.level as ActLevel);
+  // Choosing "Act and report" again, at the computer, starts the second check afresh after it switched itself off.
+  if (b.level === 'act') resumeReviews(u.id);
+  record({ actor: u.id, actorType: 'user', action: 'act.level', subject: u.id, summary: `${u.name} set how far Sullam goes in their own work: ${b.level === 'act' ? RUNG_LABEL.act.en : RUNG_LABEL.draft.en}`, data: { level: b.level } });
+  return c.json(levelFor(u.id));
+});
+
+// The ready check (server/agent/ready.ts): what this installation has that a switch turns on, and its state
+// for this person. Switching one on happens at the computer Sullam runs on (server/phone/door.ts).
+const readyView = (u: Parameters<typeof capabilitiesFor>[0]) => ({ capabilities: capabilitiesFor(u), canSwitch: maySwitch(u) });
+router.get('/ready', (c) => c.json(readyView(c.get('user'))));
+router.post('/ready/:id', async (c) => {
+  const u = c.get('user');
+  const r = await switchOn(u, c.req.param('id'));
+  return r.ok ? c.json({ ok: true, ...readyView(u) }) : c.json({ error: r.text, ...readyView(u) }, 409);
+});
+
+// What the second check decided (server/agent/reviewer.ts): for one piece of work, or this person's latest.
+router.get('/reviews', (c) => {
+  const u = c.get('user');
+  const jobId = c.req.query('job');
+  if (!jobId) return c.json({ reviews: reviewsOf(u.id, Number(c.req.query('limit')) || 100) });
+  const job = S.getJob(jobId);
+  if (!job || !canViewJob(u, job)) return c.json({ error: 'Not found' }, 404);
+  return c.json({ reviews: reviewsOfJob(jobId) });
+});
+// "Do it anyway": the person allows one step the second check refused. At the computer only (server/phone/door.ts).
+// It counts once, for that same step, and Sullam is told in the conversation so the step is tried again.
+router.post('/reviews/:id/overrule', async (c) => {
+  const u = c.get('user');
+  const before = getReview(c.req.param('id'));
+  if (!before || before.user_id !== u.id) return c.json({ error: 'Not found' }, 404);
+  const r = overrule(before.id, u);
+  if (!r) return c.json({ error: u.locale === 'ar' ? 'هذه الخطوة لم تُرفض، أو سُمح بها من قبل.' : 'This step was not refused, or was already allowed.' }, 409);
+  // Told in fixed words that name the tool only: nothing the step carried is repeated as the person's own words.
+  const job = S.getJob(r.job_id);
+  const tool = getTool(r.tool);
+  let told = false;
+  let jobId: string | null = null;
+  if (job?.thread_id && S.getThread(job.thread_id)) {
+    const ar = u.locale === 'ar';
+    const name = (ar && tool?.title.ar) || tool?.title.en || r.tool;
+    const prompt = ar ? `أسمح بالخطوة التي رفضها الفحص الثاني (${name}). نفّذها الآن كما حاولتها تمامًا، ثم أكمل.` : `I allow the step the second check refused (${name}). Do it now exactly as you tried it, then carry on.`;
+    // When nothing could be told, the person can still say so themselves; the step is allowed either way.
+    ({ told, jobId } = await tellWork(u, job.id, job.thread_id, job.title, prompt, true));
+  }
+  return c.json({ review: r, told, jobId });
+});
 
 // The organisation's rules (an administrator): a kind of action never done, or always asked about,
 // optionally on one site, for everyone. They come before anyone's own "Always allow".

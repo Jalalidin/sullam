@@ -220,6 +220,13 @@ let secret = '';
     ['PUT', '/api/mac/access', { kind: 'notes', on: true }],
     ['POST', '/api/mac/open', { pane: 'calendar' }],
     ['PUT', '/api/mac/level', { level: 'free' }],
+    // How far Sullam goes in the person's own work, and allowing what the second check refused.
+    ['PUT', '/api/act/level', { level: 'act' }],
+    ['POST', '/api/reviews/rev_none/overrule'],
+    ['POST', '/api/ready/browser'],
+    ['POST', '/api/browser/window'],
+    // Taking a site off "prepare only" lets Sullam do more there.
+    ['PUT', '/api/browser/prepare-only', { sites: [] }],
   ];
   const leaked: string[] = [];
   for (const [method, p, body] of macOnly) {
@@ -227,6 +234,14 @@ let secret = '';
     if (r.status !== 403 || r.body?.macOnly !== true) leaked.push(`${method} ${p} → ${r.status}`);
   }
   check(`a paired phone is refused all ${macOnly.length} things only the Mac may do`, leaked.length === 0, leaked);
+
+  // A card in a chat that switches something on (server/agent/ready.ts) is the Mac's to say yes to; anyone may say no.
+  const { insertApproval } = await import('../server/agent/store.ts');
+  const card = insertApproval({ job_id: 'job_none', step_id: null, tool: 'request_capability', args: { id: 'browser' }, preview: 'Switch on the browser', risk: 'write', reason: 'Switches on the browser.', assignee: `user:${OWNER}`, desk_id: null } as any);
+  const yes = await phone(phoneJar, 'POST', `/api/approvals/${card.id}`, { decision: 'approve' });
+  check('a phone cannot say yes to a card that switches something on', yes.status === 403 && yes.body?.macOnly === true, yes);
+  const no = await phone(phoneJar, 'POST', `/api/approvals/${card.id}`, { decision: 'reject' });
+  check('…but it can say no', !(no.status === 403 && no.body?.macOnly === true), no);
 
   const use: [string, string, any?][] = [
     ['GET', '/api/threads'],
@@ -237,7 +252,12 @@ let secret = '';
     ['PATCH', '/api/me/prefs', { phoneTest: true }],
     ['PUT', '/api/mac/access', { kind: 'notes', on: false }],
     ['PUT', '/api/mac/level', { level: 'off' }],
+    ['PUT', '/api/act/level', { level: 'draft' }],
+    ['GET', '/api/act/level'],
+    ['GET', '/api/reviews'],
+    ['GET', '/api/ready'],
     ['GET', '/api/mac'],
+    ['PUT', '/api/browser/prepare-only', { sites: ['indeed.com', 'linkedin.com', 'jobs.example'] }],
   ];
   const blocked: string[] = [];
   for (const [method, p, body] of use) {
@@ -245,7 +265,7 @@ let secret = '';
     if (r.status === 403 && r.body?.macOnly) blocked.push(`${method} ${p}`);
     if (r.status === 401) blocked.push(`${method} ${p} → 401`);
   }
-  check('…and is not refused the everyday ones: reading, approving, going back to "ask every time"', blocked.length === 0, blocked);
+  check('…and is not refused the everyday ones: reading, approving, going back to "ask every time", adding a "prepare only" site', blocked.length === 0, blocked);
 
   const stop = await phone(phoneJar, 'POST', '/api/admin/emergency', { active: true, reason: 'test from the phone' });
   check('the emergency stop can be turned on from the phone', stop.status === 200 && stop.body?.state?.active === true, stop);

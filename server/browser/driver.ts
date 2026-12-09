@@ -1,18 +1,46 @@
-// Sullam's own browser, under the browser tools (stages 5C and 5D). Two ways to have one, behind one
-// small interface (a page that takes Chrome DevTools Protocol commands):
-// - In the Mac app: windows of the app itself (desktop/browser.mjs in the main process), reached over
-//   the IPC channel the app opens when it starts this server. Each person has their own profile
-//   (persist:agent-<user>), never the app's own session or the person's own browser.
-// - On a server: a Chromium the administrator installed (SULLAM_BROWSER_PATH), started without a
-//   window and spoken to over --remote-debugging-pipe, with a profile per person in the data folder.
-// Every request either browser makes goes through proxy.ts.
-import { spawn, type ChildProcess } from 'node:child_process';
+// Sullam's own browser, under the browser tools (stages 5C and 5D). Two ways to have one:
+// - A real Chrome, Edge or Chromium on this computer, with a profile kept for Sullam and driven with
+//   Playwright (chrome.ts). In the Mac app it is found by itself; on a server an administrator names it
+//   (SULLAM_BROWSER_PATH, or "auto" to look in the usual places). This is the one that works on real sites.
+// - In the Mac app where no such browser is installed: windows of the app itself (desktop/browser.mjs in
+//   the main process), reached over the IPC channel the app opens when it starts this server and spoken to
+//   in raw Chrome DevTools Protocol commands. It reads and acts on the page itself only: no frames, no new
+//   tabs, no files.
+// Each person has their own profile, never the app's own session or the person's own browser, and every
+// request either browser makes goes through proxy.ts.
 import fs from 'node:fs';
-import path from 'node:path';
-import type { Readable, Writable } from 'node:stream';
 import { config } from '../config.ts';
 import { inApp, onApp, toApp } from '../parent.ts';
+import { ChromeDriver, findChrome } from './chrome.ts';
 import { startProxy, type BrowserProxy } from './proxy.ts';
+import type { Focused, Snapshot } from './reading.ts';
+
+/** A file for a page: the name the site sees, and what is in it. */
+export interface UploadFile {
+  name: string;
+  mimeType: string;
+  buffer: Buffer;
+}
+
+/** What a page on a real Chrome does itself, instead of taking raw protocol commands (chrome.ts). */
+export interface RichPage {
+  /** Goes to an address; the browser's own error text when it could not, or null. */
+  goto(url: string): Promise<string | null>;
+  /** Reads the page and every frame showing on it, numbering what can be used. */
+  read(): Promise<Snapshot>;
+  /** `confirm`: the page's question, as it was read, that this click may answer OK to. */
+  click(ref: number, opts?: { confirm?: string }): Promise<void>;
+  type(ref: number, text: string): Promise<void>;
+  choose(ref: number, option: string): Promise<'ok' | 'none' | 'nomatch'>;
+  press(key: string): Promise<void>;
+  back(): Promise<void>;
+  /** Puts a file into a file field, or into the picker a button opens. */
+  upload(ref: number, file: UploadFile): Promise<void>;
+  /** The page's last "are you sure?" that was answered Cancel, or ''. */
+  asked(): string;
+  /** The control that has the focus, in whichever frame holds it (`host`: that frame's site when it is another), or null. */
+  focused(): Promise<(Focused & { host?: string }) | null>;
+}
 
 export interface Page {
   readonly id: string;
@@ -21,7 +49,9 @@ export interface Page {
   on(method: string, fn: (params: any) => void): () => void;
   close(): Promise<void>;
   closed: boolean;
-  /** The Mac app only: show the window to the person (hand-over), and hide it again. */
+  /** Set on a real Chrome: page.ts asks this instead of sending protocol commands. */
+  rich?: RichPage;
+  /** Where the person sits at this computer: show the window to them (hand-over), and hide it again. */
   show?(why: string): Promise<void>;
   hide?(): Promise<void>;
   /** Set when the person closed the window they were shown. */
@@ -29,7 +59,7 @@ export interface Page {
 }
 
 export interface Driver {
-  kind: 'mac' | 'chromium' | 'test';
+  kind: 'mac' | 'chrome' | 'test';
   /** Whether the person can be shown the page (to sign in or finish a step themselves). */
   canShow: boolean;
   open(userId: string): Promise<Page>;
@@ -102,116 +132,6 @@ class Wire {
   }
 }
 
-// ---- a Chromium started by the server ----------------------------------------------------------------
-
-class ChromiumDriver implements Driver {
-  kind = 'chromium' as const;
-  canShow = false;
-  private procs = new Map<string, { child: ChildProcess; wire: Wire; dead: boolean }>();
-  constructor(private bin: string) {}
-
-  private profile(userId: string) {
-    return path.join(config.dataDir, 'browser', userId.replace(/[^a-zA-Z0-9_-]/g, '_'));
-  }
-
-  private async start(userId: string) {
-    const have = this.procs.get(userId);
-    if (have && !have.dead) return have;
-    const p = await browserProxy();
-    fs.mkdirSync(this.profile(userId), { recursive: true });
-    const args = [
-      '--headless=new',
-      '--remote-debugging-pipe',
-      `--user-data-dir=${this.profile(userId)}`,
-      `--proxy-server=http://127.0.0.1:${p.port}`,
-      '--proxy-bypass-list=<-loopback>',
-      '--force-webrtc-ip-handling-policy=disable_non_proxied_udp',
-      '--no-first-run',
-      '--no-default-browser-check',
-      '--use-mock-keychain',
-      '--password-store=basic',
-      '--disable-sync',
-      '--disable-extensions',
-      '--disable-background-networking',
-      '--disable-component-update',
-      '--disable-default-apps',
-      '--disable-domain-reliability',
-      '--disable-client-side-phishing-detection',
-      '--disable-features=Translate,OptimizationHints,MediaRouter,DialMediaRouteProvider,AutofillServerCommunication',
-      '--deny-permission-prompts',
-      '--no-pings',
-      '--mute-audio',
-      '--window-size=1280,900',
-      'about:blank',
-    ];
-    const child = spawn(this.bin, args, { stdio: ['ignore', 'ignore', 'ignore', 'pipe', 'pipe'] });
-    const out = child.stdio[3] as Writable;
-    const inp = child.stdio[4] as Readable;
-    const rec = { child, wire: new Wire((m) => out.write(JSON.stringify(m) + '\0')), dead: false };
-    let buf = '';
-    inp.setEncoding('utf8');
-    inp.on('data', (d: string) => {
-      buf += d;
-      let i: number;
-      while ((i = buf.indexOf('\0')) >= 0) {
-        const line = buf.slice(0, i);
-        buf = buf.slice(i + 1);
-        try {
-          rec.wire.receive(JSON.parse(line));
-        } catch {
-          /* not a message */
-        }
-      }
-    });
-    out.on('error', () => {});
-    const gone = (why: string) => {
-      rec.dead = true;
-      rec.wire.failAll(why);
-      if (this.procs.get(userId) === rec) this.procs.delete(userId);
-    };
-    child.once('error', (e) => gone(`The browser could not start: ${e.message}`));
-    child.once('exit', () => gone('The browser stopped.'));
-    this.procs.set(userId, rec);
-    await rec.wire.send('Browser.getVersion', {}, undefined, 15_000);
-    await rec.wire.send('Browser.setDownloadBehavior', { behavior: 'deny' }).catch(() => {});
-    return rec;
-  }
-
-  async open(userId: string): Promise<Page> {
-    const rec = await this.start(userId);
-    const { targetId } = await rec.wire.send('Target.createTarget', { url: 'about:blank' });
-    const { sessionId } = await rec.wire.send('Target.attachToTarget', { targetId, flatten: true });
-    const page: Page = {
-      id: targetId,
-      closed: false,
-      send: (method, params, ms) => rec.wire.send(method, params, sessionId, ms),
-      on: (method, fn) => rec.wire.on(method, fn, sessionId),
-      close: async () => {
-        page.closed = true;
-        await rec.wire.send('Target.closeTarget', { targetId }).catch(() => {});
-      },
-    };
-    rec.wire.on('Target.detachedFromTarget', (p) => {
-      if (p.sessionId === sessionId) page.closed = true;
-    });
-    return page;
-  }
-
-  async forget(userId: string) {
-    const rec = this.procs.get(userId);
-    if (rec) {
-      rec.child.kill('SIGTERM');
-      this.procs.delete(userId);
-    }
-    fs.rmSync(this.profile(userId), { recursive: true, force: true });
-  }
-
-  async stop() {
-    for (const r of this.procs.values()) r.child.kill('SIGTERM');
-    this.procs.clear();
-  }
-}
-
 // ---- windows of the Mac app ----------------------------------------------------------------------------
 
 class MacDriver implements Driver {
@@ -262,14 +182,25 @@ export function setDriverForTests(d: Driver | null) {
   driver = null;
 }
 
+/** The real browser to drive here, if there is one: named by the administrator, or found (the Mac app, or "auto"). */
+function chromeHere(): { exe: string | null; why: string } {
+  const named = (process.env.SULLAM_BROWSER_PATH || '').trim();
+  const inMacApp = config.desktop && inApp();
+  // SULLAM_BROWSER_ENGINE=app keeps the Mac app on its own windows.
+  if (inMacApp && process.env.SULLAM_BROWSER_ENGINE === 'app') return { exe: null, why: '' };
+  if (named && named !== 'auto') return fs.existsSync(named) ? { exe: named, why: '' } : { exe: null, why: `No browser at SULLAM_BROWSER_PATH (${named}).` };
+  if (named === 'auto' || inMacApp) return { exe: findChrome(), why: named === 'auto' ? 'SULLAM_BROWSER_PATH is "auto", but no Chrome, Edge or Chromium was found on this computer.' : '' };
+  return { exe: null, why: '' };
+}
+
 /** Where Sullam's browser can come from here, or why it cannot. */
-export function browserWhere(): { ok: boolean; kind: Driver['kind'] | null; why: string } {
-  if (testDriver) return { ok: true, kind: 'test', why: '' };
-  if (config.desktop && inApp()) return { ok: true, kind: 'mac', why: '' };
-  const bin = process.env.SULLAM_BROWSER_PATH;
-  if (bin && fs.existsSync(bin)) return { ok: true, kind: 'chromium', why: '' };
-  if (bin) return { ok: false, kind: null, why: `No browser at SULLAM_BROWSER_PATH (${bin}).` };
-  return { ok: false, kind: null, why: config.desktop ? 'Sullam’s browser needs the Sullam app for Mac.' : 'This server has no browser. An administrator can install Chromium and set SULLAM_BROWSER_PATH.' };
+export function browserWhere(): { ok: boolean; kind: Driver['kind'] | null; why: string; canShow: boolean } {
+  if (testDriver) return { ok: true, kind: 'test', why: '', canShow: testDriver.canShow };
+  const c = chromeHere();
+  if (c.exe) return { ok: true, kind: 'chrome', why: '', canShow: config.desktop };
+  if (config.desktop && inApp()) return { ok: true, kind: 'mac', why: '', canShow: true };
+  if (c.why) return { ok: false, kind: null, why: c.why, canShow: false };
+  return { ok: false, kind: null, why: config.desktop ? 'Sullam’s browser needs the Sullam app for Mac.' : 'This server has no browser. An administrator can install Chrome or Chromium and set SULLAM_BROWSER_PATH.', canShow: false };
 }
 
 let driver: Driver | null = null;
@@ -278,7 +209,7 @@ export function getDriver(): Driver {
   if (driver) return driver;
   const w = browserWhere();
   if (!w.ok) throw new Error(w.why);
-  driver = w.kind === 'mac' ? new MacDriver() : new ChromiumDriver(process.env.SULLAM_BROWSER_PATH!);
+  driver = w.kind === 'mac' ? new MacDriver() : new ChromeDriver(chromeHere().exe!, browserProxy);
   return driver;
 }
 

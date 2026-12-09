@@ -8,6 +8,7 @@ import { all } from '../db.ts';
 import { router } from './routes.ts';
 import { registerCoreTools } from './core-tools.ts';
 import { registerHelperTool } from './helpers.ts';
+import { registerReadyTool } from './ready.ts';
 import { resetHarness, canViewJob, planResume, resumePlanned } from './harness.ts';
 import { getJob, getThread, searchMessages } from './store.ts';
 import './store.ts';
@@ -62,6 +63,7 @@ export const feature: Feature = {
   register(api) {
     registerCoreTools();
     registerHelperTool();
+    registerReadyTool();
     api.route('/', router);
   },
   start() {

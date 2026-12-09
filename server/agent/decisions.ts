@@ -87,9 +87,19 @@ export function placeOf(toolName: string, args: any, user: User): Place | null {
 export function answerQuestion(user: User, id: string, answer: string, applySimilar = false) {
   const q = S.getQuestion(id);
   if (!q) return { error: 'No such question', status: 404 as const };
-  if (q.status !== 'pending') return { error: `This was already ${q.status}.`, status: 409 as const };
+  if (q.status !== 'pending' && q.status !== 'assumed') return { error: `This was already ${q.status}.`, status: 409 as const };
   const job = S.getJob(q.job_id);
   if (!job || (job.user_id !== user.id && !can(user, 'admin'))) return { error: 'Only the person who started this work can answer.', status: 403 as const };
+  // Sullam went on with the recommended answer (harness.ts: askPerson); the person answers after all.
+  // Their answer is kept, and whoever called tells the work when it differs (routes.ts).
+  if (q.status === 'assumed') {
+    if (job.user_id !== user.id) return { error: 'Only the person who started this work can answer.', status: 403 as const };
+    const row = S.answerQuestionRow(id, 'answered', answer, user.id);
+    publish(`job:${q.job_id}`, 'question.answered', row);
+    if (job.thread_id) publish(`thread:${job.thread_id}`, 'question.answered', row);
+    publish(`user:${user.id}`, 'question.answered', row);
+    return { question: row, late: { threadId: job.thread_id, title: job.title, changed: (q.answer || '') !== answer } };
+  }
   const rt = live.get(q.job_id);
   if (!rt) return { question: S.answerQuestionRow(id, 'expired', null, null) };
   const row = S.answerQuestionRow(id, 'answered', answer, user.id);

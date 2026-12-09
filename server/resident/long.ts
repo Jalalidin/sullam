@@ -16,7 +16,8 @@ import { addEntry, agentFor, getAgent } from './agents.ts';
 import { submit } from './router.ts';
 import { registerPhoneAction } from './telegram.ts';
 import { onSettled } from './worker.ts';
-import { LONG_MAX_HOURS, OPEN_TICKET, type LongReason, type LongRow, type TicketRow } from './types.ts';
+import { LONG_MAX_HOURS, MISSION_MAX_HOURS, OPEN_TICKET, type LongReason, type LongRow, type MissionPart, type TicketRow } from './types.ts';
+import { setMissionSource, type Mission, type MissionTerms } from '../agent/missions.ts';
 
 /** Parts in a row that add nothing to "done" before the work stops and asks. */
 export const STUCK_AFTER = 2;
@@ -41,19 +42,67 @@ const clip = (s: string, n: number) => (s.length > n ? `${s.slice(0, n - 1)}…`
 const partsOf = (id: string) => all<any>("SELECT id FROM resident_tickets WHERE json_extract(mandate_json, '$.long.id') = ? ORDER BY created_at DESC", id).map((r) => R.getTicket(r.id)!);
 
 // ---- starting, stopping, carrying on --------------------------------------------------------------------
-export function startLong(input: { userId: string; brief: string; title?: string; hours: number; agentId?: string | null }) {
+export function startLong(input: { userId: string; brief: string; title?: string; hours: number; agentId?: string | null; mission?: { terms: MissionTerms; words: string[]; level: 'act' | 'draft'; originThread: string | null } }) {
   const brief = input.brief.trim().slice(0, 4000);
   if (brief.length < 3) throw new LongError(Tx(input.userId, 'Say what the work is.', 'اذكر ما العمل المطلوب.'));
   const hours = Number(input.hours);
-  if (!(hours >= 0.5 && hours <= LONG_MAX_HOURS)) throw new LongError(Tx(input.userId, `Pick between half an hour and ${LONG_MAX_HOURS} hours.`, `اختر بين نصف ساعة و${LONG_MAX_HOURS} ساعات.`));
+  const most = input.mission ? MISSION_MAX_HOURS : LONG_MAX_HOURS;
+  if (!(hours >= 0.5 && hours <= most)) throw new LongError(Tx(input.userId, `Pick between half an hour and ${most} hours.`, `اختر بين نصف ساعة و${most} ساعة.`));
   if (L.activeLong(input.userId).length >= LONG_AT_ONCE) throw new LongError(Tx(input.userId, 'Long work is already going. Stop it or let it finish first.', 'هناك عمل طويل جارٍ. أوقفه أو انتظر انتهاءه أولًا.'), 409);
   const agent = agentFor(input.userId, input.agentId ?? null);
   const title = (input.title?.trim() || brief.split('\n')[0]).slice(0, 120);
-  const l = L.insertLong({ userId: input.userId, agentId: agent.id, title, brief, hours });
-  record({ actor: input.userId, actorType: 'user', action: 'agent.long.started', subject: l.id, summary: `Long work: ${title} (up to ${hours} h)`, data: { hours, agent: agent.id } });
+  const mission: MissionPart | null = input.mission ? { terms: input.mission.terms, words: input.mission.words, level: input.mission.level, origin_thread: input.mission.originThread, parked: [], sent: null } : null;
+  const l = L.insertLong({ userId: input.userId, agentId: agent.id, title, brief, hours, mission });
+  record({
+    actor: input.userId,
+    actorType: mission ? 'agent' : 'user',
+    action: mission ? 'agent.mission.started' : 'agent.long.started',
+    subject: l.id,
+    summary: mission ? `Mission: ${title} (up to ${hours} h, at ${mission.level === 'act' ? 'Act and report' : 'Draft'})` : `Long work: ${title} (up to ${hours} h)`,
+    data: { hours, agent: agent.id, ...(mission ? { level: mission.level, terms: mission.terms } : {}) },
+  });
   nextPart(l);
   return L.getLong(l.id)!;
 }
+
+// ---- missions (server/agent/missions.ts): what the tool runner and the second check read -----------------
+const today = () => new Date().toISOString().slice(0, 10);
+const missionRow = (id: string) => {
+  const l = L.getLong(id);
+  return l?.mission && (l.status === 'running' || l.status === 'asking') ? (l as LongRow & { mission: MissionPart }) : null;
+};
+setMissionSource({
+  isMission: (id) => !!L.getLong(id)?.mission,
+  get: (id) => {
+    const l = missionRow(id);
+    return l ? ({ id: l.id, userId: l.user_id, title: l.title, words: l.mission.words, terms: l.mission.terms, level: l.mission.level } satisfies Mission) : null;
+  },
+  park: (id, item) => {
+    const l = missionRow(id);
+    if (!l) return;
+    const m = l.mission;
+    // The same step on the same site is written down once.
+    if (m.parked.some((p) => p.what === item.what && (p.site || '') === (item.site || ''))) return;
+    const parked = [...m.parked, { ...item, at: new Date().toISOString() }].slice(-40);
+    L.setLong(id, { mission: { ...m, parked } });
+    record({ actor: 'agent:long', actorType: 'agent', action: 'agent.mission.parked', subject: id, jobId: item.jobId || undefined, summary: `${l.title}: left for the person: ${clip(item.what, 120)} (${clip(item.why, 160)})`, data: { site: item.site || null } });
+    // The person hears once that something waits for them, not once per step.
+    if (parked.length === 1) {
+      const u = l.user_id;
+      notify(`user:${u}`, { kind: 'agent.long', title: Tx(u, `A mission left something for you: ${l.title}`, `تركت المهمة شيئًا لك: ${l.title}`), body: clip(`${item.what}: ${item.why}`, 200), href: '#/agent', attention: true, data: { longId: id } });
+    }
+  },
+  sentToday: (id) => {
+    const s = missionRow(id)?.mission.sent;
+    return s && s.day === today() ? s.n : 0;
+  },
+  countSent: (id) => {
+    const l = missionRow(id);
+    if (!l) return;
+    const s = l.mission.sent;
+    L.setLong(id, { mission: { ...l.mission, sent: { day: today(), n: s && s.day === today() ? s.n + 1 : 1 } } });
+  },
+});
 
 export function stopLong(userId: string, id: string, by = 'person') {
   const l = L.getLong(id);
@@ -149,7 +198,8 @@ function report(l: LongRow, reason: LongReason, detail?: string) {
   };
   const done = n.done.length ? `${Tx(u, `Done (${n.done.length}):`, `أُنجز (${n.done.length}):`)}\n${n.done.slice(-12).map((x) => `- ${x}`).join('\n')}${n.done.length > 12 ? `\n- ${Tx(u, `…and ${n.done.length - 12} earlier`, `…و${n.done.length - 12} قبلها`)}` : ''}` : Tx(u, 'Nothing was marked done.', 'لم يُعلَّم شيء كمُنجز.');
   const left = !n.finished && n.next.length ? `\n\n${Tx(u, 'Still to do:', 'ما بقي:')}\n${n.next.slice(0, 6).map((x) => `- ${x}`).join('\n')}` : '';
-  return `**${Tx(u, 'Long work', 'عمل طويل')}: ${l.title}**\n\n${head[reason]} ${Tx(u, `${l.part} part${l.part === 1 ? '' : 's'}.`, `${l.part} ${l.part === 1 ? 'جزء' : 'أجزاء'}.`)}\n\n${done}${left}`;
+  const parked = l.mission?.parked.length ? `\n\n${Tx(u, 'Waiting for you:', 'ينتظرك:')}\n${l.mission.parked.slice(0, 10).map((p) => `- ${p.what}${p.site && !p.what.includes(p.site) ? ` (${p.site})` : ''}: ${p.why}`).join('\n')}` : '';
+  return `**${l.mission ? Tx(u, 'Mission', 'مهمة') : Tx(u, 'Long work', 'عمل طويل')}: ${l.title}**\n\n${head[reason]} ${Tx(u, `${l.part} part${l.part === 1 ? '' : 's'}.`, `${l.part} ${l.part === 1 ? 'جزء' : 'أجزاء'}.`)}\n\n${done}${left}${parked}`;
 }
 
 function end(l: LongRow, reason: LongReason, by?: string, detail?: string) {
@@ -160,6 +210,12 @@ function end(l: LongRow, reason: LongReason, by?: string, detail?: string) {
   if (r.thread_id && A.getThread(r.thread_id)) {
     const msg = A.addMessage({ threadId: r.thread_id, role: 'assistant', content: text, jobId: last?.job_id ?? null });
     publish(`thread:${r.thread_id}`, 'message.added', msg);
+  }
+  // A mission reports back in the chat it was asked for in, too.
+  const back = r.mission?.origin_thread;
+  if (back && back !== r.thread_id && A.getThread(back)) {
+    const msg = A.addMessage({ threadId: back, role: 'assistant', content: text, jobId: null });
+    publish(`thread:${back}`, 'message.added', msg);
   }
   record({ actor: by === 'person' ? l.user_id : 'agent:long', actorType: by === 'person' ? 'user' : 'agent', action: 'agent.long.ended', subject: l.id, summary: `${l.title}: ${reason}, ${r.part} parts, ${r.note.done.length} done`, data: { reason, parts: r.part, done: r.note.done.length } });
   if (r.agent_id && getAgent(r.agent_id))

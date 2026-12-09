@@ -11,6 +11,12 @@
 .ag-panel-foot .ag-facts { flex: 1; }
 .ag-saved { display: inline-flex; align-items: center; gap: 4px; font-size: var(--fs-small); color: var(--ok); }
 .ag-saved svg { width: 13px; height: 13px; }
+/* The numbers behind a piece of work (how long it took, tokens): closed until someone asks for them. */
+.ag-more { font-size: var(--fs-small); color: var(--ink-3); }
+.ag-more > summary { width: fit-content; cursor: pointer; }
+.ag-more > summary:hover { color: var(--ink); }
+.ag-more[open] { flex-basis: 100%; }
+.ag-more[open] > summary { margin-bottom: 6px; }
 .ag-result { padding: 12px 14px; border-radius: var(--r-s); background: var(--surface-2); border: 1px solid var(--line); }
 .ag-status .dot { margin-inline-end: 2px; }
 .ag-spin { width: 13px; height: 13px; border-width: 1.6px; }
@@ -127,7 +133,9 @@
 .ag-scope svg { flex: none; }
 .ag-waiting { display: flex; gap: 6px; align-items: center; font-size: var(--fs-small); color: var(--attention-ink); }
 .ag-options { display: flex; flex-wrap: wrap; gap: 6px; }
-.ag-rec { font-size: var(--fs-micro); opacity: 0.8; margin-inline-start: 4px; text-transform: uppercase; letter-spacing: 0.04em; }
+/* An answer to pick can be a whole sentence: it wraps onto as many lines as it needs, read from the start side. */
+.ag-options > .btn.sm { height: auto; max-width: 100%; padding: 7px 12px; border-radius: var(--r); white-space: normal; overflow-wrap: anywhere; text-align: start; justify-content: flex-start; line-height: 1.35; }
+.ag-rec { flex: none; font-size: var(--fs-micro); opacity: 0.8; margin-inline-start: 4px; text-transform: uppercase; letter-spacing: 0.04em; }
 
 /* ---------- facts ---------- */
 .ag-facts { display: flex; flex-wrap: wrap; gap: 6px 12px; align-items: center; font-size: var(--fs-small); color: var(--ink-2); }
@@ -504,3 +512,16 @@ button.att-tile { cursor: pointer; }
 /* A picture of a page in Sullam's browser (stage 5C), on its step. */
 .ag-shot { display: block; margin-top: 6px; width: min(320px, 100%); }
 .ag-shot img { display: block; width: 100%; height: auto; border-radius: var(--r-s); border: 1px solid var(--line); }
+
+/* A question Sullam went on without: one line, and the other answers under it when "Change" is open. */
+.ag-assumed {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  min-width: 0;
+}
+.ag-assumed-pick {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
