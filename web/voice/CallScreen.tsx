@@ -216,7 +216,13 @@ export function CallScreen({ view }: { view: Exclude<CallView, 'bar'> }) {
         {cap.text}
       </div>
       {free && <div className="call-note">{t('Google may review this call (free Gemini key).', 'قد تراجع Google هذه المكالمة (مفتاح Gemini مجاني).')}</div>}
-      {s.fellBack && !free && <div className="call-note">{t('Realtime voice is not available right now, so this call uses the voice on your Mac.', 'الصوت الفوري غير متاح الآن، لذا تستخدم هذه المكالمة صوت الماك.')}</div>}
+      {s.fellBack && !free && (
+        <div className="call-note">
+          {s.engine === 'gemini'
+            ? t('Grok Voice did not connect, so this call uses Gemini.', 'لم يتصل صوت Grok، لذا تستخدم هذه المكالمة Gemini.')
+            : t('Realtime voice is not available right now, so this call uses the voice on your Mac.', 'الصوت الفوري غير متاح الآن، لذا تستخدم هذه المكالمة صوت الماك.')}
+        </div>
+      )}
       {s.basic && !s.fellBack && (
         <div className="call-note">
           {s.basic === 'coming'

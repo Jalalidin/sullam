@@ -149,8 +149,10 @@ export async function openMic(
     const sink = ctx.createGain();
     sink.gain.value = 0;
     sink.connect(ctx.destination);
+    /** A step the browser never finishes must not leave a call on "Connecting…": after `ms` it counts as failed. */
+    const within = <T,>(p: Promise<T>, ms: number) => Promise.race([p, new Promise<never>((_, no) => window.setTimeout(() => no(new Error('timed out')), ms))]);
     try {
-      await ctx.audioWorklet.addModule(new URL('./capture-worklet.js', import.meta.url).href);
+      await within(ctx.audioWorklet.addModule(new URL('./capture-worklet.js', import.meta.url).href), 4_000);
       const w = new AudioWorkletNode(ctx, 'sullam-capture', { numberOfInputs: 1, numberOfOutputs: 1, channelCount: 1, channelCountMode: 'explicit' });
       w.port.onmessage = (e) => hear(to16k(e.data as Float32Array));
       node = w;
@@ -169,7 +171,9 @@ export async function openMic(
     more = opts.extra?.getAudioTracks().length ? ctx.createMediaStreamSource(opts.extra) : null;
     more?.connect(node);
     node.connect(sink);
-    if (ctx.state === 'suspended') await ctx.resume().catch(() => {});
+    // A browser that wants a click first leaves resume() waiting; the sound starts when it lets go, and a
+    // context that never starts is caught below as silence.
+    if (ctx.state === 'suspended') await within(ctx.resume(), 1_500).catch(() => {});
   } catch {
     stream.getTracks().forEach((t) => t.stop());
     opts.extra?.getTracks().forEach((t) => t.stop());

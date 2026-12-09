@@ -26,6 +26,9 @@
 //            the computer's own voice, which sounds like a machine. "Auto" uses it until the models
 //            arrive, which on the desktop app they do by themselves (local/autofetch.ts), so a call
 //            works from the first minute.
+// "Auto" tries the realtime voices it has a key for, Grok Voice then Gemini: one that turns the key down,
+// cannot be reached or does not connect in the page is passed over for the other in the same call, and only
+// then does the call go on with the voice on this computer. A voice chosen by name is used as chosen.
 // Either way tools, approvals and the ledger are exactly those of a typed request, and nothing can be
 // approved by voice.
 import { plainError } from '../errors.ts';
@@ -143,15 +146,14 @@ export function keyFor(u: { id: string }, kind: LiveKind): LiveKey | null {
   }
   return null;
 }
+/** The realtime services a call may use, best first: the one chosen, or on "auto" Grok Voice, then Gemini. */
+const liveOrder = (s: VoiceSettings): LiveKind[] => (s.engine === 'local' ? [] : s.engine === 'xai' ? ['xai'] : s.engine === 'gemini' ? ['gemini'] : ['xai', 'gemini']);
+/** The realtime keys a call may use, in that order. */
+const liveKeys = (u: User, s: VoiceSettings): LiveKey[] => liveOrder(s).map((k) => keyFor(u, k)).filter((k): k is LiveKey => !!k);
+const LIVE_NAME: Record<LiveKind, string> = { xai: 'Grok Voice', gemini: 'Gemini Live' };
 /** The realtime service a call uses: the one chosen, or on "auto" Grok Voice first, then Gemini. */
 function liveKey(u: User, s: VoiceSettings = voiceSettings()): LiveKey | null {
-  if (s.engine === 'local') return null;
-  const order: LiveKind[] = s.engine === 'xai' ? ['xai'] : s.engine === 'gemini' ? ['gemini'] : ['xai', 'gemini'];
-  for (const k of order) {
-    const key = keyFor(u, k);
-    if (key) return key;
-  }
-  return null;
+  return liveKeys(u, s)[0] || null;
 }
 /** The realtime addresses the page may connect to, for the page security rule. Empty while none is in use. */
 export function liveConnectSrc(): string[] {
@@ -694,43 +696,86 @@ callRouter.post('/session', async (c) => {
           : { error: 'A call needs a voice. Download the voice for this computer in Settings → Voice, or add an xAI (Grok) or Gemini key under Settings → AI models.', reason: 'none' },
       409,
     );
+  const threadId = resumed ? resumed.threadId : ownThread(u, b.threadId);
+  // The realtime voices this conversation may be heard by, best first. On "auto" one that turns the key down, cannot
+  // be reached or does not connect in the page is passed over for the next in the same call (Grok Voice, then
+  // Gemini), and the page is told why. A voice chosen by name is used as chosen or not at all.
+  const may = liveKeys(u, s).filter((k) => liveMay(k, threadId));
   // A conversation that holds more than the realtime service may receive is not read out to it.
-  if (engine !== 'local' && !liveMay(e.live, resumed ? resumed.threadId : ownThread(u, b.threadId)))
-    return c.json({ error: `${HELD} Start the call from a new chat to talk.`, reason: 'held' }, 409);
-  const live = e.live;
+  if (engine !== 'local' && !may.length) return c.json({ error: `${HELD} Start the call from a new chat to talk.`, reason: 'held' }, 409);
+  const auto = s.engine === 'auto';
+  const base = { name: s.name, cutIn: s.cutIn };
+  /** The call goes on with the voice on this computer. */
+  const goLocal = async (call: Call) => {
+    call.engine = 'local';
+    if (e.models && !call.local) await startLocal(u, s, call, b.lang === 'ar' ? 'ar' : 'en');
+    return c.json({ callId: call.id, engine: 'local', ...base, speech: canSay() ? 'system' : 'page', stream: !!call.local, basic: call.local ? undefined : basicNote() });
+  };
 
-  // A realtime call that could not connect, or dropped, carries on with the voice on this computer.
-  if (resumed && b.engine === 'local' && e.local) {
-    resumed.engine = 'local';
-    if (e.models && !resumed.local) await startLocal(u, s, resumed, b.lang === 'ar' ? 'ar' : 'en');
-    return c.json({ callId: resumed.id, engine: 'local', name: s.name, cutIn: s.cutIn, speech: canSay() ? 'system' : 'page', stream: !!resumed.local, basic: resumed.local ? undefined : basicNote() });
+  // A realtime voice that did not connect in the page (`skip` names those that did not, in this call): on "auto"
+  // the call moves on to the next realtime voice it may use, then to the voice on this computer.
+  const skip = (['xai', 'gemini'] as LiveKind[]).filter((k) => Array.isArray(b.skip) && b.skip.includes(k));
+  if (resumed && skip.length) {
+    const left = auto ? may.filter((k) => !skip.includes(k.kind)) : [];
+    let note = '';
+    for (const [i, k] of left.entries()) {
+      try {
+        const session = await liveFor(u, s, k, null, resumed.threadId);
+        resumed.engine = k.kind;
+        return c.json({ callId: resumed.id, engine: k.kind, ...base, live: session, canFallBack: e.local || i < left.length - 1, note: `${LIVE_NAME[skip[skip.length - 1]]} did not connect.` });
+      } catch (err) {
+        note = plainError(err, 'The voice service could not be reached. Try again.', 'voice call');
+        console.warn(`[voice] ${k.kind} could not carry on the call: ${note}`);
+      }
+    }
+    if (e.local) return goLocal(resumed);
+    return c.json({ error: note || 'No other voice is available for this call.', reason: 'none' }, 409);
   }
-  // Reconnecting a realtime call: a fresh token that carries on from where the last connection stopped.
-  if (resumed && live) {
+  // A realtime call that could not connect, or dropped, carries on with the voice on this computer.
+  if (resumed && b.engine === 'local' && e.local) return goLocal(resumed);
+  // Reconnecting a realtime call: a fresh token for the voice the call is on, carrying on from where the last
+  // connection stopped.
+  const again = resumed && resumed.engine !== 'local' ? may.find((k) => k.kind === resumed.engine) : null;
+  if (resumed && again) {
     try {
-      resumed.engine = engine;
-      return c.json({ callId: resumed.id, engine, name: s.name, cutIn: s.cutIn, live: await liveFor(u, s, live, typeof b.resume === 'string' ? b.resume.slice(0, 4000) : null, resumed.threadId) });
+      return c.json({ callId: resumed.id, engine: again.kind, ...base, live: await liveFor(u, s, again, typeof b.resume === 'string' ? b.resume.slice(0, 4000) : null, resumed.threadId) });
     } catch (err) {
       return c.json({ error: plainError(err, 'The voice service could not be reached. Try again.', 'voice call') }, 502);
     }
   }
-  if (resumed) return c.json({ callId: resumed.id, engine, name: s.name, cutIn: s.cutIn, speech: canSay() ? 'system' : 'page', stream: !!resumed.local });
+  if (resumed) return c.json({ callId: resumed.id, engine: resumed.engine, ...base, speech: canSay() ? 'system' : 'page', stream: !!resumed.local });
 
   sweep();
-  const call: Call = { id: uid('call_'), userId: u.id, engine, threadId: ownThread(u, b.threadId), startedAt: Date.now(), jobId: null, lines: 0, seenAt: Date.now(), local: null, chatOnly: b.chatOnly === true };
+  const call: Call = { id: uid('call_'), userId: u.id, engine, threadId, startedAt: Date.now(), jobId: null, lines: 0, seenAt: Date.now(), local: null, chatOnly: b.chatOnly === true };
   let session: Awaited<ReturnType<typeof liveFor>> | null = null;
-  if (live) {
-    try {
-      session = await liveFor(u, s, live, null, call.threadId);
-    } catch (err) {
-      return c.json({ error: plainError(err, 'The voice service could not be reached. Try again.', 'voice call') }, 502);
+  let passed = '';
+  // The realtime voices passed over at the start, so the page never asks one of them again in this call.
+  const passedOver: string[] = [];
+  let more = false;
+  if (engine !== 'local') {
+    let error = '';
+    for (const [i, k] of may.entries()) {
+      try {
+        session = await liveFor(u, s, k, null, call.threadId);
+        call.engine = k.kind;
+        more = auto && i < may.length - 1;
+        break;
+      } catch (err) {
+        error = plainError(err, 'The voice service could not be reached. Try again.', 'voice call');
+        console.warn(`[voice] ${k.kind} could not start a call: ${error}`);
+        if (!auto) break;
+        passed = `${LIVE_NAME[k.kind]} could not start: ${error}`;
+        passedOver.push(k.kind);
+      }
     }
+    // A refused key is reported, never swapped for the voice on this computer at the start.
+    if (!session) return c.json({ error }, 502);
   }
   calls.set(call.id, call);
-  if (engine === 'local' && e.models) await startLocal(u, s, call, b.lang === 'ar' ? 'ar' : 'en');
+  if (call.engine === 'local' && e.models) await startLocal(u, s, call, b.lang === 'ar' ? 'ar' : 'en');
   record({ actor: u.id, actorType: 'user', action: 'voice.call.started', subject: call.id, summary: `${u.name} started a voice call`, data: { engine: call.engine, threadId: call.threadId, stream: !!call.local } });
-  // A realtime call that cannot connect, or drops, carries on with the voice on this computer.
-  return c.json({ callId: call.id, engine: call.engine, name: s.name, cutIn: s.cutIn, speech: canSay() ? 'system' : 'page', live: session, stream: !!call.local, canFallBack: e.local, basic: call.engine === 'local' && !call.local ? basicNote() : undefined });
+  // A realtime call that cannot connect, or drops, carries on with the next realtime voice, then the voice on this computer.
+  return c.json({ callId: call.id, engine: call.engine, ...base, speech: canSay() ? 'system' : 'page', live: session, stream: !!call.local, canFallBack: e.local || more, ...(passed ? { note: passed, passedOver } : {}), basic: call.engine === 'local' && !call.local ? basicNote() : undefined });
 });
 
 /** What the page needs to open one realtime connection: where, with which token, and (for Grok) the session to send. */

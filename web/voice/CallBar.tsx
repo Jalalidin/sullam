@@ -116,6 +116,14 @@ export function CallBar({ floating }: { floating?: boolean }) {
   const engine = s.engine === 'xai' ? 'Grok' : s.engine === 'gemini' ? 'Gemini' : s.engine === 'local' ? (onPhone() ? t("On your Mac", "على الماك") : t('On this computer', 'على هذا الحاسوب')) : '';
   // The server's reason when the realtime service turned the key down (server/voice/call.ts, liveToken).
   const keyRefused = !s.note && /refused the key/.test(s.fellBack);
+  // Why a better voice was passed over, in the words of the voice that took its place.
+  const passedOver = !s.fellBack
+    ? ''
+    : s.engine === 'gemini'
+      ? t('Grok Voice did not connect, so this call uses Gemini.', 'لم يتصل صوت Grok، لذا تستخدم هذه المكالمة Gemini.')
+      : keyRefused
+        ? t('The realtime voice key was refused, so this call uses the voice on this computer.', 'رُفض مفتاح الصوت الفوري، لذا تستخدم هذه المكالمة صوت هذا الحاسوب.')
+        : t('Realtime voice is not available right now, so this call uses the voice on this computer.', 'الصوت الفوري غير متاح الآن، لذا تستخدم هذه المكالمة صوت هذا الحاسوب.');
   return (
     <div className={cx('call-bar', s.status, s.waiting && 'waiting', floating && 'floating')} role="group" aria-label={t(`Call with ${s.name}`, `مكالمة مع ${s.name}`)}>
       {s.status === 'connecting' ? (
@@ -136,10 +144,7 @@ export function CallBar({ floating }: { floating?: boolean }) {
         )}
         {(s.fellBack || s.note) && (
           <span className="call-note" dir="auto" title={s.fellBack || s.note}>
-            {s.note ||
-              (keyRefused
-                ? t('The realtime voice key was refused, so this call uses the voice on this computer.', 'رُفض مفتاح الصوت الفوري، لذا تستخدم هذه المكالمة صوت هذا الحاسوب.')
-                : t('Realtime voice is not available right now, so this call uses the voice on this computer.', 'الصوت الفوري غير متاح الآن، لذا تستخدم هذه المكالمة صوت هذا الحاسوب.'))}
+            {s.note || passedOver}
           </span>
         )}
       </div>

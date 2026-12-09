@@ -97,6 +97,10 @@ ANTHROPIC_API_KEY=... OPENAI_API_KEY=... XAI_API_KEY=... GEMINI_API_KEY=... npm 
 # optional: ANTHROPIC_MODEL, OPENAI_MODEL, XAI_MODEL, GEMINI_MODEL
 ```
 
+A Grok or Gemini key (`XAI_API_KEY`, `GEMINI_API_KEY`) is also picked up on a later start, once, so calls
+work without pasting it; the Mac app reads those two from your login shell's profile. A connection you
+remove stays removed. `bootstrapModels: false` switches all of this off.
+
 **Personal accounts.** People can also add their own API key in **Admin → My AI accounts**.
 Personal connections are limited to Internal data. They must use an https address on the public
 internet: addresses inside the organisation's network are for IT only, and cloud metadata

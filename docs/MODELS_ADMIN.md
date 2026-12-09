@@ -11,7 +11,11 @@ What this area owns, how to call it, and how to add a model provider. Code: `ser
 - Seeded: `conn_demo` "Sullam Demo (offline)" (demo, on-box, up to secret) and `al_auto` "Auto"
   (default). With `bootstrapModels` on, connections and aliases also come from
   `ANTHROPIC_API_KEY`, `OPENAI_API_KEY`, `XAI_API_KEY`, `GEMINI_API_KEY` (global cloud, up to
-  internal). Nothing calls the network at boot.
+  internal) on first start. The two that carry a voice call, `XAI_API_KEY` and `GEMINI_API_KEY`, are
+  also connected on a later start that first sees them, once each (the names taken are kept in the
+  `models.envKeys` setting, so a removed connection is not brought back; `scripts/env-keys-check.mts`).
+  The desktop app on macOS and Linux reads those two from the login shell as well. Nothing calls the
+  network at boot.
 - `route({ aliasId?, purpose, dataClass, userId? })` picks the alias, refuses anything above the
   connection's max class, and lets `userId` use that person's own account (capped at internal).
   `chatStream` / `complete` / `ask` / `RouteError` are unchanged.
