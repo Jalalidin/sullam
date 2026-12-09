@@ -11,14 +11,15 @@ import { useSession } from '../../lib/session.tsx';
 import type { AttachmentBrief, Citation } from '../../lib/types.ts';
 import { sourceEntries } from '../../lib/sources.ts';
 import { SelectionAsk, quoted } from '../../agent/SelectionAsk.tsx';
-import { openJob, useOpenJob, openDock, closeDock, useDock, setDockThread, releaseDockThread, setSideOpen } from '../../shell/panel.ts';
+import { openJob, useOpenJob, openDock, closeDock, useDock, setDockThread, releaseDockThread, setSideOpen, askKey, showAsksInChat } from '../../shell/panel.ts';
 import { useNarrow } from '../../lib/viewport.ts';
 import { CallButton } from '../../voice/CallButton.tsx';
 import { cx, Icon, Empty, Loading, Markdown, CopyButton, Badge, Spinner, Elapsed, Dropdown, toast, confirmDialog, type MenuItem, toastError } from '../../ui/index.tsx';
 import { Composer, type ComposerHandle, type QueueItem } from '../../agent/Composer.tsx';
 import { effortLabel, type AliasOpt, type Effort } from '../../agent/composer-menus.tsx';
 import { useJob, isActive, stopJob, type Approval, type JobBrief, type Question } from '../../agent/useJob.ts';
-import { ApprovalCard, PlanList, QuestionCard, StepLog, openCitations, useStepText, jobStatusLabel } from '../../agent/parts.tsx';
+import { useActLevel } from '../../agent/useActLevel.ts';
+import { ApprovalCard, AssumedAnswer, PlanList, QuestionCard, StepLog, TurnOutcomes, openCitations, useStepText, jobStatusLabel, type TurnOutcome } from '../../agent/parts.tsx';
 import { MadeFiles, MessageAttachments } from '../../agent/attachments.tsx';
 import { ConnectModel, nameList, stillChecking } from '../../shell/ConnectModel.tsx';
 import { forSpeech } from '../../voice/speech.ts';
@@ -61,7 +62,7 @@ interface Message {
   } | null;
   created_at: string;
 }
-type Job = JobBrief & { steps: number; live: boolean; /** Answer text written so far, sent when the page loads mid-answer. */ partial?: string; /** The model turn that text belongs to. */ partialTurn?: number; /** What the model has thought so far, likewise. */ thought?: string };
+type Job = JobBrief & { steps: number; live: boolean; /** Answer text written so far, sent when the page loads mid-answer. */ partial?: string; /** The model turn that text belongs to. */ partialTurn?: number; /** What the model has thought so far, likewise. */ thought?: string; /** What the turn left running: an assistant made without asking, a mission. */ outcomes?: TurnOutcome[] };
 /** chat: an ordinary conversation. branch: a copy that continues on its own. side: a chat about another conversation. task: handed to the agent. */
 type ThreadKind = 'chat' | 'branch' | 'side' | 'task' | 'meeting' | 'agent' | 'agent_chat';
 /** A run an agent did on its own: what started it, where the work itself is, and how it ended. */
@@ -426,6 +427,9 @@ export function ChatPage({ id, variant = 'page', agent }: { id: string; variant?
     return out;
   }, [data?.messages, jobs]);
   const callStarts = useMemo(() => callRuns(blocks), [blocks]);
+  // At "Act and report" the line under the box says what is true there: Sullam acts, and a second check looks.
+  // (A hook: here, before the page's early returns.)
+  const acts = useActLevel().view?.level === 'act';
   // A work panel left open on another conversation's work follows the conversation now on screen:
   // it shows this chat's latest work, or closes when this chat has none.
   const followed = useRef<string | null>(null);
@@ -925,7 +929,9 @@ export function ChatPage({ id, variant = 'page', agent }: { id: string; variant?
               ) : (
                 <>
                   <Icon name="shield-check" size={12} />{' '}
-                  {personal
+                  {acts
+                    ? t('Sullam does the work and reports. A second check looks at each step that reaches outside; paying, signing in and deleting stay yours.', 'ينفّذ سُلّم العمل ثم يخبرك. فحص ثانٍ يراجع كل خطوة تصل إلى الخارج، ويبقى الدفع وتسجيل الدخول والحذف بيدك.')
+                    : personal
                     ? t('Sullam asks you before anything is sent or changed.', 'يستأذنك سُلّم قبل إرسال أي شيء أو تعديله.')
                     : t('Sullam asks a named person before anything is sent or changed. Every step is in the ledger.', 'يستأذن سُلّم شخصًا محددًا قبل إرسال أي شيء أو تعديله، وتُسجَّل كل خطوة في السجل.')}
                 </>
@@ -1755,7 +1761,11 @@ function WorkTrace({ job, approvals, questions, onChange, panelOpen, live: liveT
 
   const asks = pendingA.length > 0 || pendingQ.length > 0;
   const past = decided.length > 0 || answered.length > 0;
-  if (!label && !asks && !past) return null;
+  const outcomes = !active && job.outcomes?.length ? job.outcomes : null;
+  // The cards below are where this work is answered: the work panel beside the chat does not show them again.
+  const askKeys = [...pendingA.map((a) => askKey('approval', a.id)), ...pendingQ.map((q) => askKey('question', q.id))].join(' ');
+  useEffect(() => (askKeys ? showAsksInChat(job.id, askKeys) : undefined), [askKeys, job.id]);
+  if (!label && !asks && !past && !outcomes) return null;
   const canOpen = count > 0;
   const line = (
     <>
@@ -1797,17 +1807,23 @@ function WorkTrace({ job, approvals, questions, onChange, panelOpen, live: liveT
       {open && live.data && (
         <div className="chat-work-body">
           {!active && plan && plan.steps.length > 1 && <PlanList plan={plan} />}
-          <StepLog steps={live.data.steps} citations={live.data.citations} compact hideModel />
+          <StepLog steps={live.data.steps} citations={live.data.citations} compact hideModel hideOutcomes={!!outcomes} ownerId={job.user_id} jobId={job.id} />
         </div>
       )}
+      {/* What the turn left running stays in view: a mission's "Follow it · Stop". */}
+      {outcomes && <TurnOutcomes items={outcomes} />}
 
       {past && (
         <div className="chat-decided">
-          {answered.map((q) => (
-            <span key={q.id} className="tiny">
-              <Icon name="message-circle-question" size={12} /> <span dir="auto">{q.question}</span> → <b dir="auto">{q.answer || t('no answer', 'بلا إجابة')}</b>
-            </span>
-          ))}
+          {answered.map((q) =>
+            q.status === 'assumed' ? (
+              <AssumedAnswer key={q.id} q={q} onDone={onChange} withQuestion />
+            ) : (
+              <span key={q.id} className="tiny">
+                <Icon name="message-circle-question" size={12} /> <span dir="auto">{q.question}</span> → <b dir="auto">{q.answer || t('no answer', 'بلا إجابة')}</b>
+              </span>
+            ),
+          )}
           {decided.map((a) => (
             <span key={a.id} className="tiny">
               <Icon name={a.status === 'approved' ? 'circle-check' : a.status === 'rejected' ? 'circle-x' : 'clock'} size={12} className={a.status === 'approved' ? 'ag-st ok' : a.status === 'rejected' ? 'ag-st danger' : 'ag-st muted'} />{' '}

@@ -316,7 +316,8 @@ export interface QuestionRow {
   question: string;
   why: string | null;
   options: { id: string; label: string; recommended?: boolean }[];
-  status: 'pending' | 'answered' | 'expired';
+  /** assumed: at "Act and report" Sullam went on with the recommended answer; the person can still answer. */
+  status: 'pending' | 'answered' | 'expired' | 'assumed';
   answer: string | null;
   answered_by: string | null;
   answered_at: string | null;
@@ -476,7 +477,7 @@ export function deleteThread(id: string, keepWork: boolean) {
       if (get("SELECT 1 FROM jobs WHERE id = ? AND events_kept = 'full'", j)) reduceToOutline(j);
       continue;
     }
-    for (const t of ['job_citations', 'questions', 'approvals', 'job_steps', 'job_state', 'job_events']) run(`DELETE FROM ${t} WHERE job_id = ?`, j);
+    for (const t of ['job_citations', 'questions', 'approvals', 'action_reviews', 'job_steps', 'job_state', 'job_events']) run(`DELETE FROM ${t} WHERE job_id = ?`, j);
     run('DELETE FROM jobs WHERE id = ?', j);
     work++;
   }
@@ -822,6 +823,36 @@ export function stepCounts(jobIds: string[], skipModel = false): Map<string, num
   }
   return out;
 }
+/**
+ * What a turn left running that the person may want to stop without opening its steps: a mission it started
+ * from the chat. Read from the finished steps, by job. (A helper Sullam made is said in its reply, with a link.)
+ */
+export interface JobOutcome {
+  kind: 'mission';
+  id: string;
+  name: string;
+}
+export function jobOutcomes(jobIds: string[]): Map<string, JobOutcome[]> {
+  const out = new Map<string, JobOutcome[]>();
+  for (let i = 0; i < jobIds.length; i += 400) {
+    const part = jobIds.slice(i, i + 400);
+    const rows = all<{ job_id: string; tool: string; result_json: string | null }>(
+      `SELECT job_id, tool, result_json FROM job_steps WHERE job_id IN (${part.map(() => '?').join(',')}) AND status = 'done' AND tool = 'start_mission' ORDER BY seq`,
+      ...part,
+    );
+    for (const r of rows) {
+      let d: any;
+      try {
+        d = JSON.parse(r.result_json || '{}')?.data;
+      } catch {
+        continue;
+      }
+      const o: JobOutcome | null = typeof d?.missionId === 'string' ? { kind: 'mission', id: d.missionId, name: String(d.title || '') } : null;
+      if (o) out.set(r.job_id, [...(out.get(r.job_id) || []), o]);
+    }
+  }
+  return out;
+}
 /** Notes stored before tool markup was filtered can still hold it; a note that was nothing else is left out. */
 export const listSteps = (jobId: string) =>
   all('SELECT * FROM job_steps WHERE job_id = ? ORDER BY seq', jobId)
@@ -885,7 +916,7 @@ export function insertQuestion(q: { jobId: string; stepId: string; question: str
   return getQuestion(id)!;
 }
 export const getQuestion = (id: string) => hydrate<QuestionRow>(get('SELECT * FROM questions WHERE id = ?', id));
-export function answerQuestionRow(id: string, status: 'answered' | 'expired', answer: string | null, by: string | null) {
+export function answerQuestionRow(id: string, status: 'answered' | 'expired' | 'assumed', answer: string | null, by: string | null) {
   run('UPDATE questions SET status = ?, answer = ?, answered_by = ?, answered_at = ? WHERE id = ?', status, answer, by, now(), id);
   settleNotices('question', 'questionId', id);
   return getQuestion(id)!;
@@ -917,5 +948,5 @@ export function expireInterrupted(keep: string[] = []) {
 }
 
 export function clearAgentTables() {
-  for (const t of ['job_citations', 'questions', 'approvals', 'job_steps', 'job_state', 'job_events', 'jobs', 'messages_fts', 'thread_summaries', 'thread_queue', 'messages', 'threads']) run(`DELETE FROM ${t}`);
+  for (const t of ['job_citations', 'questions', 'approvals', 'action_reviews', 'job_steps', 'job_state', 'job_events', 'jobs', 'messages_fts', 'thread_summaries', 'thread_queue', 'messages', 'threads']) run(`DELETE FROM ${t}`);
 }

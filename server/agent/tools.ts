@@ -20,6 +20,13 @@ export interface ToolContext {
   approved?: { draft: Draft; edited: boolean };
   /** A person approved this very call on its card (stage 14): what starts only with their OK checks it. */
   personApproved?: boolean;
+  /** At "Act and report" the second check allowed this call in the person's place (server/agent/reviewer.ts). */
+  reviewed?: boolean;
+  /**
+   * This step is judged at "Act and report", with the second check standing in for the person
+   * (server/agent/rules.ts): a tool's own rule (asks) may then ask less, and say which steps the check may answer.
+   */
+  acting?: boolean;
 }
 
 export interface Citation {
@@ -50,6 +57,11 @@ export interface ToolResult {
    * sees pictures; another is told one was taken. They are not kept in the record of what the model saw.
    */
   images?: { mime: string; data: string }[];
+  /**
+   * This call changed which tools the work may use (something was switched on, server/agent/ready.ts): the
+   * list is worked out again before the next model turn.
+   */
+  retool?: boolean;
 }
 
 /** A place a tool call touches: what it touches (`value`) and what "Always allow" there would cover (`scope`). */
@@ -107,6 +119,18 @@ export interface ToolDef {
    * conversation has read or on a setting (making an agent, server/resident/agent-tools.ts).
    */
   asks?: (args: any, ctx: ToolContext) => string | null;
+  /**
+   * For a tool with its own rule (asks): whether, at "Act and report", the second check may give the OK this
+   * call needs instead of the person (server/agent/rules.ts). Left out, the person is asked.
+   */
+  check?: (args: any, ctx: ToolContext) => boolean;
+  /**
+   * What else, beyond its input, makes two calls the same step: for a tool that works on something its
+   * input does not name (the page open in the browser), a short mark of that thing as it is now. With it,
+   * "click number 7" on a second page is a new step, not a repeat; and the call is never answered from an
+   * earlier result, since what it reads may have changed.
+   */
+  same?: (args: any, ctx: Pick<ToolContext, 'user' | 'jobId'>) => string | null;
   /** Optional extra permission check beyond risk. Return a reason string to deny. */
   guard?: (args: any, ctx: ToolContext) => string | null;
   /**

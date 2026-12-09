@@ -1,7 +1,8 @@
 // Building blocks for showing agent work: the step log, plan, approval and question cards and the
 // sources sheet. Used by the live job panel, the conversation view and Activity.
 import { useState, type ReactNode } from 'react';
-import { api, onPhone } from '../lib/api.ts';
+import { api, ApiError, onPhone, useApi } from '../lib/api.ts';
+import { errorText } from '../lib/errors.ts';
 import { useI18n } from '../lib/i18n.tsx';
 import { refreshSummary } from '../lib/summary.ts';
 import { useSession } from '../lib/session.tsx';
@@ -154,11 +155,27 @@ export function DoneWhen({ plan }: { plan: JobBrief['plan'] }) {
   );
 }
 
-export function StepLog({ steps, citations, compact, hideModel }: { steps: Step[]; citations: (Citation & { n: number })[]; compact?: boolean; hideModel?: boolean }) {
+/**
+ * A step the second check decided, not a person (server/agent/toolrun.ts writes these words on the step):
+ * 'refused' or 'allowed'. Null for every other step.
+ */
+const secondCheck = (s: Step): 'refused' | 'allowed' | null => (s.status === 'denied' && /^Refused by the second check/.test(s.detail || '') ? 'refused' : /^Allowed by the second check/.test(s.detail || '') ? 'allowed' : null);
+
+/**
+ * `ownerId`: whose work these steps are. Only that person is offered "Do it anyway" on a step the second check refused.
+ * `jobId`: the work itself, so a refusal the person already set aside says so instead of offering the button again.
+ */
+export function StepLog({ steps, citations, compact, hideModel, hideOutcomes, ownerId, jobId }: { steps: Step[]; citations: (Citation & { n: number })[]; compact?: boolean; hideModel?: boolean; /** The turn shows "Undo" and "Stop" under its answer already (TurnOutcomes). */ hideOutcomes?: boolean; ownerId?: string; jobId?: string }) {
   const text = useStepText();
   const { t, duration } = useI18n();
+  const { me } = useSession();
   const [open, setOpen] = useState<string | null>(null);
   const list = hideModel ? steps.filter((s) => s.kind !== 'model') : steps;
+  const mine = !ownerId || ownerId === me?.user?.id;
+  // Read only when a step here was refused by the second check: which of those refusals were set aside before.
+  const refusedHere = mine && list.some((s) => secondCheck(s) === 'refused' && typeof s.result?.data?.review === 'string');
+  const reviews = useApi<{ reviews: { id: string; overruled_at: string | null }[] }>(refusedHere && jobId ? `reviews?job=${jobId}` : null);
+  const setAside = new Set((reviews.data?.reviews || []).filter((r) => r.overruled_at).map((r) => r.id));
   return (
     <ol className={cx('ag-steps', compact && 'compact')}>
       {list.map((s) => {
@@ -168,6 +185,11 @@ export function StepLog({ steps, citations, compact, hideModel }: { steps: Step[
         const undoable = s.status === 'done' && ((s.tool === 'write_file' && !!s.result?.data?.kept) || (s.tool === 'move_file' && !!s.result?.data?.from) || (s.tool === 'copy_file' && !!s.result?.data?.copied) || (s.tool === 'trash_file' && !!s.result?.data?.trashed));
         // A helper's line (stage 3C) opens the helper's own steps under it.
         const helperJob: string | undefined = s.verb === 'helper' ? s.result?.data?.helperJob : undefined;
+        // A mission Sullam started from this chat: the person can stop it from here.
+        const mission: string | undefined = !hideOutcomes && s.status === 'done' && s.tool === 'start_mission' && mine && typeof s.result?.data?.missionId === 'string' ? s.result.data.missionId : undefined;
+        const checked = secondCheck(s);
+        // The refusal the person may set aside once, for this step only.
+        const review: string | undefined = checked === 'refused' && mine && typeof s.result?.data?.review === 'string' ? s.result.data.review : undefined;
         return (
           <li key={s.id} className={cx('ag-step', s.status, `k-${s.kind}`, s.verb === 'helper' && 'v-helper')}>
             <span className="ag-step-ico">{s.status === 'running' ? <Spinner className="ag-spin" /> : <Icon name={stepIcon(s)} size={13} />}</span>
@@ -177,7 +199,19 @@ export function StepLog({ steps, citations, compact, hideModel }: { steps: Step[
                   {title}
                 </span>
                 {s.status === 'waiting' && <Badge tone="attention">{t('Waiting', 'بانتظار')}</Badge>}
-                {s.status === 'denied' && <Badge tone="danger">{t('Not allowed', 'غير مسموح')}</Badge>}
+                {/* The eye marks what the second check decided, so it is not taken for a person's decision. */}
+                {checked === 'refused' ? (
+                  <Badge tone="danger" icon="scan-eye" title={t('Decided by the second check', 'قرار الفحص الثاني')}>
+                    {t('Refused', 'مرفوضة')}
+                  </Badge>
+                ) : (
+                  s.status === 'denied' && <Badge tone="danger">{t('Not allowed', 'غير مسموح')}</Badge>
+                )}
+                {checked === 'allowed' && (
+                  <Badge tone="outline" icon="scan-eye" title={t('Decided by the second check', 'قرار الفحص الثاني')}>
+                    {t('Allowed', 'مسموح')}
+                  </Badge>
+                )}
                 {s.status === 'error' && <Badge tone="danger">{t('Error', 'خطأ')}</Badge>}
                 {!compact && ms > 900 && <span className="tiny muted mono">{duration(ms)}</span>}
               </div>
@@ -191,10 +225,12 @@ export function StepLog({ steps, citations, compact, hideModel }: { steps: Step[
                   <img src={s.result.data.shot} alt={t('Picture of the page', 'صورة الصفحة')} loading="lazy" />
                 </a>
               )}
-              {(s.citations?.length || (hasArgs && !compact) || undoable || helperJob) && (
+              {(s.citations?.length || (hasArgs && !compact) || undoable || helperJob || review || mission) && (
                 <div className="row gap-4 ag-step-meta">
                   <CiteChips ns={s.citations} citations={citations} />
                   {undoable && <PutBack s={s} />}
+                  {mission && <StopMission id={mission} />}
+                  {review && <DoAnyway reviewId={review} already={setAside.has(review)} />}
                   {helperJob && (
                     <button className="ag-link" aria-expanded={open === s.id} onClick={() => setOpen(open === s.id ? null : s.id)}>
                       <Icon name="list" size={12} /> {open === s.id ? t('Hide its steps', 'إخفاء خطواته') : t('Show its steps', 'عرض خطواته')}
@@ -237,8 +273,201 @@ function HelperSteps({ jobId }: { jobId: string }) {
   const steps = data.steps.filter((x) => x.kind !== 'model');
   return (
     <div className="ag-sub">
-      {steps.length ? <StepLog steps={steps} citations={data.citations} compact /> : <div className="tiny muted">{t('No steps yet.', 'لا خطوات بعد.')}</div>}
+      {steps.length ? <StepLog steps={steps} citations={data.citations} compact ownerId={data.job.user_id} jobId={jobId} /> : <div className="tiny muted">{t('No steps yet.', 'لا خطوات بعد.')}</div>}
     </div>
+  );
+}
+
+/** What a finished turn left running, as the server reads it from the steps (GET threads/:id, `outcomes`): a mission. */
+export interface TurnOutcome {
+  kind: 'mission';
+  id: string;
+  name: string;
+  /** A mission: whether it still runs. */
+  live?: boolean;
+}
+
+/** Under an answer: what the turn left running, so the person can take it back without opening the steps. */
+export function TurnOutcomes({ items }: { items: TurnOutcome[] }) {
+  return (
+    <div className="chat-decided">
+      {items.map((o) => (
+        <StopMission key={o.id} id={o.id} name={o.name} ended={o.live === false} />
+      ))}
+    </div>
+  );
+}
+
+/** "Follow it · Stop": a mission runs on by itself, and the person can stop it from the chat. */
+function StopMission({ id, name, ended }: { id: string; /** Given when the line stands on its own under the answer. */ name?: string; ended?: boolean }) {
+  const { t } = useI18n();
+  const [state, setState] = useState<'idle' | 'busy' | 'stopped'>('idle');
+  const title = name ? (
+    <>
+      <Icon name="target" size={12} />
+      <b dir="auto">{name}</b>
+      <span>·</span>
+    </>
+  ) : null;
+  if (state === 'stopped' || ended)
+    return (
+      <span className="tiny muted row gap-4" role="status">
+        {title}
+        {state === 'stopped' ? t('Mission stopped', 'أُوقفت المهمة') : t('Mission ended', 'انتهت المهمة')}
+      </span>
+    );
+  const stop = async () => {
+    setState('busy');
+    try {
+      await api(`resident/long/${id}/stop`, { body: {} });
+      setState('stopped');
+    } catch (e) {
+      toastError(e);
+      setState('idle');
+    }
+  };
+  return (
+    <span className="tiny muted row gap-4">
+      {title}
+      {name && (
+        <>
+          <span>{t('a mission working by itself', 'مهمة تعمل وحدها')}</span>
+          <span>·</span>
+        </>
+      )}
+      <a className="ag-link" href="#/agent?tab=long">
+        <Icon name="hourglass" size={12} /> {t('Follow it', 'تابعها')}
+      </a>
+      ·
+      <button type="button" className="ag-link" disabled={state === 'busy'} onClick={stop}>
+        <Icon name="square" size={12} /> {t('Stop', 'أوقف')}
+      </button>
+    </span>
+  );
+}
+
+/**
+ * A question Sullam did not wait for: at "Act and report" it goes on with the suggested answer and says so.
+ * One line, "Assumed: …", and for the person whose work it is, "Change": their answer then reaches the work
+ * as a message from them (POST questions/:id/answer).
+ */
+export function AssumedAnswer({ q, onDone, withQuestion }: { q: Question; onDone?: () => void; withQuestion?: boolean }) {
+  const { t } = useI18n();
+  const [open, setOpen] = useState(false);
+  const [text, setText] = useState('');
+  const [busy, setBusy] = useState<string | null>(null);
+  const change = async (body: { optionId?: string; answer?: string }, key: string) => {
+    setBusy(key);
+    try {
+      const r = await api<{ told?: boolean }>(`questions/${q.id}/answer`, { body });
+      toast(r.told ? t('Sullam was told, and will adjust the work.', 'أُبلغ سُلّم وسيعدّل العمل.') : t('Your answer is kept.', 'حُفظت إجابتك.'), { tone: 'ok' });
+      setOpen(false);
+      refreshSummary(0);
+      onDone?.();
+    } catch (e) {
+      toastError(e);
+    } finally {
+      setBusy(null);
+    }
+  };
+  const others = q.options.filter((o) => o.label !== q.answer);
+  return (
+    <span className="ag-assumed tiny">
+      <span>
+        <Icon name="message-circle-question" size={12} />{' '}
+        {withQuestion && (
+          <>
+            <span dir="auto">{q.question}</span> →{' '}
+          </>
+        )}
+        {t('Assumed:', 'افتُرض:')} <b dir="auto">{q.answer}</b>
+        {q.canChange && (
+          <>
+            {' · '}
+            <button type="button" className="ag-link" aria-expanded={open} onClick={() => setOpen(!open)}>
+              {t('Change', 'تغيير')}
+            </button>
+          </>
+        )}
+      </span>
+      {open && (
+        <span className="ag-assumed-pick">
+          <span className="ag-options">
+            {others.map((o) => (
+              <button key={o.id} type="button" className="btn sm" disabled={!!busy} onClick={() => change({ optionId: o.id }, o.id)}>
+                {busy === o.id ? <Spinner /> : null}
+                <span dir="auto">{o.label}</span>
+              </button>
+            ))}
+          </span>
+          <form
+            className="row"
+            onSubmit={(e) => {
+              e.preventDefault();
+              if (text.trim()) change({ answer: text.trim() }, 'text');
+            }}
+          >
+            <input className="input" placeholder={t('Or type your answer', 'أو اكتب إجابتك')} value={text} onChange={(e) => setText(e.target.value)} />
+            <button className="btn sm" disabled={!text.trim() || !!busy}>
+              {t('Answer', 'إجابة')}
+            </button>
+          </form>
+        </span>
+      )}
+    </span>
+  );
+}
+
+/**
+ * "Do it anyway" on a step the second check refused: the person allows that one step, once, and Sullam is told
+ * in the conversation to do it (POST reviews/:id/overrule). Raised at the computer only, so a phone is shown the
+ * server's own sentence. Someone else's work is answered "not found": the button goes away without a word.
+ * `already`: the person set this refusal aside before, so there is nothing left to press.
+ */
+function DoAnyway({ reviewId, already }: { reviewId: string; already?: boolean }) {
+  const { t } = useI18n();
+  const [state, setState] = useState<'idle' | 'busy' | 'told' | 'allowed' | 'already' | 'gone'>('idle');
+  // The failure itself is kept and worded when shown, so it follows a change of language.
+  const [failure, setFailure] = useState<unknown>(undefined);
+  if (state === 'gone') return null;
+  if (state === 'told' || state === 'allowed')
+    return (
+      <span className="tiny muted row gap-4" role="status">
+        <Icon name="check" size={12} /> {state === 'told' ? t('Allowed once. Sullam will try it again.', 'سُمح بها مرة واحدة. سيحاول سُلّم تنفيذها من جديد.') : t('Allowed once. Ask Sullam to try it again.', 'سُمح بها مرة واحدة. اطلب من سُلّم أن يحاول من جديد.')}
+      </span>
+    );
+  if (state === 'already' || (already && state === 'idle'))
+    return (
+      <span className="tiny muted" role="status">
+        {t('Already allowed.', 'سُمح بها من قبل.')}
+      </span>
+    );
+  const go = async () => {
+    setState('busy');
+    setFailure(undefined);
+    try {
+      const r = await api<{ told: boolean }>(`reviews/${reviewId}/overrule`, { method: 'POST' });
+      setState(r.told ? 'told' : 'allowed');
+    } catch (e) {
+      const status = e instanceof ApiError ? e.status : -1;
+      if (status === 409) return setState('already');
+      if (status === 404) return setState('gone');
+      setFailure(e ?? new Error());
+      setState('idle');
+    }
+  };
+  return (
+    <>
+      <button type="button" className="btn sm" disabled={state === 'busy'} onClick={go}>
+        {state === 'busy' ? <Spinner /> : null}
+        {t('Do it anyway', 'نفّذها على أي حال')}
+      </button>
+      {failure !== undefined && (
+        <span className="tiny ag-st danger" role="alert" dir="auto">
+          {errorText(failure)}
+        </span>
+      )}
+    </>
   );
 }
 
@@ -624,6 +853,8 @@ export function QuestionCard({ q, onDone }: { q: Question; onDone?: () => void }
             <>
               <Icon name="corner-down-right" size={13} className="flip-rtl" /> <span dir="auto">{q.answer}</span>
             </>
+          ) : q.status === 'assumed' ? (
+            <AssumedAnswer q={q} onDone={onDone} />
           ) : (
             <span className="muted">{t('No longer needed.', 'لم يعد مطلوبًا.')}</span>
           )}

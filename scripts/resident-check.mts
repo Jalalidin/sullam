@@ -494,6 +494,31 @@ let approveTicket: any;
   const relayed = await until(() => sent.find((s) => s.chat_id === 555 && /^Fix another record/.test(s.text)), 'the report on the phone');
   check('the report reaches the phone', !!relayed);
 
+  // A card that switches something on (server/agent/ready.ts) is the Mac's to say yes to: no Approve on the phone,
+  // and a pressed one (an old message, a forged button) is refused.
+  {
+    const cap = A.insertApproval({ job_id: 'job_none', step_id: null, tool: 'request_capability', args: { id: 'browser' }, preview: 'Switch on the browser', risk: 'write', reason: 'Switches on the browser.', assignee: `user:${ME}`, desk_id: null } as any);
+    const { phoneMessage } = await import('../server/resident/telegram.ts');
+    const shown = phoneMessage({ id: 'n_cap', user_id: ME, kind: 'approval', title: 'x', body: null, data: { approvalId: cap.id } } as any);
+    const labels = (shown?.buttons || []).flat().map((b) => b.data);
+    check('a card that switches something on reaches the phone with Decline only, and says to use the Mac', labels.join() === `ap:${cap.id}:n` && /open Sullam on your Mac|افتح سُلّم على جهاز Mac/.test(shown?.text || ''), shown);
+    updates.push({ update_id: ++updateId, callback_query: { id: 'cbcap', from: { id: 555 }, data: `ap:${cap.id}:y`, message: { message_id: 52, chat: { id: 555 } } } });
+    const said = await until(() => callbacks.find((c2) => c2.callback_query_id === 'cbcap'), 'the refused button answered');
+    check('…and a yes pressed on the phone is refused, the card left as it was', /on your Mac|على جهاز Mac/.test(said?.text || '') && A.getApproval(cap.id)!.status === 'pending', { said, status: A.getApproval(cap.id)?.status });
+  }
+
+  // A question Sullam went on without (at "Act and report"), answered later from its button on the phone: a
+  // different answer reaches the work, as it does from the chat (server/agent/tell.ts).
+  {
+    const job = A.insertJob({ user_id: ME, title: 'Pick a city', prompt: 'Pick a city', origin: 'chat', rung: 'act', thread_id: tgThread!.id } as any);
+    A.updateJob(job.id, { status: 'done' } as any);
+    const q = A.insertQuestion({ jobId: job.id, stepId: '', question: 'Which city first?', options: [{ id: 'a', label: 'Leeds', recommended: true }, { id: 'b', label: 'York' }] as any });
+    A.answerQuestionRow(q.id, 'assumed', 'Leeds', null);
+    updates.push({ update_id: ++updateId, callback_query: { id: 'cblate', from: { id: 555 }, data: `q:${q.id}:1`, message: { message_id: 53, chat: { id: 555 } } } });
+    const told = await until(() => A.listMessages(tgThread!.id).find((m: any) => m.role === 'user' && /My answer to your earlier question is “York”|جوابي عن سؤالك السابق: «York»/.test(m.content)), 'the late answer in the work').catch(() => null);
+    check('a late answer from a button on the phone reaches the work as the person’s message', A.getQuestion(q.id)!.status === 'answered' && !!told, { q: A.getQuestion(q.id), told: !!told });
+  }
+
   updates.push({ update_id: ++updateId, message: { message_id: 6, chat: { id: 555, type: 'private' }, text: '/pause' } });
   await until(() => R.isPaused(ME), 'pause from the phone');
   check('/pause from the phone pauses the agent', R.isPaused(ME));

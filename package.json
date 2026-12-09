@@ -59,6 +59,7 @@
     "marked": "^15.0.0",
     "motion": "^12.43.0",
     "nodemailer": "10.6.1",
+    "playwright-core": "1.65.2",
     "qrcode-generator": "^2.0.4",
     "react": "^19.1.0",
     "react-dom": "^19.1.0",

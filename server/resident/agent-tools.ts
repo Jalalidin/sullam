@@ -72,7 +72,10 @@ const whenWords = (w: When) => (w.kind === 'every' ? `every ${w.hours} ${w.hours
 
 /** Why making an agent needs the person's OK now, or null when they said it does not. */
 function asksToMake(_args: unknown, ctx: ToolContext): string | null {
-  if (outsideInThread(ctx.threadId, ctx.jobId)) return 'This conversation read outside content (the web, a connected app or a system), so you decide whether a new agent is made.';
+  // At "Act and report" the second check decides this in the person's place (madeByCheck below).
+  if (outsideInThread(ctx.threadId, ctx.jobId)) return `This conversation read outside content (the web, a connected app or a system), so ${ctx.acting ? 'the second check looks at' : 'you decide'} whether a new agent is made.`;
+  // "Act and report": made directly; the person is told at once and can undo it.
+  if (ctx.acting) return null;
   return getPrefs(ctx.user.id).makeAgents === 'free' ? null : 'Sullam asks before it adds an agent. You can let it add them without asking on the Agent page.';
 }
 
@@ -122,6 +125,8 @@ export function registerAgentTools() {
     },
     risk: 'write',
     asks: asksToMake,
+    // After outside content, at "Act and report", the second check may answer in the person's place.
+    check: (_a, ctx) => !!ctx.acting,
     source: 'core',
     preview: (a) => {
       const w = readWhen(a);
@@ -140,9 +145,9 @@ export function registerAgentTools() {
       const tools = ((ctx.jobId ? (A.getJob(ctx.jobId)?.mandate as any)?.tools : null) as string[] | null) || null;
       try {
         const a = insertAgent({ userId: ctx.user.id, name, purpose: job, instructions: clip(args?.instructions, 4000), tools, madeBy: 'assistant', madeIn: ctx.threadId || null });
-        record({ actor: ctx.user.id, actorType: 'agent', action: 'agent.created', subject: a.id, jobId: ctx.jobId, summary: `Sullam added the agent ${a.name}: ${job}`, data: { by: 'assistant', asked: !!asksToMake(args, ctx) } });
+        record({ actor: ctx.user.id, actorType: 'agent', action: 'agent.created', subject: a.id, jobId: ctx.jobId, summary: `Sullam added the agent ${a.name}: ${job}`, data: { by: 'assistant', asked: !!ctx.personApproved } });
         // Made without a card: the person is told at once and can undo it there.
-        if (!asksToMake(args, ctx)) notify(`user:${ctx.user.id}`, { kind: 'agent.made', title: `Sullam added an assistant: ${a.name}`, body: job, href: `#/agent/${a.id}`, attention: false, data: { agentId: a.id } });
+        if (!ctx.personApproved) notify(`user:${ctx.user.id}`, { kind: 'agent.made', title: `Sullam added an assistant: ${a.name}`, body: job, href: `#/agent/${a.id}`, attention: false, data: { agentId: a.id } });
         // Its schedule is a goal of its own, which the person can change or switch off on the Agent page.
         if (when) {
           R.insertGoal({ userId: ctx.user.id, agentId: a.id, title: job.slice(0, 120), brief: clip(args?.instructions, 4000) || job, when, watch: null, tools: null, maxMinutes: 20, quiet: false });
@@ -152,7 +157,7 @@ export function registerAgentTools() {
         const runs = when
           ? `It runs ${whenWords(when)}; tell the person that time, and that they can change it on the Agent page.`
           : 'It has NO schedule: it does nothing on its own until it is handed work or given a goal. Say exactly that, do not say it "starts" at any time, and tell the person they can add a goal for it on the Agent page.';
-        return { content: `${a.name} now exists and owns: ${job}. ${runs} ${agentRoom(ctx.user.id)} places are left.`, summary: `${a.name}: ${job}`, data: { id: a.id, name: a.name, scheduled: !!when } };
+        return { content: `${a.name} now exists and owns: ${job}. ${runs} ${agentRoom(ctx.user.id)} places are left.`, summary: `${a.name}: ${job}`, data: { id: a.id, name: a.name, scheduled: !!when, direct: !ctx.personApproved } };
       } catch (e) {
         if (e instanceof AgentError) return { content: `${e.message} Tell the person; do not try another name to get around the limit.`, isError: true };
         throw e;
@@ -212,7 +217,8 @@ export function registerAgentTools() {
     },
     risk: 'write',
     // Stopping or rewriting a standing agent is the person's decision every time.
-    asks: () => 'Changing one of your agents is always your decision.',
+    asks: (_a, ctx) => (ctx.acting ? 'Changing one of your agents: the second check looks at whether you asked for it.' : 'Changing one of your agents is always your decision.'),
+    check: (_a, ctx) => !!ctx.acting,
     source: 'core',
     preview: (a) => `${({ pause: 'Pause', resume: 'Turn on', archive: 'Archive', edit: 'Rewrite' } as Record<string, string>)[String(a?.action)] || 'Change'} the agent ${clip(a?.agent, 40)}`,
     handler: async (args, ctx) => {

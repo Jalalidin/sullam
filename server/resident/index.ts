@@ -11,6 +11,7 @@ import { chatAs, runSettled } from './agent-chat.ts';
 import { onSettled } from './worker.ts';
 import { registerResidentTools } from './tools.ts';
 import { registerAgentTools } from './agent-tools.ts';
+import { registerMissionTools } from './mission-tools.ts';
 import { residentRouter } from './routes.ts';
 import { attentionItems } from './status.ts';
 import { pump } from './router.ts';
@@ -46,6 +47,7 @@ export const feature: Feature = {
     api.route('/resident', residentRouter);
     registerResidentTools();
     registerAgentTools();
+    registerMissionTools();
     setAgentResolver((userId) => {
       const a = defaultAgent(userId);
       return { id: a.id, name: a.name, instructions: a.instructions, journal: journalBrief(a.id) };

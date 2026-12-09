@@ -78,7 +78,7 @@ export function registerCoreTools() {
     name: 'ask_person',
     title: { en: 'Ask you', ar: 'سؤالك' },
     description:
-      'Ask the person a question when a choice is theirs to make (which language, which option, whether to go ahead). Give 2 or 3 short options and mark one recommended. The job pauses until they answer.',
+      'Ask the person a question when a choice is theirs to make (which language, which option, whether to go ahead). Give 2 or 3 short options and mark one recommended. At Draft the job pauses until they answer; at "Act and report" it goes on with the recommended option unless they answer soon, and they can still change it.',
     parameters: {
       type: 'object',
       properties: {

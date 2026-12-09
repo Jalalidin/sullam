@@ -95,6 +95,17 @@ opencode, Hermes Agent or any other whole agent.
 | 13 | Commands in a box and "free, asks on risky steps" (0.8.0); the home folder, copy and Trash, opening, AppleScript to one app, where an address came from, the outside-text badge (0.9.0) | Done 30 Nov |
 | 14 | Hardening (no RunAsNode: the server and helpers as utility processes, fuses off), then attended screen control (0.9.1) | Done 1 Dec |
 | 15 | Cost, disk and the phone: a monthly limit, a Today card, a send queue (0.9.3; 0.9.2 took Sullam's key out of the keychain) | Planned |
+| **Round 16: takes a task and runs it** | | |
+| 16A | How far Sullam goes, per person: Draft or "Act and report", raised at the computer only; the rules in one place; the "same step twice" guard counts the page | Built, in review |
+| 16B | The second check: a separate model decides steps that reach outside, from the person's own words; pauses after repeated refusals; "Do it anyway" once, at the computer | Built, in review |
+| 16C | The ready check: the model is told what is off and offers a "Turn on" card; the browser on by default in a personal workspace | Built, in review |
+| 16D | The browser on a real Chrome through Playwright: frames, components, new tabs, file fields, the page's own questions | Built, in review |
+| 16E | The browser acts: send, apply and submit under the second check; paying and a site's human check never | Built, in review |
+| 16F | Hand-over that does not block; a window to sign in yourself | Built, in review. A sealed store for logins the model never reads is not built |
+| 16G | Questions that do not block: the recommended answer is assumed and shown with "Change" | Built, in review |
+| 16H | Assistants made directly at Act, said in the reply; missions with terms, parked steps and a daily limit, shown in the chat and on the Agent page | Built, in review |
+| 16I | "Prepare only" for sites whose terms forbid automation (Indeed and LinkedIn to start): Sullam fills everything in and the last step is the person's | Built, in review |
+| 16J | An acceptance check against a stand-in job site; a measured trial of the engine on the Claude plan | Planned |
 
 Rounds 3 to 5 can change order. After each round the owner sees what changed and how to try it,
 and says go before the next.
@@ -114,6 +125,15 @@ and says go before the next.
    scripts.
 8. Browser on a server install: the admin installs Chromium; sites that need signing in are on the
    desktop app only at first.
+9. Round 16: five things stay the person's at every level: paying; a site's check that a person is
+   there (never solved, handed over); passwords and codes, which the model never sees; permanent
+   deletion; and any change to Sullam's own permissions, rules, second check, record or emergency stop.
+10. The second check reads only the person's own words, facts the code gathered and the step itself,
+    never page or tool text, so what Sullam read cannot argue its own case.
+11. A mission's terms are written by the model from the person's request and can only narrow it; the
+    daily limit and the sites are held by code, not by the model.
+12. The browser does not hide that a program drives it. Sites whose terms forbid automation get
+    "prepare only": Sullam fills everything in and the person presses the last button.
 
 ## For the owner to decide outside the code
 

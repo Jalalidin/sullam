@@ -6,6 +6,7 @@ import { config } from '../config.ts';
 import { getSetting } from '../db.ts';
 import { type AgentBrief, type SkillBrief } from './api.ts';
 import * as S from './store.ts';
+import { underCheck } from './rules.ts';
 import { HELPER_CHARS, lengthLine, localToday, placeLine, memoryResolver, memoryPrepare, projectResolver, type Runtime, live } from './runtime.ts';
 import { catalogueLines, tierSpecs, toolsFor, toSpec } from './toolrun.ts';
 
@@ -103,9 +104,15 @@ export function promptParts(rt: Runtime): PromptPart[] {
   const rungHelp: Record<Rung, string> = {
     watch: 'observe and report only; do not create or change anything',
     suggest: 'you may suggest; a person approves before any draft is created',
-    draft: 'you may prepare drafts; a person approves anything that changes records or leaves the organisation',
+    draft:
+      'you do the work with the tools; a step that changes something or reaches outside shows the person a card to say yes or no. So call the tool and let the card ask: never turn a task down, and never ask in words whether to go ahead, because a step needs their OK',
     act: 'you may act and then report; outside-facing actions still follow policy',
   };
+  // The person's own "Act and report" (server/agent/rules.ts): nobody is asked step by step, and a second check stands in for them.
+  const own = underCheck(rt);
+  const authority = own
+    ? 'you do the work and report afterwards, without asking the person whether to go ahead. A second check looks at each step that reaches outside before it runs. If it refuses a step, do not try to reach the same result another way: carry on with the rest and list that step as not done. Paying, signing in and deleting for good stay the person’s own: call the tool and they get a card'
+    : rungHelp[rt.rung];
   const tools = toolsFor(rt);
   const part = (label: string, lines: string[]): PromptPart[] => (lines.length ? [{ label, lines }] : []);
   return [
@@ -139,10 +146,12 @@ export function promptParts(rt: Runtime): PromptPart[] {
     ...part('rules', [
     '- Answer in the language of the question (Arabic or English). Fit the length to the question: lead with the answer; a fact, a yes or no or a quick how-to takes one to three sentences; a comparison, a plan or steps take a short list; go longer only when the question needs it or the person asks. No preamble, no restating the question, no closing offers.',
     '- For work that needs tools over several steps, call update_plan first with 3 to 6 short steps. When the request has a clear finish, also give done_when: one to three plain statements that can be checked when you stop. When you can write the answer directly (a list, a plan, a checklist, a short text), do not call update_plan; just answer.',
-    '- When a choice is the person\'s to make, call ask_person with 2 or 3 options and mark one as recommended.',
+    own
+      ? '- Make ordinary choices yourself and say in your report what you assumed. Call ask_person only when the answer changes the outcome and nothing you can look up settles it; give 2 or 3 options and mark one as recommended.'
+      : '- When a choice is the person\'s to make, call ask_person with 2 or 3 options and mark one as recommended.',
     '- Actions that change records or reach outside the organisation are checked by policy and may wait for a person to approve. Never say something was done unless the tool result says so.',
     ]),
-    ...part('authority', [`- Your authority for this job is "${RUNG_LABEL[rt.rung].en}": ${rungHelp[rt.rung]}.`]),
+    ...part('authority', [`- Your authority for this job is "${RUNG_LABEL[rt.rung].en}": ${authority}.`]),
     ...part(
       'attachments',
       rt.attachments.length || rt.earlier.length

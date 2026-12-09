@@ -4,6 +4,9 @@
 // published, so the person sees plain-language progress ("Searched the library", "Waiting for
 // Khalid to approve") and an auditor can replay it later.
 import { markOutside } from './outside.ts';
+import { actLevel } from './level.ts';
+import { rungNow, underCheck } from './rules.ts';
+import { missionOf } from './missions.ts';
 import { plainError } from '../errors.ts';
 import { route, chatStream, ask, RouteError, seesImages, smallerOf } from '../providers/router.ts';
 import { getAlias } from '../providers/store.ts';
@@ -84,7 +87,21 @@ export async function askPerson(ctx: ToolContext, q: { question: string; why?: s
   if (remembered) return { content: `The person already answered this: "${remembered}".`, summary: `Answered earlier: ${remembered}` };
   const stepId = (ctx as any).stepId as string;
   const options = (q.options || []).slice(0, 4).map((o, i) => ({ id: String(o.id || `o${i + 1}`), label: String(o.label || o.id), recommended: !!o.recommended }));
-  const a = await putQuestion(rt, stepId, { question: q.question, why: q.why, options });
+  // At "Act and report" a question does not hold the work up: with nobody watching it is answered at once
+  // with the recommended option, and in a chat after a minute. The person can still answer; that reaches
+  // the work as a message of theirs (server/agent/routes.ts).
+  const wait = assumeAfter(rt);
+  const a = await putQuestion(rt, stepId, { question: q.question, why: q.why, options }, wait === null ? undefined : { ms: wait, answer: options.find((o) => o.recommended)?.label ?? null });
+  if (a.assumed) {
+    editStep(rt, stepId, { status: 'done', detail: a.answer ? `Assumed: ${a.answer}` : 'Nobody answered yet: Sullam went on' });
+    advancePlan(rt);
+    return {
+      content: a.answer
+        ? `Nobody answered yet, so go on with "${a.answer}" and say in your report that you assumed it. If the person answers differently later, you will be told.`
+        : 'Nobody answered yet. Go on with the safest option and say in your report what you assumed. If the person answers later, you will be told.',
+      summary: a.answer ? `Assumed: ${a.answer}` : 'Went on without an answer',
+    };
+  }
   if (a.lapsed) {
     editStep(rt, stepId, { detail: `Nobody answered within ${a.lapsed} hours` });
     return { content: `Nobody answered within ${a.lapsed} hours. Continue with the safest option and say what you assumed.`, summary: 'Nobody answered' };
@@ -99,19 +116,42 @@ export async function askPerson(ctx: ToolContext, q: { question: string; why?: s
  * Inside a tool handler: puts a question to the person on the tool's own step and waits (a connector
  * that asks something mid-call). Returns their words, or null when nobody can be asked or nobody answered.
  */
-export async function askInTool(ctx: ToolContext, q: { question: string; why?: string; options: { id: string; label: string }[] }): Promise<string | null> {
+export async function askInTool(ctx: ToolContext, q: { question: string; why?: string; options: { id: string; label: string }[] }, opts: { giveUpMs?: number } = {}): Promise<string | null> {
   const rt = ctx.jobId ? live.get(ctx.jobId) : undefined;
   const stepId = (ctx as any).stepId as string | undefined;
   if (!rt || !stepId) return null;
   const st = S.getStep(stepId);
   const before = { title: st?.title, status: st?.status };
-  const a = await putQuestion(rt, stepId, { question: q.question.slice(0, 500), why: q.why?.slice(0, 500), options: q.options.slice(0, 4) });
-  editStep(rt, stepId, { status: (before.status as any) || 'running', ...(before.title ? { title: before.title } : {}), detail: a.lapsed ? `Nobody answered within ${a.lapsed} hours` : `You answered: ${a.answer}` });
-  return a.lapsed ? null : a.answer;
+  // With giveUpMs the wait ends after that long and the question is closed: the work goes on without the answer.
+  const a = await putQuestion(rt, stepId, { question: q.question.slice(0, 500), why: q.why?.slice(0, 500), options: q.options.slice(0, 4) }, opts.giveUpMs != null ? { ms: opts.giveUpMs, answer: null, as: 'expired' } : undefined);
+  const gaveUp = !!a.assumed;
+  editStep(rt, stepId, { status: (before.status as any) || 'running', ...(before.title ? { title: before.title } : {}), detail: gaveUp ? 'Nobody answered in time' : a.lapsed ? `Nobody answered within ${a.lapsed} hours` : `You answered: ${a.answer}` });
+  return a.lapsed || gaveUp ? null : a.answer;
 }
 
-/** Puts a question on a step and waits for the person. A question already waiting there (after a restart) is picked up. */
-async function putQuestion(rt: Runtime, stepId: string, q: { question: string; why?: string; options: { id: string; label: string; recommended?: boolean }[] }) {
+/** Whether a person is with this work now (a chat they are in), not work Sullam runs on its own. */
+export const watched = (ctx: ToolContext) => {
+  const rt = ctx.jobId ? live.get(ctx.jobId) : undefined;
+  return !!rt && !unattended(rt);
+};
+
+const ASSUME_MS = () => Math.max(0, Number(process.env.SULLAM_ASSUME_MS ?? 60_000) || 0);
+/** How long a question of the model's waits before Sullam goes on with the recommended answer; null when it waits for the person. */
+function assumeAfter(rt: Runtime): number | null {
+  if (!underCheck(rt) || rungNow(rt) !== 'act') return null;
+  return unattended(rt) ? 0 : ASSUME_MS();
+}
+
+/**
+ * Puts a question on a step and waits for the person. A question already waiting there (after a restart) is
+ * picked up. With `quick`, the wait ends after that long and the question is kept as assumed, with that answer.
+ */
+async function putQuestion(
+  rt: Runtime,
+  stepId: string,
+  q: { question: string; why?: string; options: { id: string; label: string; recommended?: boolean }[] },
+  quick?: { ms: number; answer: string | null; as?: 'assumed' | 'expired' },
+): Promise<{ answer: string; applySimilar?: boolean; lapsed?: number; assumed?: boolean }> {
   alive(rt);
   const held = S.listQuestions("status = 'pending' AND step_id = ?", stepId)[0];
   const row = held || S.insertQuestion({ jobId: rt.job.id, stepId, question: q.question, why: q.why, options: q.options });
@@ -132,9 +172,33 @@ async function putQuestion(rt: Runtime, stepId: string, q: { question: string; w
       data: { questionId: row.id, jobId: rt.job.id, ...(until ? { lapsesAt: until.toISOString() } : {}) },
     });
   }
-  const a = await waitFor<{ answer: string; applySimilar?: boolean; lapsed?: number }>(rt, row.id);
+  const answered = waitFor<{ answer: string; applySimilar?: boolean; lapsed?: number }>(rt, row.id);
+  if (!quick) {
+    const a = await answered;
+    setJob(rt, { status: 'running' });
+    return a;
+  }
+  let timer: NodeJS.Timeout | undefined;
+  const timed = new Promise<null>((resolve) => {
+    timer = setTimeout(() => resolve(null), quick.ms);
+    timer.unref?.();
+  });
+  let a: Awaited<typeof answered> | null;
+  try {
+    a = await Promise.race([answered, timed]);
+  } finally {
+    clearTimeout(timer);
+  }
   setJob(rt, { status: 'running' });
-  return a;
+  if (a) return a;
+  // Nobody answered in time: Sullam goes on, and the question stays open to a later answer.
+  rt.waiters.delete(row.id);
+  answered.catch(() => {});
+  const out = S.answerQuestionRow(row.id, quick.as || 'assumed', quick.answer, null);
+  publish(`job:${rt.job.id}`, 'question.answered', out);
+  if (rt.job.thread_id) publish(`thread:${rt.job.thread_id}`, 'question.answered', out);
+  publish(`user:${rt.job.user_id}`, 'question.answered', out);
+  return { answer: quick.answer || '', assumed: true };
 }
 
 /** The visible checklist. `doneWhen` says what must be true when the work is finished; it is checked before "done". */
@@ -265,7 +329,14 @@ export const jobDataClass = (ctx: ToolContext): DataClass => (ctx.jobId ? live.g
 
 // ---- the loop ---------------------------------------------------------------------------------------
 function rungFor(input: StartJobInput, desk: DeskContext | null): Rung {
-  let rung: Rung = desk?.rung || 'draft';
+  // The person's own level (server/agent/level.ts) counts for what they asked themselves. Work a routine,
+  // another program or one of their agents started, a side chat, and a request spoken in a call (which may
+  // have been misheard) stay at Draft.
+  // A part of a mission they started from their own chat at "Act and report" counts as theirs too
+  // (server/agent/missions.ts): checked against the stored mission, not the job's own say-so.
+  const mission = input.mandate?.long ? missionOf({ user_id: input.userId, mandate: input.mandate }) : null;
+  const own = ((!input.origin || input.origin === 'chat') && !input.sideOf && !input.mandate?.spoken) || mission?.level === 'act';
+  let rung: Rung = desk?.rung || (own ? actLevel(input.userId) : 'draft');
   const m = input.mandate?.rung;
   if (m && rungRank(m) < rungRank(rung)) rung = m;
   return rung;
@@ -964,7 +1035,9 @@ async function runLoop(rt: Runtime, st: LoopState) {
   const saver = config.agentLoop.tokenSaver;
   const effort = job.mandate?.effort as Effort | undefined;
   const helper = job.origin === 'helper';
-  const maxTurns = helper ? HELPER_TURNS : job.mandate?.autonomous ? Math.max(MAX_TURNS, config.agentLoop.taskTurns) : MAX_TURNS;
+  const base = job.mandate?.autonomous ? Math.max(MAX_TURNS, config.agentLoop.taskTurns) : MAX_TURNS;
+  // The person's own "Act and report": enough steps to finish real work on websites without stopping to be told "continue".
+  const maxTurns = helper ? HELPER_TURNS : underCheck(rt) ? Math.max(base, config.agentLoop.actTurns) : base;
   let final = '';
   let limit = false;
   let open: S.PlanCheck['points'] = []; // what the last check still found missing
@@ -1022,8 +1095,9 @@ async function runLoop(rt: Runtime, st: LoopState) {
         setJob(rt, { alias: modelInfo(d) });
         st.lastKey = key;
       }
-      // Worked out on the first model turn (and again after a restart), when every feature's tools are registered.
-      if (!st.specs) {
+      // Worked out on the first model turn (and again after a restart), when every feature's tools are registered,
+      // and once more when a step switched something on (ToolResult.retool).
+      if (!st.specs || !rt.offered) {
         // Two tiers (stage 6F): the core tools in full, the rest listed in the instructions and run through call_tool.
         const tiers = tierSpecs(rt);
         st.specs = tiers.specs;
@@ -1309,11 +1383,29 @@ async function answerCalls(rt: Runtime, st: LoopState) {
     // Helpers run alone and are never answered from an earlier result: each call asks new helpers.
     return !!t && t.risk === 'read' && !t.alwaysApprove && t.name !== 'ask_person' && t.name !== 'update_plan' && t.name !== 'ask_helpers';
   };
-  const acting = (c: ToolCall) => {
+  // A look-up whose answer depends on something its input does not name (ToolDef.same) always runs again.
+  const reusable = (c: ToolCall) => lookup(c) && !getTool(c.name)?.same;
+  const acting =(c: ToolCall) => {
     const t = getTool(c.name);
     return !!t && (t.risk !== 'read' || !!t.alwaysApprove);
   };
-  const sigOf = (c: ToolCall) => `${c.name}:${stableJson(c.arguments || {})}`;
+  // What makes two calls the same step: the tool, its input and, for a tool that works on something its input
+  // does not name (ToolDef.same: the page open in the browser), that thing as it was before the call ran.
+  const sigs = new Map<string, string>();
+  const sigOf = (c: ToolCall) => {
+    let x = sigs.get(c.id);
+    if (x === undefined) {
+      let mark: string | null = null;
+      try {
+        mark = getTool(c.name)?.same?.(c.arguments || {}, { user: rt.user, jobId: rt.job.id }) ?? null;
+      } catch {
+        mark = null;
+      }
+      x = `${c.name}:${stableJson(c.arguments || {})}${mark ? `@${mark}` : ''}`;
+      sigs.set(c.id, x);
+    }
+    return x;
+  };
   // A step asked for three times running, or two steps taken in turn three times each, is a loop.
   const looping = (c: ToolCall) => {
     if (!guard) return false;
@@ -1333,7 +1425,7 @@ async function answerCalls(rt: Runtime, st: LoopState) {
     if (st.recent.length > 6) st.recent.shift();
   };
   // The same look-up twice in one job: answer from the first result instead of running it again.
-  const keyOf = (c: ToolCall) => (saver && lookup(c) ? `${c.name}:${stableJson(c.arguments || {})}` : '');
+  const keyOf = (c: ToolCall) => (saver && reusable(c) ? `${c.name}:${stableJson(c.arguments || {})}` : '');
   const idOf = (c: ToolCall) => `t${turn}:${c.id}`;
   const run = (c: ToolCall) => (st.recover ? recoverCall(rt, c, idOf(c)) : runTool(rt, c, idOf(c)));
   while (st.pending.length) {
@@ -1391,11 +1483,12 @@ async function answerCalls(rt: Runtime, st: LoopState) {
     }
     // Look-ups asked for together run side by side. Anything that changes something, asks the person
     // or needs approval runs alone, in the order the model gave.
+    // A look-up that works on something its input does not name (the open page) runs alone too, in order.
     const batch = [call];
-    if (lookup(call)) {
+    if (reusable(call)) {
       const keys = new Set([key]);
       for (const next of st.pending.slice(1)) {
-        if (batch.length >= READ_AT_ONCE || !lookup(next)) break;
+        if (batch.length >= READ_AT_ONCE || !reusable(next)) break;
         const k = keyOf(next);
         if (k && (keys.has(k) || st.seen.has(k))) break;
         keys.add(k);
@@ -1687,7 +1780,7 @@ const publishQueue = (threadId: string) => publish(`thread:${threadId}`, 'thread
 
 /** Who sent a job's request when it was not the person typing it; undefined when it was. */
 function sentFor(input: StartJobInput): NonNullable<S.MessageRow['meta']>['from'] {
-  if (input.mandate?.cont) return 'sullam';
+  if (input.mandate?.cont || input.fixedWords) return 'sullam';
   const o = input.origin;
   return o && o !== 'chat' ? o : undefined;
 }

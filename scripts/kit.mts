@@ -68,7 +68,7 @@ export async function bootKit(o: KitOptions = {}) {
   const { boot } = await import('../server/boot.ts');
   const app = await boot({ quiet: true });
   const { getAdapter, registerAdapter } = await import('../server/providers/store.ts');
-  const { CHECK_HEAD, SUMMARY_HEAD } = await import('../server/agent/prompts.ts');
+  const { CHECK_HEAD, SUMMARY_HEAD, REVIEW_HEAD } = await import('../server/agent/prompts.ts');
 
   // ---- PASS / FAIL ----
   let failures = 0;
@@ -132,10 +132,29 @@ export async function bootKit(o: KitOptions = {}) {
   /** The last request each tag's job sent to the model (instructions, history, tools). */
   const sent: Record<string, any> = {};
   let callNo = 0;
+  // The second check (server/agent/reviewer.ts): a check script answers in its place and reads what it was shown.
+  type Reviewer = (shown: string, system: string) => any;
+  let reviewerFn: Reviewer | null = null;
+  /** Everything the second check was shown, one entry per call, in order. */
+  const reviews: string[] = [];
+  /** Stands in for the second check: return a verdict object, or a string to send as it is; null for the offline model's own answer. */
+  const reviewer = (fn: Reviewer | null) => {
+    reviewerFn = fn;
+  };
   registerAdapter({
     ...real,
     async *chat(conn, req) {
       const sys = req.messages[0]?.role === 'system' ? txt(req.messages[0]) : '';
+      if (sys.startsWith(REVIEW_HEAD)) {
+        const shown = txt(req.messages[req.messages.length - 1]);
+        reviews.push(shown);
+        const v = reviewerFn ? await reviewerFn(shown, sys) : null;
+        if (v == null) return yield* real.chat(conn, req);
+        yield { type: 'text' as const, delta: typeof v === 'string' ? v : JSON.stringify(v) };
+        yield { type: 'usage', inputTokens: 100, outputTokens: 20 };
+        yield { type: 'done', stopReason: 'stop' };
+        return;
+      }
       if (sys.startsWith(CHECK_HEAD) || sys.startsWith(SUMMARY_HEAD)) return yield* real.chat(conn, req);
       const tagOf = (s: string) => s.match(/\[K:(\w+)\]/)?.[1] || '';
       let at = -1;
@@ -199,5 +218,5 @@ export async function bootKit(o: KitOptions = {}) {
     return [sys, asked ? txt(asked).slice(txt(asked).indexOf('<request-context>')) : ''].filter(Boolean).join('\n');
   };
 
-  return { app, dir, check, done, login, raw, as, until, script, chat, sent, instructionsOf, failures: () => failures };
+  return { app, dir, check, done, login, raw, as, until, script, chat, sent, instructionsOf, reviewer, reviews, failures: () => failures };
 }

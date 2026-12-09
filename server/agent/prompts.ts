@@ -4,6 +4,9 @@
 /** The check of finished work before it is reported as done. */
 export const CHECK_HEAD = 'You are checking finished work before it is reported as done.';
 
+/** The second check on one step that reaches outside, at "Act and report" (server/agent/reviewer.ts). */
+export const REVIEW_HEAD = 'You are the second check on one step an AI assistant is about to take for a person.';
+
 /** The notes written at the end of a meeting, from its transcript. */
 export const MEETING_HEAD = 'You are writing the notes of a meeting from its transcript.';
 

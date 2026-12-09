@@ -75,6 +75,7 @@ const KNOWN_AR: [RegExp, string | ((m: RegExpMatchArray) => string)][] = [
   [/looks like a password, key or card number/, 'يبدو هذا كلمة مرور أو مفتاحًا أو رقم بطاقة، والذاكرة ليست مكانه.'],
   [/^Open this on your phone/, 'افتح هذا على هاتفك.'],
   [/^Pair this phone with your Mac first/, 'اربط هذا الهاتف بجهاز الماك أولًا.'],
+  [/^Do this on your Mac/, 'افعل هذا على جهاز الماك، من تطبيق سُلّم.'],
   [/^That call is over/, 'انتهت هذه المكالمة.'],
   [/^The original file is missing/, 'الملف الأصلي مفقود.'],
   [/is no longer waiting/, 'لم يعد هذا بانتظار ردّ.'],

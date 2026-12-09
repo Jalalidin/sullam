@@ -3,6 +3,7 @@
 // phone, "run now") and only dispatches; each worker runs one ticket in a conversation of its own under a
 // mandate that cannot change once the ticket exists; a watchdog stops work that stalls, loops or runs over
 // its time; and only what needs the person reaches them.
+import type { MissionTerms, Parked } from '../agent/missions.ts';
 import type { Rung } from '../policy.ts';
 
 export interface Bi {
@@ -168,6 +169,17 @@ export interface ProgressNote {
 export type LongStatus = 'running' | 'asking' | 'done' | 'stopped';
 /** finished: the agent said the goal is met. time: its hours ran out. stuck: two parts without progress, then stopped. */
 export type LongReason = 'finished' | 'time' | 'stuck' | 'person' | 'blocked';
+/** A mission (server/agent/missions.ts): long work with written terms, started from a chat. */
+export interface MissionPart {
+  terms: MissionTerms;
+  /** The person's own words from the chat it started in. */
+  words: string[];
+  level: 'act' | 'draft';
+  /** The chat it started in: the closing report goes there too. */
+  origin_thread: string | null;
+  parked: Parked[];
+  sent: { day: string; n: number } | null;
+}
 export interface LongRow {
   id: string;
   user_id: string;
@@ -188,5 +200,9 @@ export interface LongRow {
   deadline_at: string;
   updated_at: string;
   ended_at: string | null;
+  /** Set when this long work is a mission. */
+  mission: MissionPart | null;
 }
 export const LONG_MAX_HOURS = 8;
+/** A mission may run longer than other long work: days, within its daily limits. */
+export const MISSION_MAX_HOURS = 72;

@@ -1,7 +1,8 @@
 // First run. Nobody can sign in yet, so the first person to open the app says who it is for: just
 // themselves, or a team or organisation they name. Either way they become its first administrator.
 // They can also load the sample organisation to look around first. The second step connects a model,
-// so the first question already gets a real answer.
+// so the first question already gets a real answer. A last step, shown only where there is something to
+// switch on and this person may, says what Sullam may use (its own browser, this Mac's apps).
 // Also here: the screen that asks for a new password after an administrator set a temporary one.
 import { errorText } from '../lib/errors.ts';
 import { useEffect, useRef, useState, type FormEvent, type ReactNode } from 'react';
@@ -10,10 +11,19 @@ import { useI18n } from '../lib/i18n.tsx';
 import { navigate } from '../lib/router.tsx';
 import { useSession } from '../lib/session.tsx';
 import { desktop } from '../lib/desktop.ts';
-import { cx, Icon, Mark, Spinner, toast } from '../ui/index.tsx';
+import { Badge, cx, Icon, Mark, Spinner, toast } from '../ui/index.tsx';
 import { ConnectModel, nameList, stillChecking } from './ConnectModel.tsx';
 import { Hero } from './Hero.tsx';
+import { useReady } from './useReady.ts';
 import './setup.css';
+
+/** The picture beside each thing Sullam may use, by its id (server/agent/ready.ts). */
+const READY_ICON: Record<string, string> = { browser: 'globe', commands: 'square-terminal', screen: 'monitor', calendar: 'calendar', reminders: 'alarm-clock', contacts: 'contact', notes: 'notebook', mail: 'mail' };
+/** How setup ends: on a Settings page when the model step asked for one, and with a word about what was connected. */
+interface Ending {
+  to?: string;
+  say?: string;
+}
 
 interface SetupInfo {
   needed: boolean;
@@ -68,9 +78,13 @@ export function PasswordInput({ id, value, onChange, autoComplete, bad, autoFocu
 
 export function Setup() {
   const { reload } = useSession();
-  const { t, lang } = useI18n();
+  const { t, tx, lang } = useI18n();
   const info = useApi<SetupInfo>('setup');
-  const [step, setStep] = useState<'choose' | 'personal' | 'form' | 'sample' | 'model'>('choose');
+  const [step, setStep] = useState<'choose' | 'personal' | 'form' | 'sample' | 'model' | 'ready'>('choose');
+  // What can be switched on here. Read once the person is signed in, which is from the model step on.
+  const ready = useReady(step === 'model' || step === 'ready');
+  // Kept while the last step is on screen.
+  const [ending, setEnding] = useState<Ending>({});
   // Kept for step 2, which comes after the form is gone.
   const [kind, setKind] = useState<'personal' | 'team'>('personal');
   const [signIn, setSignIn] = useState(false);
@@ -119,6 +133,19 @@ export function Setup() {
       setBusy(false);
     }
   };
+  // Leaves setup: the app opens.
+  const finish = (end: Ending) => {
+    if (end.say) toast(end.say, { tone: 'ok' });
+    if (end.to) navigate(end.to, { replace: true });
+    void reload();
+  };
+  // After the model step: what Sullam may use, where there is something to switch on and this person may.
+  const next = async (end: Ending) => {
+    const v = await ready.read();
+    if (!v?.canSwitch || !v.capabilities.length) return finish(end);
+    setEnding(end);
+    setStep('ready');
+  };
   const loadSample = async () => {
     setStep('sample');
     setErr(null);
@@ -133,7 +160,7 @@ export function Setup() {
 
   return (
     <Frame local={local} foot={t('You can change everything later in Settings.', 'يمكن تغيير كل شيء لاحقًا من الإعدادات.')}>
-      <div className={cx('signin-card', step === 'model' && 'wide')} key={step}>
+      <div className={cx('signin-card', (step === 'model' || step === 'ready') && 'wide')} key={step}>
         <span className="signin-mark">
           <Mark size={28} />
         </span>
@@ -168,16 +195,54 @@ export function Setup() {
             <ConnectModel
               variant="setup"
               admin
-              go={(to) => {
-                navigate(to, { replace: true });
-                void reload();
-              }}
-              onConnected={(plans, pending) => {
-                toast(t(`Connected: ${nameList(plans, lang)}. Ask your first question.`, `تم الربط: ${nameList(plans, lang)}. اطرح سؤالك الأول.`) + stillChecking(pending, lang, t), { tone: 'ok' });
-                void reload();
-              }}
-              onSkip={() => void reload()}
+              go={(to) => void next({ to })}
+              onConnected={(plans, pending) => void next({ say: t(`Connected: ${nameList(plans, lang)}. Ask your first question.`, `تم الربط: ${nameList(plans, lang)}. اطرح سؤالك الأول.`) + stillChecking(pending, lang, t) })}
+              onSkip={() => void next({})}
             />
+          </>
+        ) : step === 'ready' ? (
+          <>
+            <h2>{t('What Sullam may use', 'ما يجوز لسُلّم استخدامه')}</h2>
+            <p className="signin-org">{t('Nothing here is needed to start. Switch on what you want. You can change each one later in Settings.', 'لا شيء هنا لازم للبدء. فعّل ما تريد، ويمكنك تغيير كل واحد لاحقًا من الإعدادات.')}</p>
+            <div className="cando">
+              <section>
+                <ul>
+                  {(ready.view?.capabilities || []).map((c) => (
+                    <li key={c.id} className="cando-row">
+                      <span className="cando-ico" aria-hidden>
+                        <Icon name={READY_ICON[c.id] || 'settings-2'} size={15} />
+                      </span>
+                      <span className="grow">
+                        <b>{tx(c.name)}</b>
+                        {/* The server says what it adds in English only. */}
+                        <span className="tiny muted">
+                          {t('Sullam could then', 'يستطيع سُلّم عندها:')} <bdi dir="ltr">{c.adds}</bdi>
+                        </span>
+                        {ready.failed[c.id] !== undefined && (
+                          <span className="signin-err" role="alert" dir="auto">
+                            {errorText(ready.failed[c.id])}
+                          </span>
+                        )}
+                      </span>
+                      {c.on ? (
+                        <Badge tone="ok" icon="check">
+                          {t('On', 'مفعّل')}
+                        </Badge>
+                      ) : (
+                        <button type="button" className="btn sm" disabled={!!ready.busy} onClick={() => void ready.switchOn(c.id)}>
+                          {ready.busy === c.id ? <Spinner /> : null}
+                          {t('Switch on', 'تفعيل')}
+                        </button>
+                      )}
+                    </li>
+                  ))}
+                </ul>
+              </section>
+            </div>
+            {(ready.view?.capabilities || []).some((c) => !c.on && c.id !== 'browser' && c.id !== 'commands') && <p className="tiny muted">{t('For some of these, your Mac asks you in a window of its own.', 'في بعضها يسألك الماك في نافذة خاصة به.')}</p>}
+            <button type="button" className="btn primary lg signin-btn" onClick={() => finish(ending)}>
+              {t('Continue', 'متابعة')}
+            </button>
           </>
         ) : step === 'choose' ? (
           <>

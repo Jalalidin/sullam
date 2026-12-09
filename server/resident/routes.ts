@@ -26,7 +26,9 @@ import { icsOf, targetFor, targets } from './calendar.ts';
 import { snoozeReminder, snoozeUntil } from './remind.ts';
 import { LongError, resumeLong, startLong, stopLong, LONG_AT_ONCE } from './long.ts';
 import { getLong, listLong, longPartMinutes } from './long-store.ts';
-import { LONG_MAX_HOURS, OPEN_TICKET, type LongRow } from './types.ts';
+import { LONG_MAX_HOURS, MISSION_MAX_HOURS, OPEN_TICKET, type LongRow } from './types.ts';
+import { termsLines } from '../agent/missions.ts';
+import { all as dbAll } from '../db.ts';
 import { ALWAYS_AFTER, backgroundOptions, getPrefs, setPrefs, type Prefs } from './prefs.ts';
 import { concernsFor, noticeConcerns, setUpkeepPrefs, storageView, trimSteps } from './upkeep.ts';
 import { can } from '../policy.ts';
@@ -591,10 +593,36 @@ residentRouter.post('/reminders/:id/reopen', (c) => {
 });
 
 // ---- long work -------------------------------------------------------------------------------------------
+/** What a mission's parts came to, from what was kept: questions it went on from, steps the second check allowed or refused. */
+function missionCounts(l: LongRow) {
+  const jobs = dbAll<{ job_id: string }>("SELECT job_id FROM resident_tickets WHERE json_extract(mandate_json, '$.long.id') = ? AND job_id IS NOT NULL", l.id).map((r) => r.job_id);
+  if (!jobs.length) return { assumed: 0, allowed: 0, refused: 0 };
+  const marks = jobs.map(() => '?').join(',');
+  const one = (sql: string) => dbAll<{ n: number }>(sql, ...jobs)[0]?.n || 0;
+  return {
+    assumed: one(`SELECT COUNT(*) AS n FROM questions WHERE job_id IN (${marks}) AND status = 'assumed'`),
+    allowed: one(`SELECT COUNT(*) AS n FROM action_reviews WHERE job_id IN (${marks}) AND decision = 'allow'`),
+    refused: one(`SELECT COUNT(*) AS n FROM action_reviews WHERE job_id IN (${marks}) AND decision = 'deny' AND overruled_at IS NULL`),
+  };
+}
+
 /** A run as the Agent page shows it: where it stands, its note, and what its current part is doing. */
 function longView(l: LongRow) {
   const part = l.status === 'running' ? R.listTickets(l.user_id, 60).find((t) => t.mandate.long?.id === l.id && OPEN_TICKET.includes(t.status)) : undefined;
+  const m = l.mission;
+  const day = new Date().toISOString().slice(0, 10);
   return {
+    mission: m
+      ? {
+          level: m.level,
+          terms: m.terms,
+          termsLines: termsLines(m.terms),
+          parked: m.parked,
+          sentToday: m.sent && m.sent.day === day ? m.sent.n : 0,
+          originThread: m.origin_thread,
+          ...missionCounts(l),
+        }
+      : null,
     id: l.id,
     title: l.title,
     brief: l.brief,
@@ -617,7 +645,7 @@ const longFail = (c: Context<AppEnv>, e: unknown) => {
   if (e instanceof LongError) return c.json({ error: e.message }, e.status as 400 | 404 | 409);
   throw e;
 };
-residentRouter.get('/long', (c) => c.json({ runs: listLong(c.get('user').id, 12).map(longView), maxHours: LONG_MAX_HOURS, partMinutes: longPartMinutes(), atOnce: LONG_AT_ONCE }));
+residentRouter.get('/long', (c) => c.json({ runs: listLong(c.get('user').id, 12).map(longView), maxHours: LONG_MAX_HOURS, missionMaxHours: MISSION_MAX_HOURS, partMinutes: longPartMinutes(), atOnce: LONG_AT_ONCE }));
 residentRouter.post('/long', async (c) => {
   const u = c.get('user');
   const b = await body(c);

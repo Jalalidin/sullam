@@ -82,6 +82,12 @@ const MAC_ONLY: Rule[] = [
   { methods: /^(PUT)$/, path: /^\/api\/mac\/access$/, when: (b) => b?.on !== false },
   // How freely Sullam acts on this Mac: raised at the Mac only; switching it off works anywhere.
   { methods: /^(PUT)$/, path: /^\/api\/mac\/level$/, when: (b) => b?.level !== 'off' },
+  // How far Sullam goes in the person's own work: "Act and report" is chosen at the Mac only; back to Draft from anywhere.
+  { methods: /^(PUT)$/, path: /^\/api\/act\/level$/, when: (b) => b?.level !== 'draft' },
+  // Switching on something Sullam can use (its browser, the Mac's apps): server/agent/ready.ts.
+  { methods: /^(POST)$/, path: /^\/api\/ready\/[^/]+$/ },
+  // Allowing a step the second check refused: at the computer, like raising the level.
+  { methods: /^(POST)$/, path: /^\/api\/reviews\/[^/]+\/overrule$/ },
   // Mail accounts with an app password are added on the Mac; removing one works anywhere.
   { methods: /^(POST|PUT|PATCH)$/, path: /^\/api\/mail\/accounts(\/|$)/ },
   { methods: /^(PATCH)$/, path: /^\/api\/folders\/[^/]+$/ },
@@ -92,6 +98,8 @@ const MAC_ONLY: Rule[] = [
   { methods: /^(POST|PUT)$/, path: /^\/api\/integrations\/(policy|tokens|servers(\/[^/]+(\/(connect|signin))?)?)$/ },
   // Sullam's own browser: switching it on or letting it act; switching it off is fine from anywhere.
   { methods: /^(PUT)$/, path: /^\/api\/browser\/settings$/, when: (b) => b?.mode !== 'off' },
+  // Its sign-in window opens on the Mac's screen.
+  { methods: /^(POST)$/, path: /^\/api\/browser\/window$/ },
   { methods: /^(POST|PATCH)$/, path: /^\/api\/connectors(\/|$)/ },
   { methods: /^(PUT|POST)$/, path: /^\/api\/web(\/test)?$/ },
   { methods: /^(POST)$/, path: /^\/api\/resident\/reach\/telegram(\/pair)?$/ },
@@ -111,6 +119,12 @@ const MAC_ONLY: Rule[] = [
 const OPEN_UNPAIRED = new Set(['/api/health', '/api/me', '/api/phone/pair', '/api/phone/session']);
 
 export const MAC_ONLY_ERROR = { error: 'Do this on your Mac, in the Sullam app.', macOnly: true } as const;
+export const MAC_ONLY_AR = 'افعل ذلك على جهاز Mac، في تطبيق سُلّم.';
+/**
+ * Cards only the Mac may say yes to: one that switches something on (server/agent/ready.ts). Not from the phone
+ * door, not from a Telegram button. Anyone may say no, from anywhere.
+ */
+export const MAC_ONLY_TOOLS = new Set(['request_capability']);
 
 /** After the user is loaded: an unpaired phone can only pair, and a paired one cannot widen access. */
 export const phoneGate: MiddlewareHandler<AppEnv> = async (c, next) => {

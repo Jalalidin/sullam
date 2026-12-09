@@ -1,7 +1,8 @@
 // Runs Sullam's checks (stage 6B): most of them side by side, the ones that measure time or speed alone
 // afterwards so a busy machine cannot make them fail, and lists every failure at the end instead of
-// stopping at the first. Each check script already keeps its own throwaway data folder.
-// Usage: node --import tsx scripts/run-checks.mts [--full] [--jobs N] [--only name,name] [--verbose]
+// stopping at the first. Each check script keeps its own throwaway data folder; here they all land in one
+// scratch folder that is removed when the run ends, so nothing piles up in the system's temporary folder.
+// Usage: node --import tsx scripts/run-checks.mts [--full] [--jobs N] [--only name,name] [--verbose] [--keep]
 //   npm run test:core   the core checks
 //   npm test            the core checks, plus the ladder and any organisation's own pack in packs/ (git-ignored)
 import { spawn } from 'node:child_process';
@@ -49,6 +50,9 @@ const ownPackSteps = (id: string): Step[] => [
 const STEPS: Step[] = [
   check('e2e', { env: { ...FAST, SULLAM_PACK_DIR: 'packs/demo-municipal' } }),
   check('agent-check'),
+  check('act-check'),
+  check('mission-check'),
+  check('ready-check'),
   check('resident-check'),
   check('agent-chat-check'),
   check('mcp-local-check'),
@@ -111,6 +115,14 @@ const opt = (name: string) => {
 };
 const full = argv.includes('--full');
 const verbose = argv.includes('--verbose');
+// --keep leaves the scratch folder in place, to look at what a failing check left behind.
+const keep = argv.includes('--keep');
+const scratch = fs.mkdtempSync(path.join(os.tmpdir(), 'sullam-run-'));
+process.on('exit', () => {
+  if (keep) console.log(`\nScratch folder kept: ${scratch}`);
+  else fs.rmSync(scratch, { recursive: true, force: true });
+});
+for (const sig of ['SIGINT', 'SIGTERM'] as const) process.on(sig, () => process.exit(130));
 const only = opt('--only')?.split(',').map((s) => s.trim());
 const jobs = Math.max(1, Number(opt('--jobs')) || Math.min(6, Math.max(2, os.cpus().length - 2)));
 const picked = STEPS.filter((s) => (only ? only.includes(s.name) : full || !s.full));
@@ -137,7 +149,7 @@ function run(step: Step): Promise<Result> {
   return new Promise((resolve) => {
     // No check ever fetches the real voice models by itself (voice-ready-check uses a stand-in and its own switch),
     // and none sees the provider keys in this shell: each runs as on a computer with no AI key (see kit.mts).
-    const env = { SULLAM_VOICE_AUTO_FETCH: '0', ...dropProviderKeys({ ...process.env }), ...step.env };
+    const env = { SULLAM_VOICE_AUTO_FETCH: '0', ...dropProviderKeys({ ...process.env }), TMPDIR: scratch, TMP: scratch, TEMP: scratch, ...step.env };
     const child = spawn(process.execPath, step.args, { cwd: ROOT, env, stdio: ['ignore', 'pipe', 'pipe'] });
     let out = '';
     child.stdout.on('data', (d) => (out += d));

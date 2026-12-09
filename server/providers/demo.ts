@@ -13,7 +13,7 @@ import { composeSystems, planSystems } from './demo-systems.ts';
 import { askedToRemember, noteFromSentence } from '../memory/phrases.ts';
 import { examples, isPersonal } from '../workspace.ts';
 import { isDemo } from '../demoFlag.ts';
-import { CHECK_HEAD, COMPACT_HEAD, MEETING_HEAD, SUMMARY_HEAD } from '../agent/prompts.ts';
+import { CHECK_HEAD, COMPACT_HEAD, MEETING_HEAD, REVIEW_HEAD, SUMMARY_HEAD } from '../agent/prompts.ts';
 import { getTool } from '../agent/tools.ts';
 
 const ARABIC = /[\u0600-\u06FF]/;
@@ -632,6 +632,9 @@ function demoVerdict(body: string) {
   return JSON.stringify({ points: Array.from({ length: n }, (_, i) => ({ n: i + 1, met: answered, why: answered ? 'Covered in the answer' : 'There is no answer' })) });
 }
 
+/** The offline model as the second check (server/agent/reviewer.ts): it cannot judge a step, so it leaves each one to the person. */
+const demoReview = () => JSON.stringify({ risk: 'medium', authorised: false, decision: 'ask', reason: 'The offline model cannot judge this step.' });
+
 /** The offline model's summary: the summary so far, then one short line per message. */
 /** Making room in long work: which tools ran, from the steps given. */
 function demoCompact(body: string) {
@@ -712,9 +715,9 @@ export const demoAdapter: ProviderAdapter = {
       const inputTokens = Math.round((req.messages.reduce((n, m) => n + text(m).length, 0) + (req.tools?.length ? JSON.stringify(req.tools).length : 0)) / 4);
       // Sullam's own housekeeping calls: the check before "done", the running summary of a long chat, meeting notes.
       const head = req.messages[0]?.role === 'system' ? text(req.messages[0]) : '';
-      if (head.startsWith(CHECK_HEAD) || head.startsWith(SUMMARY_HEAD) || head.startsWith(MEETING_HEAD) || head.startsWith(COMPACT_HEAD)) {
+      if (head.startsWith(CHECK_HEAD) || head.startsWith(SUMMARY_HEAD) || head.startsWith(MEETING_HEAD) || head.startsWith(COMPACT_HEAD) || head.startsWith(REVIEW_HEAD)) {
         const body = text(req.messages[req.messages.length - 1]);
-        const out = head.startsWith(CHECK_HEAD) ? demoVerdict(body) : head.startsWith(MEETING_HEAD) ? demoNotes(body) : head.startsWith(COMPACT_HEAD) ? demoCompact(body) : demoSummary(body);
+        const out = head.startsWith(REVIEW_HEAD) ? demoReview() : head.startsWith(CHECK_HEAD) ? demoVerdict(body) : head.startsWith(MEETING_HEAD) ? demoNotes(body) : head.startsWith(COMPACT_HEAD) ? demoCompact(body) : demoSummary(body);
         if (!(yield* stream(out, req.signal))) return;
         yield { type: 'usage', inputTokens, outputTokens: Math.round(out.length / 4) };
         yield { type: 'done', stopReason: 'stop' };

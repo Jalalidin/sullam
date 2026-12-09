@@ -3,11 +3,12 @@
 // engines in the order they are tried, a test, and (for an administrator) a search key.
 import { ApiError, errorText } from '../../lib/errors.ts';
 import { useEffect, useState } from 'react';
-import { api, useApi } from '../../lib/api.ts';
+import { api, onPhone, useApi } from '../../lib/api.ts';
 import { canPickFolder, canReveal, reveal, shareFolder, type FoldersView } from '../../lib/folders.ts';
 import { useI18n } from '../../lib/i18n.tsx';
 import { Link } from '../../lib/router.tsx';
-import { ErrorNote, Icon, Loading, Seg, Spinner, Switch, cx, toast, toastError } from '../../ui/index.tsx';
+import { ErrorNote, Icon, Loading, Seg, Spinner, Switch, cx, rungLabel, toast, toastError } from '../../ui/index.tsx';
+import { actHeldWhy, useActLevel, type ActLevel } from '../../agent/useActLevel.ts';
 import { CardHead, Head, useLive, type Bi2 } from './shared.tsx';
 import { MacAccessCard, showMacAccess } from './MacAccess.tsx';
 import { MacActCard } from './MacAct.tsx';
@@ -42,6 +43,7 @@ export function Tools() {
     <div className="admin-stack">
       <Head id="tools" />
       {showMacAccess() && <MacAccessCard />}
+      <ActLevelCard />
       {personal && <MacActCard />}
       {personal && <LadderCard />}
       <FoldersCard />
@@ -57,6 +59,87 @@ export function Tools() {
       <AlwaysCard />
       {!personal && <RulesCard />}
     </div>
+  );
+}
+
+/**
+ * How far Sullam goes in the person's own chats and tasks: Draft, or Act and report (server/agent/level.ts).
+ * The switch in an assistant's details pane shows the same setting (agent/useActLevel.ts keeps the two in step). Shown only
+ * where "Act and report" is offered. Under it: what stays the person's own decision at every level.
+ */
+function ActLevelCard() {
+  const { t, lang } = useI18n();
+  const { view, busy, error, choose } = useActLevel();
+  if (!view?.offered) return null;
+  const why = actHeldWhy(view, t);
+  const lines: Record<ActLevel, string> = {
+    draft: t(
+      'Sullam prepares the work. Each step that changes or sends something waits for your OK, and you see exactly what will happen first.',
+      'يُعدّ سُلّم العمل. كل خطوة تغيّر شيئًا أو ترسله تنتظر موافقتك، وترى قبلها ما سيحدث بالضبط.',
+    ),
+    act: t(
+      'Sullam does the work and tells you afterwards what it did. A second check, done by another AI model, looks at each step that reaches outside: it allows the step, refuses it, or leaves it to you. A refused step is shown in the steps of the work, where you can still choose “Do it anyway”.',
+      'ينفّذ سُلّم العمل ثم يخبرك بما فعل. يراجع الفحص الثاني، ويجريه نموذج ذكاء اصطناعي آخر، كل خطوة تصل إلى الخارج: فيسمح بها أو يرفضها أو يتركها لك. تظهر الخطوة المرفوضة ضمن خطوات العمل، ويمكنك هناك أن تختار «نفّذها على أي حال».',
+    ),
+  };
+  return (
+    <section className="card set-card">
+      <div className="set-row">
+        <div className="set-txt">
+          <b>{t('How far Sullam goes in your own work', 'إلى أي حد يمضي سُلّم في عملك')}</b>
+          <span>{lines[view.chosen]}</span>
+          <span>
+            {t(
+              'You can choose Act and report only at the computer Sullam runs on. You can go back to Draft from anywhere, and that counts from the very next step.',
+              'لا يمكن اختيار «تنفيذ وإبلاغ» إلا من الجهاز الذي يعمل عليه سُلّم. أما العودة إلى «مسودة» فممكنة من أي مكان، وتسري من الخطوة التالية مباشرة.',
+            )}
+          </span>
+        </div>
+        {/* On the phone Act cannot be chosen (the server refuses it), only left: so the choice shows only once it is Act. */}
+        {(!onPhone() || view.chosen === 'act') && (
+          <Seg<ActLevel>
+            value={view.chosen}
+            onChange={(l) => l !== view.chosen && void choose(l)}
+            options={[
+              { id: 'draft', label: rungLabel('draft', lang) },
+              { id: 'act', label: rungLabel('act', lang) },
+            ]}
+          />
+        )}
+      </div>
+      {(why || error) && (
+        <div className="set-row">
+          <div className="read-status bad grow" role={error ? 'alert' : 'status'}>
+            <span className="dot attention" />
+            <span className="grow">{error || why}</span>
+            {!error && view.paused && !onPhone() && (
+              <button type="button" className="btn sm" disabled={busy} onClick={() => void choose('act')}>
+                {busy ? <Spinner /> : <Icon name="rotate-ccw" />}
+                {t('Start it again', 'شغّله من جديد')}
+              </button>
+            )}
+            {!error && !view.paused && (
+              <Link to="/settings/me" className="btn sm">
+                {t('Connect a model', 'اربط نموذجًا')}
+              </Link>
+            )}
+          </div>
+        </div>
+      )}
+      <div className="set-row">
+        <div className="set-txt">
+          <b>{t('Always your own decision', 'قرارك أنت دائمًا')}</b>
+          <span>{t('At every level, Sullam leaves these to you:', 'في كل المستويات يترك سُلّم هذه الأمور لك:')}</span>
+          <ul className="tiny muted col gap-4 browser-rules">
+            <li>{t('Paying', 'الدفع')}</li>
+            <li>{t('Solving “are you human” checks', 'حلّ اختبارات «هل أنت إنسان»')}</li>
+            <li>{t('Typing passwords and codes', 'كتابة كلمات المرور والرموز')}</li>
+            <li>{t('Deleting for good', 'الحذف النهائي')}</li>
+            <li>{t('Changing Sullam’s own permissions', 'تغيير أذونات سُلّم نفسه')}</li>
+          </ul>
+        </div>
+      </div>
+    </section>
   );
 }
 
@@ -83,6 +166,8 @@ interface BrowserView {
   why: string;
   canShow: boolean;
   canEdit: boolean;
+  /** Sites where Sullam only prepares: the last step is always the person's (server/browser/tools.ts). */
+  prepareOnly: string[];
 }
 
 /** Sullam's own browser (stages 5C and 5D): off, reading pages, or reading and acting with approval. */
@@ -90,8 +175,34 @@ function BrowserCard({ personal }: { personal: boolean }) {
   const { t } = useI18n();
   const b = useApi<BrowserView>('browser/settings');
   const [busy, setBusy] = useState<string | null>(null);
+  const [site, setSite] = useState('');
+  const [prep, setPrep] = useState('');
   if (!b.data) return null;
   const d = b.data;
+  const savePrep = async (sites: string[]) => {
+    setBusy('prep');
+    try {
+      b.setData(await api<BrowserView>('browser/prepare-only', { method: 'PUT', body: { sites } }));
+      setPrep('');
+    } catch (e) {
+      toastError(e);
+    } finally {
+      setBusy(null);
+    }
+  };
+  const signIn = async () => {
+    if (!site.trim()) return;
+    setBusy('window');
+    try {
+      const r = await api<{ site: string }>('browser/window', { body: { url: site.trim() } });
+      setSite('');
+      toast(t(`Sullam’s browser is open on ${r.site}. Sign in there, then close the window.`, `متصفح سُلّم مفتوح على ${r.site}. سجّل الدخول هناك ثم أغلق النافذة.`), { tone: 'ok' });
+    } catch (e) {
+      toastError(e);
+    } finally {
+      setBusy(null);
+    }
+  };
   const set = async (mode: BrowserView['mode']) => {
     setBusy('mode');
     try {
@@ -122,8 +233,8 @@ function BrowserCard({ personal }: { personal: boolean }) {
         title={t('Sullam’s own browser', 'متصفح سُلّم الخاص')}
         sub={
           personal
-            ? t('A browser of its own, apart from yours, for pages that need a real browser: Sullam reads them as they appear and, if you allow it, clicks and fills in with your OK.', 'متصفح خاص به، منفصل عن متصفحك، للصفحات التي تحتاج متصفحًا حقيقيًا: يقرؤها سُلّم كما تظهر، وإن سمحت، ينقر ويملأ بموافقتك.')
-            : t('A browser of Sullam’s own, apart from everyone’s, for pages that need a real browser. It reads pages as they appear and, if allowed, clicks and fills in with approval.', 'متصفح خاص بسُلّم، منفصل عن متصفحات الجميع، للصفحات التي تحتاج متصفحًا حقيقيًا. يقرأ الصفحات كما تظهر، وإن سُمح له، ينقر ويملأ بموافقة.')
+            ? t('A browser of its own, apart from yours, for pages that need a real browser: Sullam reads them as they appear and, if you allow it, clicks, fills in and sends forms within the level you set.', 'متصفح خاص به، منفصل عن متصفحك، للصفحات التي تحتاج متصفحًا حقيقيًا: يقرؤها سُلّم كما تظهر، وإن سمحت، ينقر ويملأ ويرسل النماذج ضمن المستوى الذي تحدده.')
+            : t('A browser of Sullam’s own, apart from everyone’s, for pages that need a real browser. It reads pages as they appear and, if allowed, clicks, fills in and sends forms within each person’s level.', 'متصفح خاص بسُلّم، منفصل عن متصفحات الجميع، للصفحات التي تحتاج متصفحًا حقيقيًا. يقرأ الصفحات كما تظهر، وإن سُمح له، ينقر ويملأ ويرسل النماذج ضمن مستوى كل شخص.')
         }
       />
       <div className="card-body col gap-12">
@@ -145,10 +256,65 @@ function BrowserCard({ personal }: { personal: boolean }) {
             />
             <ul className="tiny muted col gap-4 browser-rules">
               <li>{t('Every page it opens goes through the same checks as a link you paste: nothing inside your network, nothing your settings block.', 'كل صفحة يفتحها تمر بالفحوص نفسها التي يمر بها رابط تلصقه: لا شيء داخل شبكتك، ولا شيء تمنعه إعداداتك.')}</li>
-              <li>{t('Acting asks you each time, unless you choose “Always allow” on that site. Paying, signing in, sending, deleting and accepting are always asked.', 'التصرف يسألك في كل مرة، ما لم تختر «السماح دائمًا» على ذلك الموقع. والدفع وتسجيل الدخول والإرسال والحذف والقبول يُسأل عنها دائمًا.')}</li>
+              <li>{t('At “Draft”, acting asks you each time, unless you choose “Always allow” on that site. At “Act and report”, a second check looks at each step that sends, applies or accepts, and Sullam goes on without asking.', 'في مستوى «مسودة» يسألك التصرف في كل مرة، ما لم تختر «السماح دائمًا» على ذلك الموقع. وفي مستوى «تنفيذ وإبلاغ» ينظر فحص ثانٍ في كل خطوة ترسل أو تقدّم أو تقبل، ويمضي سُلّم دون سؤال.')}</li>
+              <li>{t('At every level paying, signing in and deleting stay yours, and a check that a person is there is handed to you.', 'في كل مستوى يبقى الدفع وتسجيل الدخول والحذف لك، وأي تحقق من وجود إنسان يُسلَّم إليك.')}</li>
               <li>{d.canShow ? t('It never types passwords or card numbers: it shows you its window and you type them yourself.', 'لا يكتب كلمات المرور أو أرقام البطاقات أبدًا: يُظهر لك نافذته فتكتبها بنفسك.') : t('It never types passwords or card numbers. Sites that need you to sign in work in the Sullam app for Mac.', 'لا يكتب كلمات المرور أو أرقام البطاقات أبدًا. المواقع التي تحتاج تسجيل دخولك تعمل في تطبيق سُلّم لماك.')}</li>
             </ul>
             {capped && <span className="tiny muted">{t('Your IT team limits it on this computer.', 'يقيّده فريق التقنية على هذا الجهاز.')}</span>}
+            {d.canShow && d.mode !== 'off' && (
+              <div className="col gap-4">
+                <form
+                  className="rules-add"
+                  onSubmit={(e) => {
+                    e.preventDefault();
+                    void signIn();
+                  }}
+                >
+                  <input className="input" dir="ltr" value={site} onChange={(e) => setSite(e.target.value)} placeholder={t('A site to sign in to, e.g. example.com', 'موقع لتسجيل الدخول إليه، مثل example.com')} aria-label={t('A site to sign in to', 'موقع لتسجيل الدخول إليه')} />
+                  <button className="btn sm" type="submit" disabled={!!busy || !site.trim()}>
+                    {busy === 'window' ? <Spinner /> : <Icon name="log-in" />}
+                    {t('Open it to sign in', 'افتحه لتسجيل الدخول')}
+                  </button>
+                </form>
+                <span className="tiny muted">{t('Sullam’s browser opens on that site in a window and you sign in yourself. Sullam does not see what you type, and it stays signed in there for later work.', 'يفتح متصفح سُلّم ذلك الموقع في نافذة وتسجّل الدخول بنفسك. لا يرى سُلّم ما تكتبه، ويبقى مسجّلًا هناك للأعمال اللاحقة.')}</span>
+              </div>
+            )}
+            {d.mode === 'act' && (
+              <div className="col gap-4">
+                <span className="small">
+                  <b>{t('Prepare only', 'التجهيز فقط')}</b>
+                </span>
+                <span className="tiny muted">{t('These sites’ terms do not allow programs to apply or send for you. Sullam reads and fills in everything there, and the last step is always yours.', 'لا تسمح شروط هذه المواقع للبرامج بالتقديم أو الإرسال نيابةً عنك. يقرأ سُلّم ويملأ كل شيء فيها، وتبقى الخطوة الأخيرة لك دائمًا.')}</span>
+                <div className="row gap-4 wrap">
+                  {d.prepareOnly.map((x) => (
+                    <span key={x} className="badge outline" dir="ltr">
+                      {x}
+                      {d.canEdit && (
+                        <button type="button" className="ag-link" disabled={!!busy} onClick={() => void savePrep(d.prepareOnly.filter((y) => y !== x))} aria-label={t(`Take ${x} off`, `إزالة ${x}`)} title={t('Take it off (at the computer Sullam runs on)', 'إزالته (من الجهاز الذي يعمل عليه سُلّم)')}>
+                          <Icon name="x" size={11} />
+                        </button>
+                      )}
+                    </span>
+                  ))}
+                  {!d.prepareOnly.length && <span className="tiny muted">{t('No sites.', 'لا مواقع.')}</span>}
+                </div>
+                {d.canEdit && (
+                  <form
+                    className="rules-add"
+                    onSubmit={(e) => {
+                      e.preventDefault();
+                      if (prep.trim()) void savePrep([...d.prepareOnly, prep.trim()]);
+                    }}
+                  >
+                    <input className="input" dir="ltr" value={prep} onChange={(e) => setPrep(e.target.value)} placeholder={t('Add a site, e.g. example.com', 'أضف موقعًا، مثل example.com')} aria-label={t('A site where Sullam only prepares', 'موقع يكتفي فيه سُلّم بالتجهيز')} />
+                    <button className="btn sm" type="submit" disabled={!!busy || !prep.trim()}>
+                      {busy === 'prep' ? <Spinner /> : <Icon name="plus" />}
+                      {t('Add', 'إضافة')}
+                    </button>
+                  </form>
+                )}
+              </div>
+            )}
             <div className="row gap-8">
               <button className="btn sm" disabled={!!busy} onClick={() => void forget()}>
                 {busy === 'forget' ? <Spinner /> : <Icon name="rotate-ccw" />}

@@ -130,32 +130,41 @@ macRouter.put('/level', async (c) => {
   return c.json({ ok: true, level: macLevel(u.id) });
 });
 
-macRouter.post('/allow', async (c) => {
-  const u = c.get('user');
-  const b = (await c.req.json().catch(() => ({}))) as any;
-  if (!isKind(b?.kind)) return c.json({ error: 'Name calendar, reminders, contacts, notes or mail.' }, 400);
-  if (!mayConnect(u)) return c.json({ error: 'An administrator connects the apps on this Mac.' }, 403);
-  if (!kindOn(b.kind)) return c.json({ error: 'This works in the Sullam app on a Mac.' }, 400);
-  const kind = b.kind as MacKind;
+/**
+ * Switches one of the Mac's apps on for this person: macOS asks them at the Mac when it has not decided yet.
+ * Used by Settings (below) and by the card in a chat (server/agent/ready.ts).
+ */
+export async function connectApp(u: { id: string; name: string; roles: string[] }, kind: MacKind): Promise<{ ok: true } | { ok: false; status: 400 | 403 | 409; error: string; macos?: string }> {
+  if (!mayConnect(u)) return { ok: false, status: 403, error: 'An administrator connects the apps on this Mac.' };
+  if (!kindOn(kind)) return { ok: false, status: 400, error: 'This works in the Sullam app on a Mac.' };
   try {
     if (helperKinds.has(kind)) {
       // Asked only when macOS has not decided; an app already allowed is simply switched on.
       const now = (await statusAll(true))[kind];
       const s = now === 'granted' ? { [kind]: now } : await mac<Record<string, string>>('request', { kind }, 300_000);
       forget();
-      if (s[kind] !== 'granted') return c.json({ ok: false, macos: s[kind], error: blockedText(new MacError(s[kind] || 'denied', kind, ''), kind) }, 409);
+      if (s[kind] !== 'granted') return { ok: false, status: 409, macos: s[kind], error: blockedText(new MacError(s[kind] || 'denied', kind, ''), kind) };
     } else {
       await (kind === 'mail' ? probeMail() : probeNotes());
       noteScript(kind as 'notes' | 'mail', 'granted');
     }
   } catch (e) {
     if ((kind === 'notes' || kind === 'mail') && e instanceof MacError && e.code === 'denied') noteScript(kind as 'notes' | 'mail', 'denied');
-    return c.json({ ok: false, error: blockedText(e, kind) }, 409);
+    return { ok: false, status: 409, error: blockedText(e, kind) };
   }
   const r = setOn(u.id, kind, true);
-  if (r.error) return c.json({ error: r.error }, 409);
+  if (r.error) return { ok: false, status: 409, error: r.error };
   record({ actor: u.id, actorType: 'user', action: 'mac.connected', subject: kind, summary: `${u.name} let Sullam use ${APP_NAME[kind]} on this Mac`, data: { kind } });
-  return c.json({ ok: true });
+  return { ok: true };
+}
+
+macRouter.post('/allow', async (c) => {
+  const u = c.get('user');
+  const b = (await c.req.json().catch(() => ({}))) as any;
+  if (!isKind(b?.kind)) return c.json({ error: 'Name calendar, reminders, contacts, notes or mail.' }, 400);
+  const r = await connectApp(u, b.kind as MacKind);
+  if (r.ok) return c.json({ ok: true });
+  return c.json(r.status === 409 ? { ok: false, ...(r.macos ? { macos: r.macos } : {}), error: r.error } : { error: r.error }, r.status);
 });
 
 macRouter.put('/access', async (c) => {
