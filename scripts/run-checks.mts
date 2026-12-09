@@ -84,6 +84,7 @@ const STEPS: Step[] = [
   check('backup-check'),
   check('phone-desktop-check', { env: {} }),
   check('desktop-check', { env: {} }),
+  check('desktop-guard-check', { env: {} }),
   check('provider-check', { env: {} }),
   check('facts-check', { env: {} }),
   { name: 'check-pack', args: ['scripts/check-pack.mjs'] },
