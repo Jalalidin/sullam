@@ -9,6 +9,7 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
+import { dropProviderKeys } from './kit.mts';
 
 const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
 
@@ -132,8 +133,10 @@ interface Result {
 function run(step: Step): Promise<Result> {
   const t0 = Date.now();
   return new Promise((resolve) => {
-    // No check ever fetches the real voice models by itself (voice-ready-check uses a stand-in and its own switch).
-    const child = spawn(process.execPath, step.args, { cwd: ROOT, env: { SULLAM_VOICE_AUTO_FETCH: '0', ...process.env, ...step.env }, stdio: ['ignore', 'pipe', 'pipe'] });
+    // No check ever fetches the real voice models by itself (voice-ready-check uses a stand-in and its own switch),
+    // and none sees the provider keys in this shell: each runs as on a computer with no AI key (see kit.mts).
+    const env = { SULLAM_VOICE_AUTO_FETCH: '0', ...dropProviderKeys({ ...process.env }), ...step.env };
+    const child = spawn(process.execPath, step.args, { cwd: ROOT, env, stdio: ['ignore', 'pipe', 'pipe'] });
     let out = '';
     child.stdout.on('data', (d) => (out += d));
     child.stderr.on('data', (d) => (out += d));

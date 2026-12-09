@@ -6,7 +6,10 @@
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
+import { dropProviderKeys } from './kit.mts';
 
+// No AI key from the shell: with one, "update the price" would be searched on the web before the scripted model starts.
+dropProviderKeys();
 process.env.SULLAM_DATA_DIR = fs.mkdtempSync(path.join(os.tmpdir(), 'sullam-folders-data-'));
 process.env.SULLAM_PACK_DIR ??= 'packs/demo-municipal';
 process.env.SULLAM_DEMO_FAST ??= '1';
