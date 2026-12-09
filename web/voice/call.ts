@@ -81,6 +81,8 @@ export interface Session {
   /** A call on this computer run by the server with the open-source voice (providers/stream.ts). */
   stream?: boolean;
   note?: string;
+  /** The realtime voices the server passed over at the start: a later fallback never asks them again. */
+  passedOver?: ('gemini' | 'xai')[];
   /** The basic voice on this computer: where the natural one stands. */
   basic?: 'coming' | 'get';
 }
@@ -143,6 +145,8 @@ let ctx: CallCtx | null = null;
 let micLevel = 0;
 /** Changes with every call, so work left over from an ended call cannot touch the next one. */
 let gen = 0;
+/** The realtime voices that did not connect in the call in progress: the server passes over them. */
+let failed: ('gemini' | 'xai')[] = [];
 
 function watch(jobId: string, on: JobEvents) {
   return hub.subscribe({
@@ -213,11 +217,14 @@ function begin(s: Session, my: number, opts: { aliasId: string | null; lang: 'en
       if (ruleIsStale()) return c.fail('reload');
       engine?.stop();
       engine = null;
-      api<Session>('voice/session', { body: { callId: s.callId, engine: 'local', lang: opts.lang } }).then(
-        (local) => {
+      // Every realtime voice that did not connect in this call is passed over: on Automatic the server names the
+      // other realtime voice if there is one, otherwise the voice on this computer.
+      if (s.engine !== 'local' && !failed.includes(s.engine)) failed.push(s.engine);
+      api<Session>('voice/session', { body: { callId: s.callId, skip: failed, engine: 'local', lang: opts.lang } }).then(
+        (next) => {
           if (my !== gen) return;
-          set({ engine: 'local', fellBack: note || 'The realtime voice did not connect.' });
-          begin(local, my, opts);
+          set({ engine: next.engine, fellBack: note || next.note || 'The realtime voice did not connect.' });
+          begin({ ...next, note: '' }, my, opts);
         },
         () => c.fail('lost', note),
       );
@@ -264,6 +271,7 @@ export const call = {
       return;
     }
     const my = ++gen;
+    failed = [];
     audio = opts.audio || null;
     set({ ...IDLE, status: 'connecting', threadId: opts.threadId || null, startedAt: Date.now() });
     // The microphone and the call open together, so the first words are heard as soon as the line is up.
@@ -312,6 +320,7 @@ export const call = {
       return set({ ...IDLE, problem: reason === 'none' || reason === 'no-local' || reason === 'held' ? reason : (e as any)?.status === 409 ? 'off' : 'failed', detail: errorText(e) });
     }
     player = new Player(audio?.ctx);
+    failed = [...(s.value.passedOver || [])];
     begin(s.value, my, { aliasId: opts.aliasId || null, lang: opts.lang || 'en' });
     const kept = early;
     early = null as unknown as Float32Array[];

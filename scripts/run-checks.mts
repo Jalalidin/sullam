@@ -86,6 +86,7 @@ const STEPS: Step[] = [
   check('desktop-check', { env: {} }),
   check('desktop-guard-check', { env: {} }),
   check('provider-check', { env: {} }),
+  check('env-keys-check', { env: {} }),
   check('facts-check', { env: {} }),
   { name: 'check-pack', args: ['scripts/check-pack.mjs'] },
   { name: 'lint-pack', args: tsx('scripts/lint-pack.mts', 'packs/demo-municipal', 'packs/starter') },

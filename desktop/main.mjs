@@ -113,12 +113,17 @@ function saveSettings(patch) {
 // or their own installers would look missing. The login shell is asked at once, in the background
 // (desktop/shell-path.mjs): the window opens meanwhile, and only the server, which needs the PATH to find those
 // tools, waits for the answer. A shell that has not answered within five seconds is left, and the usual places
-// are used.
+// are used. The same question asks for the Grok and Gemini keys, which the Dock does not pass on either: the
+// server connects a key it has not met before (server/providers/index.ts), so a key kept in a shell profile
+// makes calls work without pasting it. A key already set for the app is left alone; the values go only into the
+// server's environment and are never logged.
+const SHELL_KEYS = ['XAI_API_KEY', 'GEMINI_API_KEY'];
 const pathReady =
   !FIRST || process.platform === 'win32'
     ? Promise.resolve()
-    : askLoginShell().then((r) => {
+    : askLoginShell({ keys: SHELL_KEYS }).then((r) => {
         process.env.PATH = mergePath(process.env.PATH, r.dirs);
+        for (const [name, value] of Object.entries(r.values)) if (!process.env[name]) process.env[name] = value;
         timeline.mark('path');
         timeline.note('shell', { status: r.status, ms: r.ms });
         if (r.status !== 'ok') desktopLog(`the login shell gave no PATH (${r.status} after ${r.ms} ms); the usual places are used`);

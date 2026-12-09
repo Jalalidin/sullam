@@ -40,6 +40,8 @@ auth:
 # On first start, model keys found in the environment become admin-managed connections:
 #   ANTHROPIC_API_KEY (+ ANTHROPIC_MODEL), OPENAI_API_KEY (+ OPENAI_MODEL),
 #   XAI_API_KEY (+ XAI_MODEL), GEMINI_API_KEY (+ GEMINI_MODEL)
+# XAI_API_KEY and GEMINI_API_KEY (the realtime voices of a call) are also connected on a later
+# start that first sees them, once each. The desktop app reads those two from the login shell too.
 # Azure OpenAI, Vertex AI, Bedrock, Ollama, vLLM, LM Studio and any OpenAI- or
 # Anthropic-compatible endpoint are added in Admin → Models.
 bootstrapModels: true

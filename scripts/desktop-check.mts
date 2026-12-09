@@ -53,6 +53,19 @@ check('a profile that leaves a program running does not hold the answer', linger
 
 check('a shell that prints nothing has failed', (await askLoginShell({ shell: shellFile('silent.sh', 'exit 1') })).status === 'failed');
 check('a shell that is not there has failed, without throwing', (await askLoginShell({ shell: path.join(tmp, 'no-such-shell') })).status === 'failed');
+check('asked for no variables, it gives none', Object.keys(quick.values).length === 0, quick.values);
+
+// The Grok and Gemini keys from the profile (main.mjs passes them to the server, which connects a key it has not
+// met). The stand-in shell runs the very command it is given, with its own made-up values.
+const keyShell = (name: string, values: string) => shellFile(name, `echo "profile noise"; export PATH=/k/bin; ${values}; eval "$2"`);
+const keys = await askLoginShell({ shell: keyShell('keys.sh', 'export XAI_API_KEY=xai-made-up-0123456789 GEMINI_API_KEY=AIza-made-up-9876543210'), keys: ['XAI_API_KEY', 'GEMINI_API_KEY'] });
+check('asked for the keys, it gives the PATH and both values', keys.status === 'ok' && keys.dirs.join(':') === '/k/bin' && keys.values.XAI_API_KEY === 'xai-made-up-0123456789' && keys.values.GEMINI_API_KEY === 'AIza-made-up-9876543210', { status: keys.status, dirs: keys.dirs, names: Object.keys(keys.values) });
+const partial = await askLoginShell({ shell: keyShell('partial.sh', 'export GEMINI_API_KEY="has spaces in it"'), keys: ['XAI_API_KEY', 'GEMINI_API_KEY'] });
+check('a variable the profile lacks, or one that does not look like a key, is left out', partial.status === 'ok' && Object.keys(partial.values).length === 0 && partial.dirs[0] === '/k/bin', { names: Object.keys(partial.values) });
+const odd = await askLoginShell({ shell: keyShell('odd.sh', 'export XAI_API_KEY=xai-made-up-0123456789'), keys: ['XAI_API_KEY', 'bad name; rm', 'lower'] });
+check('only names in capitals are asked for', odd.status === 'ok' && Object.keys(odd.values).join() === 'XAI_API_KEY', { names: Object.keys(odd.values) });
+const strict = await askLoginShell({ shell: keyShell('nounset.sh', 'set -u; export GEMINI_API_KEY=AIza-made-up-9876543210'), keys: ['XAI_API_KEY', 'GEMINI_API_KEY'] });
+check('a profile with nounset (set -u) and a key it lacks still gives the PATH and the key it has', strict.status === 'ok' && strict.dirs[0] === '/k/bin' && Object.keys(strict.values).join() === 'GEMINI_API_KEY', { status: strict.status, dirs: strict.dirs, names: Object.keys(strict.values) });
 
 const merged = mergePath('/usr/bin:/bin:/tools/bin', ['/tools/bin', '/opt/x/bin'], '/Users/me').split(':');
 check("the shell's folders come first, then the app's own, then the usual places, each once", merged.slice(0, 4).join(':') === '/tools/bin:/opt/x/bin:/usr/bin:/bin' && merged.includes('/opt/homebrew/bin') && merged.includes('/Users/me/.local/bin') && new Set(merged).size === merged.length, merged);
