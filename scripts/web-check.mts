@@ -7,7 +7,10 @@ import fs from 'node:fs';
 import http from 'node:http';
 import os from 'node:os';
 import path from 'node:path';
+import { dropProviderKeys } from './kit.mts';
 
+// No AI key from the shell: each would be a search engine of its own, tried for real, ahead of the ones set up here.
+dropProviderKeys();
 process.env.SULLAM_DATA_DIR = fs.mkdtempSync(path.join(os.tmpdir(), 'sullam-web-'));
 process.env.SULLAM_PACK_DIR ??= 'packs/demo-municipal';
 process.env.SULLAM_DEMO_FAST ??= '1';

@@ -4,7 +4,10 @@
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
+import { dropProviderKeys } from './kit.mts';
 
+// No AI key from the shell: a Gemini or Grok key would become a connection, and a call on Automatic would go to it.
+dropProviderKeys();
 const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'sullam-voice-'));
 process.env.SULLAM_DATA_DIR = tmp;
 process.env.SULLAM_PACK_DIR ??= 'packs/demo-municipal';

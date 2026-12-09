@@ -14,6 +14,19 @@
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
+import { ENV_KEYS } from '../server/providers/envKeys.ts';
+
+/**
+ * Takes out of `env` the provider keys Sullam would connect on its own (ANTHROPIC_API_KEY, GEMINI_API_KEY
+ * and the others in server/providers/envKeys.ts), so a check runs as on a computer with none. A real key
+ * in the shell would add a cloud model: questions about prices or today get searched before the scripted
+ * model starts, a call on Automatic goes to Gemini, and the owner's money is spent. Call it before the
+ * server is imported. The check runner does the same for every check it starts.
+ */
+export function dropProviderKeys(env: NodeJS.ProcessEnv = process.env): NodeJS.ProcessEnv {
+  for (const k of ENV_KEYS) delete env[k.env];
+  return env;
+}
 
 export interface KitOptions {
   /** Pack folder, default packs/demo-municipal. */
@@ -44,6 +57,7 @@ type Answer = (kind: 'approval' | 'question', item: any) => any;
 
 export async function bootKit(o: KitOptions = {}) {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'sullam-kit-'));
+  dropProviderKeys(); // first, so a check can still set a made-up key of its own in o.env
   process.env.SULLAM_DATA_DIR = dir;
   process.env.SULLAM_PACK_DIR ??= o.pack || 'packs/demo-municipal';
   process.env.SULLAM_DEMO_FAST ??= '1';

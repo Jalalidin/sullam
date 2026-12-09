@@ -7,7 +7,10 @@
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
+import { dropProviderKeys } from './kit.mts';
 
+// No AI key from the shell: with one there would be a fast web search, and the job below would search before the plan starts.
+dropProviderKeys();
 const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'sullam-speed-'));
 process.env.SULLAM_DATA_DIR = path.join(tmp, 'data');
 process.env.SULLAM_PACK_DIR ??= 'packs/demo-municipal';
