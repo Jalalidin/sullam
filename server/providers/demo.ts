@@ -595,6 +595,9 @@ function composeMemory(done: Done[], ar: boolean): string | null {
   const quoted = d.content.match(/"([^"]+)"/)?.[1];
   if (d.name === 'remember') {
     if (/^Already in memory/.test(d.content)) return ar ? `هذا محفوظ في الذاكرة من قبل: «${quoted}».` : `That is already in memory: “${quoted}”`;
+    // A related note is kept: the built-in model cannot tell a change from a second fact, so it asks.
+    if (/^Not saved yet: a related note/.test(d.content))
+      return ar ? `في الذاكرة ملاحظة قريبة من هذا: «${quoted}». هل تحل الملاحظة الجديدة محلها، أم أحتفظ بالاثنتين؟ لم أحفظ شيئًا بعد.` : `Memory already has a related note: “${quoted}”. Should the new note replace it, or should I keep both? Nothing is saved yet.`;
     if (!quoted) return d.content.replace(/ Tell the person.*$/, '');
     return ar ? `سأتذكّر ذلك: «${quoted}»\n\nيمكنك رؤيته أو تغييره أو حذفه من [صفحة الذاكرة](#/memory).` : `I'll remember that: “${quoted}”\n\nYou can see, change or remove it under [Memory](#/memory).`;
   }

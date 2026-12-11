@@ -284,6 +284,31 @@ check('“forget …” removes the matching note for good', /Removed from memor
   const offer = await remember.handler({ text: 'Lunch has moved to half past twelve.', replaces: base.data.id }, ctx(null, th.id));
   await as(NOURA, 'POST', `/api/memory/notes/${offer.data.id}/decline`);
   check('declining a waiting change leaves the note it would have replaced', S.getMemory(base.data.id)?.status === 'active' && S.getMemory(offer.data.id) === null, S.getMemory(base.data.id));
+
+  // A corrected fact replaces the old note instead of being kept beside it. The block names each note
+  // the model may change by a short handle; a related note stops the save until the model says which.
+  const home = await remember.handler({ text: 'Lives in Dubai.' }, ctx(null, null));
+  const h = S.handleOf(home.data.id);
+  const b1 = memoryBlock(NOURA) || '';
+  check('the block shows each of the person’s notes with its handle, and shared notes without one', b1.includes(`- [${h}] Lives in Dubai.`) && /\n- We close the books/.test(b1) && /replaces set to that note’s handle/.test(b1), b1);
+  check('the block is the same while the notes are', memoryBlock(NOURA) === b1);
+  const count = () => S.listNotes(NOURA).length;
+  const n1 = count();
+  const moved = await remember.handler({ text: 'Moved to Riyadh last month.' }, ctx(null, null));
+  check('a corrected fact is not saved beside the old one: the model is asked which it is', !moved.isError && count() === n1 && moved.data?.related?.[0]?.handle === h && moved.content.includes(`replaces: ${h}`) && /keep_both/.test(moved.content) && /"Lives in Dubai\."/.test(moved.content), moved.content);
+  const wrong = await remember.handler({ text: 'Moved to Riyadh last month.', replaces: 'n000000' }, ctx(null, null));
+  check('a handle that names none of the person’s notes replaces nothing and still asks', count() === n1 && !!wrong.data?.related, wrong.content);
+  const fixed = await remember.handler({ text: 'Moved to Riyadh last month.', replaces: `[${h}]` }, ctx(null, null));
+  const t5 = texts(await as(NOURA, 'GET', '/api/memory'));
+  check('called again with the handle, the new note replaces the old one', !fixed.isError && count() === n1 && t5.includes('Moved to Riyadh last month.') && !t5.includes('Lives in Dubai.') && S.getMemory(home.data.id)?.retired_by === fixed.data.id, t5);
+  check('and the block now holds only the new value', /Moved to Riyadh last month\./.test(memoryBlock(NOURA) || '') && !/Lives in Dubai/.test(memoryBlock(NOURA) || ''));
+  const arHome = await remember.handler({ text: 'أسكن في دبي.' }, ctx(null, null));
+  const arMoved = await remember.handler({ text: 'انتقلت إلى الرياض.' }, ctx(null, null));
+  check('in Arabic too', !arHome.isError && !!arMoved.data?.related?.some((r: any) => r.id === arHome.data.id), arMoved.content);
+  const second = await remember.handler({ text: 'Works from the Riverside office on Tuesdays.' }, ctx(null, null));
+  const both = await remember.handler({ text: 'Works from the Riverside office on Tuesdays.', keep_both: true }, ctx(null, null));
+  const t6 = texts(await as(NOURA, 'GET', '/api/memory'));
+  check('when both stay true, keep_both saves the new note beside the old one', !!second.data?.related && !both.isError && t6.includes('Works from the Riverside office on Tuesdays.') && t6.includes('Works from the Harbour View office.'), [second.content, t6]);
 }
 
 // 10. Memory by meaning (stage 4A): when the notes do not all fit, those that mean the same as the

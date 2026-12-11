@@ -12,7 +12,7 @@
 // person had forgotten leaves a fingerprint (memory_forgotten), so nothing learns it again.
 import crypto from 'node:crypto';
 import { registerMigration, all, get, run, uid, now, getSetting, setSetting } from '../db.ts';
-import { byMeaningOn, rankByMeaning, type MemoryHint } from './meaning.ts';
+import { byMeaningOn, ideasOf, rankByMeaning, type MemoryHint } from './meaning.ts';
 
 registerMigration(
   '130_memory',
@@ -339,6 +339,48 @@ export function alike(a: string, b: string) {
   return shared / (A.size + B.size - shared);
 }
 
+/**
+ * A note's short handle, shown before it in the memory block ([n3fa2c1]) so the model can name the
+ * note a changed fact replaces. Made from the id alone, so the block stays the same while the notes do.
+ */
+export const handleOf = (id: string) => 'n' + crypto.createHash('sha256').update(id).digest('hex').slice(0, 6);
+
+/** The one note in a list named by its id or its handle ("n3fa2c1", "[n3fa2c1]"); null if none or two match. */
+export function findNote<T extends Memory>(list: T[], ref: string): T | null {
+  const r = String(ref || '').trim().replace(/^\[|\]$/g, '');
+  if (!r) return null;
+  const hits = list.filter((n) => n.id === r || handleOf(n.id) === r);
+  return hits.length === 1 ? hits[0] : null;
+}
+
+/** How many words two notes must share to ask whether the new one changes the old one. */
+const RELATED = 0.3;
+/** Words that say a fact changed ("moved", "now", "no longer"), in both languages. */
+const CHANGED = /\b(now|moved|moving|relocated|no longer|any ?more|instead|switched|changed|since)\b|الآن|انتقل|لم يعد|لم تعد|بدلا|بدلًا|أصبح|صار|تغيّر|تغير/i;
+/**
+ * Notes that may hold an older value of the same fact, best first: those sharing many words with the
+ * new note, and, when the new note says something changed, those about the same idea (meaning.ts:
+ * "Moved to Riyadh" and "Lives in Dubai" are both about where the person lives).
+ */
+export function relatedNotes<T extends Memory>(list: T[], text: string): T[] {
+  const want = ideasOf(text);
+  const changed = CHANGED.test(text);
+  const score = (n: T) => {
+    const words = alike(n.text, text);
+    if (words >= RELATED || !changed || !want.size) return words;
+    const have = ideasOf(n.text);
+    let shared = 0;
+    for (const i of have) if (want.has(i)) shared++;
+    const ideas = shared / (have.size + want.size - shared);
+    return ideas >= 0.5 ? Math.max(ideas, words) : words;
+  };
+  return list
+    .map((n) => ({ n, s: score(n) }))
+    .filter((x) => x.s >= RELATED)
+    .sort((a, b) => b.s - a.s)
+    .map((x) => x.n);
+}
+
 export function kindOf(text: string): Kind {
   const s = text.toLowerCase();
   if (/^(when|if|before|after|from now on|always|never)\b|\b(must|should|do not|don't)\b/.test(s)) return 'instruction';
@@ -439,18 +481,19 @@ export function memoryBlock(userId: string, request?: string, agent?: { id: stri
   const lines: string[] = [];
   const read: string[] = [];
   let room = LIMITS.blockChars;
-  const take = (list: Memory[], max: number) => {
+  // Notes the model may change carry their handle; shared notes are an administrator's and carry none.
+  const take = (list: Memory[], max: number, handles = true) => {
     const out: string[] = [];
     for (const m of list.slice(0, max)) {
       if (room < m.text.length) break;
       room -= m.text.length + 3;
-      out.push(`- ${m.text}`);
+      out.push(handles ? `- [${handleOf(m.id)}] ${m.text}` : `- ${m.text}`);
       read.push(m.id);
     }
     return out;
   };
   if (sharedBrief) lines.push('About this team:', sharedBrief.slice(0, 1200), '');
-  const s = take(forRequest(shared, 15, room, request, hint), 15);
+  const s = take(forRequest(shared, 15, room, request, hint), 15, false);
   if (s.length) lines.push('Shared notes (for everyone here):', ...s, '');
   if (brief) lines.push('About the person, in their own words:', brief.slice(0, 1500), '');
   const p = take(forRequest(mine, LIMITS.blockNotes, room, request, hint), LIMITS.blockNotes);
@@ -470,6 +513,7 @@ export function memoryBlock(userId: string, request?: string, agent?: { id: stri
     '</memory>',
     // How to use memory: the remember tool's own description gives the details (whose note, a changed fact, secrets).
     '- Call remember when the person asks you to remember something or states a lasting preference or fact about themselves or their work, not for what only matters to this request; with about set to my_work for what you learned about doing your own job.',
+    '- When something they say changes a note above, call remember with replaces set to that note’s handle (the [n…] before it).',
     '- Call forget_memory when they ask you to forget something, and recall_memory when they ask what you remember.',
   ].join('\n');
 }
