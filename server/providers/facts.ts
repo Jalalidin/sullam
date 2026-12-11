@@ -15,6 +15,7 @@ import path from 'node:path';
 import { all, get, registerMigration, run } from '../db.ts';
 import type { Connection, ModelInfo, ProviderKind, RouteDecision } from './types.ts';
 import { keepsThinking } from './anthropic.ts';
+import { claudeThinking } from './effort.ts';
 
 registerMigration(
   '142_model_facts',
@@ -214,7 +215,8 @@ export function factsFor(conn: Pick<Connection, 'id' | 'kind' | 'residency'> & {
   f.maxOutput = Math.min(f.maxOutput, f.contextWindow);
   // Claude's thinking is sent back within a job (stage 2D) and is bound to the conversation it was written
   // in: such a conversation must only grow (no shortening of earlier results, the same tools every turn).
-  f.appendOnly = f.reasoning && keepsThinking(conn, model);
+  // Not for a Claude model that does not think here (Opus 4.5 and older: Sullam asks for no thinking).
+  f.appendOnly = f.reasoning && keepsThinking(conn, model) && claudeThinking(model) !== 'off';
   cache.set(key, f);
   return f;
 }

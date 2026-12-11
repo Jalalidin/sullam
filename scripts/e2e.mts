@@ -90,6 +90,20 @@ check('briefing: Sullam drafted the 0425 and 0415 letters on its own, not sent',
 check('briefing: the 0425 draft is filled in both languages', /TL-2026-0425/.test(f425?.draft?.subject || '') && !/\{\{/.test((f425?.draft?.body || '') + (f425?.draft?.body_ar || '')) && /[\u0600-\u06FF]/.test(f425?.draft?.body_ar || ''), f425?.draft?.subject);
 const f413 = card(nb.notify, 'app_0413', 'lease-expiring');
 check('briefing: 0413 lease is for information only', !!f413 && !f413.canApprove, nb.notify.map((f: any) => [f.checkId, f.recordId]));
+{
+  // The ⌘↵ / Ctrl+↵ shortcut on the Activity page approves only the approval card that holds the keyboard focus:
+  // never the first card by default, never the one under the pointer, nothing with focus elsewhere.
+  const { shortcutCard, isApproveChord } = await import('../web/pages/home/approve-shortcut.ts');
+  const cards = [...nb.ask, ...nb.done.filter((f: any) => f.status === 'open' && f.stage === 'drafted')];
+  const none = new Set<string>();
+  check('shortcut: focus outside every card approves nothing (no first-card default)', cards[0]?.canApprove && shortcutCard(cards, null, none) === null && shortcutCard(cards, undefined, none) === null, cards.map((f: any) => f.id));
+  const later = cards.find((f: any, i: number) => i > 0 && f.canApprove);
+  check('shortcut: approves the focused card, not the first one', !!later && shortcutCard(cards, later.id, none)?.id === later.id && shortcutCard(cards, f425?.id, none)?.id === f425?.id, cards.map((f: any) => f.id));
+  check('shortcut: a card that cannot be approved, or is not an approval, is never approved', shortcutCard(cards, f413?.id, none) === null && shortcutCard(cards.map((f: any) => (f.id === f425?.id ? { ...f, canApprove: false } : f)), f425?.id, none) === null);
+  check('shortcut: nothing is approved while a letter is open for editing', shortcutCard(cards, f425?.id, new Set([f415?.id])) === null && shortcutCard(cards, f415?.id, new Set([f415?.id])) === null);
+  const key = (o: object) => ({ key: 'Enter', metaKey: false, ctrlKey: false, ...o });
+  check('shortcut: only ⌘↵ or Ctrl+↵, pressed once', isApproveChord(key({ ctrlKey: true })) && isApproveChord(key({ metaKey: true })) && !isApproveChord(key({})) && !isApproveChord(key({ ctrlKey: true, repeat: true })) && !isApproveChord(key({ ctrlKey: true, shiftKey: true })) && !isApproveChord(key({ key: 'a', ctrlKey: true })));
+}
 check('heartbeat says what it looked at and kept quiet', nb.heartbeat.looked > 0 && nb.heartbeat.quiet > 0 && nb.heartbeat.quietReasons.length > 0 && nb.heartbeat.worth === nb.ask.length + nb.done.length + nb.notify.length, nb.heartbeat);
 const ns = await as('u_noura', 'GET', '/api/activity/summary');
 check('drafts and proposals show in Needs you', ns.needsYou.some((i: any) => i.kind === 'proactive' && i.id === `fnd-${f425?.id}`), ns.counts);
@@ -405,6 +419,7 @@ if (ap) {
   const fp = await raw('u_noura', 'GET', `/api/attachments/${img.attachment.id}/file`);
   const fx = await raw('u_noura', 'GET', `/api/attachments/${xl.attachment.id}/file`);
   check('photos open in the browser, other files download', fp.headers.get('content-type') === 'image/png' && /^inline/.test(fp.headers.get('content-disposition') || '') && /^attachment/.test(fx.headers.get('content-disposition') || '') && fx.headers.get('x-content-type-options') === 'nosniff', [fp.headers.get('content-disposition'), fx.headers.get('content-disposition'), fx.headers.get('x-content-type-options')]);
+  check('files keep their own short cache, and only Sullam\'s own pages load them', [fp, fx].every((r) => r.headers.get('cache-control') === 'private, max-age=300' && r.headers.get('cross-origin-resource-policy') === 'same-origin'), [fp, fx].map((r) => [r.headers.get('cache-control'), r.headers.get('cross-origin-resource-policy')]));
   const tl = await as('u_noura', 'POST', `/api/attachments/${xl.attachment.id}/to-library`, { access: 'me' });
   check('an attachment can be added to the Library, in the file\'s own language', !!tl.document?.id && tl.document.lang === 'en', tl.document && [tl.document.id, tl.document.lang]);
   const proof = await as('u_noura', 'GET', `/api/jobs/${chat.jobId}/proof`);
@@ -673,11 +688,17 @@ if (ap) {
   check('pages carry a strict content policy', /script-src 'self'/.test(csp) && /frame-ancestors 'none'/.test(csp) && /object-src 'none'/.test(csp), csp);
   const hj = await raw('u_noura', 'GET', '/api/health');
   check('every answer says: no sniffing, no framing, no referrer outside', hj.headers.get('x-content-type-options') === 'nosniff' && hj.headers.get('x-frame-options') === 'DENY' && hj.headers.get('referrer-policy') === 'same-origin', [...hj.headers.entries()].filter(([k]) => /x-|referrer|permissions/.test(k)));
+  // What /api answers stays out of the browser's disk cache (a shared computer at a counter) and out of other sites' pages.
+  const apiAnswers = [await raw('u_noura', 'GET', '/api/me'), await raw('u_noura', 'GET', '/api/threads')];
+  check('api answers: not kept by the browser, not loaded by other sites', apiAnswers.every((r) => r.status === 200 && r.headers.get('cache-control') === 'no-store' && r.headers.get('cross-origin-resource-policy') === 'same-origin'), apiAnswers.map((r) => [r.status, r.headers.get('cache-control'), r.headers.get('cross-origin-resource-policy')]));
+  const embedJs = await raw('u_noura', 'GET', '/embed.js');
+  check('the embed script keeps its own headers: loadable from other sites, cached a few minutes', embedJs.status === 200 && embedJs.headers.get('cross-origin-resource-policy') === 'cross-origin' && embedJs.headers.get('cache-control') === 'public, max-age=300', [embedJs.status, embedJs.headers.get('cross-origin-resource-policy'), embedJs.headers.get('cache-control')]);
 
   const theirs = (await as('u_khalid', 'GET', '/api/routines')).routines.map((r: any) => r.id);
   const saras = new Set((await as('u_sara', 'GET', '/api/routines')).routines.map((r: any) => r.id));
   const hidden = theirs.find((id: string) => !saras.has(id));
   const es = await raw('u_sara', 'GET', `/api/events?topics=${encodeURIComponent(['made-up:1', `routine:${hidden}`, 'ledger', ...Array.from({ length: 30 }, (_, i) => `job:x${i}`)].join(','))}`);
+  check('live events: still a stream, never cached', (es.headers.get('content-type') || '').startsWith('text/event-stream') && /no-(cache|store)/.test(es.headers.get('cache-control') || '') && es.headers.get('cross-origin-resource-policy') === 'same-origin', [es.headers.get('content-type'), es.headers.get('cache-control'), es.headers.get('cross-origin-resource-policy')]);
   const reader = es.body!.getReader();
   const first = new TextDecoder().decode((await reader.read()).value);
   await reader.cancel();
@@ -1049,6 +1070,66 @@ if (ap) {
   const promote = await raw('u_aisha', 'PATCH', '/api/admin/users/u_gateway', { roles: ['service', 'officer'] });
   const demote = await raw('u_aisha', 'PATCH', '/api/admin/users/u_sara', { roles: ['service'] });
   check('service: it cannot gain a person’s role, and a person cannot become one', promote.status === 400 && demote.status === 400, [promote.status, demote.status]);
+}
+
+// 5m. The wait timer reads each run again before it acts: a run that a person carried on while the timer was
+// busy with another is not run twice, and a sign-off answered meanwhile is not escalated or reopened.
+{
+  const E = await import('../server/routines/engine.ts');
+  const RS = await import('../server/routines/store.ts');
+  const { getUserById } = await import('../server/auth.ts');
+  const { listNotifications } = await import('../server/notify.ts');
+  const khalid = getUserById('u_khalid')!;
+  const make = async (name: string, steps: any[]) => {
+    const id = (await as('u_khalid', 'POST', '/api/routines', { name: { en: name, ar: name }, desk_id: 'licensing', trigger: { type: 'manual', module: 'licensing', entity: 'application' }, steps })).routine.id;
+    await as('u_khalid', 'POST', `/api/routines/${id}/status`, { status: 'live' });
+    return id as string;
+  };
+  const note = (n: number) => ({ type: 'add_note', text: { en: `Step ${n} after the wait.`, ar: `الخطوة ${n} بعد الانتظار.` } });
+  const slow = await make('Wait, then five notes', [{ type: 'wait', days: 1 }, note(1), note(2), note(3), note(4), note(5)]);
+  const quick = await make('Wait, then one note', [{ type: 'wait', days: 1 }, note(1)]);
+  const signoff = await make('Sign-off with a deadline', [{ type: 'approval', approvers: ['u_khalid'], sla_hours: 1, escalate_to: 'u_mariam' }, note(1)]);
+  // Each run waits, and is made due in this order: the slow one first, so the round is busy with it. Its
+  // five steps are quick; the round is "slow" because each step's awaits let the other calls below run first.
+  const due = async (routine: string, recordId: string, minutesAgo: number) => {
+    const runId = (await as('u_khalid', 'POST', `/api/routines/${routine}/run`, { recordId, dry: false })).run.id as string;
+    for (let i = 0; i < 100 && RS.getRun(runId)?.status !== 'waiting'; i++) await new Promise((r) => setTimeout(r, 20));
+    const r = RS.getRun(runId)!;
+    r.resume_at = new Date(Date.now() - minutesAgo * 60_000).toISOString();
+    RS.saveRun(r);
+    return runId;
+  };
+  const r1 = await due(slow, 'app_0412', 3);
+  const r2 = await due(quick, 'app_0410', 2);
+  const r3 = await due(signoff, 'app_0418', 1);
+  const notes = async (recordId: string, routine: string) => ((await as('u_khalid', 'GET', `/api/records/${recordId}`)).notes || []).filter((n: any) => n.by === `routine:${routine}`).length;
+
+  // The round starts on the slow run; a second call meanwhile does not start a second round alongside it.
+  const first = E.tick();
+  const second = E.tick();
+  // While the round works, a person skips the quick run's wait and answers the sign-off; both finish first.
+  await Promise.all([E.skipWait(r2, khalid), E.decide(r3, khalid, 'approve', 'Checked while the timer was busy.')]);
+  const quickDone = RS.getRun(r2)!;
+  const signDone = RS.getRun(r3)!;
+  await Promise.all([first, second]);
+
+  const a = RS.getRun(r1)!;
+  const b = RS.getRun(r2)!;
+  const c = RS.getRun(r3)!;
+  check('wait timer: the slow run carries on once, every step once', a.status === 'done' && a.steps.every((x) => x.status === 'done') && (await notes('app_0412', slow)) === 5, { status: a.status, steps: a.steps.map((x) => x.status), notes: await notes('app_0412', slow) });
+  check('wait timer: a run a person carried on meanwhile is not run again', quickDone.status === 'done' && b.status === 'done' && JSON.stringify(b.steps) === JSON.stringify(quickDone.steps) && (await notes('app_0410', quick)) === 1, { status: b.status, notes: await notes('app_0410', quick) });
+  const esc = (await as('u_omar', 'GET', '/api/ledger?limit=800')).entries.filter((e: any) => e.action === 'routine.signoff_escalated' && e.data?.runId === r3);
+  const overdue = ['u_khalid', 'u_mariam'].flatMap((u) => listNotifications(u)).filter((n: any) => n.data?.runId === r3 && n.kind === 'signoff' && /Overdue|تجاوز الموعد|passed to|أُحيل/.test(`${n.title} ${n.body || ''}`));
+  check('wait timer: a sign-off answered meanwhile stays done and is not escalated', signDone.status === 'done' && c.status === 'done' && JSON.stringify(c.steps) === JSON.stringify(signDone.steps) && !esc.length && !overdue.length && (await notes('app_0418', signoff)) === 1, { status: c.status, escalated: esc.length, overdue: overdue.map((n: any) => n.title) });
+
+  // A copy of a run read before it moved on cannot take it again.
+  const r4 = await due(quick, 'app_0412', 1);
+  const stale = RS.getRun(r4)!;
+  await E.skipWait(r4, khalid);
+  const after = RS.getRun(r4)!;
+  check('wait timer: a stale copy cannot claim a run that has moved on', after.status === 'done' && !RS.claimWaitingRun(stale.id, stale.cursor) && !RS.claimEscalation(stale.id, stale.cursor, stale.resume_at) && RS.getRun(r4)!.status === 'done', { status: RS.getRun(r4)!.status });
+  check('wait timer: skipping a wait that already ended is refused', (await raw('u_khalid', 'POST', `/api/routines/runs/${r4}/skip-wait`, {})).status >= 400);
+  for (const id of [slow, quick, signoff]) await as('u_khalid', 'POST', `/api/routines/${id}/status`, { status: 'paused' });
 }
 
 // 6. Ledger.

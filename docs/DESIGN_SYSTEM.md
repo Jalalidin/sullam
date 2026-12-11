@@ -92,7 +92,7 @@ shows exactly one colour.
 Rules:
 
 - Category tiles (Apps, Routines, Library, desk icons) are neutral grey tiles. Only things Sullam made or did get the identity tint.
-- Selected filter chips use the soft tint, not a black fill. A selected option gets the neutral halo (`--select-halo`); the spark halo (`--focus`) is for the field being typed in and for keyboard focus.
+- Selected filter chips use the soft tint, not a black fill. A selected option gets the neutral halo (`--select-halo`); the spark halo (`--focus`) is only for the field being typed in, beside its accent border. Keyboard focus is the spark outline from `base.css` (2px, 2px out, or 2px in where a list clips its rows); a component never swaps it for the halo or removes it, so it reaches 3:1 and still shows in Windows high contrast.
 - Your own chat messages sit in a grey bubble.
 - **The mark sits on the black tile** (`--brand-deep`) wherever it has a background: the orb, Sullam's avatar, the sign-in card. The tile is the app icon in miniature and is the same in both themes, with the top rung in the spark at full strength (`--spark-on-dark`). A mark with no tile uses the surrounding text colour, top rung in `--spark`.
 - **The spark is a rung, a ring or something moving.** It is never a button, a badge, a banner or a fill with words on it, and it never sits beside a warning icon, so "alive" cannot be read as "careful". A mark that is switched off or stopped is one flat colour: no spark means not alive. Each stylesheet has a budget of spark uses in `scripts/check-colors.mts`; a new use is added there on purpose, with its reason.

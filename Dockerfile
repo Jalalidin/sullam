@@ -1,6 +1,7 @@
 # Sullam: one container serves the web app, the API, live events and the MCP and A2A endpoints.
 # Build:  docker build -t sullam .   (one organisation's pack: --build-arg SHIP_PACKS=<pack>)
-# Run:    docker run -p 4310:4310 -v sullam-data:/app/data sullam
+# Run:    docker run -d --restart unless-stopped -p 4310:4310 -v sullam-data:/app/data sullam
+#         (the restart policy brings Sullam back after a restore from Settings → Backups; see docs/INSTALL.md)
 FROM node:24-slim AS build
 WORKDIR /app
 COPY package.json package-lock.json ./

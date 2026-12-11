@@ -94,16 +94,30 @@ const offsetAt = (ts: number, tz: string) => {
   const q = parts(ts, tz);
   return Date.UTC(q.y, q.mo - 1, q.d, q.h, q.mi, q.s) - Math.floor(ts / 1000) * 1000;
 };
-/** "2026-11-18T15:00" on this computer's clock (or tz) as a moment, or null when it is not a time. */
+/**
+ * "2026-11-18T15:00" on this computer's clock (or tz) as a moment. With a zone written after it
+ * ("…15:00Z", "…15:00+04:00", "…15:00+0400", "…15:00 +04") it is that exact moment, whatever the clock
+ * here. Seconds may follow the minutes; parts of a second are dropped. Null when it is not a real day and
+ * time: 31 February, month 13, 25:00, or anything else written after the time.
+ */
 export function localToDate(local: string, tz = TIME_ZONE): Date | null {
-  const m = /^(\d{4})-(\d{2})-(\d{2})(?:[T ](\d{2}):(\d{2}))?/.exec(local.trim());
+  const m = /^(\d{4})-(\d{2})-(\d{2})(?:[T ](\d{2}):(\d{2})(?::(\d{2})(?:\.\d+)?)?(?:\s?(Z|[+-]\d{2}(?::?\d{2})?))?)?$/i.exec(local.trim());
   if (!m) return null;
-  const guess = Date.UTC(+m[1], +m[2] - 1, +m[3], +(m[4] ?? 0), +(m[5] ?? 0));
+  const [y, mo, d, h, mi, s] = [+m[1], +m[2], +m[3], +(m[4] ?? 0), +(m[5] ?? 0), +(m[6] ?? 0)];
+  if (mo < 1 || mo > 12 || d < 1 || d > new Date(Date.UTC(y, mo, 0)).getUTCDate() || h > 23 || mi > 59 || s > 59) return null;
+  const guess = Date.UTC(y, mo - 1, d, h, mi, s);
+  const zone = m[7];
+  if (zone) {
+    if (/^z$/i.test(zone)) return new Date(guess);
+    const [, sign, oh, om = '0'] = /^([+-])(\d{2})(?::?(\d{2}))?$/.exec(zone)!;
+    if (+oh > 23 || +om > 59) return null;
+    return new Date(guess - (sign === '-' ? -1 : 1) * (+oh * 60 + +om) * 60_000);
+  }
   let ts = guess - offsetAt(guess, tz);
   const again = guess - offsetAt(ts, tz);
   if (again !== ts) ts = again;
-  const d = new Date(ts);
-  return Number.isNaN(d.getTime()) ? null : d;
+  const out = new Date(ts);
+  return Number.isNaN(out.getTime()) ? null : out;
 }
 /**
  * The calendar date n days after a "2026-11-18" date (n may be negative). It steps by date, not by 24 hours,

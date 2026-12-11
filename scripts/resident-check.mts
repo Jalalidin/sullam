@@ -1057,6 +1057,46 @@ let approveTicket: any;
   await raw(ME, 'POST', '/api/resident/reach/telegram/off');
 }
 
+// 13b. Written times: a zone written after the time ("Z", "+04:00") is that exact moment; a day or time
+// that does not exist is refused, not rolled over; the web forms send an exact moment, so a server on
+// another clock keeps the time the person picked.
+{
+  const iso = (v: string, tz?: string) => localToDate(v, tz)?.toISOString() ?? null;
+  check('a time with Z is that moment, whatever the zone here', iso('2026-11-18T15:00Z', 'Asia/Dubai') === '2026-11-18T15:00:00.000Z', iso('2026-11-18T15:00Z', 'Asia/Dubai'));
+  check('a time with an offset is that moment', iso('2026-11-18T15:00+04:00', 'UTC') === '2026-11-18T11:00:00.000Z' && iso('2026-11-18T15:00-05:00', 'Asia/Dubai') === '2026-11-18T20:00:00.000Z' && iso('2026-11-18T15:00+0530', 'UTC') === '2026-11-18T09:30:00.000Z', [iso('2026-11-18T15:00+04:00', 'UTC'), iso('2026-11-18T15:00-05:00', 'Asia/Dubai'), iso('2026-11-18T15:00+0530', 'UTC')]);
+  const loose = [iso('2026-11-18T15:00 +04:00', 'UTC'), iso('2026-11-18T15:00+04', 'UTC'), iso('2026-11-18T15:00 -05', 'Asia/Dubai'), iso('2026-11-18T15:00 Z', 'Asia/Dubai')];
+  check('an offset after a space, or with the hours alone, is that moment too', JSON.stringify(loose) === JSON.stringify(['2026-11-18T11:00:00.000Z', '2026-11-18T11:00:00.000Z', '2026-11-18T20:00:00.000Z', '2026-11-18T15:00:00.000Z']), loose);
+  check('what a browser sends back (seconds and parts of a second) reads as the same moment', iso('2026-11-18T11:00:00.000Z', 'Asia/Dubai') === '2026-11-18T11:00:00.000Z' && iso('2026-11-18T15:00:30', 'UTC') === '2026-11-18T15:00:30.000Z');
+  check('a time with no zone is still on the given clock', iso('2026-11-18T15:00', 'Asia/Dubai') === '2026-11-18T11:00:00.000Z' && iso('2026-11-18', 'UTC') === '2026-11-18T00:00:00.000Z' && localOf(localToDate('2026-11-18T15:00')!).time === '15:00');
+  const bad = ['2026-02-31T10:00', '2026-02-29', '2026-13-01', '2026-00-10', '2026-11-00', '2026-11-18T25:00', '2026-11-18T24:00', '2026-11-18T10:60', '2026-11-18T15:00+25:00', '2026-11-18T15:00+25', '2026-11-18T15:00+04:', '2026-11-18T15:00+04:00[Asia/Dubai]', '2026-11-18T15:00 tomorrow', '2026-11-18T15', ''];
+  check('a day or time that does not exist is refused, not rolled over', bad.every((v) => localToDate(v, 'UTC') === null), bad.filter((v) => localToDate(v, 'UTC') !== null));
+  check('29 February in a leap year is a real day', iso('2028-02-29T10:00', 'UTC') === '2028-02-29T10:00:00.000Z');
+
+  // Through the routes: a due time with a zone keeps its moment; "Change" then "Save" moves nothing.
+  const at = new Date(Math.ceil((Date.now() + 2 * 86_400_000) / 60_000) * 60_000);
+  const dubai = `${new Date(at.getTime() + 4 * 3_600_000).toISOString().slice(0, 16)}+04:00`;
+  const mk = await raw(ME, 'POST', '/api/resident/reminders', { text: 'Call the bank', due: dubai });
+  check('a reminder sent with a zone is due at that moment', mk.status === 200 && mk.body.reminder?.due_at === at.toISOString(), [dubai, mk.body]);
+  const same = await raw(ME, 'PATCH', `/api/resident/reminders/${mk.body.reminder?.id}`, { due: mk.body.reminder?.due_at });
+  check('saving it back unchanged leaves the time where it was', same.status === 200 && same.body.reminder?.due_at === at.toISOString(), same.body);
+  const ahead = localOf(new Date(Date.now() + 10 * 86_400_000)).date;
+  const nonsense = await raw(ME, 'POST', '/api/resident/reminders', { text: 'Never', due: `${ahead.slice(0, 8)}32T10:00` });
+  check('a reminder on a day that does not exist is refused', nonsense.status === 400, nonsense.body);
+  if (mk.body.reminder?.id) await raw(ME, 'POST', `/api/resident/reminders/${mk.body.reminder.id}/cancel`);
+
+  // What the model finds in a message is held to the same rules.
+  const found = NT.validate(
+    [
+      { kind: 'event', title: 'Site visit', start: `${at.toISOString().slice(0, 16)}Z` },
+      { kind: 'event', title: 'Ghost meeting', start: `${ahead.slice(0, 8)}32T10:00` },
+      { kind: 'reminder', text: 'Ghost reminder', due: `${ahead.slice(0, 5)}13-01` },
+    ] as any,
+    new Date(),
+    [],
+  );
+  check('an event the model wrote with Z starts at that moment; impossible days are dropped', found.length === 1 && found[0].title === 'Site visit' && found[0].detail.start === at.toISOString(), found);
+}
+
 // 14. Long work: parts of about 20 minutes, each starting from the note the last one saved; two parts in a
 // row with nothing new done stop and ask; the hours bound the whole.
 {
