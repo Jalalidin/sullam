@@ -59,6 +59,13 @@ export function snoozeReminder(userId: string, id: string, until: Date) {
   return N.setReminder(id, { due_at: until.toISOString(), status: 'pending', sent_at: null, snoozes: r.snoozes + 1 })!;
 }
 
+/** A reminder whose reason has gone (N.whenDue) is cancelled rather than sent or listed. */
+function stillWanted(r: N.ReminderRow) {
+  if (!N.withdrawnWhenDue(r)) return true;
+  N.setReminder(r.id, { status: 'cancelled' });
+  return false;
+}
+
 // ---- sending ----------------------------------------------------------------------------------------------
 async function deliver(userId: string, list: N.ReminderRow[], at: Date) {
   // A few at once reach out one by one; more than that as one list. Each stays under "Needs you"
@@ -92,8 +99,9 @@ export function briefItems(userId: string, at = new Date()): BriefItem[] {
   }
   const open: BriefItem[] = [];
   for (const r of N.upcomingReminders(userId, 200)) {
-    if (r.status === 'pending' && r.due_at < dayEnd) timed.push({ at: r.due_at, text: r.text });
-    else if (r.status === 'sent') open.push({ text: Tx(userId, `Still open: ${r.text}`, `ما زال مفتوحًا: ${r.text}`) });
+    if (r.status === 'pending' && r.due_at < dayEnd) {
+      if (stillWanted(r)) timed.push({ at: r.due_at, text: r.text });
+    } else if (r.status === 'sent') open.push({ text: Tx(userId, `Still open: ${r.text}`, `ما زال مفتوحًا: ${r.text}`) });
   }
   timed.sort((a, b) => a.at!.localeCompare(b.at!));
   const waiting =
@@ -161,8 +169,9 @@ export function tick(at = new Date()): Promise<void> {
         for (const r of list) N.setReminder(r.id, { status: 'cancelled' });
         continue;
       }
-      if (inQuiet(getPrefs(userId), at)) continue;
-      await deliver(userId, list, at).catch((e) => console.warn('[agent] reminders', (e as Error).message));
+      const keep = list.filter(stillWanted);
+      if (!keep.length || inQuiet(getPrefs(userId), at)) continue;
+      await deliver(userId, keep, at).catch((e) => console.warn('[agent] reminders', (e as Error).message));
     }
     for (const u of listUsers()) {
       await maybeBrief(u.id, at).catch((e) => console.warn('[agent] brief', (e as Error).message));
