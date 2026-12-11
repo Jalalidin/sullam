@@ -105,6 +105,12 @@ const conn = (kind: string, extra: Record<string, any> = {}, residency = 'global
   const bed = F.factsFor({ ...conn('bedrock', { api: 'anthropic' }), id: 't_ao_bed' }, 'anthropic.claude-sonnet-5-5');
   const plan = F.factsFor({ ...conn('cli-plan', { tool: 'claude' }), id: 't_ao_plan' }, 'claude-sonnet-5-5');
   check('Claude with its thinking sent back is append-only; a gateway that does not say so, and a plan, are not', api.appendOnly && !gw.appendOnly && gwOn.appendOnly && bed.appendOnly && !plan.appendOnly, { api: api.appendOnly, gw: gw.appendOnly, gwOn: gwOn.appendOnly, bed: bed.appendOnly, plan: plan.appendOnly });
+  // Only where thinking is really asked for: Opus 4.8 and Sonnet 4.6 are (thinking {type: adaptive}); Opus 4.5 and Haiku 4.5 are not.
+  const o48 = F.factsFor({ ...conn('anthropic'), id: 't_ao_48' }, 'claude-opus-4-8');
+  const s46 = F.factsFor({ ...conn('bedrock', { api: 'anthropic' }), id: 't_ao_46' }, 'global.anthropic.claude-sonnet-4-6');
+  const o45 = F.factsFor({ ...conn('anthropic'), id: 't_ao_45' }, 'claude-opus-4-5');
+  const h45 = F.factsFor({ ...conn('anthropic'), id: 't_ao_h45' }, 'claude-haiku-4-5');
+  check('a Claude model that is not asked to think is not append-only', o48.appendOnly && s46.appendOnly && !o45.appendOnly && !h45.appendOnly, { o48: o48.appendOnly, s46: s46.appendOnly, o45: o45.appendOnly, h45: h45.appendOnly });
 }
 
 // 5. The facts agree with the old name rules where both have an answer.
