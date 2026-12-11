@@ -584,7 +584,9 @@ function planMemory(query: string, tools: ToolSpec[], done: Done[]): { name: str
   if (has('forget_memory') && f) return { name: 'forget_memory', args: { about: f[1] } };
   if (has('remember') && askedToRemember(first)) {
     const text = noteFromSentence(first);
-    if (text) return { name: 'remember', args: { text } };
+    // The built-in model cannot tell a changed fact from a second one, so a related note is kept beside it
+    // (keep_both) and the reply says so; the person can change either under Memory.
+    if (text) return { name: 'remember', args: { text, keep_both: true } };
   }
   return null;
 }
@@ -595,10 +597,12 @@ function composeMemory(done: Done[], ar: boolean): string | null {
   const quoted = d.content.match(/"([^"]+)"/)?.[1];
   if (d.name === 'remember') {
     if (/^Already in memory/.test(d.content)) return ar ? `هذا محفوظ في الذاكرة من قبل: «${quoted}».` : `That is already in memory: “${quoted}”`;
-    // A related note is kept: the built-in model cannot tell a change from a second fact, so it asks.
-    if (/^Not saved yet: a related note/.test(d.content))
-      return ar ? `في الذاكرة ملاحظة قريبة من هذا: «${quoted}». هل تحل الملاحظة الجديدة محلها، أم أحتفظ بالاثنتين؟ لم أحفظ شيئًا بعد.` : `Memory already has a related note: “${quoted}”. Should the new note replace it, or should I keep both? Nothing is saved yet.`;
     if (!quoted) return d.content.replace(/ Tell the person.*$/, '');
+    const beside = d.content.match(/Kept beside a related note: "([^"]+)"/)?.[1];
+    if (beside)
+      return ar
+        ? `سأتذكّر ذلك: «${quoted}»\n\nفي الذاكرة أيضًا ملاحظة قريبة: «${beside}». احتفظت بالاثنتين. إن كانت الجديدة تحل محل القديمة، فغيّر أو احذف القديمة من [صفحة الذاكرة](#/memory).`
+        : `I'll remember that: “${quoted}”\n\nMemory also has a related note: “${beside}”. Both are kept. If the new one replaces it, change or remove the old one under [Memory](#/memory).`;
     return ar ? `سأتذكّر ذلك: «${quoted}»\n\nيمكنك رؤيته أو تغييره أو حذفه من [صفحة الذاكرة](#/memory).` : `I'll remember that: “${quoted}”\n\nYou can see, change or remove it under [Memory](#/memory).`;
   }
   if (d.name === 'forget_memory') return quoted ? (ar ? `حذفته من الذاكرة: «${quoted}».` : `Removed from memory: “${quoted}”`) : ar ? 'لا توجد ملاحظة مطابقة في الذاكرة. لم يُحذف شيء.' : 'No note in memory matches that. Nothing was removed.';

@@ -12,7 +12,7 @@
 // person had forgotten leaves a fingerprint (memory_forgotten), so nothing learns it again.
 import crypto from 'node:crypto';
 import { registerMigration, all, get, run, uid, now, getSetting, setSetting } from '../db.ts';
-import { byMeaningOn, ideasOf, rankByMeaning, type MemoryHint } from './meaning.ts';
+import { byMeaningOn, rankByMeaning, type MemoryHint } from './meaning.ts';
 
 registerMigration(
   '130_memory',
@@ -345,7 +345,10 @@ export function alike(a: string, b: string) {
  */
 export const handleOf = (id: string) => 'n' + crypto.createHash('sha256').update(id).digest('hex').slice(0, 6);
 
-/** The one note in a list named by its id or its handle ("n3fa2c1", "[n3fa2c1]"); null if none or two match. */
+/**
+ * The one note in a list named by its id or its handle ("n3fa2c1", "[n3fa2c1]"); null if none or two match.
+ * Two notes can share a handle (24 bits); then neither is found and the save asks about related notes instead.
+ */
 export function findNote<T extends Memory>(list: T[], ref: string): T | null {
   const r = String(ref || '').trim().replace(/^\[|\]$/g, '');
   if (!r) return null;
@@ -353,26 +356,58 @@ export function findNote<T extends Memory>(list: T[], ref: string): T | null {
   return hits.length === 1 ? hits[0] : null;
 }
 
-/** How many words two notes must share to ask whether the new one changes the old one. */
-const RELATED = 0.3;
-/** Words that say a fact changed ("moved", "now", "no longer"), in both languages. */
-const CHANGED = /\b(now|moved|moving|relocated|no longer|any ?more|instead|switched|changed|since)\b|الآن|انتقل|لم يعد|لم تعد|بدلا|بدلًا|أصبح|صار|تغيّر|تغير/i;
+/** How alike two notes must be, and how many words besides the leading one they must share, to ask whether the new one changes the old one. */
+const RELATED = 0.4;
+const RELATED_WORDS = 2;
 /**
- * Notes that may hold an older value of the same fact, best first: those sharing many words with the
- * new note, and, when the new note says something changed, those about the same idea (meaning.ts:
- * "Moved to Riyadh" and "Lives in Dubai" are both about where the person lives).
+ * Words that say a fact changed ("moved", "now", "no longer"), in both languages. Arabic words count only at
+ * the start of a word (after و or ف at most), so اختصار or متغير do not read as صار or تغير. "since" is not
+ * one: "since 2019" says when something started, not that it changed.
+ */
+const CHANGED = /\b(now|moved|moving|relocated|no longer|any ?more|instead|switched|changed)\b|(?<!\p{L})[وف]?(?:الآن|انتقل|لم يعد|لم تعد|بدلا|بدلًا|أصبح|صار|تغيّر|تغير)/iu;
+// Arabic words often start with و, ف, ب or ل; a word list here is matched only at the start of a word.
+const AR_START = '(?<!\\p{L})[وفبل]?';
+const fact = (en: string, ar: string) => new RegExp(`\\b(?:${en})|${AR_START}(?:${ar})`, 'iu');
+/**
+ * Facts that hold one value at a time, so a new value replaces the old one: where they live, their manager,
+ * what to call them, their time zone or working hours, their office, currency and date format. Facts that can
+ * hold many values at once (family, allergies, food, meetings, code, sport, travel, projects) are left out
+ * on purpose: a second child or a second allergy is not a change.
+ */
+const FACTS = [
+  fact('(?:lives?|living|based|resides?) in\\b|moved? (?:to|from)\\b|moving to\\b|relocat', 'يسكن|أسكن|تسكن|نسكن|يقيم|أقيم|تقيم|انتقل'),
+  fact('manager\\b|boss\\b|supervisor\\b|reports? (?:directly )?to\\b', 'مدير|المسؤول المباشر|رئيسي المباشر'),
+  fact('call (?:me|them|her|him)\\b|(?:be|is|are) called\\b|name is\\b|nickname', 'ناديني|نادني|اسمي|اسمه|اسمها|لقب'),
+  fact('time ?zone\\b|work(?:ing)? hours\\b|(?:starts?|finish(?:es)?|ends?) work\\b', 'توقيت|المنطقة الزمنية|ساعات العمل|دوام'),
+  fact('office\\b|works? from\\b|workplace\\b', 'مكتب|مقر العمل|يعمل من|تعمل من|أعمل من'),
+  fact('currency\\b|(?:in|uses?) (?:dirhams?|dollars?|aed|usd|euros?|riyals?)\\b', 'عملة|العملة|بالدرهم|بالدولار|بالريال'),
+  fact('date format\\b|(?:writes?|shows?) dates\\b|dates (?:like|as|in)\\b|hijri\\b|gregorian\\b', 'صيغة التاريخ|التاريخ الهجري|التاريخ الميلادي|بالهجري|بالميلادي'),
+];
+const factsOf = (text: string) => new Set(FACTS.flatMap((re, i) => (re.test(text) ? [i] : [])));
+/** Short Arabic linking words, which the word list (STOP) does not hold: not counted as shared. */
+const LINKS = new Set(['في', 'من', 'على', 'إلى', 'الى', 'عن', 'مع', 'أن', 'ان', 'هو', 'هي']);
+/**
+ * Notes that may hold an older value of the same fact, best first: those sharing many words with the new
+ * note (at least two besides the leading word, so "Allergic to peanuts" and "Allergic to shellfish", or
+ * "Prefers short answers" and "Prefers answers in Arabic", are both kept), and, when the new note says
+ * something changed, those about the same one-value fact (FACTS: "Moved to Riyadh" and "Lives in Dubai"
+ * are both about where the person lives).
  */
 export function relatedNotes<T extends Memory>(list: T[], text: string): T[] {
-  const want = ideasOf(text);
-  const changed = CHANGED.test(text);
+  const want = CHANGED.test(text) ? factsOf(text) : new Set<number>();
+  const mine = words(text);
+  const lead = mine.values().next().value;
   const score = (n: T) => {
-    const words = alike(n.text, text);
-    if (words >= RELATED || !changed || !want.size) return words;
-    const have = ideasOf(n.text);
+    const theirs = words(n.text);
+    const theirLead = theirs.values().next().value;
+    // Shared words, leaving out each note's leading word ("Prefers", "Allergic", "يفضل"): two notes that
+    // only start the same way are about different things.
     let shared = 0;
-    for (const i of have) if (want.has(i)) shared++;
-    const ideas = shared / (have.size + want.size - shared);
-    return ideas >= 0.5 ? Math.max(ideas, words) : words;
+    for (const w of theirs) if (mine.has(w) && w !== lead && w !== theirLead && !LINKS.has(w)) shared++;
+    const byWords = shared >= RELATED_WORDS ? alike(n.text, text) : 0;
+    if (byWords >= RELATED || !want.size) return byWords;
+    for (const f of factsOf(n.text)) if (want.has(f)) return RELATED;
+    return byWords;
   };
   return list
     .map((n) => ({ n, s: score(n) }))
@@ -482,6 +517,7 @@ export function memoryBlock(userId: string, request?: string, agent?: { id: stri
   const read: string[] = [];
   let room = LIMITS.blockChars;
   // Notes the model may change carry their handle; shared notes are an administrator's and carry none.
+  // The budget counts the notes' text only, not the handles before them (about 10 characters a line).
   const take = (list: Memory[], max: number, handles = true) => {
     const out: string[] = [];
     for (const m of list.slice(0, max)) {
@@ -498,12 +534,14 @@ export function memoryBlock(userId: string, request?: string, agent?: { id: stri
   if (brief) lines.push('About the person, in their own words:', brief.slice(0, 1500), '');
   const p = take(forRequest(mine, LIMITS.blockNotes, room, request, hint), LIMITS.blockNotes);
   if (p.length) lines.push('Notes from earlier conversations with this person:', ...p, '');
+  let handled = p.length > 0;
   // The agent's own notebook has a budget of its own, so it can neither crowd out nor be crowded out
   // by what is known about the person. No other agent's notes are ever read here.
   if (agent) {
     room = LIMITS.agentBlockChars;
     const own = take(forRequest(listAgentNotes(userId, agent.id), LIMITS.agentBlockNotes, room, request, hint), LIMITS.agentBlockNotes);
     if (own.length) lines.push(`Your own notes as ${agent.name.replace(/[<>]/g, '')} (what you learned doing your job; no other agent reads them):`, ...own, '');
+    handled ||= own.length > 0;
   }
   markUsed(read);
   return [
@@ -513,7 +551,7 @@ export function memoryBlock(userId: string, request?: string, agent?: { id: stri
     '</memory>',
     // How to use memory: the remember tool's own description gives the details (whose note, a changed fact, secrets).
     '- Call remember when the person asks you to remember something or states a lasting preference or fact about themselves or their work, not for what only matters to this request; with about set to my_work for what you learned about doing your own job.',
-    '- When something they say changes a note above, call remember with replaces set to that note’s handle (the [n…] before it).',
+    ...(handled ? ['- When something they say changes a note above, call remember with replaces set to that note’s handle (the [n…] before it).'] : []),
     '- Call forget_memory when they ask you to forget something, and recall_memory when they ask what you remember.',
   ].join('\n');
 }

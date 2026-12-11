@@ -305,10 +305,37 @@ check('“forget …” removes the matching note for good', /Removed from memor
   const arHome = await remember.handler({ text: 'أسكن في دبي.' }, ctx(null, null));
   const arMoved = await remember.handler({ text: 'انتقلت إلى الرياض.' }, ctx(null, null));
   check('in Arabic too', !arHome.isError && !!arMoved.data?.related?.some((r: any) => r.id === arHome.data.id), arMoved.content);
-  const second = await remember.handler({ text: 'Works from the Riverside office on Tuesdays.' }, ctx(null, null));
-  const both = await remember.handler({ text: 'Works from the Riverside office on Tuesdays.', keep_both: true }, ctx(null, null));
+  const second = await remember.handler({ text: 'Parks at the Harbour View office on Tuesdays.' }, ctx(null, null));
+  const both = await remember.handler({ text: 'Parks at the Harbour View office on Tuesdays.', keep_both: true }, ctx(null, null));
   const t6 = texts(await as(NOURA, 'GET', '/api/memory'));
-  check('when both stay true, keep_both saves the new note beside the old one', !!second.data?.related && !both.isError && t6.includes('Works from the Riverside office on Tuesdays.') && t6.includes('Works from the Harbour View office.'), [second.content, t6]);
+  check('when both stay true, keep_both saves the new note beside the old one', !!second.data?.related && !both.isError && t6.includes('Parks at the Harbour View office on Tuesdays.') && t6.includes('Works from the Harbour View office.') && /Kept beside a related note: "Works from the Harbour View office\."/.test(both.content), [second.content, both.content, t6]);
+
+  // A second fact that is also true is saved at once: sharing a leading word ("Allergic", "Prefers", "يفضل")
+  // or a broad subject (family, code) is not enough, and "since" does not mean that something changed.
+  const savedAtOnce = async (t: string) => {
+    const r = await remember.handler({ text: t }, ctx(null, null));
+    return !r.isError && !r.data?.related && !!r.data?.id ? null : r.content;
+  };
+  const pairs: [string, string, string][] = [
+    ['two allergies', 'Allergic to peanuts.', 'Allergic to shellfish.'],
+    ['two preferences', 'Prefers meetings in the morning.', 'Prefers meetings to have an agenda.'],
+    ['two preferences in Arabic', 'يفضل القهوة.', 'يفضل الشاي.'],
+    ['two family members', 'Her daughter Sara is 7.', 'Her son Omar now goes to university.'],
+    ['a start date that is not a change', 'Uses Python at work.', 'Has been learning JavaScript since June.'],
+  ];
+  for (const [label, first, next] of pairs) {
+    const n = count();
+    const r = [await savedAtOnce(first), await savedAtOnce(next)];
+    check(`${label} are both saved without keep_both`, r.every((x) => x === null) && count() === n + 2, r);
+  }
+
+  // The built-in model cannot tell a change from a second fact: it keeps the new note beside a related one
+  // and says so, in English and Arabic, instead of asking a question it could not act on.
+  const n7 = count();
+  const demoEn = await ask(NOURA, 'Remember that I work from the Harbour View office on Thursdays.');
+  check('the built-in model saves a note beside a related one and names it', count() === n7 + 1 && /I'll remember that/.test(demoEn.answer) && /related note: “(Works from the Harbour View office|Parks at the Harbour View office on Tuesdays)\.”/.test(demoEn.answer) && /Memory/.test(demoEn.answer), demoEn.answer);
+  const demoAr = await ask(NOURA, 'تذكر أن أسكن في جدة الآن.');
+  check('in Arabic too', count() === n7 + 2 && /سأتذكّر ذلك/.test(demoAr.answer) && /ملاحظة قريبة: «(أسكن في دبي|Moved to Riyadh last month)\.»/.test(demoAr.answer), demoAr.answer);
 }
 
 // 10. Memory by meaning (stage 4A): when the notes do not all fit, those that mean the same as the

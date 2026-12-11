@@ -67,8 +67,6 @@ const CONCEPTS: string[][] = [
   ['code', 'programming', 'python', 'javascript', 'developer', 'برمجة', 'كود', 'مبرمج'],
   ['home', 'house', 'apartment', 'villa', 'lives in', 'بيت', 'منزل', 'شقة', 'فيلا', 'يسكن'],
   ['school', 'university', 'study', 'course', 'مدرسة', 'جامعة', 'دراسة', 'دورة'],
-  // Where they live, and a move: "Moved to Riyadh" is about the same thing as "Lives in Dubai".
-  ['lives in', 'living in', 'moved to', 'move to', 'moving to', 'relocated', 'يسكن', 'أسكن', 'يقيم', 'أقيم', 'انتقل', 'انتقلت', 'انتقلنا'],
 ];
 // Arabic words keep their endings in library search (مديري, مديرها); for ideas, "my" and "her" go.
 const AR = /[\u0600-\u06FF]/;
