@@ -1,7 +1,8 @@
 // First run. Nobody can sign in yet, so the first person to open the app says who it is for: just
 // themselves, or a team or organisation they name. Either way they become its first administrator.
 // They can also load the sample organisation to look around first. The second step connects a model,
-// so the first question already gets a real answer. A last step, shown only where there is something to
+// so the first question already gets a real answer; for one person a pasted key is connected right there,
+// without leaving setup. A last step, shown only where there is something to
 // switch on and this person may, says what Sullam may use (its own browser, this Mac's apps).
 // Also here: the screen that asks for a new password after an administrator set a temporary one.
 import { errorText } from '../lib/errors.ts';
@@ -195,6 +196,7 @@ export function Setup() {
             <ConnectModel
               variant="setup"
               admin
+              keyHere={kind === 'personal'}
               go={(to) => void next({ to })}
               onConnected={(plans, pending) => void next({ say: t(`Connected: ${nameList(plans, lang)}. Ask your first question.`, `تم الربط: ${nameList(plans, lang)}. اطرح سؤالك الأول.`) + stillChecking(pending, lang, t) })}
               onSkip={() => void next({})}
