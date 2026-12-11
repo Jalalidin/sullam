@@ -124,5 +124,7 @@ agents:
 # data folder's key there, use the file's content with "base64:" in front:
 #   SULLAM_SECRET=base64:<content of dataDir/.secret.key>
 # Any other value is a passphrase, turned into a key; a data folder that already keeps secrets does not
-# start with a key that cannot open them, and says which setting to fix. If the earlier key is lost,
-# SULLAM_SECRET_ACCEPT=1 starts once with the new key; the stored secrets must then be entered again.
+# start with a key that cannot open them, and says which setting to fix. If the earlier key is lost, set
+# SULLAM_SECRET_ACCEPT to the fingerprint that message gives (8 letters and digits) and start: the new key
+# is used from then on, and the stored secrets must be entered again. It accepts only the key it names;
+# once the key is in use it is ignored, and you can remove it.

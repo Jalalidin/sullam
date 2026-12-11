@@ -95,6 +95,7 @@ export function boot(opts: { quiet?: boolean } = {}) {
     // The secrets key must open what this data folder keeps; a wrong one stops here, before anything changes.
     const secretKey = checkSecretKey();
     if (!opts.quiet) console.log(`[sullam] secrets key: ${secretKey.source}`);
+    for (const w of secretKey.warnings) console.warn(`[sullam] secrets key: ${w}`);
     // An update that changes the database is preceded by a backup of it (stage 6D).
     backupBeforeUpdate(pendingMigrations());
     migrate();

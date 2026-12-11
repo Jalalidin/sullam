@@ -190,7 +190,7 @@ path. Every value can also be set with an environment variable:
 | `SULLAM_MAX_UPLOAD_MB` | `200` | Largest file upload accepted |
 | `SULLAM_EGRESS` | `open` | `open` or `local-only` |
 | `SULLAM_SECRET` | generated | Key that encrypts stored API keys and client secrets, in place of `dataDir/.secret.key`. `base64:<content of .secret.key>` moves the file's key here unchanged; any other value is a passphrase. A key that cannot open what the data folder keeps stops the start with a message naming the setting |
-| `SULLAM_SECRET_ACCEPT` | | `1` starts with a key that opens none of the stored secrets, when the earlier key is lost; they must then be entered again |
+| `SULLAM_SECRET_ACCEPT` | | When the earlier key is lost: the fingerprint that the wrong-key message gives for the new key. The start then uses that key, which opens none of the stored secrets, so they must be entered again. It accepts only the key it names, and is ignored once that key is in use: remove it then |
 | `SULLAM_PROACTIVITY` | `autonomous` | Most initiative allowed: `off`, `suggest` or `autonomous` |
 | `SULLAM_PROACTIVITY_CAP` | `draft` | Highest rung Sullam may reach on its own: `suggest` or `draft` |
 | `SULLAM_SELF_IMPROVE` | `true` | Whether Sullam may propose lessons and tuning at all |

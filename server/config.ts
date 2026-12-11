@@ -326,7 +326,7 @@ fs.mkdirSync(path.join(config.dataDir, 'files'), { recursive: true });
 // as it is, so the file's key can move to a vault without entering every secret again. A value that is
 // exactly the file's content is also tried as the file's key. server/key-check.ts checks at start which of
 // these opens what the data folder keeps, and stops with a plain message when none does.
-export interface SecretKey {
+interface SecretKey {
   key: Buffer;
   /** Where the key came from, for the start-up log and messages; never the key. */
   source: string;
@@ -342,9 +342,10 @@ export const secretKeyFile = (dataDir: string) => path.join(dataDir, '.secret.ke
 
 /**
  * The keys this start may use, best first. Only one of them opens what is stored: server/key-check.ts picks it.
- * Without SULLAM_SECRET the data folder's own file is made when missing.
+ * Without SULLAM_SECRET the data folder's own file is made when missing. When SULLAM_SECRET is set, the last
+ * choice is always the passphrase key, the one the code before server/key-check.ts used.
  */
-export function secretKeyChoices(value: string | undefined, dataDir: string): SecretKey[] {
+function secretKeyChoices(value: string | undefined, dataDir: string): SecretKey[] {
   const keyFile = secretKeyFile(dataDir);
   if (!value) {
     if (!fs.existsSync(keyFile)) fs.writeFileSync(keyFile, crypto.randomBytes(KEY_BYTES).toString('base64'), { mode: 0o600 });
@@ -367,17 +368,50 @@ export function secretKeyChoices(value: string | undefined, dataDir: string): Se
   return choices;
 }
 
-/** The keys this start may use (see secretKeyChoices); the first until server/key-check.ts has picked one. */
-export const SECRET_KEYS = secretKeyChoices(env.SULLAM_SECRET, config.dataDir);
+// The keys stay in this module: server/key-check.ts asks about them by number and never holds one.
+const SECRET_KEYS = secretKeyChoices(env.SULLAM_SECRET, config.dataDir);
 /** How SULLAM_SECRET was given, for server/key-check.ts's messages: the desktop app takes it out of the environment once the server has loaded. */
 export const SECRET_SETTING = { set: !!env.SULLAM_SECRET, base64: !!env.SULLAM_SECRET?.startsWith('base64:') };
 let KEY = SECRET_KEYS[0].key;
-/** Seals and opens with the key SECRET_KEYS[i] from now on. Only server/key-check.ts calls this, at start. */
+
+/** How many keys this start may use (see secretKeyChoices). */
+export const secretKeyCount = () => SECRET_KEYS.length;
+/** Where key i came from; never the key. */
+export const secretKeySource = (i: number) => SECRET_KEYS[i].source;
+/** Seals and opens with key i from now on. Only server/key-check.ts calls this, at start. */
 export function useSecretKey(i: number) {
   KEY = SECRET_KEYS[i].key;
 }
 
-export function sealWith(key: Buffer, plain: string): string {
+const opensWith = (key: Buffer, sealed: string, expect?: string) => {
+  try {
+    const plain = unsealWith(key, sealed);
+    return plain !== null && (expect === undefined || plain === expect);
+  } catch {
+    return false;
+  }
+};
+/** True when key i opens the sealed value (and, with expect, it holds that text). */
+export const secretKeyOpens = (i: number, sealed: string, expect?: string) => opensWith(SECRET_KEYS[i].key, sealed, expect);
+/** The same question for the data folder's own .secret.key, used even when SULLAM_SECRET replaces it; false without a valid file. */
+export function fileKeyOpens(sealed: string, expect?: string): boolean {
+  let key: Buffer | null = null;
+  try {
+    key = rawKey(fs.readFileSync(secretKeyFile(config.dataDir), 'utf8').trim());
+  } catch {
+    /* no file */
+  }
+  return !!key && opensWith(key, sealed, expect);
+}
+/** Seals text with key i, whichever key is in use: the check value of server/key-check.ts. */
+export const sealWithKey = (i: number, plain: string) => sealWith(SECRET_KEYS[i].key, plain);
+/**
+ * A short name for key i, to confirm that this key is the one meant (SULLAM_SECRET_ACCEPT) without saying
+ * anything usable about it: 8 hex digits of scrypt, so a weak passphrase is slow to guess from a log line too.
+ */
+export const secretKeyFingerprint = (i: number) => crypto.scryptSync(SECRET_KEYS[i].key, 'sullam-key-fingerprint', 4).toString('hex');
+
+function sealWith(key: Buffer, plain: string): string {
   const iv = crypto.randomBytes(12);
   const c = crypto.createCipheriv('aes-256-gcm', key, iv);
   const enc = Buffer.concat([c.update(plain, 'utf8'), c.final()]);
@@ -385,7 +419,7 @@ export function sealWith(key: Buffer, plain: string): string {
 }
 
 /** Opens a sealed value; throws when the key is not the one it was sealed with. */
-export function unsealWith(key: Buffer, sealed: string): string | null {
+function unsealWith(key: Buffer, sealed: string): string | null {
   const [v, iv, tag, enc] = sealed.split(':');
   if (v !== 'v1') return null;
   const d = crypto.createDecipheriv('aes-256-gcm', key, Buffer.from(iv, 'base64'));
