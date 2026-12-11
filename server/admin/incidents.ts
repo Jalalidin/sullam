@@ -7,7 +7,8 @@
 //   - an owner and a second person (someone who may read incidents), both reminded at 50, 80 and 100 percent of the
 //     clock through the reminders the assistant already keeps (server/resident/remind.ts delivers them, under the
 //     person's own reach rule): no timer of its own. Reminders carry the reference and the clock, never the title.
-//     The incident reads as overdue once the clock has run out;
+//     Someone who can no longer read incidents is sent none, and a reminder that cannot be set is shown on the page
+//     and kept in the timeline. The incident reads as overdue once the clock has run out;
 //   - SDAIA's three stages as a checklist (notice, containment, documentation); closing needs the documentation step;
 //   - a notice template in English and Arabic, filled from what the incident holds;
 //   - a scoping helper that lists, as counts and ids, the people, conversations, data classes and models involved,
@@ -31,7 +32,7 @@ import { plainError } from '../errors.ts';
 import { listConnections } from '../providers/store.ts';
 import { listConnectors } from '../connectors/store.ts';
 import { dayOf } from '../usage/store.ts';
-import { getReminder, insertReminder, setReminder } from '../resident/notices.ts';
+import { getReminder, insertReminder, ReminderError, setReminder, whenDue } from '../resident/notices.ts';
 import { TIME_ZONE } from '../resident/when.ts';
 import './store.ts'; // registers the incidents table
 
@@ -162,10 +163,13 @@ interface Check {
   at: string;
 }
 interface PlannedReminder {
+  /** Empty when the reminder could not be set. */
   id: string;
   userId: string;
   pct: number;
   dueAt: string;
+  /** Why it could not be set: the person already has the most reminders waiting, or something else went wrong. */
+  failed?: 'full' | 'error';
 }
 export interface IncidentRow {
   id: string;
@@ -226,7 +230,8 @@ function readRegime(v: any, prev?: Regime): Regime {
   if (!def) throw new IncidentError('Choose the rule the notice is made under.', 'اختاروا القاعدة التي يُقدَّم الإشعار بموجبها.');
   const given = v?.hours === undefined || v?.hours === null || v?.hours === '' ? undefined : Number(v.hours);
   const hours = given ?? (id === prev?.id ? prev.hours : def.hours ?? NaN);
-  if (!Number.isFinite(hours) || hours <= 0 || hours > MAX_HOURS)
+  // At least one hour, as the message says: a fraction of an hour would round the deadline down to the awareness time.
+  if (!Number.isFinite(hours) || hours < 1 || hours > MAX_HOURS)
     throw new IncidentError(def.ask ? `Enter ${def.ask.en.charAt(0).toLowerCase() + def.ask.en.slice(1)}, between 1 and ${MAX_HOURS}.` : `Enter the deadline in hours, between 1 and ${MAX_HOURS}.`, def.ask ? `أدخلوا ${def.ask.ar}، بين 1 و${MAX_HOURS}.` : `أدخلوا المهلة بالساعات، بين 1 و${MAX_HOURS}.`);
   const out: Regime = { id, hours: Math.round(hours * 100) / 100 };
   if (id === 'other') {
@@ -262,7 +267,9 @@ function readPeople(body: any, prev?: IncidentRow) {
   if (!second || second.roles.includes('service'))
     throw new IncidentError('Choose a second person who is told about the deadline.', 'اختاروا شخصًا ثانيًا يُبلَّغ بالمهلة.');
   // The second person is reminded and sent a link to the incident, so they must be able to open it. Checked when
-  // they are chosen, so a second person who later loses access does not block every other change to the incident.
+  // they are chosen, so a second person who later loses access does not block every other change to the incident:
+  // from then on they are sent no reminders (planReminders, and the check when one falls due), and the page asks
+  // for another second person.
   if (!mayRead(second) && second.id !== prev?.second_id)
     throw new IncidentError('Choose a second person who may read incidents: an administrator, a security administrator or an auditor.', 'اختاروا شخصًا ثانيًا يجوز له الاطلاع على الحوادث: مسؤول منصة أو مسؤول أمن أو مدقق.');
   if (second.id === owner.id) throw new IncidentError('The second person must be someone other than the owner.', 'يجب أن يكون الشخص الثاني غير المسؤول عن الحادثة.');
@@ -323,19 +330,27 @@ export function reminderText(inc: Pick<IncidentRow, 'ref' | 'aware_at' | 'deadli
  * ahead gets a reminder for the owner and the second person. If the clock has already passed a point (the awareness
  * time was set or moved back) and a person has not been reminded of it, they are reminded of the latest one now.
  * The reminders are the assistant's own (server/resident/notices.ts), delivered when due by its ticker.
+ * Each reminder sends the person to the incident, so someone who can no longer read incidents (their role changed,
+ * or they were removed) is sent none; the page says so. A reminder that cannot be set (the person already has the
+ * most reminders waiting) is kept in the list as failed, shown on the page and written in the incident's timeline;
+ * the next time the reminders are set, it is tried again.
  */
 export function planReminders(inc: IncidentRow, at = new Date()) {
   const kept: PlannedReminder[] = [];
   for (const r of inc.reminders || []) {
+    if (!r.id) continue; // could not be set: tried again below
     const cur = getReminder(r.id);
     if (cur?.status === 'pending') setReminder(r.id, { status: 'cancelled' });
     else if (cur && cur.status !== 'cancelled') kept.push(r); // sent or done: it happened
   }
   const out = [...kept];
+  const failed: (PlannedReminder & { why: string })[] = [];
+  const withheld: string[] = [];
   if (inc.status === 'open') {
     const start = Date.parse(inc.aware_at);
     const total = Date.parse(inc.deadline_at) - start;
-    const people = [...new Set([inc.owner_id, inc.second_id].filter(Boolean) as string[])];
+    const people: string[] = [];
+    for (const id of new Set([inc.owner_id, inc.second_id].filter(Boolean) as string[])) (mayRead(getUserById(id)) ? people : withheld).push(id);
     const passed = REMIND_AT.filter((p) => start + (total * p) / 100 <= at.getTime());
     const latest = passed[passed.length - 1];
     const add = (userId: string, pct: number, dueAt: string) => {
@@ -343,8 +358,9 @@ export function planReminders(inc: IncidentRow, at = new Date()) {
         const r = insertReminder({ userId, text: reminderText(inc, pct, userId), dueAt, source: 'manual' });
         out.push({ id: r.id, userId, pct, dueAt });
       } catch (e) {
-        // A person with 200 reminders waiting: the page still shows the clock.
-        console.warn('[incidents] reminder', inc.id, userId, (e as Error).message);
+        const f: PlannedReminder = { id: '', userId, pct, dueAt, failed: e instanceof ReminderError ? 'full' : 'error' };
+        out.push(f);
+        failed.push({ ...f, why: (e as Error).message });
       }
     };
     for (const userId of people) {
@@ -356,17 +372,44 @@ export function planReminders(inc: IncidentRow, at = new Date()) {
     }
   }
   run('UPDATE incidents SET reminders_json = ? WHERE id = ?', J(out), inc.id);
+  const name = (id: string) => getUserById(id)?.name || id;
+  if (withheld.length)
+    systemLine(inc, 'incident.reminder_withheld', `No reminders were set for ${withheld.map(name).join(' and ')}, who can no longer read incidents. Choose someone who can.`, { people: withheld });
+  if (failed.length)
+    systemLine(
+      inc,
+      'incident.reminder_failed',
+      `${failed.length === 1 ? 'A reminder' : `${failed.length} reminders`} could not be set: ${failed.map((f) => `${name(f.userId)} at ${f.pct} percent (${f.why})`).join('; ')}.`,
+      { failed: failed.map((f) => ({ userId: f.userId, pct: f.pct, dueAt: f.dueAt, failed: f.failed })) },
+    );
   return out;
 }
+
+/** The person was sent the incident's reminders and can no longer read incidents: the one that is due is not sent. */
+whenDue((r) => {
+  if (r.source !== 'manual') return false;
+  const row = get<any>("SELECT * FROM incidents WHERE status = 'open' AND EXISTS (SELECT 1 FROM json_each(reminders_json) WHERE json_extract(value, '$.id') = ?)", r.id);
+  if (!row || mayRead(getUserById(r.user_id))) return false;
+  const inc = hydrate<IncidentRow>(row);
+  const pct = inc.reminders?.find((x) => x.id === r.id)?.pct;
+  systemLine(inc, 'incident.reminder_withheld', `The reminder${pct ? ` at ${pct} percent` : ''} for ${getUserById(r.user_id)?.name || r.user_id} was not sent: they can no longer read incidents. Choose someone who can.`, { people: [r.user_id], reminder: r.id, pct: pct ?? null });
+  return true;
+});
 
 // ---- the record ------------------------------------------------------------------------------------------------------
 function ledgerLine(me: User, inc: Pick<IncidentRow, 'id' | 'ref'>, action: string, summary: string, data: any = {}) {
   return record({ actor: me.id, actorType: 'user', action, subject: inc.id, summary: `${me.name}: ${inc.ref}: ${summary}`, data: { incident: inc.id, ref: inc.ref, ...data } });
 }
+/** What Sullam itself found about the incident's reminders, in its timeline. */
+function systemLine(inc: Pick<IncidentRow, 'id' | 'ref'>, action: string, summary: string, data: any = {}) {
+  return record({ actor: 'system', actorType: 'system', action, subject: inc.id, summary: `${inc.ref}: ${summary}`, data: { incident: inc.id, ref: inc.ref, ...data } });
+}
+/** The reminders the incident set that exist: one that could not be set has no id. */
+const reminderIds = (inc: IncidentRow) => (inc.reminders || []).map((r) => r.id).filter(Boolean);
 
 /** The incident's timeline: its own ledger lines, and the lines of the reminders it set. */
 export function timelineOf(inc: IncidentRow) {
-  const ids = (inc.reminders || []).map((r) => r.id);
+  const ids = reminderIds(inc);
   const rows = all<any>(
     `SELECT * FROM ledger WHERE (subject = ? AND action LIKE 'incident.%')${ids.length ? ` OR (action = 'reminder.sent' AND subject IN (${ids.map(() => '?').join(',')}))` : ''} ORDER BY seq`,
     inc.id,
@@ -395,10 +438,12 @@ export function viewOf(inc: IncidentRow, at = new Date()) {
     deadlineAt: inc.deadline_at,
     owner: personOf(inc.owner_id),
     second: personOf(inc.second_id),
+    // Whether each can still do what they were chosen for: the page asks for someone else when not.
+    access: { ownerCanAct: mayManage(getUserById(inc.owner_id)), secondCanRead: !inc.second_id || mayRead(getUserById(inc.second_id)) },
     supplier: inc.supplier,
     notice: inc.notice || {},
     checklist: inc.checklist || {},
-    reminders: (inc.reminders || []).map((r) => ({ ...r, status: getReminder(r.id)?.status || 'gone', person: personOf(r.userId) })),
+    reminders: (inc.reminders || []).map((r) => ({ ...r, status: r.failed ? 'failed' : getReminder(r.id)?.status || 'gone', person: personOf(r.userId) })),
     scoping: inc.scoping || [],
     createdBy: personOf(inc.created_by),
     createdAt: inc.created_at,
@@ -594,6 +639,17 @@ export function closeIncident(me: User, inc: IncidentRow, body: any, at = new Da
   ledgerLine(me, inc, 'incident.closed', `closed it${clock.overdue ? ', after the deadline had passed' : ''}${note ? `: ${note}` : '.'}`, { note, overdue: clock.overdue, deadlineAt: inc.deadline_at });
   const closed = getIncident(inc.id)!;
   planReminders(closed, at); // cancels what was still to come
+  publish('global', 'incidents.changed', { id: inc.id });
+  return getIncident(inc.id)!;
+}
+
+/** Sets the reminders again, after one could not be set and the person has since made room for it. */
+export function remindAgain(me: User, inc: IncidentRow, at = new Date()) {
+  mustBeOpen(inc);
+  const missing = (inc.reminders || []).filter((r) => r.failed).length;
+  ledgerLine(me, inc, 'incident.reminders_set', `set the reminders again${missing ? `; ${missing} could not be set before` : ''}.`, { missing });
+  run('UPDATE incidents SET updated_at = ? WHERE id = ?', at.toISOString(), inc.id);
+  planReminders(inc, at);
   publish('global', 'incidents.changed', { id: inc.id });
   return getIncident(inc.id)!;
 }
@@ -894,12 +950,19 @@ ${field('contact', 'ar')}
 // ---- the evidence file ---------------------------------------------------------------------------------------------------
 export const EVIDENCE_KIND = 'sullam.incident-evidence';
 /** The existing controls whose use during an incident belongs in its evidence. */
-const CONTROL_ACTIONS = ["action LIKE 'emergency.%'", "action LIKE 'models.connection.%'", "action IN ('system.connected', 'system.reconnected', 'system.changed', 'system.disconnected')"];
+const CONTROL_ACTIONS = [
+  "action LIKE 'emergency.%'",
+  "action LIKE 'models.connection.%'",
+  // Moving a model name sends its work to another connection; the model rules decide whether personal accounts may be used.
+  "action LIKE 'models.alias.%'",
+  "action = 'models.policy.changed'",
+  "action IN ('system.connected', 'system.reconnected', 'system.changed', 'system.disconnected')",
+];
 const LEDGER_COLUMNS = 'seq, at, actor, actor_type, action, subject, desk_id, job_id, summary, data_json, prev_hash, hash';
 
 /** The ledger lines that belong in the incident's evidence, whole, so each can be checked on its own. */
 function ledgerExtract(inc: IncidentRow, headSeq: number) {
-  const ids = (inc.reminders || []).map((r) => r.id);
+  const ids = reminderIds(inc);
   const until = inc.closed_at || now();
   return all<any>(
     `SELECT ${LEDGER_COLUMNS} FROM ledger WHERE seq <= ? AND ((subject = ? AND action LIKE 'incident.%')${ids.length ? ` OR (action = 'reminder.sent' AND subject IN (${placeholders(ids.length)}))` : ''} OR (at >= ? AND at <= ? AND (${CONTROL_ACTIONS.join(' OR ')}))) ORDER BY seq`,
@@ -1116,6 +1179,14 @@ export function incidentRoutes() {
       mustBeOpen(inc);
       const result = saveScope(c.get('user'), inc, await json(c));
       return c.json({ result, ...detail(getIncident(inc.id)!, c.get('user')) });
+    } catch (e) {
+      return fail(c, e);
+    }
+  });
+
+  r.post('/:id/reminders', manage, (c) => {
+    try {
+      return c.json(detail(remindAgain(c.get('user'), load(c)), c.get('user')));
     } catch (e) {
       return fail(c, e);
     }
