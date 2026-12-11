@@ -17,7 +17,7 @@ const KEYS = ['ANTHROPIC_API_KEY', 'OPENAI_API_KEY', 'XAI_API_KEY', 'GEMINI_API_
 // ---- one start: boot, optionally remove a connection, print what is connected --------------------------------
 if (process.argv[2] === '--start') {
   const { boot } = await import('../server/boot.ts');
-  await boot({ quiet: true });
+  const app = await boot({ quiet: true });
   const { listConnections, deleteConnection, saveConnection, listAliases, getAlias, saveAlias } = await import('../server/providers/store.ts');
   const { route } = await import('../server/providers/router.ts');
   const { getSetting, setSetting } = await import('../server/db.ts');
@@ -40,6 +40,19 @@ if (process.argv[2] === '--start') {
   if (adminDefault) {
     const a = saveAlias({ ...getAlias(adminDefault)!, isDefault: true });
     record({ actor: 'u_admin', actorType: 'user', action: 'models.alias.updated', subject: a.id, summary: `Updated model name "${a.name}" → ${a.model} (default).`, data: a });
+  }
+  // As an admin adds a connection in Settings → AI models with its Default switch on, then removes it: both
+  // through the routes, so the record holds what they write.
+  if (process.env.ENV_KEYS_SHEET_DEFAULT) {
+    const login = await app.fetch(new Request('http://x/api/auth/demo', { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ userId: 'u_aisha' }) }));
+    const cookie = (login.headers.get('set-cookie') || '').split(';')[0];
+    const call = async (method: string, p: string, body?: any) => {
+      const res = await app.fetch(new Request('http://x/api/models' + p, { method, headers: { 'content-type': 'application/json', cookie }, body: body === undefined ? undefined : JSON.stringify(body) }));
+      if (res.status >= 400) throw new Error(`${method} ${p} → ${res.status} ${await res.text()}`);
+      return res.json() as Promise<any>;
+    };
+    const made = await call('POST', '/connections', { kind: 'openai-compatible', name: 'In-house', baseUrl: 'http://llm.internal/v1', residency: 'client-network', maxClass: 'internal', alias: { name: 'In-house', model: 'default', purpose: 'agent', isDefault: true } });
+    await call('DELETE', `/connections/${made.connection.id}`);
   }
   // A data folder from before env models became the default: the offline model is still the default, and no admin chose it.
   if (process.env.ENV_KEYS_AS_BEFORE) saveAlias({ ...getAlias('al_auto')!, isDefault: true });
@@ -118,6 +131,13 @@ const pre = fs.mkdtempSync(path.join(os.tmpdir(), 'sullam-env-keys-'));
 const p1 = start({ ANTHROPIC_API_KEY: 'an-made-up-1313' }, { ENV_KEYS_AS_BEFORE: '1' }, pre);
 const p2 = start({ ANTHROPIC_API_KEY: 'an-made-up-1313' }, {}, pre);
 check('a data folder from before this change: the env model becomes the default on the next start', p1.default === 'al_auto' && p2.default === 'al_env_anthropic' && p2.internal === 'anthropic', { p1, p2 });
+
+// An admin adds a model with the Default switch on in the add-connection sheet, then removes it. The default goes back
+// to the offline model, and later starts keep it there: the admin has chosen a default before.
+const sh = fs.mkdtempSync(path.join(os.tmpdir(), 'sullam-env-keys-'));
+const h1 = start({ ANTHROPIC_API_KEY: 'an-made-up-1414' }, { ENV_KEYS_SHEET_DEFAULT: '1' }, sh);
+const h2 = start({ ANTHROPIC_API_KEY: 'an-made-up-1414' }, {}, sh);
+check("a default set with the add-connection sheet's Default switch counts as an admin's choice", h1.default === 'al_auto' && h2.default === 'al_auto' && h2.internal === 'demo', { h1, h2 });
 
 const off = fs.mkdtempSync(path.join(os.tmpdir(), 'sullam-env-keys-'));
 fs.writeFileSync(path.join(off, 'config.yaml'), 'bootstrapModels: false\n');

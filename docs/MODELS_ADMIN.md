@@ -16,10 +16,11 @@ What this area owns, how to call it, and how to add a model provider. Code: `ser
   `models.envKeys` setting, so a removed connection is not brought back; `scripts/env-keys-check.mts`).
   The desktop app on macOS and Linux reads those two from the login shell as well. While the default
   for chat is still `al_auto` and no admin has chosen a default (the record holds no alias saved as
-  default by a person), the first of these connected with its key still set becomes the default, on any
-  start: Internal work goes to it, and its fallback `al_auto` takes Confidential and Secret. An admin's
-  choice of default is never changed. Removing the default connection hands the default back to
-  `al_auto`. Nothing calls the network at boot.
+  default by a person, and no connection a person added with its Default switch on), the first of
+  these connected with its key still set becomes the default, on any start: Internal work goes to it,
+  and its fallback `al_auto` takes Confidential and Secret (while the env connection keeps its
+  Internal limit). An admin's choice of default is never changed. Removing the default connection
+  hands the default back to `al_auto`. Nothing calls the network at boot.
 - `route({ aliasId?, purpose, dataClass, userId? })` picks the alias, refuses anything above the
   connection's max class, and lets `userId` use that person's own account (capped at internal).
   `chatStream` / `complete` / `ask` / `RouteError` are unchanged.

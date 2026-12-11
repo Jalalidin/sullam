@@ -66,9 +66,12 @@ function connectEnvKeys(first: boolean) {
     record({ actor: 'system', actorType: 'system', action: 'models.bootstrapped', subject: 'models', summary: `Connected from environment keys: ${added.join(', ')}. Cloud models are limited to internal data.` });
 }
 
-/** An admin made a model the organisation default themselves (Settings → AI models writes each change to the record). */
+/**
+ * An admin made a model the organisation default themselves (Settings → AI models writes each change to the record):
+ * by saving a model name as the default, or by adding a connection with its Default switch on.
+ */
 function defaultChosenBefore() {
-  const rows = all<{ data_json: string | null }>("SELECT data_json FROM ledger WHERE action IN ('models.alias.added', 'models.alias.updated') AND actor_type = 'user'");
+  const rows = all<{ data_json: string | null }>("SELECT data_json FROM ledger WHERE action IN ('models.alias.added', 'models.alias.updated', 'models.connection.added') AND actor_type = 'user'");
   return rows.some((r) => {
     try {
       return JSON.parse(r.data_json || '{}')?.isDefault === true;
@@ -82,8 +85,8 @@ function defaultChosenBefore() {
  * Makes the first model connected from an environment key the organisation default for chat, so "Auto" answers
  * with it rather than the offline model. Only while the default is still the built-in offline model (or there is
  * none) and no admin has ever chosen a default: an admin's choice is kept on every start. The key must still be in
- * the environment and its connection switched on. The alias keeps the offline model as its fallback, and stays
- * limited to Internal data, so Confidential and Secret work still goes to the offline model, never the cloud.
+ * the environment and its connection switched on. The alias keeps the offline model as its fallback and is saved
+ * limited to Internal data, so Confidential and Secret work goes to the offline model unless an admin raises that.
  */
 function preferEnvModel() {
   if (!config.bootstrapModels) return;
@@ -95,7 +98,7 @@ function preferEnvModel() {
     const alias = getAlias(`al_env_${b.kind}`);
     if (!alias || alias.owner || alias.purpose !== 'agent' || alias.connectionId !== b.id || !getConnection(b.id)?.enabled) continue;
     saveAlias({ ...alias, isDefault: true });
-    const summary = `${b.name} (${alias.model}), connected from ${b.env}, is now the default model. The built-in offline model stays its fallback and still answers for Confidential and Secret data.`;
+    const summary = `${b.name} (${alias.model}), connected from ${b.env}, is now the default model. The built-in offline model stays its fallback; Confidential and Secret data go only to a model allowed for them.`;
     record({ actor: 'system', actorType: 'system', action: 'models.default.fromEnv', subject: alias.id, summary });
     console.log(`[sullam] connected ${b.name} (${alias.model}) from ${b.env}; it is the default model`);
     return;
