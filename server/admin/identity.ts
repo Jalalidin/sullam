@@ -5,6 +5,7 @@
 import { plainError } from '../errors.ts';
 import crypto from 'node:crypto';
 import { Hono, type Context } from 'hono';
+import { getCookie, setCookie, deleteCookie } from 'hono/cookie';
 import { createRemoteJWKSet, customFetch, jwtVerify } from 'jose';
 import { config, DATA_CLASSES, classRank, type DataClass } from '../config.ts';
 import { all, get, run, now, J, P, setSetting } from '../db.ts';
@@ -287,6 +288,20 @@ function failPage(c: Context, en: string, ar: string, status: 400 | 403 | 502 = 
   return c.html(html, status);
 }
 
+// The browser that starts a sign-in keeps a mark of its state in a short-lived cookie, and the return
+// is accepted only in that browser. Without it, someone could start a sign-in, sign in as themselves
+// and send the return address to someone else, whose browser would then be signed in to their account.
+// Lax, because the return is a top-level visit from the identity provider. __Host- on https, as the
+// session cookie (server/auth.ts).
+const SIGNIN_HTTPS = () => config.server.publicUrl.startsWith('https:');
+const signinCookie = () => (SIGNIN_HTTPS() ? '__Host-sullam_oidc' : 'sullam_oidc');
+const stateMark = (state: string) => crypto.createHash('sha256').update(state).digest('base64url');
+const sameMark = (a: string, b: string) => {
+  const x = Buffer.from(a);
+  const y = Buffer.from(b);
+  return x.length === y.length && crypto.timingSafeEqual(x, y);
+};
+
 const safeReturn = (v: string | undefined) => (v && /^\/(?!\/)[\w\-./?=&%#]*$/.test(v) ? v : '/');
 
 export function oidcAuthRoutes() {
@@ -303,6 +318,7 @@ export function oidcAuthRoutes() {
     const verifier = b64url(crypto.randomBytes(48));
     const challenge = b64url(crypto.createHash('sha256').update(verifier).digest());
     run('INSERT INTO oidc_states (state, verifier, nonce, return_to, created_at) VALUES (?,?,?,?,?)', state, verifier, nonce, safeReturn(c.req.query('return')), now());
+    setCookie(c, signinCookie(), stateMark(state), { httpOnly: true, secure: SIGNIN_HTTPS(), sameSite: 'Lax', path: '/', maxAge: STATE_TTL_MS / 1000 });
     const url = new URL(d.authorization_endpoint);
     url.searchParams.set('response_type', 'code');
     url.searchParams.set('client_id', cfg.clientId);
@@ -320,8 +336,12 @@ export function oidcAuthRoutes() {
     const q = c.req.query();
     const st = q.state ? get<any>('SELECT * FROM oidc_states WHERE state = ?', q.state) : undefined;
     if (st) run('DELETE FROM oidc_states WHERE state = ?', q.state); // single use
+    const mark = getCookie(c, signinCookie()) || '';
+    deleteCookie(c, signinCookie(), { path: '/', secure: SIGNIN_HTTPS() });
     if (q.error) return failPage(c, `The identity provider said: ${q.error_description || q.error}.`, 'رفض مزوّد الهوية الطلب. حاولوا مرة أخرى أو تواصلوا مع مسؤول المنصة.', 403);
     if (!st || Date.now() - Date.parse(st.created_at) > STATE_TTL_MS) return failPage(c, 'This sign-in link has expired or was already used. Start again.', 'انتهت صلاحية رابط تسجيل الدخول أو استُخدم من قبل. ابدؤوا من جديد.');
+    if (!sameMark(mark, stateMark(st.state)))
+      return failPage(c, 'This sign-in was started in another browser or tab. Start again here.', 'بدأ تسجيل الدخول هذا في متصفح أو علامة تبويب أخرى. ابدؤوا من جديد هنا.', 403);
     if (!q.code) return failPage(c, 'The identity provider did not return a code.', 'لم يُرجع مزوّد الهوية رمز التفويض.');
     const cfg = getOidc();
     if (!ssoReady(cfg)) return failPage(c, 'Single sign-on was turned off.', 'تم إيقاف تسجيل الدخول الموحّد.', 403);

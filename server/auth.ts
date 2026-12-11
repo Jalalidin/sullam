@@ -4,14 +4,23 @@ import type { Context, MiddlewareHandler } from 'hono';
 import { getCookie, setCookie, deleteCookie } from 'hono/cookie';
 import crypto from 'node:crypto';
 import { config, isLoopbackName } from './config.ts';
-import { all, get, run, now, uid, hydrate, J } from './db.ts';
+import { all, get, run, now, uid, hydrate, J, getSetting, setSetting } from './db.ts';
 import { can, type User } from './policy.ts';
 
 // door: how the request reached the desktop app's server (see server/phone/door.ts); unset on a team server.
 // device: the paired phone a session belongs to.
 export type AppEnv = { Variables: { user: User; session?: string; door?: 'local' | 'phone'; device?: string } };
 
-const COOKIE = 'sullam_session';
+// On an installation whose public address is https the session cookie carries the __Host- prefix: the
+// browser then keeps it only for this exact host, sent over https to the whole site, and refuses one
+// set by a neighbouring address under the same domain. Plain http (a computer on the local network,
+// the desktop app on this computer) keeps the plain name, which is all a browser allows there.
+const HTTPS = config.server.publicUrl.startsWith('https:');
+const OLD_COOKIE = 'sullam_session';
+const COOKIE = HTTPS ? '__Host-sullam_session' : OLD_COOKIE;
+// Sessions made before the prefix came in are carried over once, under the new name. Sessions made
+// since (the first new one records when) are only ever accepted under it.
+const HOST_SINCE = 'session_cookie_host_since';
 const DAY = 24 * 3600 * 1000;
 // A phone's session rides on every request over the network, so it is short; the phone renews it
 // quietly from its device credential, which only ever travels to the renewal address.
@@ -105,15 +114,20 @@ export function createSession(c: Context, userId: string, via = 'demo', deviceId
   const id = crypto.randomBytes(24).toString('base64url');
   const phone = c.get('door') === 'phone';
   const seconds = phone ? PHONE_SESSION_HOURS * 3600 : 7 * 24 * 3600;
+  if (HTTPS) hostSince();
   run('INSERT INTO sessions (id, user_id, created_at, expires_at, via, device_id) VALUES (?,?,?,?,?,?)', id, userId, now(), new Date(Date.now() + seconds * 1000).toISOString(), via, deviceId ?? null);
+  putSessionCookie(c, id, seconds, phone);
+  run('UPDATE users SET last_seen = ? WHERE id = ?', now(), userId);
+  return id;
+}
+
+function putSessionCookie(c: Context, id: string, seconds: number, phone: boolean) {
   // Secure whenever the page is served over https (the session cookie never travels in clear): always
   // on the phone door, and on an installation whose public address is https. The phone's is Strict as
   // well: its pages are public and every call is to this same site, so nothing is lost.
-  const secure = phone || config.server.publicUrl.startsWith('https:');
+  const secure = phone || HTTPS;
   if (secure && !phone) warnSecureOverHttp(c);
   setCookie(c, COOKIE, id, { httpOnly: true, sameSite: phone ? 'Strict' : 'Lax', path: '/', maxAge: seconds, secure });
-  run('UPDATE users SET last_seen = ? WHERE id = ?', now(), userId);
-  return id;
 }
 
 /** Removes expired sessions; run at start and every few hours so the table does not grow forever. */
@@ -122,9 +136,30 @@ export function pruneSessions() {
 }
 
 export function destroySession(c: Context) {
-  const id = getCookie(c, COOKIE);
+  // loadUser has read the session, under the old name too when it carried that over on this request.
+  const id = c.get('session') ?? getCookie(c, COOKIE);
   if (id) run('DELETE FROM sessions WHERE id = ?', id);
-  deleteCookie(c, COOKIE, { path: '/' });
+  deleteCookie(c, COOKIE, { path: '/', secure: HTTPS });
+  if (COOKIE !== OLD_COOKIE) deleteCookie(c, OLD_COOKIE, { path: '/' });
+}
+
+/** When the __Host- name came in on this installation: every session made since has only that name. */
+function hostSince(): string {
+  let since = getSetting<string>(HOST_SINCE);
+  if (!since) setSetting(HOST_SINCE, (since = now()));
+  return since;
+}
+
+/**
+ * The session id this request carries. Under the old name (before the __Host- prefix) only a session
+ * made before the prefix came in counts, and it moves to the new name; anything else under the old
+ * name could have been planted by a neighbouring address, so it is ignored.
+ */
+function sessionId(c: Context): { id?: string; carried: boolean } {
+  const id = getCookie(c, COOKIE);
+  if (id || COOKIE === OLD_COOKIE) return { id, carried: false };
+  const old = getCookie(c, OLD_COOKIE);
+  return { id: old, carried: !!old };
 }
 
 function userFromToken(header?: string | null): User | undefined {
@@ -142,7 +177,7 @@ function userFromToken(header?: string | null): User | undefined {
 
 /** Resolves the user from the session cookie or an API token. Does not reject. */
 export const loadUser: MiddlewareHandler<AppEnv> = async (c, next) => {
-  const sid = getCookie(c, COOKIE);
+  const { id: sid, carried } = sessionId(c);
   const door = c.get('door');
   let user: User | undefined;
   if (sid) {
@@ -150,7 +185,12 @@ export const loadUser: MiddlewareHandler<AppEnv> = async (c, next) => {
     // A session stays on the door it was made at: a phone's is useless on this computer and the
     // other way round. Revoking a phone deletes its sessions, so the next request is already refused.
     const fits = door === 'phone' ? !!s?.device_id : door === 'local' ? !s?.device_id : true;
-    if (s && s.expires_at > now() && fits) {
+    const welcome = !carried || (!!s && s.created_at < hostSince());
+    if (s && s.expires_at > now() && fits && welcome) {
+      if (carried) {
+        putSessionCookie(c, sid, Math.max(1, Math.floor((Date.parse(s.expires_at) - Date.now()) / 1000)), !!s.device_id);
+        deleteCookie(c, OLD_COOKIE, { path: '/' });
+      }
       user = getUserById(s.user_id);
       c.set('session', sid);
       if (s.device_id) c.set('device', s.device_id);
@@ -159,6 +199,63 @@ export const loadUser: MiddlewareHandler<AppEnv> = async (c, next) => {
   // An API token is for programs on this computer or on a team server, never for the phone door.
   if (!user && door !== 'phone') user = userFromToken(c.req.header('authorization'));
   if (user) c.set('user', user);
+  await next();
+};
+
+// ---- where a write came from ---------------------------------------------------------------
+// A browser sends the session cookie with a request that another site's page makes, so a page could
+// make a signed-in person's browser change things here. Browsers say where each request came from
+// (Sec-Fetch-Site, Origin) and no page can change either, so a write is accepted only from Sullam's own
+// pages. A system allowed to embed Sullam (SULLAM_EMBED_ORIGINS) is not one of them: the panel's requests
+// come from the frame's own document, which is Sullam's, so they are same-origin whatever page holds it.
+const SAFE = /^(GET|HEAD|OPTIONS)$/;
+// These make a session, so they are checked without one: nobody can sign someone else's browser in.
+const STARTS_SESSION = /^\/api\/(auth\/(login|demo)|setup(\/sample)?)$/;
+// Bodies a page on another site can send without asking the browser first. Sullam's own pages send
+// JSON, files (multipart) or recordings (octet-stream), never these. The third such body, multipart, is
+// not refused: uploads need it, from Sullam's pages and from programs holding the cookie. So this rule adds
+// something only for a request that says nothing of where it came from (no Sec-Fetch-Site, no Origin);
+// every other request from another site is already refused by where it came from.
+const PLAIN_BODY = new Set(['text/plain', 'application/x-www-form-urlencoded']);
+
+/** Sullam's own public address, the only origin trusted by name (a proxy in front may change the Host). */
+const trustedOrigins = () => {
+  try {
+    return [new URL(config.server.publicUrl).origin.toLowerCase()];
+  } catch {
+    return []; // no usable public address: same-origin requests still pass by Host
+  }
+};
+
+/**
+ * Whether a write came from a page allowed to make it. Same origin, a request the person started
+ * themselves (Sec-Fetch-Site: none) or the public address pass. A request
+ * with neither header did not come from a web page (a program, a check) or comes from a browser too
+ * old to say; the cookie's SameSite rule still applies to it.
+ */
+export function writeAllowed(r: { site?: string; origin?: string; host?: string }, trusted: string[]): boolean {
+  const origin = (r.origin || '').trim().toLowerCase();
+  if (origin && trusted.includes(origin)) return true;
+  const site = (r.site || '').trim().toLowerCase();
+  if (site) return site === 'same-origin' || site === 'none';
+  if (!origin) return true;
+  try {
+    return new URL(origin).host === (r.host || '').trim().toLowerCase();
+  } catch {
+    return false; // "null": a sandboxed frame, a file, or a redirect from elsewhere
+  }
+}
+
+/** Refuses a write signed by the session cookie (or one that signs in) unless it came from Sullam's own pages. Token callers pass. */
+export const sameOriginWrites: MiddlewareHandler<AppEnv> = async (c, next) => {
+  if (SAFE.test(c.req.method)) return next();
+  if (!c.get('session') && !STARTS_SESSION.test(c.req.path)) return next();
+  const h = (name: string) => c.req.header(name) || '';
+  const host = h('host') || new URL(c.req.url).host;
+  if (!writeAllowed({ site: h('sec-fetch-site'), origin: h('origin'), host }, trustedOrigins()))
+    return c.json({ error: 'That request did not come from Sullam, so nothing was changed. Reload the page and try again.', error_ar: 'لم يصدر هذا الطلب من سُلّم، فلم يتغيّر شيء. أعيدوا تحميل الصفحة وحاولوا مرة أخرى.' }, 403);
+  if (PLAIN_BODY.has(h('content-type').split(';')[0].trim().toLowerCase()))
+    return c.json({ error: 'Send this as JSON.', error_ar: 'أرسلوا هذا بصيغة JSON.' }, 415);
   await next();
 };
 
