@@ -55,9 +55,12 @@ export function verifyChain(): { ok: boolean; checked: number; brokenAt?: number
   return verifyRows(all<any>('SELECT * FROM ledger ORDER BY seq ASC'));
 }
 
-/** Checks a chain given its rows in order (this database's, or a backup's: server/backup.ts). */
-export function verifyRows(rows: any[]): { ok: boolean; checked: number; brokenAt?: number; head?: string } {
-  let prev = GENESIS;
+/**
+ * Checks a chain given its rows in order (this database's, or a backup's: server/backup.ts). `from` is the
+ * hash the first row must follow, so a long chain can be checked a part at a time.
+ */
+export function verifyRows(rows: any[], from = GENESIS): { ok: boolean; checked: number; brokenAt?: number; head?: string } {
+  let prev = from;
   for (const r of rows) {
     const h = hashOf(prev, { at: r.at, actor: r.actor, actorType: r.actor_type, action: r.action, subject: r.subject || '', summary: r.summary, data: r.data_json });
     if (r.prev_hash !== prev || r.hash !== h) return { ok: false, checked: rows.length, brokenAt: r.seq };

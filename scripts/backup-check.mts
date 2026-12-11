@@ -1,7 +1,9 @@
 // Backups (stage 6D): a backup made from Settings holds the database and the stored files; seven are
 // kept; only an administrator makes or restores one; a copy whose activity record was changed is refused;
 // a restore is applied when Sullam starts again (here: a fresh process on the same data folder), keeps what
-// it replaced, and is recorded; an update that changes the database is preceded by a backup. A server
+// it replaced, and is recorded; an update that changes the database is preceded by a backup. A backup made
+// while Sullam runs does not hold up other work (node:sqlite's online backup), still passes the restore
+// check without it (VACUUM INTO), and two asked for at once are made one after the other. A server
 // says it does not start itself again, and the page and the install guide say what that means.
 // Usage: SULLAM_DEMO_FAST=1 node --import tsx scripts/backup-check.mts
 import { spawnSync } from 'node:child_process';
@@ -77,6 +79,53 @@ const noRestore = await raw(ME, 'POST', `/api/admin/backups/${good}/restore`);
 check('only an administrator restores', noRestore.status === 403, noRestore.status);
 const dl = await raw(ADMIN, 'GET', `/api/admin/backups/${good}/download`);
 check('a copy can be saved elsewhere, and that is recorded', dl.status === 200 && /attachment; filename=/.test(dl.headers.get('content-disposition') || '') && all<any>("SELECT * FROM ledger WHERE action = 'backup.saved_elsewhere'").length === 1, dl.status);
+
+// 4b. Made while Sullam runs. With node:sqlite's online backup (Node 22.16 and later) the copy is made a few
+//     pages at a time, so the event loop is never held for long; without it (forced here), VACUUM INTO as
+//     before. Either way the copy passes the restore's own check, and nothing half-made is left beside it.
+const B = await import('../server/backup.ts');
+const { db } = await import('../server/db.ts');
+db.exec('CREATE TABLE backup_check_pad (x BLOB)'); // about 24 MB, so the copy takes a while
+db.exec('BEGIN');
+const pad = db.prepare('INSERT INTO backup_check_pad VALUES (randomblob(4096))');
+for (let i = 0; i < 6000; i++) pad.run();
+db.exec('COMMIT');
+/** The longest the event loop waited between two turns while fn ran, in milliseconds. */
+const gapAround = async <T>(fn: () => Promise<T>) => {
+  let last = performance.now();
+  let worst = 0;
+  const tick = () => {
+    const n = performance.now();
+    worst = Math.max(worst, n - last);
+    last = n;
+  };
+  const t = setInterval(tick, 1);
+  try {
+    const value = await fn();
+    tick();
+    return { value, worst: Math.round(worst) };
+  } finally {
+    clearInterval(t);
+  }
+};
+const plainFile = (name: string) => fs.readFileSync(path.join(dir, name)).subarray(18, 20).every((x) => x === 1); // not in write-ahead-log mode
+const leftovers = () => fs.readdirSync(dir).filter((n) => /\.part$|-wal$|-shm$/.test(n));
+const storedFiles = filesIn(path.join(k.dir, 'files'));
+if (B.onlineCopyAvailable()) {
+  const on = await gapAround(() => as(ADMIN, 'POST', '/api/admin/backups'));
+  const b = on.value.backup;
+  check('a backup made while Sullam runs never holds up other work for 50 ms or more', on.worst < 50, on.worst);
+  check('that copy passes the restore check and has every stored file beside it', B.verifyBackup(b.name).ok && b.files === storedFiles, { verify: B.verifyBackup(b.name), files: b.files, storedFiles });
+  check('that copy is a plain database file, with no half-made copy or -wal file left in the backups folder', plainFile(b.name) && leftovers().length === 0, leftovers());
+} else console.log(`(skipped: Node ${process.versions.node} has no online backup in node:sqlite, which came in 22.16; the copy below is the one it uses)`);
+B.setOnlineCopyForTests(false);
+const off = await gapAround(() => as(ADMIN, 'POST', '/api/admin/backups'));
+B.setOnlineCopyForTests(true);
+const ob = off.value.backup;
+check('without the online backup the copy is made with VACUUM INTO as before, and passes the restore check', !!ob && B.verifyBackup(ob.name).ok && ob.files === storedFiles && plainFile(ob.name) && leftovers().length === 0, { b: ob, gap: off.worst, left: leftovers() });
+const both = await Promise.all([B.makeBackup('daily'), B.makeBackup('manual', ADMIN)]);
+check('two backups asked for at once (the daily one and "Back up now") are made one after the other, both whole', both.every((x) => 'name' in x && B.verifyBackup(x.name).ok) && !B.backupRunning() && leftovers().length === 0, both);
+db.exec('DROP TABLE backup_check_pad');
 
 // 5. Restore: asked for now, applied at the next start, keeping what it replaced.
 await as(ME, 'PATCH', `/api/threads/${thread.threadId}`, { title: 'Renamed after the backup' });
