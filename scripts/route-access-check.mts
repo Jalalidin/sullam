@@ -316,6 +316,7 @@ const PROBES: Probe[] = [
   // For administrators only (B is not one): A's own ids where there is one, the area's own otherwise.
   { path: '/api/admin/users/:id', what: "A's account, from the administrators' page", ids: { id: A }, body: () => ({ name: 'Taken' }) },
   { path: '/api/admin/backups/:name', what: 'a backup of everyone’s data', ids: { name: 'sullam-backup.db' } },
+  { path: '/api/admin/register/:key', what: "the register's row for A's workflow, for administrators and auditors only", ids: { key: `routine:${a.routine}` }, body: () => ({ purpose: 'Taken', tier: 'low', reason: 'Taken' }) },
   { path: '/api/integrations', what: "A's API token and the connected servers", ids: { id: a.token } },
   { path: '/api/connectors', what: 'a connected system', ids: { id: 'any-connector', op: 'any', msg: 'any' } },
   // Messages from outside systems carry a key, not a session: a signed-in person without it gets nothing.
