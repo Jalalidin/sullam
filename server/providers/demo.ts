@@ -15,6 +15,7 @@ import { examples, isPersonal } from '../workspace.ts';
 import { isDemo } from '../demoFlag.ts';
 import { CHECK_HEAD, COMPACT_HEAD, MEETING_HEAD, REVIEW_HEAD, SUMMARY_HEAD } from '../agent/prompts.ts';
 import { getTool } from '../agent/tools.ts';
+import { cutText } from '../agent/text.ts';
 
 const ARABIC = /[\u0600-\u06FF]/;
 const REF = /\b[A-Z]{2,4}-\d{4}-\d{3,4}\b/g;
@@ -423,7 +424,7 @@ function recordSummary(content: string) {
   return `**${head}**${n ? ` [${n}]` : ''}\n${fields.map((f) => `- ${f}`).join('\n')}`;
 }
 
-const cut = (s: string, n = 320) => (s.length > n ? s.slice(0, n - 1).trimEnd() + '…' : s);
+const cut = (s: string, n = 320) => (s.length > n ? cutText(s, n - 1).trimEnd() + '…' : s);
 
 /** For "summarise this": the opening sentence of each of the first few parts. */
 function openings(ps: Passage[], max = 5) {

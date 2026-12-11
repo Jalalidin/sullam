@@ -7,6 +7,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 import crypto from 'node:crypto';
 import { registerTool, type ToolContext } from '../agent/tools.ts';
+import { cutText, tailText } from '../agent/text.ts';
 import { config } from '../config.ts';
 import { getSetting } from '../db.ts';
 import { record } from '../ledger.ts';
@@ -66,7 +67,7 @@ const slot = async () => {
   };
 };
 
-const clip = (s: string, n: number) => (s.length > n ? `${s.slice(0, Math.floor(n * 0.7))}\n… (${s.length - n} characters cut) …\n${s.slice(-Math.floor(n * 0.3))}` : s);
+const clip = (s: string, n: number) => (s.length > n ? `${cutText(s, Math.floor(n * 0.7))}\n… (${s.length - n} characters cut) …\n${tailText(s, Math.floor(n * 0.3))}` : s);
 const fail = (content: string, en: string, ar: string) => ({ content, isError: true, summary: en, data: { summary: { en, ar } } });
 const cleanName = (s: string) =>
   path

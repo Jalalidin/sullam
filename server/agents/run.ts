@@ -6,6 +6,7 @@ import crypto from 'node:crypto';
 import path from 'node:path';
 import { registerTool, unregisterTools, type ToolContext, type ToolResult } from '../agent/tools.ts';
 import { approveInTool, jobDataClass, toolProgress } from '../agent/harness.ts';
+import { cutText } from '../agent/text.ts';
 import { classRank, config, type LocalAgentDecl } from '../config.ts';
 import { newApiToken } from '../auth.ts';
 import { now } from '../db.ts';
@@ -100,7 +101,7 @@ function throttle(fn: (s: string) => void) {
   };
 }
 
-const cap = (s: string) => (s.length > MAX_ANSWER ? s.slice(0, MAX_ANSWER) + '\n…(cut)' : s);
+const cap = (s: string) => (s.length > MAX_ANSWER ? cutText(s, MAX_ANSWER) + '\n…(cut)' : s);
 
 export interface Delegation {
   text: string;

@@ -20,6 +20,7 @@ import os from 'node:os';
 import path from 'node:path';
 import { registerTool, type Place, type ToolContext } from '../agent/tools.ts';
 import { outsideSources } from '../agent/outside.ts';
+import { cutText, tailText } from '../agent/text.ts';
 import { config, rootDir } from '../config.ts';
 import { record } from '../ledger.ts';
 import { FolderError, SECRET_DIRS, resolvePath } from '../folders/access.ts';
@@ -156,7 +157,7 @@ export function planOf(args: any, ctx: ToolContext): Plan {
 }
 
 // ---- running it -------------------------------------------------------------------------------------------
-const clip = (s: string, n: number) => (s.length > n ? `${s.slice(0, Math.floor(n * 0.6))}\n… (${s.length - n} characters cut) …\n${s.slice(-Math.floor(n * 0.4))}` : s);
+const clip = (s: string, n: number) => (s.length > n ? `${cutText(s, Math.floor(n * 0.6))}\n… (${s.length - n} characters cut) …\n${tailText(s, Math.floor(n * 0.4))}` : s);
 const BOX_HINT = /Operation not permitted|Permission denied|Could not resolve host|Network is unreachable|nodename nor servname|sandbox/i;
 
 function freshEnv(plan: Plan, tmp: string): Record<string, string> {

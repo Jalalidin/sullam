@@ -13,6 +13,7 @@ import { registerSearchProvider } from '../search.ts';
 import type { User } from '../policy.ts';
 import type { SkillBrief } from '../agent/api.ts';
 import { getTool, registerTool } from '../agent/tools.ts';
+import { cutText } from '../agent/text.ts';
 import { skillsRouter } from './routes.ts';
 import { registerProposeTool, startLearning } from './learn.ts';
 import { isTextPath, parseSkillMd, readSkillFolder, type ParsedSkill } from './package.ts';
@@ -257,7 +258,7 @@ function registerSkillTools() {
       if (!isTextPath(f.path) || f.data.includes(0)) return { content: `${f.path} is not a text file (${Math.round(f.size / 1024)} KB), so it cannot be read here.`, summary: 'Not a text file', isError: true };
       const text = f.data.toString('utf8');
       const cut = text.length > 12000;
-      return { content: `<skill-file skill="${s.slug}" path="${f.path}">\n${text.slice(0, 12000)}\n</skill-file>${cut ? `\n(Only the first 12,000 of ${text.length.toLocaleString('en')} characters.)` : ''}`, summary: f.path, data: { skill: s.id, path: f.path } };
+      return { content: `<skill-file skill="${s.slug}" path="${f.path}">\n${cutText(text, 12000)}\n</skill-file>${cut ? `\n(Only the first 12,000 of ${text.length.toLocaleString('en')} characters.)` : ''}`, summary: f.path, data: { skill: s.id, path: f.path } };
     },
   });
 }

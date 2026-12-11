@@ -3,6 +3,7 @@
 // and the address both leave the computer.
 import { classRank, type DataClass } from '../config.ts';
 import { registerTool, type ToolContext } from '../agent/tools.ts';
+import { cutText } from '../agent/text.ts';
 import { jobDataClass, jobModel } from '../agent/harness.ts';
 import { AttachError, addLink, citationFor, partsOf, pickParts } from '../attachments/service.ts';
 import { attachToThread, threadAttachments } from '../attachments/store.ts';
@@ -13,7 +14,7 @@ import { RECENCY, type Recency } from '../providers/websearch.ts';
 /** The best results are read at once, side by side, so the answer can come from the pages themselves. */
 const READ_TOP = 3;
 
-const clip = (s: string, n: number) => (s.length > n ? s.slice(0, n - 1).trimEnd() + '…' : s);
+const clip = (s: string, n: number) => (s.length > n ? cutText(s, n - 1).trimEnd() + '…' : s);
 const hostOf = (raw: string) => {
   try {
     return new URL(raw).hostname.replace(/^www\./, '');

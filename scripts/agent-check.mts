@@ -166,6 +166,17 @@ registerTool({
   handler: async (a) => ({ content: `File ${a?.n}: ${'The licence register lists each permit with its renewal date. '.repeat(320)}` }),
 });
 
+// A result longer than the harness keeps, with an emoji (two UTF-16 units) across the cut.
+registerTool({
+  name: 'check_emoji_read',
+  title: { en: 'Read a file of emoji', ar: 'قراءة ملف رموز تعبيرية' },
+  description: 'Reads a long file of emoji (test).',
+  parameters: { type: 'object', properties: {} },
+  risk: 'read',
+  source: 'core',
+  handler: async () => ({ content: 'a' + '😀'.repeat(7000) }),
+});
+
 const siteActs: string[] = [];
 registerTool({
   name: 'check_site',
@@ -366,6 +377,9 @@ function script(tag: string, turn: number, req: any): any[] | null {
       if (turn === 1) return [call('read_skill_file', { name: 'site-visit-check', path: 'references/form.md' })];
       if (turn === 2) return [call('read_skill_file', { name: 'site-visit-check', path: 'assets/stamp.png' })];
       return say('Followed the site visit skill.');
+    case 'emoji':
+      if (turn === 0) return [call('check_emoji_read', {})];
+      return say('Read the emoji file.');
     case 'secret':
     case 'plainread':
       if (turn === 0) return [call(tag === 'secret' ? 'check_secret' : 'check_fast_read', { n: 99 })];
@@ -570,6 +584,17 @@ registerAdapter({
   const d = await waitEnd(c.jobId);
   const reads = d.steps.filter((s: any) => s.tool === 'check_fast_read').map((s: any) => (/^Reused/.test(s.title) ? 'reused' : 'ran'));
   check('a repeated look-up is reused, and after a change it runs again', JSON.stringify(reads) === '["ran","reused","ran"]', reads);
+}
+
+// 3c. A tool result too long to keep is cut without splitting an emoji in two: the next model turn gets
+// well-formed text, made whole by the cut itself and not by the request body's clean-up.
+{
+  const { wellFormed } = await import('../server/agent/text.ts');
+  const c = await chat('[S:emoji] Read the emoji file.');
+  const d = await waitEnd(c.jobId);
+  const res = txt(((seen.emoji || []).at(-1) || []).find((m: any) => m.role === 'tool'));
+  check('a long tool result reaches the next model turn well-formed', d.job.status === 'done' && !!res && wellFormed(res) === res, { status: d.job.status, end: res.slice(-12) });
+  check('the cut keeps the last emoji whole, with nothing replaced', res.endsWith('😀\n…(cut)') && !res.includes('\uFFFD'), res.slice(-12));
 }
 
 // 4. A restart while an approval is pending: the same request is still there, not a second one.
