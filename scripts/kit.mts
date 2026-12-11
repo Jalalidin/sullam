@@ -137,7 +137,10 @@ export async function bootKit(o: KitOptions = {}) {
   let reviewerFn: Reviewer | null = null;
   /** Everything the second check was shown, one entry per call, in order. */
   const reviews: string[] = [];
-  /** Stands in for the second check: return a verdict object, or a string to send as it is; null for the offline model's own answer. */
+  /**
+   * Stands in for the second check: return a verdict object, or a string to send as it is; null for the offline
+   * model's own answer. `{ reply, stopReason }` sends that reply and ends it so (`'length'`: cut off at the limit).
+   */
   const reviewer = (fn: Reviewer | null) => {
     reviewerFn = fn;
   };
@@ -150,9 +153,11 @@ export async function bootKit(o: KitOptions = {}) {
         reviews.push(shown);
         const v = reviewerFn ? await reviewerFn(shown, sys) : null;
         if (v == null) return yield* real.chat(conn, req);
-        yield { type: 'text' as const, delta: typeof v === 'string' ? v : JSON.stringify(v) };
+        const ended = v && typeof v === 'object' && typeof v.stopReason === 'string';
+        const reply = ended ? String(v.reply ?? '') : typeof v === 'string' ? v : JSON.stringify(v);
+        if (reply) yield { type: 'text' as const, delta: reply };
         yield { type: 'usage', inputTokens: 100, outputTokens: 20 };
-        yield { type: 'done', stopReason: 'stop' };
+        yield { type: 'done', stopReason: ended ? v.stopReason : 'stop' };
         return;
       }
       if (sys.startsWith(CHECK_HEAD) || sys.startsWith(SUMMARY_HEAD)) return yield* real.chat(conn, req);
