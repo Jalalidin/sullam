@@ -2,10 +2,13 @@
 // and under an answer that came from the built-in offline model.
 //   1. AI tools already signed in on this computer. Sullam starts the provider's own tool and never
 //      reads its sign-in.
-//   2. An API key.
+//   2. An API key. In one person's own setup it is pasted right here, in one field (PasteKey); a team's
+//      administrator adds it on the Models page, where its full sheet is.
 //   3. A model that runs on this computer.
-import { useEffect, useRef, useState } from 'react';
+import { useEffect, useRef, useState, type KeyboardEvent } from 'react';
+import { KEY_PROVIDERS, providerForKey, type KeyProvider } from '../../server/providers/keyPrefix.ts';
 import { api, useApi } from '../lib/api.ts';
+import { errorText } from '../lib/errors.ts';
 import { useI18n } from '../lib/i18n.tsx';
 import { cx, Icon, Spinner, toast, toastError } from '../ui/index.tsx';
 import './connect.css';
@@ -58,6 +61,7 @@ export function nameList(names: string[], lang: 'en' | 'ar') {
 export function ConnectModel({
   variant,
   admin,
+  keyHere,
   go,
   onConnected,
   onSkip,
@@ -65,6 +69,8 @@ export function ConnectModel({
   variant: 'setup' | 'card';
   /** May add a model for everyone: an API key or a model on this computer. */
   admin: boolean;
+  /** Setup for one person: "Paste an API key" opens one field here instead of a settings page. */
+  keyHere?: boolean;
   /** Opens a settings page. */
   go: (to: string) => void;
   /** At least one tool gave a first answer. */
@@ -77,6 +83,9 @@ export function ConnectModel({
   const [busy, setBusy] = useState(false);
   const [failed, setFailed] = useState<UseReady['results']>([]);
   const [waiting, setWaiting] = useState<string | null>(null);
+  const [keyOpen, setKeyOpen] = useState(false);
+  // The pasted key's test and save, kept here so "Skip for now" waits for them too.
+  const [keyBusy, setKeyBusy] = useState<KeyBusy>(null);
   const timer = useRef<number | null>(null);
   const stopWaiting = () => {
     if (timer.current) window.clearInterval(timer.current);
@@ -193,6 +202,21 @@ export function ConnectModel({
       </div>
     );
 
+  const skip = onSkip && (
+    <button type="button" className="connect-skip" onClick={onSkip} disabled={busy || !!keyBusy}>
+      {t('Skip for now', 'تخطٍّ الآن')}
+      <span className="muted"> · {t('answers will only quote your documents', 'ستقتصر الإجابات على الاقتباس من مستنداتك')}</span>
+    </button>
+  );
+
+  if (keyHere && keyOpen)
+    return (
+      <div className="connect">
+        <PasteKey busy={keyBusy} setBusy={setKeyBusy} onConnected={onConnected} onBack={() => setKeyOpen(false)} go={go} />
+        {skip}
+      </div>
+    );
+
   return (
     <div className="connect">
       {(looking || found.length > 0) && (
@@ -259,13 +283,17 @@ export function ConnectModel({
       )}
 
       <div className="setup-choices">
-        <button type="button" className={cx('setup-choice', !looking && !ready.length && 'primary')} onClick={() => go(keyTo)} disabled={busy}>
+        <button type="button" className={cx('setup-choice', !looking && !ready.length && 'primary')} onClick={() => (keyHere ? setKeyOpen(true) : go(keyTo))} disabled={busy}>
           <span className="setup-choice-icon">
             <Icon name="key-round" size={20} />
           </span>
           <span className="setup-choice-text">
             <b>{t('Paste an API key', 'لصق مفتاح API')}</b>
-            <span>{t('From any provider, or your organisation’s cloud account.', 'من أي مزوّد، أو من حساب جهتك السحابي.')}</span>
+            <span>
+              {keyHere
+                ? t('From Anthropic, OpenAI, Google, xAI, OpenRouter or Groq. One field, here.', 'من Anthropic أو OpenAI أو Google أو xAI أو OpenRouter أو Groq. حقل واحد، هنا.')
+                : t('From any provider, or your organisation’s cloud account.', 'من أي مزوّد، أو من حساب جهتك السحابي.')}
+            </span>
           </span>
           <Icon name="arrow-right" />
         </button>
@@ -283,12 +311,161 @@ export function ConnectModel({
         )}
       </div>
 
-      {onSkip && (
-        <button type="button" className="connect-skip" onClick={onSkip} disabled={busy}>
-          {t('Skip for now', 'تخطٍّ الآن')}
-          <span className="muted"> · {t('answers will only quote your documents', 'ستقتصر الإجابات على الاقتباس من مستنداتك')}</span>
-        </button>
+      {skip}
+    </div>
+  );
+}
+
+/** The pasted key is being tested, saved, or has just been connected. */
+type KeyBusy = 'test' | 'save' | 'done' | null;
+
+/**
+ * One person's own setup: one field for the key. How the key starts names the provider (keyPrefix.ts); a
+ * short list of providers shows when it does not, and again when a key read as OpenAI's is refused, since
+ * other providers' keys start with "sk-" too. One real request tests it, then it is saved the way the key
+ * form in Settings saves it (MyAccounts.tsx, POST /api/models/mine): the server sets where it runs and the
+ * most sensitive data it may receive, so nothing here can widen either.
+ * No <form>, and autoComplete="new-password", as SecretInput (pages/admin/shared.tsx) does: a password
+ * field in a form that goes away after a fetch makes the browser offer to save the key as this site's
+ * password, and then offer it at Sullam's own sign-in.
+ */
+function PasteKey({
+  busy,
+  setBusy,
+  onConnected,
+  onBack,
+  go,
+}: {
+  busy: KeyBusy;
+  setBusy: (b: KeyBusy) => void;
+  onConnected: (plans: string[], pending: string[]) => void;
+  onBack: () => void;
+  go: (to: string) => void;
+}) {
+  const { t } = useI18n();
+  const [key, setKey] = useState('');
+  const [show, setShow] = useState(false);
+  const [pick, setPick] = useState<KeyProvider['id'] | null>(null);
+  const [err, setErr] = useState<string | null>(null);
+  // The key the provider refused, as sent: while it is still in the field, a key read as OpenAI's may be another's.
+  const [refused, setRefused] = useState<string | null>(null);
+  const k = key.trim();
+  const found = providerForKey(k);
+  // Long enough to be a key, and a start we do not know: ask whose it is.
+  const unknown = !found && k.length >= 8;
+  const doubted = found?.id === 'openai' && refused === k;
+  const choosing = unknown || doubted;
+  const p = (choosing && KEY_PROVIDERS.find((x) => x.id === pick)) || found || null;
+
+  const connect = async () => {
+    if (!p || !k || busy) return;
+    setErr(null);
+    setBusy('test');
+    const draft = { kind: p.kind, apiKey: k, baseUrl: p.baseUrl || '', name: `${p.label} · ${p.model}`, extra: p.baseUrl ? { api: 'chat' } : {} };
+    try {
+      // One short request with the key, before anything is saved.
+      const r = await api<{ ok: boolean; error?: string }>('models/draft/test', { body: { ...draft, extra: { ...draft.extra, model: p.model }, model: p.model, tools: false } });
+      if (!r.ok) {
+        setErr(r.error ? errorText(r.error) : t(`${p.label} did not accept the key.`, `لم يقبل ${p.label} المفتاح.`));
+        if (!choosing) setPick(null);
+        setRefused(k);
+        setBusy(null);
+        return;
+      }
+      setBusy('save');
+      const made = await api<{ alias: { id: string } }>('models/mine', { body: { ...draft, model: p.model } });
+      setBusy('done');
+      rememberModel(made.alias.id);
+      onConnected([p.label], []);
+    } catch (e2) {
+      setErr(errorText(e2));
+      setBusy(null);
+    }
+  };
+
+  const enter = (e: KeyboardEvent<HTMLInputElement>) => {
+    if (e.key !== 'Enter' || e.nativeEvent.isComposing) return;
+    e.preventDefault();
+    void connect();
+  };
+
+  return (
+    <div className="connect-key">
+      <div className="signin-email">
+        <label className="signin-label" htmlFor="setup-key">
+          {t('Paste your key', 'الصق مفتاحك')}
+        </label>
+        <div className="signin-pw">
+          <input
+            id="setup-key"
+            className={cx('input lg mono', err && 'bad')}
+            type={show ? 'text' : 'password'}
+            autoComplete="new-password"
+            data-1p-ignore
+            data-lpignore="true"
+            spellCheck={false}
+            dir={key ? 'ltr' : undefined}
+            value={key}
+            autoFocus
+            aria-invalid={!!err}
+            aria-describedby="setup-key-about"
+            placeholder={t('From the provider’s console', 'من منصة المزوّد')}
+            onChange={(e) => {
+              setKey(e.target.value);
+              setErr(null);
+            }}
+            onKeyDown={enter}
+            readOnly={!!busy}
+          />
+          <button type="button" className="signin-eye" onClick={() => setShow((s) => !s)} aria-label={show ? t('Hide the key', 'إخفاء المفتاح') : t('Show the key', 'إظهار المفتاح')} aria-pressed={show}>
+            <Icon name={show ? 'eye-off' : 'eye'} size={17} />
+          </button>
+        </div>
+      </div>
+
+      {choosing ? (
+        <div className="connect-pick" id="setup-key-about">
+          <span className="connect-head" id="setup-key-whose">
+            {doubted ? t('Not an OpenAI key? Choose the provider.', 'ليس مفتاح OpenAI؟ اختر المزوّد.') : t('Which provider is this key from?', 'من أي مزوّد هذا المفتاح؟')}
+          </span>
+          <div className="connect-chips" role="radiogroup" aria-labelledby="setup-key-whose">
+            {KEY_PROVIDERS.map((x) => (
+              <button key={x.id} type="button" role="radio" aria-checked={pick === x.id} className={cx('connect-chip', pick === x.id && 'on')} onClick={() => setPick(x.id)} disabled={!!busy}>
+                <Icon name={x.icon} size={14} />
+                {x.label}
+              </button>
+            ))}
+          </div>
+          <button type="button" className="setup-link" onClick={() => go('/settings/me')} disabled={!!busy}>
+            {t('Another provider, or a model server', 'مزوّد آخر، أو خادم نماذج')}
+          </button>
+        </div>
+      ) : found ? (
+        <span className="connect-kind" id="setup-key-about">
+          <Icon name={found.icon} size={14} />
+          {t(`${found.label} key`, `مفتاح ${found.label}`)}
+        </span>
+      ) : (
+        <span className="tiny muted" id="setup-key-about">
+          {t('Sullam tells the provider from how the key starts.', 'يعرف سُلّم المزوّد من بداية المفتاح.')}
+        </span>
       )}
+
+      {err && (
+        <span className="signin-err" role="alert" dir="auto">
+          {err}
+        </span>
+      )}
+
+      <button type="button" className="btn primary lg connect-use" onClick={() => void connect()} disabled={!p || !!busy}>
+        {busy && <Spinner />}
+        {busy === 'test' ? t('Testing the key…', 'نختبر المفتاح…') : busy ? t('Connecting…', 'نربط…') : p ? t(`Connect ${p.label}`, `ربط ${p.label}`) : t('Connect', 'ربط')}
+      </button>
+      <p className="tiny muted connect-note">{t('Sullam sends one short test message with it, then keeps it encrypted. It is never shown again.', 'يرسل سُلّم به رسالة اختبار قصيرة واحدة، ثم يحفظه مشفّرًا، ولا يُعرض مرة أخرى.')}</p>
+      <button type="button" className="connect-skip" onClick={onBack} disabled={!!busy}>
+        <Icon name="arrow-left" size={14} />
+        {t('Other ways to connect', 'طرق أخرى للربط')}
+      </button>
     </div>
   );
 }
