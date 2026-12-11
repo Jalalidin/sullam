@@ -9,11 +9,16 @@
 // tool-use turn. The harness keeps such conversations append-only (facts.appendOnly). If a request is
 // still refused because a block is "bound to a different conversation", it is sent once more with
 // block_binding drop_block, and so are that conversation's later requests.
+//
+// Turning thinking on: the 5 family thinks when the request says nothing; Opus 4.6, 4.7, 4.8 and Sonnet 4.6
+// think only when it sets thinking {type: 'adaptive'}, so they get it, and no temperature with it (Opus
+// 4.7 and 4.8 refuse one). Older models are sent no thinking field (effort.ts, claudeThinking).
 import type { ChatMessage, ChatRequest, Connection, ModelInfo, ProviderAdapter, StreamEvent } from './types.ts';
 import { fetchJson, guardStream, joinUrl, newCallId, openStream, parseArgs, readSSE, safeJson, systemText, textOf, trimSlash, imagesOf } from './http.ts';
 import { resolveBaseUrl } from './catalog.ts';
 import { FriendlyError, ProviderHttpError } from './http.ts';
 import { SEARCH_SYSTEM, readSearchReply, sameUrl, searchPrompt, type WebHit, type WebSearchOpts, type WebSearchOut } from './websearch.ts';
+import { claudeThinking } from './effort.ts';
 
 export const ANTHROPIC_VERSION = '2023-06-01';
 
@@ -96,6 +101,16 @@ function stripCache(body: Record<string, any>, errBody: string): boolean {
   return true;
 }
 
+/**
+ * A gateway that does not know the thinking field gets the same request without it (the model then answers
+ * without thinking, as before). Never for a refused binding, which has its own recovery below.
+ */
+function noThinking(body: Record<string, any>, errBody: string): boolean {
+  if (!body.thinking || body.thinking.block_binding || !/thinking/i.test(errBody) || /bound to a different conversation/i.test(errBody)) return false;
+  delete body.thinking;
+  return true;
+}
+
 /** Conversations where a thinking block was refused as bound to another conversation: later requests drop such blocks. */
 const dropBound = new Set<string>();
 const BINDING_BETA = 'thinking-binding-controls-2026-08-01';
@@ -119,7 +134,9 @@ export async function* messagesStream(req: ChatRequest, o: MessagesOpts): AsyncG
   const cache = !!(o.cache && req.cache !== false);
   if (system) body.system = cache ? [{ type: 'text', text: system, cache_control: EPHEMERAL }] : system;
   if (req.tools?.length) body.tools = req.tools.map((t) => ({ name: t.name, description: t.description, input_schema: t.parameters || { type: 'object', properties: {} } }));
-  if (req.temperature != null) body.temperature = req.temperature;
+  const thinks = claudeThinking(req.model);
+  if (thinks === 'ask') body.thinking = { type: 'adaptive' };
+  else if (req.temperature != null) body.temperature = req.temperature;
   if (req.effort) body.output_config = { effort: req.effort };
   // A last turn that must answer without tools keeps the same tool list (changing it would invalidate
   // the thinking already in the conversation) and is told not to call one.
@@ -135,19 +152,22 @@ export async function* messagesStream(req: ChatRequest, o: MessagesOpts): AsyncG
   }
 
   const conv = req.cacheKey || '';
+  // The recovery goes into the thinking already asked for. A model that does not think here gets none:
+  // adding thinking for it would turn thinking on halfway through the conversation.
+  const binds = thinks !== 'off';
   const dropping = (b: Record<string, any>, h: Record<string, string>) => {
-    b.thinking = { type: 'adaptive', block_binding: { prefix_mismatch_behavior: 'drop_block' } };
+    b.thinking = { ...(b.thinking || { type: 'adaptive' }), block_binding: { prefix_mismatch_behavior: 'drop_block' } };
     return { ...h, 'anthropic-beta': [h['anthropic-beta'], BINDING_BETA].filter(Boolean).join(',') };
   };
-  const headers = conv && dropBound.has(conv) ? dropping(body, o.headers) : o.headers;
-  const open = (h: Record<string, string>) => openStream(o.url, { headers: h, body, signal: req.signal, label: o.label, droppable: ['temperature', 'output_config', 'tool_choice'], onReject: stripCache });
+  const headers = binds && conv && dropBound.has(conv) ? dropping(body, o.headers) : o.headers;
+  const open = (h: Record<string, string>) => openStream(o.url, { headers: h, body, signal: req.signal, label: o.label, droppable: ['temperature', 'output_config', 'tool_choice'], onReject: (b, e) => stripCache(b, e) || noThinking(b, e) });
   let opened: Awaited<ReturnType<typeof openStream>>;
   try {
     opened = await open(headers);
   } catch (e) {
     // Something earlier in the conversation changed after Claude thought about it: the API's own
     // recovery is to drop those blocks, for this request and the conversation's later ones.
-    if (!(e instanceof ProviderHttpError && e.status === 400 && /bound to a different conversation/i.test(e.body)) || body.thinking) throw e;
+    if (!(e instanceof ProviderHttpError && e.status === 400 && /bound to a different conversation/i.test(e.body)) || !binds || body.thinking?.block_binding) throw e;
     if (conv) dropBound.add(conv);
     opened = await open(dropping(body, o.headers));
   }

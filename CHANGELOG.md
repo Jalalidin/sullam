@@ -50,6 +50,7 @@ Every finished update gets a version number, an entry here, a `vX.Y.Z` git tag a
 - Any other redirect from a server to another site now opens in your browser instead of in the Sullam window, as links already did.
 - The app accepts a message from a page only when it comes from Sullam's own page in that window, not from a frame inside it or another site.
 - Choosing your organisation's server: an address that redirects elsewhere is no longer saved; the welcome screen asks for the final address.
+- Claude Opus 4.8, 4.7, 4.6 and Sonnet 4.6 now think. These models think only when a request asks for it, and Sullam never asked, so they answered and worked through tools with no thinking whatever effort was chosen. Sullam now asks for thinking on them (without a temperature, which Opus 4.7 and 4.8 refuse). Their effort choices are corrected: Opus 4.7 and 4.8 offer Low to Max with Extra high, and Opus 4.6 and Sonnet 4.6 Low, Medium, High and Max (up to 0.9.2 Sonnet 4.6 dropped the choice). Opus 4.5 and older are not asked to think, and their conversations can now be shortened when they get long, as for other models that do not think.
 
 ## [0.9.2] - 2026-12-02 (pre-release)
 
