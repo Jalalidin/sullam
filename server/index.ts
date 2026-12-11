@@ -8,6 +8,7 @@ import { toApp } from './parent.ts';
 import { config, publicUrlWarnings, rootDir } from './config.ts';
 import { db, now } from './db.ts';
 import { RESTART_CODE, onRestart } from './backup.ts';
+import { onUncaughtException, onUnhandledRejection, stopIfDamagedDb } from './crash.ts';
 import { KEY_MISMATCH_CODE, SecretKeyMismatch } from './key-check.ts';
 import { killAllLocal, runningLocal } from './agents/acpClient.ts';
 import { stopModelHelpers } from './kb/modelHost.ts';
@@ -63,14 +64,10 @@ async function main() {
     process.exit(code); // 'exit' handlers SIGKILL anything still running
   };
   // One failed background task (a model call, a routine step, a file read) must not take the whole
-  // server down for everyone. It is logged and the server keeps answering.
-  process.on('unhandledRejection', (e) => console.error('[sullam] background task failed:', e));
-  process.on('uncaughtException', (e) => {
-    console.error('[sullam] unexpected error:', e);
-    // Nothing can be served without the port or the data file: stop, so the supervisor restarts cleanly.
-    const code = (e as NodeJS.ErrnoException)?.code;
-    if (code === 'EADDRINUSE' || code === 'EACCES' || code === 'SQLITE_CORRUPT') process.exit(1);
-  });
+  // server down for everyone. It is logged and the server keeps answering. Nothing can be served without
+  // the port or a sound data file: those stop (server/crash.ts).
+  process.on('unhandledRejection', onUnhandledRejection);
+  process.on('uncaughtException', onUncaughtException);
   // Keep the write-ahead file small: fold it back into the data file every half hour and on stop.
   const tidy = setInterval(() => {
     try {
@@ -94,6 +91,6 @@ main().catch((e) => {
     process.stderr.write(`[sullam] ${e.message}\n`, () => process.exit(KEY_MISMATCH_CODE));
     return;
   }
-  console.error(e);
+  if (!stopIfDamagedDb(e, 'start')) console.error(e);
   process.exit(1);
 });

@@ -97,6 +97,7 @@ const STEPS: Step[] = [
   check('backup-check'),
   check('import-check'),
   check('secret-key-check'),
+  check('crash-check'),
   check('phone-desktop-check', { env: {} }),
   check('desktop-check', { env: {} }),
   check('desktop-guard-check', { env: {} }),

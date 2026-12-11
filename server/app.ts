@@ -15,6 +15,7 @@ import { can, canSee, ROLE_INFO, RUNG_LABEL } from './policy.ts';
 import { searchAll } from './search.ts';
 import { listNotifications, unreadCount, markRead } from './notify.ts';
 import { mePayload } from './me.ts';
+import { DAMAGED_DB_ANSWER, stopIfDamagedDb } from './crash.ts';
 import './records.ts';
 
 // Record events carry the whole record; the stream itself filters them per person (below).
@@ -112,12 +113,17 @@ app.use('*', (c, next) => {
 });
 
 // One place for anything a route did not handle itself: the person gets a plain message, the log gets the cause.
+// A damaged database is the exception: most database reads happen in routes, so this is where it is met,
+// and the server stops instead of failing every later request (server/crash.ts).
 app.onError((err, c) => {
+  const isApi = c.req.path.startsWith('/api/');
+  if (stopIfDamagedDb(err, `${c.req.method} ${c.req.path}`)) return isApi ? c.json(DAMAGED_DB_ANSWER, 503) : c.text(`${DAMAGED_DB_ANSWER.error}\n${DAMAGED_DB_ANSWER.error_ar}`, 503);
   console.error(`[sullam] ${c.req.method} ${c.req.path} failed:`, err);
-  if (c.req.path.startsWith('/api/')) return c.json({ error: 'Something went wrong on the server. Try again.' }, 500);
+  if (isApi) return c.json({ error: 'Something went wrong on the server. Try again.' }, 500);
   return c.text('Something went wrong.', 500);
 });
 api.onError((err, c) => {
+  if (stopIfDamagedDb(err, `${c.req.method} ${c.req.path}`)) return c.json(DAMAGED_DB_ANSWER, 503);
   console.error(`[sullam] ${c.req.method} ${c.req.path} failed:`, err);
   return c.json({ error: 'Something went wrong on the server. Try again.' }, 500);
 });
