@@ -2,7 +2,7 @@
 // runs as a job with a visible step log, approvals and questions. Everything here is plain
 // SQLite so an auditor can read it without the app.
 import { reduceToOutline } from './transcript.ts';
-import { registerMigration, all, get, run, uid, now, J, hydrate } from '../db.ts';
+import { registerMigration, all, get, run, tx, uid, now, J, hydrate } from '../db.ts';
 import type { Citation } from './tools.ts';
 import { stripToolMarkup } from '../providers/clean.ts';
 import type { Draft, DraftEdits } from '../drafts.ts';
@@ -619,6 +619,21 @@ export function setThreadSummary(threadId: string, uptoSeq: number, summary: str
     covered,
     now(),
   );
+}
+/**
+ * Saves the summary a fold wrote, but only while what it read is still there: the conversation, the
+ * summary it started from, and the last message it folded. An edit removes messages and new ones take
+ * their numbers, so the message's id is compared, not its number. Otherwise nothing is saved (the fold
+ * is tried again after the next answer) and false is returned.
+ */
+export function saveFold(threadId: string, fromSeq: number, last: { id: string; seq: number }, summary: string, covered: number) {
+  return tx(() => {
+    if (!get('SELECT 1 FROM threads WHERE id = ?', threadId)) return false;
+    if ((getThreadSummary(threadId)?.upto_seq ?? 0) !== fromSeq) return false;
+    if (get<{ id: string }>('SELECT id FROM messages WHERE thread_id = ? AND seq = ?', threadId, last.seq)?.id !== last.id) return false;
+    setThreadSummary(threadId, last.seq, summary, covered);
+    return true;
+  });
 }
 /** The most sensitive information any request in this conversation touched. */
 export const threadDataClasses = (threadId: string) => all<{ data_class: string }>('SELECT DISTINCT data_class FROM jobs WHERE thread_id = ?', threadId).map((r) => r.data_class);
