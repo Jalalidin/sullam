@@ -9,7 +9,7 @@
 // - the person's list hears a compact thread.row when a conversation's line changes, and no longer hears
 //   the token counts every model turn updates; the sidebar puts a changed line in place;
 // - the model's thinking goes out as message.thinking, never into the answer, and the vendor is asked for it
-//   only while the administrator's setting is on.
+//   only on a chat turn and only while the administrator's setting is on.
 // Usage: SULLAM_DEMO_FAST=1 node --import tsx scripts/stream-check.mts
 import fs from 'node:fs';
 import os from 'node:os';
@@ -86,7 +86,7 @@ let gate: { reached: () => void; open: Promise<void> } | null = null;
 const THOUGHT_A = 'Looking for the fee ';
 const THOUGHT_B = 'in the schedule.';
 const THINK_ANSWER = 'The fee is AED 1,200.';
-/** Whether each scripted request asked the vendor for a summary of the thinking (set by the router). */
+/** Whether each scripted request asked the vendor for a summary of the thinking (the harness asks, the router vetoes). */
 const askedSummary: (boolean | undefined)[] = [];
 
 function script(tag: string, turn: number): any[] | null {
@@ -265,6 +265,11 @@ const deltasOf = (jobId: string) => of('message.delta', (e) => e.data.jobId === 
   check('the answer streamed is the answer alone', byPosition(deltasOf(jobId)) === THINK_ANSWER, byPosition(deltasOf(jobId)));
   const saved = [...(await as(ME, 'GET', `/api/threads/${threadId}`)).messages].reverse().find((m: any) => m.role === 'assistant');
   check('the answer saved is unchanged, with no thinking in it', d.job.status === 'done' && saved?.content === THINK_ANSWER, saved?.content);
+  // Background calls (titles, checks, OCR) go through complete() and throw the thinking away: they never ask.
+  const { route, complete } = await import('../server/providers/router.ts');
+  const asked = askedSummary.length;
+  const r = await complete(route({ purpose: 'chat', dataClass: 'public', userId: ME }), { messages: [{ role: 'user', content: '[S:think] A title for this, please.' }] });
+  check('a complete() call does not ask for a summary, with the setting on', askedSummary.length === asked + 1 && askedSummary.at(-1) === false && r.text === THINK_ANSWER, { askedSummary, text: r.text });
   setSetting('models_policy', { showThinking: false });
   const off = await as(ME, 'POST', '/api/chat', { prompt: '[S:think] And with the setting off?' });
   await waitEnd(off.jobId);

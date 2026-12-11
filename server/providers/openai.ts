@@ -209,6 +209,9 @@ function respInput(msgs: ChatMessage[]) {
   return input;
 }
 
+/** Each connection and model that refused reasoning.summary: later requests are sent without it (until a restart). */
+const noSummary = new Set<string>();
+
 export async function* responsesStream(req: ChatRequest, o: WireOpts): AsyncGenerator<StreamEvent> {
   const body: Record<string, any> = { model: o.model || req.model, input: respInput(req.messages), stream: true, store: o.store ?? false };
   const instructions = systemText(req.messages);
@@ -219,17 +222,22 @@ export async function* responsesStream(req: ChatRequest, o: WireOpts): AsyncGene
   if (req.maxTokens && !o.plan) body.max_output_tokens = req.maxTokens;
   // OpenAI sends a summary of the reasoning only when asked (reasoning.summary); it is what moves the line
   // under the question while the model thinks. Some organisations and gateways refuse it: it is then dropped
-  // on its own, and the thinking level stays. Other vendors on this wire (xAI) are not asked.
-  if (req.effort) body.reasoning = { effort: req.effort, ...(req.thinkingSummary && o.flavor === 'openai' && req.effort !== 'none' ? { summary: 'auto' } : {}) };
+  // on its own, the thinking level stays, and the connection is not asked again. Other vendors on this wire
+  // (xAI) are not asked.
+  const summaryKey = `${o.url}|${o.label}|${body.model}`;
+  const summary = !!req.thinkingSummary && o.flavor === 'openai' && req.effort !== 'none' && !noSummary.has(summaryKey);
+  if (req.effort) body.reasoning = { effort: req.effort, ...(summary ? { summary: 'auto' } : {}) };
   if (o.keepReasoning) body.include = ['reasoning.encrypted_content'];
   if (o.cacheKey && req.cacheKey) body.prompt_cache_key = req.cacheKey;
 
   let toolTries = 0;
+  const dropped: string[] = [];
   const { res, ctl } = await openStream(o.url, {
     headers: o.headers,
     body,
     signal: req.signal,
     label: o.label,
+    dropped,
     // A ChatGPT plan must keep store:false, so it is never dropped there.
     ...(o.plan ? { droppable: ['reasoning.summary', 'reasoning', 'include', 'prompt_cache_key'] } : {}),
     // The plan route's tool rules are still in preview: if it refuses the namespace, send the tools
@@ -244,6 +252,7 @@ export async function* responsesStream(req: ChatRequest, o: WireOpts): AsyncGene
         }
       : undefined,
   });
+  if (dropped.includes('reasoning.summary')) noSummary.add(summaryKey);
   const byItem = new Map<string, PendingCall>();
   const order: PendingCall[] = [];
   const reasoningItems: any[] = [];

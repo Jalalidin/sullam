@@ -130,8 +130,8 @@ export function seesImages(d: RouteDecision): boolean {
 }
 
 /**
- * Whether models are asked to show a summary of their thinking as they go (Settings → Models, on unless the
- * administrator switched it off). Gemini counts its thought summaries as output, so they are billed.
+ * Whether models may be asked to show a summary of their thinking as they go (Settings → Models, on unless the
+ * administrator switched it off). A caller asks (thinkingSummary) only where someone sees it: the chat turn.
  */
 export const showsThinking = () => getSetting<{ showThinking?: boolean }>('models_policy', {}).showThinking !== false;
 
@@ -139,7 +139,7 @@ export function chatStream(d: RouteDecision, req: Omit<ChatRequest, 'model'>): A
   const adapter = getAdapter(d.connection.kind);
   if (!adapter) throw new RouteError(`No adapter for ${d.connection.kind}`);
   const { use, ...rest } = req;
-  return counted(adapter.chat(d.connection, { ...rest, model: d.model, effort: fitEffort(d.connection.kind, d.model, req.effort), thinkingSummary: showsThinking() }), d, use ?? null, req);
+  return counted(adapter.chat(d.connection, { ...rest, model: d.model, effort: fitEffort(d.connection.kind, d.model, req.effort), thinkingSummary: !!req.thinkingSummary && showsThinking() }), d, use ?? null, req);
 }
 
 /**

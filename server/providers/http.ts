@@ -174,12 +174,15 @@ export interface RequestInit2 {
   signal?: AbortSignal;
   label: string;
   timeoutMs?: number;
+  /** openStream adds each setting it dropped because the vendor refused it, so the caller can stop sending it. */
+  dropped?: string[];
 }
 
 /**
  * The settings a model may refuse, each dropped on its own when the refusal names it. A name with a dot
  * is a field inside another ('reasoning.summary'): it comes before its parent, so a refused summary is
- * dropped and the thinking level stays.
+ * dropped and the thinking level stays. openStream drops at most three per request, so on a strict gateway a
+ * refused summary uses one of them; the adapter remembers it (init.dropped) and does not send it again.
  */
 export const DROPPABLE = ['temperature', 'reasoning.summary', 'reasoning', 'reasoning_effort', 'stream_options', 'include', 'max_completion_tokens', 'store', 'prompt_cache_key'];
 
@@ -234,6 +237,7 @@ export async function openStream(
       throw err;
     }
     if (bad === 'max_completion_tokens') body.max_tokens = body.max_completion_tokens;
+    init.dropped?.push(bad);
     dropField(body, bad);
   }
 }

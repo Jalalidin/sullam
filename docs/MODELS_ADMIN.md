@@ -48,11 +48,13 @@ What this area owns, how to call it, and how to add a model provider. Code: `ser
   listen; Admin → Reading files uses it when the speech engine is "a model". The OpenAI-style
   adapters (OpenAI, and compatible servers such as vLLM and Speaches) and Azure call `/audio/transcriptions` with `response_format: verbose_json` to get timings.
 - **Seeing a model think.** Claude, OpenAI (Responses) and Gemini send the model's thinking only when
-  the request asks for a summary of it. While `models_policy.showThinking` is on (the default;
-  Settings → Models → While a model works), the router sets `thinkingSummary` and the adapters ask:
+  the request asks for a summary of it. The harness's chat turn sets `thinkingSummary`; the router keeps it
+  only while `models_policy.showThinking` is on (the default; Settings → Models → While a model works), and
+  other calls (`complete()`: titles, checks, OCR) never ask. When it is kept, the adapters ask:
   Claude `thinking: {type: 'adaptive', display: 'summarized'}` on every model that thinks, OpenAI
   `reasoning.summary: 'auto'` beside the level, Gemini 2.5 and later `thinkingConfig.includeThoughts`.
-  A connection that refuses it is asked again without it. The summary streams to the line under the
+  A connection that refuses it is asked again without it, and its later requests for that model leave it
+  out (until the server restarts). The summary streams to the line under the
   question (`message.thinking`) and never into the answer. Gemini bills thought summaries as output.
 - **Where personal accounts may point** (`personalUrlProblem` in `server/integrations/egress.ts`):
   https only, and a public address after DNS lookup. Private, loopback and link-local addresses

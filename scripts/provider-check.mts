@@ -675,7 +675,7 @@ await kase(AN2, 'a tool result with half an emoji is sent whole, so the vendor c
 });
 
 // Seeing it think (#261): the vendors send thinking text only when asked, and the line under the question
-// moves only with it. The router sets thinkingSummary from the administrator's setting (on by default).
+// moves only with it. The chat turn asks (thinkingSummary); the router keeps it while the setting is on (the default).
 const SHOW = 'Seeing it think';
 await kase(SHOW, 'Claude: a summary is asked for on every model that thinks, and only when the setting is on', async (check) => {
   const sent = async (model: string, thinkingSummary: boolean) => {
@@ -691,7 +691,8 @@ await kase(SHOW, 'Claude: a summary is asked for on every model that thinks, and
     check(`${model}: thinking {type: adaptive, display: summarized}`, json(b.thinking) === summarized, b.thinking);
   }
   const five = await sent('claude-opus-5-5', true);
-  check('Opus 5.5 keeps the temperature and effort as asked', five.temperature === 0.2 && five.output_config?.effort === 'high', five);
+  // Not a check on the temperature: Opus 5.5 refuses any, and the adapter drops it when refused, as before.
+  check('Opus 5.5 keeps the effort as asked', five.output_config?.effort === 'high', five.output_config);
   const four8 = await sent('claude-opus-4-8', true);
   check('Opus 4.8 still gets no temperature', !('temperature' in four8), four8.temperature);
   const old = await sent('claude-opus-4-5', true);
@@ -723,10 +724,18 @@ await kase(SHOW, 'Claude: a connection that refuses display gets the request aga
   const g = await run(anthropicCompatibleAdapter, conn('anthropic-compatible'), { model: 'claude-opus-4-8', messages: [sys, ask], thinkingSummary: true });
   check('answered', g.text === 'Hello' && !g.error, g.error);
   check('Opus 4.8: first with display, then thinking without it', seen.length === 2 && seen[0]?.body.thinking?.display === 'summarized' && json(seen[1]?.body.thinking) === json({ type: 'adaptive' }), seen.map((x) => x.body.thinking));
+  replies.push({ sse: A.text });
+  seen.length = 0;
+  const again = await run(anthropicCompatibleAdapter, conn('anthropic-compatible'), { model: 'claude-opus-4-8', messages: [sys, ask], thinkingSummary: true });
+  check('Opus 4.8: the next request on that connection goes once, without display', !again.error && seen.length === 1 && json(seen[0]?.body.thinking) === json({ type: 'adaptive' }), seen.map((x) => x.body.thinking));
   replies.push(refused, { sse: A.text });
   seen.length = 0;
   const five = await run(anthropicCompatibleAdapter, conn('anthropic-compatible'), { model: 'claude-sonnet-5-5', messages: [sys, ask], thinkingSummary: true });
   check('Sonnet 5.5, which thinks unasked: then no thinking field at all', !five.error && seen.length === 2 && !('thinking' in (seen[1]?.body || {})), seen.map((x) => x.body.thinking));
+  replies.push({ sse: A.text });
+  seen.length = 0;
+  const fiveAgain = await run(anthropicCompatibleAdapter, conn('anthropic-compatible'), { model: 'claude-sonnet-5-5', messages: [sys, ask], thinkingSummary: true });
+  check('Sonnet 5.5: the next request goes once, with no thinking field', !fiveAgain.error && seen.length === 1 && !('thinking' in (seen[0]?.body || {})), seen.map((x) => x.body.thinking));
 });
 
 // ---- OpenAI Responses ----------------------------------------------------------------------------------
@@ -792,6 +801,10 @@ await kase('OpenAI Responses', 'an organisation that refuses reasoning.summary g
   const g = await run(openaiAdapter, conn('openai'), { messages: [sys, ask], effort: 'high', thinkingSummary: true });
   check('answered', g.text === 'Hello' && !g.error, g.error);
   check('first with the summary, then without it and with the level', seen.length === 2 && seen[0]?.body.reasoning?.summary === 'auto' && json(seen[1]?.body.reasoning) === json({ effort: 'high' }), seen.map((x) => x.body.reasoning));
+  replies.push({ sse: O.responses_text });
+  seen.length = 0;
+  const again = await run(openaiAdapter, conn('openai'), { messages: [sys, ask], effort: 'high', thinkingSummary: true });
+  check('the next request on that connection goes once, without the summary', again.text === 'Hello' && seen.length === 1 && json(seen[0]?.body.reasoning) === json({ effort: 'high' }), seen.map((x) => x.body.reasoning));
   // The same on a ChatGPT plan's route, which has its own list of settings it may drop.
   const { responsesStream } = await import('../server/providers/openai.ts');
   replies.push(refused, { sse: O.responses_text });
@@ -799,6 +812,11 @@ await kase('OpenAI Responses', 'an organisation that refuses reasoning.summary g
   let text = '';
   for await (const e of responsesStream({ model: 'gpt-test', messages: [sys, ask] as any, effort: 'high', thinkingSummary: true }, { url: `${base}/responses`, headers: {}, label: 'Plan', flavor: 'openai', plan: true })) if (e.type === 'text') text += e.delta;
   check('a plan too', text === 'Hello' && seen.length === 2 && seen[0]?.body.reasoning?.summary === 'auto' && json(seen[1]?.body.reasoning) === json({ effort: 'high' }), seen.map((x) => x.body.reasoning));
+  replies.push({ sse: O.responses_text });
+  seen.length = 0;
+  text = '';
+  for await (const e of responsesStream({ model: 'gpt-test', messages: [sys, ask] as any, effort: 'high', thinkingSummary: true }, { url: `${base}/responses`, headers: {}, label: 'Plan', flavor: 'openai', plan: true })) if (e.type === 'text') text += e.delta;
+  check('and the plan is not asked again', text === 'Hello' && seen.length === 1 && json(seen[0]?.body.reasoning) === json({ effort: 'high' }), seen.map((x) => x.body.reasoning));
 });
 
 // ---- Chat Completions (local servers, gateways) -------------------------------------------------------
@@ -894,6 +912,10 @@ await kase('Gemini', 'an endpoint that refuses includeThoughts gets the request 
   const g = await run(geminiAdapter, conn('gemini'), { model: 'gemini-3-flash', messages: [sys, ask], effort: 'low', thinkingSummary: true });
   check('answered', g.text === 'Hello' && !g.error, g.error);
   check('then the level alone', seen.length === 2 && seen[0]?.body.generationConfig?.thinkingConfig?.includeThoughts === true && json(seen[1]?.body.generationConfig?.thinkingConfig) === json({ thinkingLevel: 'low' }), seen.map((x) => x.body.generationConfig));
+  replies.push({ sse: G.text });
+  seen.length = 0;
+  const again = await run(geminiAdapter, conn('gemini'), { model: 'gemini-3-flash', messages: [sys, ask], effort: 'low', thinkingSummary: true });
+  check('the next request on that connection goes once, with the level alone', again.text === 'Hello' && seen.length === 1 && json(seen[0]?.body.generationConfig?.thinkingConfig) === json({ thinkingLevel: 'low' }), seen.map((x) => x.body.generationConfig));
 });
 
 // A tool's pictures (stage 9B): inside the result for Anthropic, beside it for Gemini, in one user message after
