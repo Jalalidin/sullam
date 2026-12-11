@@ -27,6 +27,8 @@ interface Reader {
 interface NoticeView {
   notice: { version: number; en: string; ar: string; at: string } | null;
   starter: Bi;
+  /** The starting text's blanks in [brackets]; a notice that still holds one cannot be published. */
+  blanks: string[];
   people: Reader[];
   labels: Labels;
   labelDefaults: Labels;
@@ -67,7 +69,8 @@ function NoticeEditor({ view, onPublished }: { view: NoticeView; onPublished: (r
   const n = view.notice;
   const next = (n?.version || 0) + 1;
   const changed = !n || form.en.trim() !== n.en || form.ar.trim() !== n.ar;
-  const ready = !!form.en.trim() && !!form.ar.trim() && changed;
+  const left = (view.blanks || []).filter((b) => form.en.includes(b) || form.ar.includes(b));
+  const ready = !!form.en.trim() && !!form.ar.trim() && changed && left.length === 0;
 
   const publish = async () => {
     const ok = await confirmDialog({
@@ -117,6 +120,14 @@ function NoticeEditor({ view, onPublished }: { view: NoticeView; onPublished: (r
           <textarea className="textarea admin-notice-input" dir="rtl" lang="ar" value={form.ar} onChange={(e) => setForm({ ...form, ar: e.target.value })} maxLength={8000} />
         </label>
         <span className="hint">{t('Headings with #, lists with -. Both languages are needed.', 'العناوين بعلامة #، والقوائم بعلامة -. اللغتان مطلوبتان.')}</span>
+        {left.length > 0 && (
+          <p className="small muted" role="status">
+            {t(
+              `Fill in the blanks in [brackets] before you publish. ${left.length} left.`,
+              `املؤوا الفراغات بين [قوسين] قبل النشر. المتبقي: ${num(left.length)}.`,
+            )}
+          </p>
+        )}
         {preview && <NoticeText notice={form} lang={preview} />}
       </div>
       <div className="card-foot">

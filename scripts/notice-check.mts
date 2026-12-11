@@ -2,7 +2,8 @@
 // labelled until an administrator publishes or turns it on; each published version is shown again at the next
 // sign-in and each reading is a notice.accepted line in the ledger naming the version; only an administrator
 // sees who has read it; a Word file gets a footer line and a document property in the chosen language; a desk
-// letter says "reviewed by" only once a person's acceptance of that draft is in the ledger.
+// letter says "reviewed by" only when the ledger shows the person who approved that very letter, and not when the
+// AI second check let it go out from a conversation.
 // Usage: SULLAM_DEMO_FAST=1 node --import tsx scripts/notice-check.mts
 import JSZip from 'jszip';
 import { bootKit } from './kit.mts';
@@ -12,6 +13,8 @@ const { app, check, raw, as } = k;
 const { makeFile } = await import('../server/create/make.ts');
 const { letterLabel } = await import('../server/labels.ts');
 const { all } = await import('../server/db.ts');
+const { getTool } = await import('../server/agent/tools.ts');
+const { getUserById } = await import('../server/auth.ts');
 
 /** A fresh sign-in, as the next time the person opens Sullam: what /api/me says to that new session. */
 async function meAfterSignIn(user: string) {
@@ -48,6 +51,11 @@ const plainParts = await parts(plainDoc.buf);
   check('a person who is not an administrator cannot see who has read it, publish, or change the labels', view.status === 403 && put.status === 403 && labels.status === 403, [view.status, put.status, labels.status]);
   const half = await raw(ADMIN, 'PUT', '/api/admin/notice', { en: 'How we use AI', ar: '' });
   check('a notice needs both languages', half.status === 400 && !!half.body.error_ar, half);
+  const { starter } = await as(ADMIN, 'GET', '/api/admin/notice');
+  const blank = await raw(ADMIN, 'PUT', '/api/admin/notice', starter);
+  const filledEn = await raw(ADMIN, 'PUT', '/api/admin/notice', { en: 'How we use AI', ar: starter.ar });
+  check('the starting text is not published while its [bracket] blanks are left, in either language', blank.status === 400 && !!blank.body.error_ar && blank.body.blanks?.length > 0 && filledEn.status === 400 && /\[/.test(filledEn.body.error_ar), [blank, filledEn]);
+  check('so still nothing is shown', (await as(STAFF, 'GET', '/api/me')).aiNotice === null);
 }
 
 // ---- 3. Version 1: shown, read, recorded -------------------------------------------------------------------
@@ -116,6 +124,12 @@ const V1 = { en: '# How we use AI\n\nWe use Sullam to draft letters. A person de
   await as(ADMIN, 'PUT', '/api/admin/notice/labels', { docx: false });
   const off = await makeFile({ name: 'Note.docx', content: '# Note\n\nA short note.' }, 'Noura');
   check('turned off again, a Word file has exactly the parts it had before', JSON.stringify(await parts(off.buf)) === JSON.stringify(plainParts), await parts(off.buf));
+
+  const arOnly = await as(ADMIN, 'PUT', '/api/admin/notice/labels', { text: { ar: 'أعددناه بمساعدة الذكاء الاصطناعي.' } });
+  check('saving the Arabic line keeps the English line as it was saved', arOnly.labels.text.en === 'Drafted with AI help.' && arOnly.labels.text.ar === 'أعددناه بمساعدة الذكاء الاصطناعي.', arOnly.labels.text);
+  const enOnly = await as(ADMIN, 'PUT', '/api/admin/notice/labels', { text: { en: 'Drafted with AI help.' } });
+  check('and saving the English line keeps the Arabic line', enOnly.labels.text.ar === 'أعددناه بمساعدة الذكاء الاصطناعي.', enOnly.labels.text);
+  await as(ADMIN, 'PUT', '/api/admin/notice/labels', { text: { ar: 'أُعدّ بمساعدة الذكاء الاصطناعي.' } });
 }
 
 // ---- 6. Desk letters: "reviewed by" only with a person's acceptance in the ledger --------------------------
@@ -132,12 +146,46 @@ const V1 = { en: '# How we use AI\n\nWe use Sullam to draft letters. A person de
     const out = after.outbox.find((o: any) => o.review_id === rv.id);
     const body = String(out?.body || '');
     check('the queued letter ends each language with the label and who reviewed it', /Drafted with AI help\. Reviewed by Khalid Al Nuaimi\./.test(body) && /أُعدّ بمساعدة الذكاء الاصطناعي\. راجعه \S/.test(body), body.slice(-400));
-    const ledger = all<any>("SELECT actor FROM ledger WHERE subject = ? AND action IN ('review.accepted', 'review.edited')", rv.id);
-    check('the name comes from the acceptance in the ledger', ledger.length === 1 && ledger[0].actor === HEAD, ledger);
+    const ledger = all<any>("SELECT actor, data_json FROM ledger WHERE subject = ? AND action IN ('review.accepted', 'review.edited')", rv.id);
+    check('the name comes from the acceptance in the ledger', ledger.length === 1 && ledger[0].actor === HEAD && JSON.parse(ledger[0].data_json).reviewedBy === HEAD, ledger);
     const review = await as(HEAD, 'GET', `/api/reviews/${rv.id}`);
     const kept = JSON.stringify(review);
     check('the review keeps the letter as accepted, without the label', !/Drafted with AI help/.test(kept), kept.slice(0, 300));
   }
+
+  // Sent from a conversation (send_letter): "Reviewed by" names the person who approved that letter on its card,
+  // and nobody when the AI second check (or "approve similar actions") let it go ahead.
+  const ctxFor = (user: string, extra: Record<string, unknown> = {}) => ({ user: getUserById(user)!, jobId: null, touchClass: () => {}, cite: () => 1, ...extra }) as any;
+  const draftOf = async (ref: string) => (await getTool('desk_draft')!.handler({ ref }, ctxFor(STAFF))).data?.reviewId as string | undefined;
+  const send = getTool('send_letter')!;
+  const queued = async (id: string) => String((await as(HEAD, 'GET', '/api/desks/licensing')).outbox.find((o: any) => o.review_id === id)?.body || '');
+  const viaLine = (id: string) => all<any>("SELECT actor, data_json FROM ledger WHERE subject = ? AND action IN ('review.accepted', 'review.edited')", id).map((r) => ({ actor: r.actor, ...JSON.parse(r.data_json) }));
+
+  const checked = await draftOf('TL-2026-0411');
+  check('a fresh draft for 0411 is waiting', !!checked, checked);
+  if (checked) {
+    const ctx = ctxFor(STAFF, { reviewed: true });
+    ctx.approved = { draft: send.draft!({ id: checked }, ctx), edited: false };
+    await send.handler({ id: checked }, ctx);
+    const body = await queued(checked);
+    const line = viaLine(checked);
+    check('a letter the second check let go out has the AI line and no "Reviewed by"', /Drafted with AI help\./.test(body) && /أُعدّ بمساعدة الذكاء الاصطناعي\./.test(body) && !/Reviewed by|راجعه/.test(body), body.slice(-300));
+    check('its ledger line names nobody as reviewer', line.length === 1 && line[0].via === 'chat' && line[0].reviewedBy === null, line);
+  }
+
+  const approvedOnCard = await draftOf('TL-2026-0410');
+  check('a fresh draft for 0410 is waiting', !!approvedOnCard, approvedOnCard);
+  if (approvedOnCard) {
+    // Noura's conversation; Khalid, the desk's approver, approved this letter on its card.
+    const ctx = ctxFor(STAFF, { personApproved: true, approvedBy: HEAD });
+    ctx.approved = { draft: send.draft!({ id: approvedOnCard }, ctx), edited: false };
+    await send.handler({ id: approvedOnCard }, ctx);
+    const body = await queued(approvedOnCard);
+    const line = viaLine(approvedOnCard);
+    check('a letter a person approved on its card names that person, not the owner of the conversation', /Reviewed by Khalid Al Nuaimi\./.test(body) && !/Reviewed by Noura/.test(body), body.slice(-300));
+    check('its ledger line keeps who approved it', line.length === 1 && line[0].actor === STAFF && line[0].reviewedBy === HEAD, line);
+  }
+
   await as(ADMIN, 'PUT', '/api/admin/notice/labels', { letters: false });
   check('turned off, the letter label is nothing again', letterLabel(rv?.id || 'x') === null);
 }

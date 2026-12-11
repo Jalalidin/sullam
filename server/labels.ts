@@ -1,7 +1,7 @@
 // Optional lines saying that something Sullam wrote was prepared with AI help (#291): a footer line and a
 // document property in the Word files it makes, and a closing line on desk letters queued to go out. Each is
 // off until an administrator turns it on, and the wording is the organisation's own, in English and Arabic.
-// A letter says "reviewed by" only when the ledger shows that a person accepted that very draft. A label is
+// A letter says "reviewed by" only when the ledger shows that a person approved that very letter. A label is
 // added to what is written out; it never changes who must approve it or which data class it carries.
 import { get, getSetting, setSetting } from './db.ts';
 import { isArabicText } from './kb/text.ts';
@@ -52,8 +52,9 @@ export function saveLabels(body: any): Labels {
     docx: typeof body?.docx === 'boolean' ? body.docx : prev.docx,
     docxLang: body?.docxLang === 'en' || body?.docxLang === 'ar' || body?.docxLang === 'auto' ? body.docxLang : prev.docxLang,
     letters: typeof body?.letters === 'boolean' ? body.letters : prev.letters,
-    text: body?.text ? bi(body.text, DEFAULT_LABELS.text) : prev.text,
-    reviewed: body?.reviewed ? bi(body.reviewed, DEFAULT_LABELS.reviewed) : prev.reviewed,
+    // A line for one language keeps the other as it was saved.
+    text: body?.text ? bi({ ...prev.text, ...body.text }, DEFAULT_LABELS.text) : prev.text,
+    reviewed: body?.reviewed ? bi({ ...prev.reviewed, ...body.reviewed }, DEFAULT_LABELS.reviewed) : prev.reviewed,
   };
   setSetting('ai_labels', next);
   return next;
@@ -68,14 +69,22 @@ export function docxLabel(markdown: string): { text: string; lang: 'en' | 'ar' }
 }
 
 /**
- * The person whose acceptance of this desk draft is in the ledger, or null when none is. Only a person's
- * own acceptance counts: sending a desk letter always needs one, and nothing else writes these lines.
+ * The person who reviewed this desk draft, from the last review.accepted or review.edited line in the ledger
+ * for it, or null when no person did. That line's reviewedBy names who approved this very letter: the person
+ * deciding on the review page, or the person who approved the send_letter call on its card. It is null when
+ * the AI second check or "approve similar actions" let the letter go without anyone seeing it, so no name is
+ * given then. A line written before reviewedBy existed counts only when it came from the review page.
  */
 export function reviewerOnRecord(reviewId: string): Bi | null {
-  const row = get<{ actor: string }>("SELECT actor FROM ledger WHERE subject = ? AND action IN ('review.accepted', 'review.edited') AND actor_type = 'user' ORDER BY seq DESC LIMIT 1", reviewId);
+  const row = get<{ actor: string; kind: string | null; reviewer: string | null; via: string | null }>(
+    "SELECT actor, json_type(data_json, '$.reviewedBy') AS kind, json_extract(data_json, '$.reviewedBy') AS reviewer, json_extract(data_json, '$.via') AS via FROM ledger WHERE subject = ? AND action IN ('review.accepted', 'review.edited') AND actor_type = 'user' ORDER BY seq DESC LIMIT 1",
+    reviewId,
+  );
   if (!row) return null;
-  const u = get<{ name: string; name_ar: string | null }>('SELECT name, name_ar FROM users WHERE id = ?', row.actor);
-  const en = u?.name || row.actor;
+  const id = row.kind != null ? (typeof row.reviewer === 'string' && row.reviewer ? row.reviewer : null) : row.via === 'review' ? row.actor : null;
+  if (!id) return null;
+  const u = get<{ name: string; name_ar: string | null }>('SELECT name, name_ar FROM users WHERE id = ?', id);
+  const en = u?.name || id;
   return { en, ar: u?.name_ar || en };
 }
 
