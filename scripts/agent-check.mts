@@ -215,9 +215,11 @@ registerTool({
 // ---- the scripted model ----------------------------------------------------------------------------
 const real = getAdapter('demo')!;
 const txt = (m: any) => (typeof m?.content === 'string' ? m.content : Array.isArray(m?.content) ? m.content.map((p: any) => p.text || '').join('') : '');
+/** A check's verdict on one point; each round gives one, or a list with one per point. */
+type Verdict = boolean | { met: boolean; needs?: string };
 /** What each scenario's model says, turn by turn. */
 /** 'cut': the check's reply ends at the output limit (a model that thinks spent the room), though it reads as "met". */
-const verdicts: Record<string, (boolean | 'cut' | { met: boolean; needs?: string })[]> = {};
+const verdicts: Record<string, (Verdict | Verdict[] | 'cut')[]> = {};
 const seen: Record<string, any[][]> = {};
 /** The last request each job sent the model, to hold the event log to it (stage 2B). */
 const lastSent = new Map<string, any[]>();
@@ -356,6 +358,13 @@ function script(tag: string, turn: number, req: any): any[] | null {
     case 'needs':
       if (turn === 0) return [call('update_plan', { steps: ['Prepare the form', 'Answer'], done_when: ['The signed form is attached'] })];
       return say('The form is ready; it needs your signature before it can be attached.');
+    case 'needsall':
+      if (turn === 0) return [call('update_plan', { steps: ['Prepare the forms', 'Answer'], done_when: ['The signed form is attached', 'The bank login is approved'] })];
+      return say('Both forms are ready; they need your signature and your bank approval.');
+    case 'needsmix':
+      if (turn === 0) return [call('update_plan', { steps: ['Look up the fee', 'Prepare the form', 'Answer'], done_when: ['The answer names the renewal fee', 'The signed form is attached'] })];
+      if (turn === 1) return say('The form is ready; it needs your signature.');
+      return say('The renewal fee is 500 dirhams. The form is ready; it needs your signature.');
     case 'cont':
     case 'stall': {
       if (!req.tools?.length) return say('Stopped partway; more to read.');
@@ -427,9 +436,12 @@ registerAdapter({
         return;
       }
       if (v !== undefined) {
-        const met = typeof v === 'object' ? v.met : v;
-        const needs = typeof v === 'object' ? v.needs : undefined;
-        yield { type: 'text', delta: JSON.stringify({ points: [{ n: 1, met, why: met ? 'Shown in the answer' : 'Not in the answer yet', ...(needs ? { needs } : {}) }] }) };
+        const points = (Array.isArray(v) ? v : [v]).map((p, i) => {
+          const met = typeof p === 'object' ? p.met : p;
+          const needs = typeof p === 'object' ? p.needs : undefined;
+          return { n: i + 1, met, why: met ? 'Shown in the answer' : 'Not in the answer yet', ...(needs ? { needs } : {}) };
+        });
+        yield { type: 'text', delta: JSON.stringify({ points }) };
         yield { type: 'done', stopReason: 'stop' };
         return;
       }
@@ -986,11 +998,36 @@ const liveIn = async (threadId: string) => (await as(ME, 'GET', `/api/threads/${
 // 10e. Knowing when it is really done (stage 3B): a point only the person can supply is said under
 // "Needs you"; a task handed over that reaches its step limit carries on by itself, at most three times.
 {
-  verdicts.needs = [{ met: false, needs: 'person' }, { met: false, needs: 'person' }];
+  verdicts.needs = [{ met: false, needs: 'person' }];
   const c = await chat('[S:needs] Get the signed form attached.');
   const d = await waitEnd(c.jobId);
   const a = await lastAnswer(c.threadId);
   check('a point only the person can supply is listed under "Needs you"', /(Needs you|يحتاجك):[\s\S]*signed form/.test(a?.content || '') && !/Not finished yet|لم يكتمل بعد/.test(a?.content || '') && d.job.plan?.check?.points?.[0]?.needs === 'person', { a: a?.content, check: d.job.plan?.check });
+  // It is not sent back "to finish with the tools": one check, no repair round, no extra turns.
+  const sentNeeds = (seen.needs || []).flat().map(txt).join('\n');
+  check('a point that needs the person is not sent back for more work: one check, no repair note', d.steps.filter((s: any) => s.verb === 'check').length === 1 && !/Check by Sullam, not from the person/.test(sentNeeds), d.steps.filter((s: any) => s.verb === 'check').map((s: any) => s.title));
+
+  // Every point needs the person: the same, and each is listed under "Needs you".
+  verdicts.needsall = [[{ met: false, needs: 'person' }, { met: false, needs: 'person' }]];
+  const both = await chat('[S:needsall] Get the signed form attached and the bank login approved.');
+  const dBoth = await waitEnd(both.jobId);
+  const aBoth = (await lastAnswer(both.threadId))?.content || '';
+  const sentBoth = (seen.needsall || []).flat().map(txt).join('\n');
+  check('when every point needs the person, there is one check, no repair round, and both are under "Needs you"', dBoth.steps.filter((s: any) => s.verb === 'check').length === 1 && !/Check by Sullam, not from the person/.test(sentBoth) && /(Needs you|يحتاجك):[\s\S]*signed form[\s\S]*bank login/.test(aBoth) && !/Not finished yet|لم يكتمل بعد/.test(aBoth), { a: aBoth, checks: dBoth.steps.filter((s: any) => s.verb === 'check').map((s: any) => s.title) });
+
+  // Mixed: only the point more work could meet goes back; the one that needs the person is said under "Needs you".
+  verdicts.needsmix = [
+    [{ met: false, needs: 'more_work' }, { met: false, needs: 'person' }],
+    [{ met: true }, { met: false, needs: 'person' }],
+  ];
+  const mix = await chat('[S:needsmix] Tell me the renewal fee and get the signed form attached.');
+  const dMix = await waitEnd(mix.jobId);
+  const aMix = (await lastAnswer(mix.threadId))?.content || '';
+  const note = (seen.needsmix || []).flat().map(txt).find((t: string) => /Check by Sullam, not from the person/.test(t)) || '';
+  check('a mixed verdict sends back only the point more work could meet', /renewal fee/.test(note) && !/signed form/.test(note) && /do not try to reach them another way/.test(note) && dMix.steps.filter((s: any) => s.verb === 'check').length === 2, { note, checks: dMix.steps.filter((s: any) => s.verb === 'check').map((s: any) => s.title) });
+  // Three model turns: the plan, the first answer and the repaired one. The repair round is the only extra turn.
+  check('the repair round is the only extra model turn', (seen.needsmix || []).length === 3, (seen.needsmix || []).length);
+  check('and the point that needs the person is listed under "Needs you"', /500 dirhams/.test(aMix) && /(Needs you|يحتاجك):[\s\S]*signed form/.test(aMix) && !/Not finished yet|لم يكتمل بعد/.test(aMix), aMix);
 
   const t = await as(ME, 'POST', '/api/chat', { prompt: '[S:cont] Read all sixty files.', task: true });
   let th: any;

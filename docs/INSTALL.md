@@ -159,6 +159,12 @@ docker compose --profile local-llm up -d  # adds Ollama; connect it at http://ol
 Data is kept in the `sullam-data` volume. Optional search models are mounted read-only from
 `./models`.
 
+Set `SULLAM_PUBLIC_URL` to the address people type to open Sullam, for example
+`SULLAM_PUBLIC_URL=http://sullam.example.lan:4310` in a `.env` file next to `docker-compose.yml`.
+Single sign-on, connector sign-in and links in messages use it. The default, `http://localhost:4310`,
+works only on the computer running Docker, and the start-up log warns about it. Use an `https://`
+address only when a proxy in front of Sullam serves https: otherwise browsers drop the sign-in cookie.
+
 Without Compose, give the container a restart policy, so that Sullam comes back after a restore (see
 [Keep it running on a server](#keep-it-running-on-a-server)):
 
@@ -219,10 +225,10 @@ path. Every value can also be set with an environment variable:
 
 | Variable | Default | Meaning |
 |---|---|---|
-| `SULLAM_TENANT_ID`, `SULLAM_TENANT_NAME` | `wadi-al-noor` | Organisation identity |
+| `SULLAM_TENANT_ID`, `SULLAM_TENANT_NAME` | `demo`, `Your organisation` | Organisation identity |
 | `SULLAM_HOST` | `127.0.0.1` | Use `0.0.0.0` inside a container |
-| `SULLAM_PORT` or `PORT` | `4310` | Listening port |
-| `SULLAM_PUBLIC_URL` | | Public address for SSO callbacks, MCP and A2A cards |
+| `PORT` or `SULLAM_PORT` | `4310` | Listening port. `PORT` wins when both are set |
+| `SULLAM_PUBLIC_URL` | `http://localhost:` and the port | The address people type: SSO callbacks, MCP and A2A cards, links in messages. An `https://` address makes the sign-in cookie Secure and turns on HSTS (browsers then insist on https for a year), so use it only behind a proxy that serves https |
 | `SULLAM_DATA_DIR` | `data` | Database, uploads and the secrets key. Back this folder up. |
 | `SULLAM_PACK_DIR` | `packs/starter` | The organisation's pack (`packs/demo-municipal` is the demonstration) |
 | `SULLAM_MODELS_DIR` | `models` | Optional local search models |
@@ -234,7 +240,8 @@ path. Every value can also be set with an environment variable:
 | `SULLAM_MCP_IDLE_S` | `600` | Seconds a connector on this computer may sit unused before it is stopped |
 | `SULLAM_MAX_UPLOAD_MB` | `200` | Largest file upload accepted |
 | `SULLAM_EGRESS` | `open` | `open` or `local-only` |
-| `SULLAM_SECRET` | generated | Key that encrypts stored API keys and client secrets |
+| `SULLAM_SECRET` | generated | Key that encrypts stored API keys and client secrets, in place of `dataDir/.secret.key`. `base64:<content of .secret.key>` moves the file's key here unchanged; any other value is a passphrase. A key that cannot open what the data folder keeps stops the start with a message naming the setting |
+| `SULLAM_SECRET_ACCEPT` | | When the earlier key is lost: the fingerprint that the wrong-key message gives for the new key. The start then uses that key, which opens none of the stored secrets, so they must be entered again. It accepts only the key it names, and is ignored once that key is in use: remove it then |
 | `SULLAM_PROACTIVITY` | `autonomous` | Most initiative allowed: `off`, `suggest` or `autonomous` |
 | `SULLAM_PROACTIVITY_CAP` | `draft` | Highest rung Sullam may reach on its own: `suggest` or `draft` |
 | `SULLAM_SELF_IMPROVE` | `true` | Whether Sullam may propose lessons and tuning at all |
@@ -245,7 +252,7 @@ path. Every value can also be set with an environment variable:
 | `SULLAM_TOKEN_SAVER` | `true` | Trim what the agent resends each turn and let vendors cache the stable start of each request |
 | `SULLAM_MAX_JOBS_PER_PERSON` | `3` | Jobs one person can have working at once (`0` = no limit). Workflows and jobs waiting for an answer do not count |
 | `SULLAM_MAX_MODEL_CALLS` | `8` | Model requests running at once across everyone (`0` = no limit); the rest wait in line |
-| `SULLAM_MAX_TURNS` | `8` | Model turns one job may take before it must answer (2 to 40) |
+| `SULLAM_MAX_TURNS` | `20` | Model turns one job may take before it must answer (2 to 40) |
 | `SULLAM_WAIT_DAYS` | `14` | A job waiting for a person's answer is stopped after this many days (`0` = never) |
 | `SULLAM_LOCAL_AGENTS` | `true` | Whether local agents declared under `agents.local` may run at all |
 | `SULLAM_OCR`, `SULLAM_SPEECH` | | Set to `off` to switch text recognition or speech-to-text off regardless of Admin |

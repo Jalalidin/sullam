@@ -13,6 +13,8 @@ function paint() {
     el.textContent = lang === 'ar' ? ar : en;
   }
   $('lang').textContent = lang === 'ar' ? 'English' : 'العربية';
+  // An error comes in English, and in Arabic too when the app has its words (main.mjs, showError).
+  if (view === 'error') $('problem').textContent = (lang === 'ar' && q.get('message_ar')) || q.get('message') || 'Unknown problem.';
   const current = q.get('current');
   $('tag-local').textContent = current === 'local' ? (lang === 'ar' ? 'الحالي' : 'Current') : '';
   $('tag-remote').textContent = current === 'remote' ? (lang === 'ar' ? 'الحالي' : 'Current') : '';
@@ -26,7 +28,6 @@ $('lang').onclick = () => {
 const view = ['choose', 'starting', 'keychain', 'error'].includes(q.get('view')) ? q.get('view') : 'choose';
 $(view).classList.add('on');
 $('kc-last').hidden = q.get('moving') !== '1';
-if (view === 'error') $('problem').textContent = q.get('message') || 'Unknown problem.';
 
 const say = (en, ar) => ($('err').textContent = lang === 'ar' ? ar : en);
 async function start(choice) {

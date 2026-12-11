@@ -1,5 +1,6 @@
 // When a goal runs, as a croner pattern in this computer's own time zone, and in words.
 import { Cron } from 'croner';
+import { workingWeek } from '../calendar.ts';
 import type { Bi, When } from './types.ts';
 
 export const TIME_ZONE = Intl.DateTimeFormat().resolvedOptions().timeZone || 'UTC';
@@ -47,10 +48,10 @@ export function cronOf(w: When): string | null {
     case 'daily':
       return `${m} ${h} * * *`;
     case 'weekdays':
-      // Monday to Friday: the working week in most places this runs; a pack's calendar is for team deadlines.
-      return `${m} ${h} * * 1-5`;
+      // The working week from the calendar: Monday to Friday by default, Sunday to Thursday with a Friday–Saturday weekend.
+      return `${m} ${h} * * ${workingWeek().cron}`;
     case 'weekly':
-      return `${m} ${h} * * ${w.day ?? 1}`;
+      return `${m} ${h} * * ${w.day ?? workingWeek().first}`;
   }
   return null;
 }
@@ -75,10 +76,12 @@ export function describeWhen(w: When): Bi {
       return w.hours === 1 ? { en: 'Every hour', ar: 'كل ساعة' } : { en: `Every ${w.hours} hours`, ar: `كل ${w.hours} ساعات` };
     case 'daily':
       return { en: `Every day at ${w.at}`, ar: `كل يوم الساعة ${w.at}` };
-    case 'weekdays':
-      return { en: `Weekdays at ${w.at}`, ar: `أيام العمل الساعة ${w.at}` };
+    case 'weekdays': {
+      const days = workingWeek().text;
+      return { en: `Weekdays (${days.en}) at ${w.at}`, ar: `أيام العمل (${days.ar}) الساعة ${w.at}` };
+    }
     case 'weekly': {
-      const d = DAYS[w.day ?? 1];
+      const d = DAYS[w.day ?? workingWeek().first];
       return { en: `Every ${d.en} at ${w.at}`, ar: `كل ${d.ar} الساعة ${w.at}` };
     }
   }

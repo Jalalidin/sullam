@@ -3,7 +3,7 @@
 import { errorText } from '../../lib/errors.ts';
 import { createContext, useContext, useEffect, useMemo, useRef, useState, type ReactNode } from 'react';
 import { api, ApiError } from '../../lib/api.ts';
-import { useI18n, isArabic, currencyLabel } from '../../lib/i18n.tsx';
+import { useI18n, textLang, currencyLabel } from '../../lib/i18n.tsx';
 import { Link } from '../../lib/router.tsx';
 // Also shown outside Apps (the source reader), so it brings its own styles.
 import './apps.css';
@@ -105,7 +105,7 @@ export function FieldValue({ f, v, compact, badge, refTitle }: { f: FieldDef | u
     case 'longtext':
       if (compact) return <span className="apps-clip1">{String(v)}</span>;
       return (
-        <div className="apps-longtext" dir={isArabic(String(v)) ? 'rtl' : 'ltr'}>
+        <div className="apps-longtext" {...textLang(String(v))}>
           {String(v)}
         </div>
       );
