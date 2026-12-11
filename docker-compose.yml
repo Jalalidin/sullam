@@ -7,6 +7,8 @@ services:
     build: .
     image: sullam:0.1
     restart: unless-stopped
+    # A small init as the first process, so the programs Sullam starts (local agents, the speech helper) are reaped when they end.
+    init: true
     ports:
       - "4310:4310"
     environment:
@@ -27,6 +29,11 @@ services:
       - sullam-data:/app/data
       - ./models:/app/models:ro
       # - ./packs/your-pack:/app/packs/your-pack:ro   # and set SULLAM_PACK_DIR=packs/your-pack
+      # Settings that only the file can set. Copy sullam.config.example.yaml to ./sullam.config.yaml first,
+      # then uncomment: if the file is missing, Docker makes a folder there and Sullam fails at start.
+      # The variables under environment: above and those the image sets (SULLAM_HOST, SULLAM_PORT,
+      # SULLAM_DATA_DIR, SULLAM_MODELS_DIR) win over the file: set the ones above in .env, e.g. SULLAM_EGRESS.
+      # - ./sullam.config.yaml:/app/sullam.config.yaml:ro
 
   ollama:
     image: ollama/ollama:latest
