@@ -23,6 +23,11 @@ const localInput = (iso: string) => {
   return `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())}T${pad(d.getHours())}:${pad(d.getMinutes())}`;
 };
 const inAnHour = () => localInput(new Date(Date.now() + 3_600_000).toISOString());
+/** The input's value as one exact moment, so a server on another clock reads the time the person picked. */
+const instant = (v: string) => {
+  const d = new Date(v);
+  return v && !Number.isNaN(d.getTime()) ? d.toISOString() : v;
+};
 
 export function RemindersCard() {
   const { t } = useI18n();
@@ -152,8 +157,8 @@ function ReminderForm({ r, onClose, onSaved }: { r?: Reminder; onClose: () => vo
   const save = async () => {
     setBusy(true);
     try {
-      if (r) await api(`resident/reminders/${r.id}`, { method: 'PATCH', body: { text, due } });
-      else await api('resident/reminders', { body: { text, due } });
+      if (r) await api(`resident/reminders/${r.id}`, { method: 'PATCH', body: { text, due: instant(due) } });
+      else await api('resident/reminders', { body: { text, due: instant(due) } });
       onSaved();
     } catch (e) {
       toastError(e);
