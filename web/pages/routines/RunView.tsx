@@ -1,7 +1,7 @@
 // One run, step by step (dry runs, live runs and history), and the run-history drawer.
 import { useEffect, useRef, useState } from 'react';
 import { api, useApi, useEvents } from '../../lib/api.ts';
-import { useI18n, isArabic } from '../../lib/i18n.tsx';
+import { useI18n, textLang } from '../../lib/i18n.tsx';
 import { Link } from '../../lib/router.tsx';
 import { openJob } from '../../shell/panel.ts';
 import { Empty, Icon, Loading, LoadError, RelTime, Seg, cx, openSheet, toast, toastError } from '../../ui/index.tsx';
@@ -52,7 +52,7 @@ function Preview({ p }: { p: NonNullable<StepResult['preview']> }) {
               <Markdown text={body} />
             </div>
           ) : (
-            <div className={cx('rt-preview-body', !open && 'clamp')} dir={isArabic(body) ? 'rtl' : 'ltr'}>
+            <div className={cx('rt-preview-body', !open && 'clamp')} {...textLang(body)}>
               {body}
             </div>
           )}
