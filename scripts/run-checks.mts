@@ -87,6 +87,7 @@ const STEPS: Step[] = [
   check('meeting-check'),
   check('project-check'),
   check('backup-check'),
+  check('import-check'),
   check('phone-desktop-check', { env: {} }),
   check('desktop-check', { env: {} }),
   check('desktop-guard-check', { env: {} }),
