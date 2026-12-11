@@ -6,6 +6,7 @@ import { api, ApiError, useApi, useEvents } from '../../lib/api.ts';
 import { useI18n } from '../../lib/i18n.tsx';
 import { useExamples } from '../../lib/session.tsx';
 import { Link, navigate, type Route } from '../../lib/router.tsx';
+import { scrollBehavior } from '../../lib/viewport.ts';
 import { CopyButton, Dropdown, Empty, ErrorNote, Field, Icon, Loading, LoadError, Meter, PageHead, RelTime, Spinner, confirmDialog, cx, toast, toastError } from '../../ui/index.tsx';
 import { arCount, cronValid } from '../../../server/routines/describe.ts';
 import { ConditionsEditor, StepsEditor, TriggerEditor } from './Editor.tsx';
@@ -385,7 +386,7 @@ export function RoutineDetail({ id, route }: { id: string; route: Route }) {
     try {
       const res = await api<{ run: RunView }>(`routines/${id}/run`, { body: { dry: false, recordId: pick || undefined } });
       setLiveRun(res.run);
-      setTimeout(() => document.getElementById('rt-live-run')?.scrollIntoView({ block: 'nearest', behavior: 'smooth' }), 80);
+      setTimeout(() => document.getElementById('rt-live-run')?.scrollIntoView({ block: 'nearest', behavior: scrollBehavior() }), 80);
     } catch (e) {
       toastError(e);
     } finally {
@@ -474,7 +475,7 @@ export function RoutineDetail({ id, route }: { id: string; route: Route }) {
               <button
                 type="button"
                 className="btn icon ghost"
-                onClick={() => document.getElementById('test')?.scrollIntoView({ behavior: 'smooth', block: 'start' })}
+                onClick={() => document.getElementById('test')?.scrollIntoView({ behavior: scrollBehavior(), block: 'start' })}
                 aria-label={t('Dry run', 'تشغيل تجريبي')}
                 title={t('Dry run: see what each step would do', 'تشغيل تجريبي: اطّلع على ما ستفعله كل خطوة')}
               >

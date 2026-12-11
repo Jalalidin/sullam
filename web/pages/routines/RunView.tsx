@@ -3,6 +3,7 @@ import { useEffect, useRef, useState } from 'react';
 import { api, useApi, useEvents } from '../../lib/api.ts';
 import { useI18n, textLang } from '../../lib/i18n.tsx';
 import { Link } from '../../lib/router.tsx';
+import { scrollBehavior } from '../../lib/viewport.ts';
 import { openJob } from '../../shell/panel.ts';
 import { Empty, Icon, Loading, LoadError, RelTime, Seg, cx, openSheet, toast, toastError } from '../../ui/index.tsx';
 import { Markdown } from '../../ui/markdown.tsx';
@@ -214,7 +215,7 @@ function History({ routineId, focus, canEdit, upcoming }: { routineId: string; f
     if (!focus || !s.data) return;
     const run = s.data.runs.find((r) => r.id === focus);
     if (run?.notApplicable) setShowNa(true);
-    setTimeout(() => document.getElementById(`run-${focus}`)?.scrollIntoView({ block: 'nearest', behavior: 'smooth' }), 60);
+    setTimeout(() => document.getElementById(`run-${focus}`)?.scrollIntoView({ block: 'nearest', behavior: scrollBehavior() }), 60);
   }, [focus, !!s.data]);
   const runs = s.data?.runs || [];
   const na = runs.filter((r) => r.notApplicable).length;

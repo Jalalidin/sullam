@@ -120,6 +120,7 @@ const STEPS: Step[] = [
   check('check-colors', { env: {} }),
   check('check-wording', { env: {} }),
   check('check-style', { env: {} }),
+  check('toast-check', { env: {} }),
   check('runner-check', { env: {} }),
   // Alone: they time things.
   check('speed-check', { alone: true }),

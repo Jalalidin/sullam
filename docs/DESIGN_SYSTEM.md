@@ -354,6 +354,8 @@ Seven rules every page follows. A change that breaks one needs a reason written 
    the screen (a bottom sheet, the menu drawer on a phone) may take up to 280 ms, with no bounce; and
    something under a finger follows the finger. That last one is the only use of the Motion library
    (`web/ui/phone-sheet.tsx`), and it is fetched on a phone only. Everything else is plain CSS.
+   A scroll that a script starts takes its behaviour from `scrollBehavior()` (`web/lib/viewport.ts`),
+   which jumps under reduced motion; check-style fails `'smooth'` written anywhere else.
    One thing moves all the time, on purpose: **Sullam's presence during a call** (`web/voice/presence/`).
    It is the only frame loop in the app. It moves because a voice is moving it (springs and
    attack/release followers in `web/voice/dsp.ts`, never a fixed animation), it breathes slowly when

@@ -7,6 +7,7 @@ import { useI18n } from '../lib/i18n.tsx';
 import { errorText } from '../lib/errors.ts';
 import { useNarrow } from '../lib/viewport.ts';
 import { phoneSheet } from './sheet-loader.ts';
+import { countdown, toastMs } from './toast-timer.ts';
 
 function store<T>(initial: T) {
   let value = initial;
@@ -184,7 +185,12 @@ export function SheetHost() {
 }
 
 // ---- toasts ---------------------------------------------------------------
-// A toast closes by itself after a while; pointing at it or focusing inside it holds it, and its × closes it.
+// A toast closes by itself after a while (toast-timer.ts): pointing at it, focusing inside it or leaving the
+// window holds it, and its × closes it. One with an action stays at least ten seconds. Each toast is read out
+// once, from one of two live regions that are always on the page: a failure at once, anything else politely.
+// The toasts themselves are not a live region, so nothing is read twice. Both regions are aria-atomic="false"
+// (role status and role alert are atomic by default), so a second toast reads only its own line, not the first
+// one again.
 interface ToastSpec {
   id: number;
   text: ReactNode;
@@ -200,7 +206,7 @@ export function toast(text: ReactNode, opts: { tone?: 'danger' | 'ok'; action?: 
   // The same words again replace the toast already showing rather than stacking a copy of it.
   const same = typeof text === 'string' ? toastStore.get().filter((t) => t.text !== text) : toastStore.get();
   // At most four at once: the oldest gives way.
-  toastStore.set([...same.slice(-3), { id, text, tone: opts.tone, action: opts.action, ms: opts.ms || (opts.tone === 'danger' ? 7000 : 4200) }]);
+  toastStore.set([...same.slice(-3), { id, text, tone: opts.tone, action: opts.action, ms: toastMs(opts) }]);
   return id;
 }
 /** A failure as a toast, in plain words (lib/errors.ts). */
@@ -209,48 +215,59 @@ export function toastError(e: unknown, opts: { action?: ToastSpec['action'] } = 
 }
 export function ToastHost() {
   const list = useSyncExternalStore(toastStore.sub, toastStore.get);
+  // A new toast adds one line to its region and only that line is read (aria-atomic="false", aria-relevant
+  // "additions text"); a toast going away is not read. dir="auto" as on the visible toast, for a title in the
+  // other script.
+  const said = (danger: boolean) =>
+    list
+      .filter((t) => (t.tone === 'danger') === danger)
+      .map((t) => (
+        <div key={t.id} dir="auto">
+          {t.text}
+          {t.action && <> {t.action.label}</>}
+        </div>
+      ));
   return (
-    <div className="toasts" role="status" aria-live="polite">
-      {list.map((t) => (
-        <ToastItem key={t.id} spec={t} />
-      ))}
-    </div>
+    <>
+      <div className="toasts">
+        {list.map((t) => (
+          <ToastItem key={t.id} spec={t} />
+        ))}
+      </div>
+      <div className="sr-only" role="status" aria-live="polite" aria-atomic="false" aria-relevant="additions text">
+        {said(false)}
+      </div>
+      <div className="sr-only" role="alert" aria-live="assertive" aria-atomic="false" aria-relevant="additions text">
+        {said(true)}
+      </div>
+    </>
   );
 }
 function ToastItem({ spec }: { spec: ToastSpec }) {
   const { t } = useI18n();
-  const held = useRef(false);
-  const left = useRef(spec.ms);
-  const started = useRef(0);
-  const heldFns = useRef<{ stop: () => void; run: () => void } | null>(null);
+  const timer = useRef<ReturnType<typeof countdown> | null>(null);
   useEffect(() => {
-    let timer: ReturnType<typeof setTimeout> | undefined;
-    const run = () => {
-      started.current = Date.now();
-      timer = setTimeout(() => dropToast(spec.id), left.current);
+    const c = countdown(spec.ms, () => dropToast(spec.id));
+    timer.current = c;
+    // Not removed while the window is in the background: the person may be reading something else.
+    const away = () => c.hold('away', true);
+    const back = () => c.hold('away', false);
+    if (!document.hasFocus()) away();
+    window.addEventListener('blur', away);
+    window.addEventListener('focus', back);
+    return () => {
+      c.stop();
+      window.removeEventListener('blur', away);
+      window.removeEventListener('focus', back);
     };
-    const stop = () => {
-      clearTimeout(timer);
-      left.current = Math.max(1200, left.current - (Date.now() - started.current));
-    };
-    heldFns.current = { stop, run };
-    run();
-    return () => clearTimeout(timer);
   }, [spec.id]);
-  const hold = (on: boolean) => {
-    if (held.current === on) return;
-    held.current = on;
-    if (on) heldFns.current?.stop();
-    else heldFns.current?.run();
-  };
   return (
     <div
       className={`toast${spec.tone === 'danger' ? ' danger' : ''}`}
-      role={spec.tone === 'danger' ? 'alert' : undefined}
-      onPointerEnter={() => hold(true)}
-      onPointerLeave={() => hold(false)}
-      onFocus={() => hold(true)}
-      onBlur={(e) => !e.currentTarget.contains(e.relatedTarget as Node) && hold(false)}
+      onPointerEnter={() => timer.current?.hold('pointer', true)}
+      onPointerLeave={() => timer.current?.hold('pointer', false)}
+      onFocus={() => timer.current?.hold('focus', true)}
+      onBlur={(e) => !e.currentTarget.contains(e.relatedTarget as Node) && timer.current?.hold('focus', false)}
     >
       <div className="grow" dir="auto">
         {spec.text}
