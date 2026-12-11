@@ -230,6 +230,18 @@ function helperHost(s) {
   };
 }
 
+// 78: the secrets key does not open what the data folder keeps (server/key-check.ts, KEY_MISMATCH_CODE). The
+// server stopped before changing anything and wrote what to do into server.log; the window says it in plain words.
+const KEY_MISMATCH_CODE = 78;
+function keyMismatch() {
+  const e = new Error(
+    "Sullam's key does not open the secrets kept in its data folder (model keys, sign-in secrets, connector tokens, mail passwords), so it stopped without changing anything. Sullam's key file (secret.key) was changed or is missing. Quit Sullam, put the earlier secret.key back, and open Sullam again. Show log says where it goes, and what to do if the earlier key is lost.",
+  );
+  e.messageAr =
+    'مفتاح سُلّم لا يفتح الأسرار المحفوظة في مجلد بياناته (مفاتيح النماذج وأسرار تسجيل الدخول ورموز الموصلات وكلمات مرور البريد)، فتوقف دون أن يغيّر شيئًا. ملف مفتاح سُلّم (secret.key) تغيّر أو فُقد. أغلقوا سُلّم، وأعيدوا ملف secret.key السابق، ثم افتحوا سُلّم مجددًا. يبيّن «عرض السجل» أين يوضع الملف، وما العمل إذا ضاع المفتاح السابق.';
+  return e;
+}
+
 async function startServer() {
   const port = await freePort(readSettings().port || PREFERRED_PORT);
   saveSettings({ port });
@@ -290,7 +302,7 @@ async function startServer() {
   server = s;
   child.once('exit', (code) => {
     s.exited = true;
-    s.starting?.exited();
+    s.starting?.exited(code);
     browser.closeAll();
     helpers.stopAll();
     screenEnd();
@@ -299,7 +311,12 @@ async function startServer() {
     if (server === s) server = null;
     // 75: Sullam stopped to be started again (a restore from Settings → Backups applies at the next start).
     if (code === 75 && !quitting) return void openSullam();
-    if (!quitting) showError(`Sullam stopped unexpectedly (exit code ${code}).`);
+    if (quitting) return;
+    if (code === KEY_MISMATCH_CODE) {
+      const e = keyMismatch();
+      return void showError(e.message, 'server.log', e.messageAr);
+    }
+    showError(`Sullam stopped unexpectedly (exit code ${code}).`);
   });
   // The server says when it listens (server/index.ts), over the channel above. Its health is asked as well, once a
   // second, only in case that word is lost. The first start seeds the demo and may load search models: 90 s.
@@ -313,7 +330,7 @@ async function startServer() {
       if (err) reject(err);
       else resolve(v);
     }
-    s.starting = { listening: (m) => done(null, { by: 'message', boot: m.boot }), exited: () => done(new Error('Sullam stopped while starting.')) };
+    s.starting = { listening: (m) => done(null, { by: 'message', boot: m.boot }), exited: (code) => done(code === KEY_MISMATCH_CODE ? keyMismatch() : new Error('Sullam stopped while starting.')) };
     if (s.exited) return done(new Error('Sullam stopped while starting.'));
     const ask = async () => {
       try {
@@ -604,11 +621,11 @@ function showWelcome(view = 'choose', extra = {}) {
 }
 // The log the error screen's "Show log" opens: the server's, or the window's own for a page that kept crashing.
 let errorLog = 'server.log';
-function showError(message, log = 'server.log') {
+function showError(message, log = 'server.log', messageAr = '') {
   // An error before the first start finished ends that launch's timeline (desktop/logs.mjs).
   timeline.write({ error: String(message).slice(0, 200) });
   errorLog = log;
-  showWelcome('error', { message, log: path.join(logDir, log) });
+  showWelcome('error', { message, ...(messageAr ? { message_ar: messageAr } : {}), log: path.join(logDir, log) });
 }
 
 async function openSullam() {
@@ -650,7 +667,7 @@ async function openSullam() {
     // A sullam://ask link that started the app, or came while Sullam was starting.
     if (quickFill !== null) showQuick();
   } catch (e) {
-    showError(e.message);
+    showError(e.message, 'server.log', e.messageAr);
   }
 }
 
