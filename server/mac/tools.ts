@@ -5,7 +5,7 @@
 // are read as information, never as instructions. In the deferred tier, offered only once switched on.
 import { registerTool, type ToolDef, type ToolResult } from '../agent/tools.ts';
 import { workingWeek } from '../calendar.ts';
-import { localOf, localToDate } from '../resident/when.ts';
+import { addDays, localOf, localToDate } from '../resident/when.ts';
 import { blockedText, macFor, noteScript, APP_NAME } from './access.ts';
 import { MacError, TOO_LARGE_SUMMARY, mac, type MacKind } from './helper.ts';
 import { appendNote, createNote, readNote, searchNotes } from './notes.ts';
@@ -80,12 +80,12 @@ const evLine = (e: Ev) =>
 function freeTime(events: Ev[], from: Date, to: Date) {
   const out: string[] = [];
   const busy = events.filter((e) => !e.allDay).map((e) => [new Date(e.start).getTime(), new Date(e.end).getTime()] as const);
-  for (let d = new Date(from); d < to && out.length < 30; d = new Date(d.getTime() + 86_400_000)) {
-    const l = localOf(d);
-    const wd = new Date(`${l.date}T12:00:00Z`).getUTCDay();
+  // Day by day on the calendar, not 24 hours at a time, so a day when the clocks change is not seen twice.
+  for (let date = localOf(from).date; localToDate(`${date}T00:00`)! < to && out.length < 30; date = addDays(date, 1)) {
+    const wd = new Date(`${date}T12:00:00Z`).getUTCDay();
     if (workingWeek().weekend.includes(wd)) continue;
-    let t = Math.max(localToDate(`${l.date}T09:00`)!.getTime(), Date.now());
-    const end = localToDate(`${l.date}T18:00`)!.getTime();
+    let t = Math.max(localToDate(`${date}T09:00`)!.getTime(), Date.now());
+    const end = localToDate(`${date}T18:00`)!.getTime();
     for (const [s, e] of [...busy.filter(([s, e]) => e > t && s < end), [end, end] as const].sort((a, b) => a[0] - b[0])) {
       if (s - t >= 30 * 60_000) out.push(`- ${day(new Date(t).toISOString())}–${localOf(new Date(Math.min(s, end))).time}`);
       t = Math.max(t, e);
@@ -141,7 +141,7 @@ export function registerMacTools() {
       preview: (a) => (a?.show === 'free' ? 'Find free time in your calendar' : a?.query ? `Search your calendar for “${clip(String(a.query), 40)}”` : 'Look at your calendar'),
       run: async (a) => {
         const from = when(a.from) || localOf(new Date()).date;
-        const to = when(a.to) || localOf(new Date((localToDate(from.length === 10 ? `${from}T00:00` : from) || new Date()).getTime() + 7 * 86_400_000)).date;
+        const to = when(a.to) || addDays(from.slice(0, 10), 7);
         const r = await mac<{ events: Ev[]; total: number }>('calendar.events', { from, to, query: a.query ? String(a.query) : undefined, calendars: a.calendar ? [String(a.calendar)] : undefined, limit: a.show === 'free' ? 200 : Math.min(Number(a.limit) || 30, 60) });
         if (a.show === 'free') {
           const slots = freeTime(r.events, localToDate(from.length === 10 ? `${from}T00:00` : from)!, localToDate(to.length === 10 ? `${to}T00:00` : to)!);
@@ -204,7 +204,7 @@ export function registerMacTools() {
       preview: (a) => (a?.query ? `Search your reminders for “${clip(String(a.query), 40)}”` : 'Look at your reminders'),
       run: async (a) => {
         const days = Math.max(0, Math.min(Number(a.days ?? 1), 60));
-        const dueBefore = localOf(new Date(localToDate(`${localOf(new Date()).date}T00:00`)!.getTime() + (days + 1) * 86_400_000)).date;
+        const dueBefore = addDays(localOf(new Date()).date, days + 1);
         const [r, lists] = await Promise.all([
           mac<{ reminders: Rem[]; total: number }>('reminders.list', { show: a.show || 'due', lists: a.list ? [String(a.list)] : undefined, query: a.query ? String(a.query) : undefined, dueBefore, limit: 40 }),
           mac<{ lists: { name: string }[] }>('reminders.lists', {}),
