@@ -161,7 +161,7 @@ function usable(def: ImportDef | undefined, user: User): ImportDef {
   const e = entityFor(def.module, def.entity);
   if (!e || !isInstalled(def.module)) throw new ImportError('The app this import fills is not installed.', 'التطبيق الذي يملؤه هذا الاستيراد غير مثبّت.', 409);
   if (!canWrite(user, e.classification, e.acl)) throw new ImportError(`${user.name} cannot add ${e.plural.en.toLowerCase()}.`, `لا صلاحية لدى ${user.name} لإضافة «${e.plural.ar || e.plural.en}».`, 403);
-  if (def.roles && !user.roles.some((r) => def.roles!.includes(r)) && !can(user, 'admin')) throw new ImportError(`Only ${def.roles.join(', ')} may run this import.`, `لا يشغّل هذا الاستيراد إلا: ${def.roles.join('، ')}.`, 403);
+  if (def.roles && !user.roles.some((r) => def.roles!.includes(r)) && !can(user, 'admin')) throw new ImportError(`Only ${def.roles.join(', ')} may run this import.`, `لا يشغّل هذا الاستيراد إلا ${def.roles.join('، ')}.`, 403);
   return def;
 }
 export function importsForUser(user: User, module: string, entity: string) {
@@ -240,7 +240,7 @@ export function commit(user: User, runId: string) {
   if (problems.length)
     throw new ImportError(
       `Nothing was imported: ${problems.length} ${problems.length === 1 ? 'line has' : 'lines have'} a problem.`,
-      `لم يُستورد شيء: عدد البنود التي فيها مشكلة ${problems.length}.`,
+      `لم يُستورد شيء، ففي ${problems.length} من البنود مشكلة.`,
       422,
       problems.slice(0, 20).map((p) => p.en),
       problems.slice(0, 20).map((p) => p.ar),

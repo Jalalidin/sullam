@@ -28,7 +28,7 @@ export class ImportFileError extends Error {
 const XLSX_AR: [RegExp, string][] = [
   [/^The file is damaged/, 'الملف تالف، أو ليس فعلًا بهذه الصيغة.'],
   [/^This file has too many parts/, 'في هذا الملف أجزاء أكثر مما في أي مستند عادي.'],
-  [/^This file expands to far more/, 'يتمدد هذا الملف إلى أكبر بكثير من أي مستند عادي (أكثر من 300 ميغابايت بعد فكّه)، فلم يُفتح.'],
+  [/^This file expands to far more/, 'يصبح هذا الملف بعد فكّه أكبر بكثير من أي مستند عادي (أكثر من 300 ميغابايت)، فلم يُفتح.'],
   [/^This is not an Excel workbook/, 'هذا ليس مصنف Excel (.xlsx).'],
   [/^The workbook has no visible sheets/, 'لا توجد في المصنف أوراق ظاهرة فيها بيانات.'],
 ];
@@ -224,7 +224,7 @@ export async function parseFile(def: ImportDef, name: string, buf: Buffer): Prom
   if (h < 0)
     throw new ImportFileError(
       `This does not look like a ${def.name.en.toLowerCase()}: no row has the columns ${def.header.join(', ')}.`,
-      `لا يبدو هذا الملف «${def.name.ar || def.name.en}»: لا يوجد فيه صف يضم الأعمدة ${def.header.join('، ')}.`,
+      `لا يبدو أن هذا الملف «${def.name.ar || def.name.en}»: لا يوجد فيه صف يضم الأعمدة ${def.header.join('، ')}.`,
     );
   const headers = rows[h].cells.map((x) => String(x).trim());
   // A workbook keeps numbers as numbers, always written with ".", so the decimal sign only applies to text files.
@@ -261,17 +261,17 @@ export async function parseFile(def: ImportDef, name: string, buf: Buffer): Prom
             num.error === 'currency'
               ? [
                   `Row ${n}: “${cell}” in ${col} has “${num.sign}” in it, a currency or word this import does not read. Amounts may carry AED or درهم, or CR or DR after them.`,
-                  `السطر ${n}: «${cell}» في العمود ${col} فيه «${num.sign}»، وهي عملة أو كلمة لا يقرؤها هذا الاستيراد. يجوز أن يرافق المبلغ AED أو درهم، أو CR أو DR بعده.`,
+                  `السطر ${n}: «${cell}» في العمود ${col} فيه «${num.sign}»، وهي عملة أو كلمة لا يقرؤها هذا الاستيراد. يمكن أن يرافق المبلغ AED أو درهم، أو CR أو DR بعده.`,
                 ]
               : num.error === 'two_signs'
                 ? num.mark === 'CR'
                   ? [
                       `Row ${n}: “${cell}” in ${col} is unclear: brackets or a minus mean money out, but CR means money in. Keep only one: CR for money in, or brackets for money out.`,
-                      `السطر ${n}: «${cell}» في العمود ${col} غير واضح: القوسان أو علامة السالب تعني مبلغًا خارجًا، و CR تعني مبلغًا داخلًا. أبقِ واحدة منهما: CR لمبلغ داخل، أو القوسين لمبلغ خارج.`,
+                      `السطر ${n}: «${cell}» في العمود ${col} غير واضح: القوسان أو علامة السالب تعني مبلغًا خارجًا، وCR (دائن) تعني مبلغًا داخلًا. أبقِ واحدة منهما: CR لمبلغ داخل، أو القوسين لمبلغ خارج.`,
                     ]
                   : [
                       `Row ${n}: “${cell}” in ${col} is unclear: it marks money out twice, with brackets or a minus and with DR. Keep only one of them.`,
-                      `السطر ${n}: «${cell}» في العمود ${col} غير واضح: فيه علامتان لمبلغ خارج، القوسان أو علامة السالب و DR. أبقِ واحدة منهما.`,
+                      `السطر ${n}: «${cell}» في العمود ${col} غير واضح: فيه علامتان لمبلغ خارج، القوسان أو علامة السالب، وDR (مدين). أبقِ واحدة منهما.`,
                     ]
                 : num.error === 'decimal'
                   ? xlsx
