@@ -216,7 +216,8 @@ registerTool({
 const real = getAdapter('demo')!;
 const txt = (m: any) => (typeof m?.content === 'string' ? m.content : Array.isArray(m?.content) ? m.content.map((p: any) => p.text || '').join('') : '');
 /** What each scenario's model says, turn by turn. */
-const verdicts: Record<string, (boolean | { met: boolean; needs?: string })[]> = {};
+/** 'cut': the check's reply ends at the output limit (a model that thinks spent the room), though it reads as "met". */
+const verdicts: Record<string, (boolean | 'cut' | { met: boolean; needs?: string })[]> = {};
 const seen: Record<string, any[][]> = {};
 /** The last request each job sent the model, to hold the event log to it (stage 2B). */
 const lastSent = new Map<string, any[]>();
@@ -239,6 +240,9 @@ function script(tag: string, turn: number, req: any): any[] | null {
     case 'plain':
       return say(`Noted. ${turn}`);
     case 'plan':
+      if (turn === 0) return [call('update_plan', { steps: ['Look up the fee', 'Answer'], done_when: ['The answer names the fee'] })];
+      return say('The fee is 500 dirhams.');
+    case 'cutcheck':
       if (turn === 0) return [call('update_plan', { steps: ['Look up the fee', 'Answer'], done_when: ['The answer names the fee'] })];
       return say('The fee is 500 dirhams.');
     case 'repair':
@@ -417,6 +421,11 @@ registerAdapter({
       const tag = tagOf(body.match(/<request>([\s\S]*?)<\/request>/)?.[1] || '');
       checkTags[tag] = (checkTags[tag] || 0) + 1;
       const v = verdicts[tag]?.shift();
+      if (v === 'cut') {
+        yield { type: 'text', delta: JSON.stringify({ points: [{ n: 1, met: true, why: 'Shown in the answer' }] }) };
+        yield { type: 'done', stopReason: 'length' };
+        return;
+      }
       if (v !== undefined) {
         const met = typeof v === 'object' ? v.met : v;
         const needs = typeof v === 'object' ? v.needs : undefined;
@@ -467,6 +476,15 @@ registerAdapter({
   const st = d.steps.find((s: any) => s.verb === 'check');
   check('a check step runs before "done" and says every point is met', d.job.status === 'done' && st?.status === 'done' && /every point is met/.test(st.title) && !!st.title_ar, st);
   check('the plan carries the check result', d.job.plan?.check?.met === true && d.job.plan.check.points.length === 1, d.job.plan?.check);
+}
+
+// 1b. A verdict cut off at the output limit is no verdict: the step says the result could not be checked.
+{
+  verdicts.cutcheck = ['cut'];
+  const c = await chat('[S:cutcheck] What is the renewal fee, checked?');
+  const d = await waitEnd(c.jobId);
+  const st = d.steps.find((s: any) => s.verb === 'check');
+  check('a check cut off at the output limit is not taken as "met", and is not asked for again', d.job.status === 'done' && st?.title === 'Could not check the result' && /ran out of room/.test(st?.detail || '') && !d.job.plan?.check && checkTags.cutcheck === 1, { st, check: d.job.plan?.check, asked: checkTags.cutcheck });
 }
 
 // 2. What the check finds missing goes back for one more round; after that, what is still missing is said.

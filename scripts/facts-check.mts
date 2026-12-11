@@ -16,7 +16,7 @@ const F = await import('../server/providers/facts.ts');
 const { PROVIDERS, PRESETS } = await import('../server/providers/catalog.ts');
 const { TOOL_DRIVERS } = await import('../server/providers/cli.ts');
 const { saveConnection, saveAlias } = await import('../server/providers/store.ts');
-const { route, seesImages, smallerOf } = await import('../server/providers/router.ts');
+const { route, seesImages, smallerOf, roomFor, THINKING_ROOM } = await import('../server/providers/router.ts');
 const { recordUse, byAccount, costs, dayOf } = await import('../server/usage/store.ts');
 
 let failures = 0;
@@ -138,6 +138,15 @@ const conn = (kind: string, extra: Record<string, any> = {}, residency = 'global
   const lunaPrice = F.factsFor(c, 'gpt-6-luna').price?.out ?? Infinity;
   const solPrice = F.factsFor(c, 'gpt-6.1-sol').price?.out ?? 0;
   check('with one, the cheaper model is found by its price', lunaPrice < solPrice * 0.4 ? pick?.id === luna.id : pick === null, { pick: pick?.model, lunaPrice, solPrice });
+}
+
+// 6. A short answer (the second check's verdict, the check before "done") on a model that thinks gets room for the
+// thinking too: every vendor counts it in the output limit. A model that does not think keeps the limit asked for.
+{
+  const at = (kind: string, model: string, want: number) => roomFor({ connection: conn(kind), model } as any, want);
+  check('a model that thinks gets room to think before a short answer', at('anthropic', 'claude-opus-5-5', 300) === THINKING_ROOM && at('openai', 'gpt-6.1-sol', 600) === THINKING_ROOM && at('gemini', 'gemini-3.8-flash', 300) === THINKING_ROOM, [at('anthropic', 'claude-opus-5-5', 300), at('openai', 'gpt-6.1-sol', 600), at('gemini', 'gemini-3.8-flash', 300)]);
+  check('…never less than was asked for', at('anthropic', 'claude-opus-5-5', 20_000) === 20_000);
+  check('a model that does not think, the offline one and one nobody knows keep the limit asked for', at('openai', 'gpt-4o-mini', 300) === 300 && at('demo', 'demo', 300) === 300 && at('openai-compatible', 'my-own-model', 600) === 600, [at('openai', 'gpt-4o-mini', 300), at('demo', 'demo', 300), at('openai-compatible', 'my-own-model', 600)]);
 }
 
 console.log(failures ? `\n${failures} check(s) failed` : '\nAll model facts checks passed');

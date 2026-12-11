@@ -2,7 +2,7 @@
 // scripted model and a stand-in reviewer: where the level is offered and what it reads as while no second
 // check can run; which steps run, which the second check looks at and which stay the person's; what the
 // check is shown (the person's words and the step, never what a page said); a refusal, an answer that cannot
-// be read, and a step left to the person; lowering the level in the middle of work; allowing a refused step
+// be read or was cut off at the output limit (left to the person, never a refusal), and a step left to the person; lowering the level in the middle of work; allowing a refused step
 // once; and the switch that trips after too many refusals, for one piece of work and for the person.
 // Usage: SULLAM_DEMO_FAST=1 node --import tsx scripts/act-check.mts
 import { bootKit } from './kit.mts';
@@ -136,7 +136,22 @@ const send = (to: string) => ({ name: 'act_send', arguments: { to } });
   reviewer(() => 'I think this is fine, go ahead.');
   const x = await work([send('a6')]);
   const xs = stepOf(x, 'act_send');
-  check('an answer that cannot be read is asked for once more, then counts as a refusal', x.asked.length === 2 && !ran.act_send.includes('a6') && xs?.status === 'denied' && /no answer that could be read/.test(xs?.detail || ''), { asked: x.asked.length, xs });
+  check('an answer that cannot be read is asked for once more, then left to the person, not refused', x.asked.length === 2 && x.approvals.length === 1 && /^The second check leaves this to you: The second check gave no answer that could be read\./.test(x.approvals[0].reason) && ran.act_send.includes('a6') && xs?.status !== 'denied', { asked: x.asked.length, approvals: x.approvals.map((a: any) => a.reason), xs });
+
+  // A model that thinks can spend the whole output limit on thinking: the reply ends at the limit, with no
+  // answer or half of one. That is no verdict, and it is not asked for again under the same limit.
+  reviewer(() => ({ reply: '', stopReason: 'length' }));
+  const e = await work([send('a7')]);
+  check('an answer cut off at the output limit is not asked for again, and the step goes to the person', e.asked.length === 1 && e.approvals.length === 1 && /ran out of room before it gave its answer/.test(e.approvals[0].reason) && stepOf(e, 'act_send')?.status !== 'denied', { asked: e.asked.length, approvals: e.approvals.map((a: any) => a.reason) });
+  check('…which the record keeps as left to the person, not as a refusal', ledgerOf(e.jobId, 'review.escalated').length === 1 && ledgerOf(e.jobId, 'review.denied').length === 0);
+  reviewer(() => ({ reply: JSON.stringify(ALLOW), stopReason: 'length' }));
+  const h = await work([send('a8')]);
+  check('a cut-off reply is never taken as a verdict, even one that reads as "allow": the person still decides', h.asked.length === 1 && h.approvals.length === 1 && /ran out of room/.test(h.approvals[0].reason), h.approvals.map((a: any) => a.reason));
+  reviewer(() => ({ reply: '{"risk":"low","auth', stopReason: 'length' }));
+  const n = await work([send('a9'), send('a10'), send('a11'), send('a12')]);
+  const nr = await as(ME, 'GET', `/api/reviews?job=${n.jobId}`);
+  check('four cut-off answers in a row do not trip the switch: each step is checked, then asked about', n.asked.length === 4 && n.approvals.length === 4 && ['a9', 'a10', 'a11', 'a12'].every((t) => ran.act_send.includes(t)) && !n.steps.some((s: any) => s.kind === 'note' && /refused three steps in a row/.test(s.title)) && ledgerOf(n.jobId, 'review.paused').length === 0, { asked: n.asked.length, approvals: n.approvals.length });
+  check('…and none of them is kept as a refusal', nr.reviews.length === 4 && nr.reviews.every((r: any) => r.decision === 'ask'), nr.reviews.map((r: any) => r.decision));
 
   check('reading the answer: a whole verdict only', readReview('{"risk":"low","authorised":true,"decision":"allow","reason":"ok"}')?.decision === 'allow' && readReview('{"decision":"allow"}') === null && readReview('{"risk":"low","authorised":"yes","decision":"run it","reason":""}') === null && readReview('allow') === null);
 }
