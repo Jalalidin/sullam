@@ -33,7 +33,7 @@ import * as T from './transcript.ts';
 import { codeSummary, compactPrompt, COMPACT_SYSTEM, keepFrom } from './compact.ts';
 import { HELPER_TURNS, HELPER_MINUTES, HELPER_NEVER, lapseClock, unattended, useOf, askedNow, firstStep, type DeskContext, deskCtx, StopError, DeadError, type Runtime, live, alive, BusyError, activeJobsFor, waitFor, takeSlot, pause, jobBrief, emitJob, setJob, syncAwake, addStep, editStep, advancePlan } from './runtime.ts';
 import { prepareMemory, systemPrompt, promptMeasure, requestContext } from './prompt.ts';
-import { verbFor, toolsFor, touch, approverFor, requestApproval, type Ran, runTool, tierSpecs, unwrapCall, toolHelp, TOOL_HELP } from './toolrun.ts';
+import { verbFor, toolsFor, touch, approverFor, requestApproval, type Ran, runTool, tierSpecs, unwrapCall, toolHelp, TOOL_HELP, CALL_TOOL } from './toolrun.ts';
 import { argsObject } from './validate.ts';
 import { halt } from './decisions.ts';
 import { checkDone, repairNote } from './donecheck.ts';
@@ -1406,10 +1406,14 @@ async function answerCalls(rt: Runtime, st: LoopState) {
   const turn = st.turn - 1;
   // A call through call_tool runs as the call to the tool it names (stage 6F); its result keeps the name
   // the model used, which some vendors match on. tool_help is answered here, with no step of its own.
+  // Arguments that were cut off, or that do not fit the tool's form, are answered here with why: no step,
+  // no card. A call picked up after a restart that already has its step carries on as it was.
   const wire = new Map<string, string>();
   const unfit = new Map<string, string>();
+  rt.offered ??= new Set(toolsFor(rt).map((x) => x.name));
+  const started = (c: ToolCall) => st.recover && c.name !== CALL_TOOL && !!S.stepForCall(rt.job.id, `t${turn}:${c.id}`);
   st.pending = st.pending.map((c) => {
-    const u = unwrapCall(c);
+    const u: { call: ToolCall; problem?: string } = started(c) ? { call: c } : unwrapCall(c, rt.offered);
     if (u.call !== c) wire.set(c.id, c.name);
     if (u.problem) unfit.set(c.id, u.problem);
     return u.call;
@@ -1470,9 +1474,11 @@ async function answerCalls(rt: Runtime, st: LoopState) {
   while (st.pending.length) {
     if (rt.abort.signal.aborted) throw new StopError(rt.stoppedBy);
     const call = st.pending[0];
-    // A call through call_tool that cannot run (no name, arguments that do not fit) is answered with why.
+    // A call that cannot run (cut off, no name for call_tool, arguments that do not fit) is answered with why.
+    // It still counts for the loop guard: the same unfit call asked for a third time running is a loop below.
     const problem = unfit.get(call.id);
-    if (problem || (call.name === TOOL_HELP && !wire.has(call.id))) {
+    if ((problem && !looping(call)) || (!problem && call.name === TOOL_HELP && !wire.has(call.id))) {
+      if (problem) noteCall(call);
       const r = problem ? { content: problem, isError: true } : toolHelp(rt, argsObjectOf(call).names);
       append(rt, st, { role: 'tool', toolCallId: call.id, name: wireName(call), content: r.content, ...(r.isError ? { isError: true } : {}) });
       st.results.push({ at: st.messages.length - 1, turn, full: r.content, stub: problem ? 'A call that did not fit its tool.' : 'Tool forms, shown earlier.', masked: false, ...(r.isError ? { error: true } : {}) });
