@@ -4,7 +4,11 @@
 //      one very wide rule at min-width 1500. Container queries are left alone.
 //   3. Inline styles are held to a count per file (STYLE_MAX), so new ones go into a class instead; Settings
 //      as a whole stays under 30. A file that has fewer than its count says so, to lower it.
-//   4. Text that may be in the other language gets lang beside dir (WCAG 3.1.2), so a screen reader reads it
+//   4. Keyboard focus stays the outline from base.css: no :focus-visible rule swaps it for the soft field halo
+//      var(--focus) (under 3:1, WCAG 1.4.11) or sets the outline to none (Windows high contrast drops shadows,
+//      so nothing would show), except on the few elements that only take focus from script. Nor does one
+//      draw its outline in a line colour (var(--accent-line), var(--line…)): those reach only about 2:1 too.
+//   5. Text that may be in the other language gets lang beside dir (WCAG 3.1.2), so a screen reader reads it
 //      in the right voice: textLang() gives both, and no page works out dir from isArabic() alone.
 // Run: node --import tsx scripts/check-style.mts (--counts prints the current inline style counts).
 import { readFileSync, readdirSync, statSync } from 'node:fs';
@@ -40,7 +44,28 @@ for (const file of files.filter((f) => f.endsWith('.css'))) {
   }
 }
 
-// 4: lang beside dir. First the helper itself, then every page: a dir={…} worked out from isArabic() has no
+// 4: keyboard focus. Comments are blanked first (keeping their line breaks); then each innermost rule is read
+// as "selector { body }", which also finds the rules inside @media.
+const SCRIPT_FOCUS_ONLY = new Set([
+  'web/styles/base.css [role="dialog"]:focus-visible', // a dialog that focuses itself; its own shadow shows it
+  'web/styles/shell.css .main:focus-visible, .page-head h1:focus-visible', // where focus lands after moving to a page
+]);
+for (const file of files.filter((f) => f.endsWith('.css'))) {
+  const rel = relative(root, file);
+  const css = readFileSync(file, 'utf8').replace(/\/\*[\s\S]*?\*\//g, (c) => c.replace(/[^\n]/g, ' '));
+  for (const m of css.matchAll(/([^{}]+)\{([^{}]*)\}/g)) {
+    const sel = m[1].trim().replace(/\s+/g, ' ');
+    if (!sel.includes(':focus-visible')) continue;
+    const at = `${rel}:${lineOf(css, m.index! + m[0].length - m[0].trimStart().length)}`;
+    check(!/var\(--focus\)/.test(m[2]), `${at} ${sel} uses the soft field halo var(--focus) for keyboard focus; it reaches only about 2:1. Keep the outline from base.css (move it with outline-offset if it is clipped)`);
+    const none = /(?:^|;)\s*outline(?:-style)?\s*:\s*(?:none|0)\s*(?:!important\s*)?(?:;|$)|(?:^|;)\s*outline-width\s*:\s*0(?:px)?\s*(?:;|$)/.test(m[2]);
+    check(!none || SCRIPT_FOCUS_ONLY.has(`${rel} ${sel}`), `${at} ${sel} removes the keyboard focus outline; Windows high contrast drops shadows, so nothing would show. Keep the outline from base.css (or use outline: 2px solid transparent beside your own ring)`);
+    const faint = /(?:^|;)\s*outline(?:-color)?\s*:[^;]*var\(--(?:accent-line|line[\w-]*)\)/.test(m[2]);
+    check(!faint, `${at} ${sel} draws the keyboard focus outline in a line colour; lines reach only about 2:1. Keep the outline from base.css`);
+  }
+}
+
+// 5: lang beside dir. First the helper itself, then every page: a dir={…} worked out from isArabic() has no
 // lang, so it must be {...textLang(text)} instead.
 const same = (a: object, b: object) => JSON.stringify(a) === JSON.stringify(b);
 check(same(textLang('ما الرسوم المطلوبة لرخصة البناء؟'), { dir: 'rtl', lang: 'ar' }), 'textLang: an Arabic question is not rtl and ar');
