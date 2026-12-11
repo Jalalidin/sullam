@@ -582,6 +582,7 @@ for (const arg of process.argv.slice(2).length ? process.argv.slice(2) : ['packs
       const e = ent(d.module, d.entity);
       if (!ok(e, `${p}: ${d.module}.${d.entity} is not a list here`)) continue;
       ok(bi(d.name), `${p}: name needs en and ar`);
+      ok(raw.decimal == null || ['.', ','].includes(String(raw.decimal).trim()), `${p}: decimal must be "." or "," (write it in quotes)`);
       for (const k of Object.keys(d.columns)) ok(field(e, k), `${p}: column ${k} is not a field`);
       for (const k of [d.typeField, d.statusField, d.noteField, d.batchField, d.unique, d.amount].filter(Boolean)) ok(field(e, k), `${p}: ${k} is not a field`);
       if (d.sample) ok(!path.isAbsolute(d.sample) && !d.sample.split(/[\\/]/).includes('..') && fs.existsSync(path.join(PACK, d.sample)), `${p}: the sample file ${d.sample} is not in the pack`);

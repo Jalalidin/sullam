@@ -1,8 +1,10 @@
 // Keys found in the environment (server/providers/index.ts): every key on a new data folder's first start; a Grok
 // or Gemini key on any later start that first sees it, so a call works without pasting the key; each key taken
-// once, so a connection the person removed is not brought back; bootstrapModels off takes none.
+// once, so a connection the person removed is not brought back; bootstrapModels off takes none. The first model
+// connected from a key becomes the default, so "Auto" answers with it, while the default is still the built-in
+// offline model and no admin has chosen one; Confidential work still goes to the offline model.
 // Several starts on one data folder, each in its own process, with made-up keys set on purpose. Nothing is called:
-// a connection is only saved.
+// a connection is only saved, and a request is only routed.
 // Also the port and the public address (server/config.ts): whichever of PORT, SULLAM_PORT and server.port is used
 // for listening is the port in the address built from it, and the start-up warnings name only what is certain.
 // Usage: node --import tsx scripts/env-keys-check.mts
@@ -17,8 +19,9 @@ const KEYS = ['ANTHROPIC_API_KEY', 'OPENAI_API_KEY', 'XAI_API_KEY', 'GEMINI_API_
 // ---- one start: boot, optionally remove a connection, print what is connected --------------------------------
 if (process.argv[2] === '--start') {
   const { boot } = await import('../server/boot.ts');
-  await boot({ quiet: true });
-  const { listConnections, deleteConnection, saveConnection } = await import('../server/providers/store.ts');
+  const app = await boot({ quiet: true });
+  const { listConnections, deleteConnection, saveConnection, listAliases, getAlias, saveAlias } = await import('../server/providers/store.ts');
+  const { route } = await import('../server/providers/router.ts');
   const { getSetting, setSetting } = await import('../server/db.ts');
   const { record } = await import('../server/ledger.ts');
   const remove = process.env.ENV_KEYS_REMOVE;
@@ -34,8 +37,47 @@ if (process.argv[2] === '--start') {
   // The person's own connection to a provider, switched off.
   const own = process.env.ENV_KEYS_ADD_OWN;
   if (own) saveConnection({ id: `conn_own_${own}`, kind: own as any, name: 'Mine', apiKey: 'own-made-up-12345678', residency: 'global-cloud', maxClass: 'internal', enabled: false });
+  // As Settings → AI models makes a model the default: the change goes into the record.
+  const adminDefault = process.env.ENV_KEYS_ADMIN_DEFAULT;
+  if (adminDefault) {
+    const a = saveAlias({ ...getAlias(adminDefault)!, isDefault: true });
+    record({ actor: 'u_admin', actorType: 'user', action: 'models.alias.updated', subject: a.id, summary: `Updated model name "${a.name}" → ${a.model} (default).`, data: a });
+  }
+  // As an admin adds a connection in Settings → AI models with its Default switch on, then removes it: both
+  // through the routes, so the record holds what they write.
+  if (process.env.ENV_KEYS_SHEET_DEFAULT) {
+    const login = await app.fetch(new Request('http://x/api/auth/demo', { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ userId: 'u_aisha' }) }));
+    const cookie = (login.headers.get('set-cookie') || '').split(';')[0];
+    const call = async (method: string, p: string, body?: any) => {
+      const res = await app.fetch(new Request('http://x/api/models' + p, { method, headers: { 'content-type': 'application/json', cookie }, body: body === undefined ? undefined : JSON.stringify(body) }));
+      if (res.status >= 400) throw new Error(`${method} ${p} → ${res.status} ${await res.text()}`);
+      return res.json() as Promise<any>;
+    };
+    const made = await call('POST', '/connections', { kind: 'openai-compatible', name: 'In-house', baseUrl: 'http://llm.internal/v1', residency: 'client-network', maxClass: 'internal', alias: { name: 'In-house', model: 'default', purpose: 'agent', isDefault: true } });
+    await call('DELETE', `/connections/${made.connection.id}`);
+  }
+  // A data folder from before env models became the default: the offline model is still the default, and no admin chose it.
+  if (process.env.ENV_KEYS_AS_BEFORE) saveAlias({ ...getAlias('al_auto')!, isDefault: true });
   const conns = listConnections(true).filter((c: any) => c.id.startsWith('conn_env_'));
-  console.log('RESULT ' + JSON.stringify({ ids: conns.map((c: any) => c.id).sort(), keys: Object.fromEntries(conns.map((c: any) => [c.id, c.apiKey])), taken: getSetting('models.envKeys', []) }));
+  const routed = (dataClass: string) => {
+    try {
+      return route({ purpose: 'agent', dataClass: dataClass as any }).connection.kind;
+    } catch (e: any) {
+      return `error: ${e.message}`;
+    }
+  };
+  const def = listAliases().find((a: any) => a.purpose === 'agent' && a.isDefault);
+  console.log(
+    'RESULT ' +
+      JSON.stringify({
+        ids: conns.map((c: any) => c.id).sort(),
+        keys: Object.fromEntries(conns.map((c: any) => [c.id, c.apiKey])),
+        taken: getSetting('models.envKeys', []),
+        default: def?.id || null,
+        internal: routed('internal'),
+        confidential: routed('confidential'),
+      }),
+  );
   process.exit(0);
 }
 
@@ -56,17 +98,18 @@ function check(label: string, ok: boolean, extra?: any) {
 
 /** One start on `dir` with exactly these keys in the environment (none from this shell). */
 function start(keys: Record<string, string>, more: Record<string, string> = {}, dir = data) {
-  const env: Record<string, string | undefined> = { ...process.env, SULLAM_DATA_DIR: dir, SULLAM_PACK_DIR: 'packs/demo-municipal', SULLAM_DEMO_FAST: '1', SULLAM_VOICE_AUTO_FETCH: '0', ...more };
+  const env: Record<string, string | undefined> = { ...process.env, SULLAM_DATA_DIR: dir, SULLAM_PACK_DIR: 'packs/demo-municipal', SULLAM_DEMO_FAST: '1', SULLAM_VOICE_AUTO_FETCH: '0', SULLAM_EGRESS: 'open', ...more };
   for (const k of KEYS) delete env[k];
   Object.assign(env, keys);
   const r = spawnSync(process.execPath, ['--import', 'tsx', fileURLToPath(import.meta.url), '--start'], { cwd: ROOT, env, encoding: 'utf8', timeout: 120_000 });
   const line = (r.stdout || '').split('\n').find((l) => l.startsWith('RESULT '));
   if (!line) throw new Error(`a start failed: ${(r.stderr || r.stdout || '').slice(-800)}`);
-  return JSON.parse(line.slice(7)) as { ids: string[]; keys: Record<string, string>; taken: string[] };
+  return JSON.parse(line.slice(7)) as { ids: string[]; keys: Record<string, string>; taken: string[]; default: string | null; internal: string; confidential: string };
 }
 
 const s1 = start({});
 check('first start with no key: nothing connected, nothing taken', s1.ids.length === 0 && s1.taken.length === 0, s1);
+check('…and "Auto" stays the built-in offline model', s1.default === 'al_auto' && s1.internal === 'demo', s1);
 
 const s2 = start({ GEMINI_API_KEY: 'gem-made-up-1111', OPENAI_API_KEY: 'oa-made-up-2222' });
 check('a later start that first sees a Gemini key connects it', s2.ids.includes('conn_env_gemini') && s2.keys.conn_env_gemini === 'gem-made-up-1111', s2.ids);
@@ -75,19 +118,42 @@ check('…and only the Gemini key is marked taken, by name', s2.taken.join() ===
 
 const s3 = start({ GEMINI_API_KEY: 'gem-made-up-1111' }, { ENV_KEYS_REMOVE: 'conn_env_gemini' });
 check('the person removes the Gemini connection', !s3.ids.includes('conn_env_gemini'), s3.ids);
+check('…Gemini had become the default; removing it hands "Auto" back to the offline model', s2.default === 'al_env_gemini' && s3.default === 'al_auto' && s3.internal === 'demo', { s2, s3 });
 const s4 = start({ GEMINI_API_KEY: 'gem-made-up-3333', XAI_API_KEY: 'xai-made-up-4444' });
 check('a removed connection stays removed, even with a new value for the key', !s4.ids.includes('conn_env_gemini'), s4.ids);
 check('a Grok key seen for the first time is connected', s4.ids.includes('conn_env_xai') && s4.keys.conn_env_xai === 'xai-made-up-4444', s4.ids);
+check('…and, with the offline model still the default, Grok becomes the default for Internal data', s4.default === 'al_env_xai' && s4.internal === 'xai' && s4.confidential === 'demo', s4);
 
 const fresh = fs.mkdtempSync(path.join(os.tmpdir(), 'sullam-env-keys-'));
 const f1 = start({ ANTHROPIC_API_KEY: 'an-made-up-5555', GEMINI_API_KEY: 'gem-made-up-6666' }, {}, fresh);
 check("a new data folder's first start takes every key", f1.ids.join() === 'conn_env_anthropic,conn_env_gemini' && f1.taken.sort().join() === 'ANTHROPIC_API_KEY,GEMINI_API_KEY', f1);
+check('…the first of them (Anthropic) is the default, and an Internal request goes to it', f1.default === 'al_env_anthropic' && f1.internal === 'anthropic', f1);
+check('…a Confidential request still goes to the offline model, never the cloud', f1.confidential === 'demo', f1);
+// The admin makes the offline model the default again; that choice is kept on every later start, also when a new key turns up.
+const f2 = start({ ANTHROPIC_API_KEY: 'an-made-up-5555', GEMINI_API_KEY: 'gem-made-up-6666' }, { ENV_KEYS_ADMIN_DEFAULT: 'al_auto' }, fresh);
+const f3 = start({ ANTHROPIC_API_KEY: 'an-made-up-5555', GEMINI_API_KEY: 'gem-made-up-6666', XAI_API_KEY: 'xai-made-up-9999' }, {}, fresh);
+check("an admin's own choice of default is kept on restart, even with a new key", f2.default === 'al_auto' && f3.default === 'al_auto' && f3.internal === 'demo' && f3.ids.includes('conn_env_xai'), { f2, f3 });
+
+// A data folder from before this change: Claude connected from the key, but the offline model still the default and
+// no admin choice in the record. The next start with the key makes Claude the default.
+const pre = fs.mkdtempSync(path.join(os.tmpdir(), 'sullam-env-keys-'));
+const p1 = start({ ANTHROPIC_API_KEY: 'an-made-up-1313' }, { ENV_KEYS_AS_BEFORE: '1' }, pre);
+const p2 = start({ ANTHROPIC_API_KEY: 'an-made-up-1313' }, {}, pre);
+check('a data folder from before this change: the env model becomes the default on the next start', p1.default === 'al_auto' && p2.default === 'al_env_anthropic' && p2.internal === 'anthropic', { p1, p2 });
+
+// An admin adds a model with the Default switch on in the add-connection sheet, then removes it. The default goes back
+// to the offline model, and later starts keep it there: the admin has chosen a default before.
+const sh = fs.mkdtempSync(path.join(os.tmpdir(), 'sullam-env-keys-'));
+const h1 = start({ ANTHROPIC_API_KEY: 'an-made-up-1414' }, { ENV_KEYS_SHEET_DEFAULT: '1' }, sh);
+const h2 = start({ ANTHROPIC_API_KEY: 'an-made-up-1414' }, {}, sh);
+check("a default set with the add-connection sheet's Default switch counts as an admin's choice", h1.default === 'al_auto' && h2.default === 'al_auto' && h2.internal === 'demo', { h1, h2 });
 
 const off = fs.mkdtempSync(path.join(os.tmpdir(), 'sullam-env-keys-'));
 fs.writeFileSync(path.join(off, 'config.yaml'), 'bootstrapModels: false\n');
 const o1 = start({ GEMINI_API_KEY: 'gem-made-up-7777' }, { SULLAM_CONFIG: path.join(off, 'config.yaml') }, off);
 const o2 = start({ GEMINI_API_KEY: 'gem-made-up-7777', XAI_API_KEY: 'xai-made-up-8888' }, { SULLAM_CONFIG: path.join(off, 'config.yaml') }, off);
 check('bootstrapModels off: no key is taken, on the first start or later', o1.ids.length === 0 && o2.ids.length === 0 && o2.taken.length === 0, { o1, o2 });
+check('bootstrapModels off: "Auto" stays the offline model', o2.default === 'al_auto' && o2.internal === 'demo', o2);
 
 // A data folder from before this change: a Grok key connected on its first start, removed later in Settings, and
 // nothing marked taken. The removal in the record keeps it removed.
@@ -153,6 +219,6 @@ check('a public address without http:// is not a web address: one warning that n
 const ex = settings({}, { path: path.join(ROOT, 'sullam.config.example.yaml') });
 check('the example config file copied as it is: a plain http address on its own port, and no sample organisation', ex.server.publicUrl.startsWith('http://') && agree(ex) && ex.tenant === 'demo', ex);
 
-for (const d of [data, fresh, off, old, mine]) fs.rmSync(d, { recursive: true, force: true });
+for (const d of [data, fresh, pre, off, old, mine]) fs.rmSync(d, { recursive: true, force: true });
 console.log(failures ? `\n${failures} check(s) failed` : '\nenv-keys-check: all passed');
 process.exit(failures ? 1 : 0);

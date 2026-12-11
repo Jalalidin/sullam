@@ -90,7 +90,9 @@ Supported connection types:
 - The built-in offline demo model
 
 Quick option: set keys in the environment before the first start, and they become admin-managed
-connections automatically:
+connections automatically. The first of them (in the order below) becomes the default model, so chats
+use it for Internal data; Confidential and Secret data still go to the built-in offline model. Once an
+admin picks a default in **Admin → Models**, that choice is kept:
 
 ```bash
 ANTHROPIC_API_KEY=... OPENAI_API_KEY=... XAI_API_KEY=... GEMINI_API_KEY=... npm start
@@ -162,6 +164,49 @@ Set `SULLAM_PUBLIC_URL` to the address people type to open Sullam, for example
 Single sign-on, connector sign-in and links in messages use it. The default, `http://localhost:4310`,
 works only on the computer running Docker, and the start-up log warns about it. Use an `https://`
 address only when a proxy in front of Sullam serves https: otherwise browsers drop the sign-in cookie.
+
+Without Compose, give the container a restart policy, so that Sullam comes back after a restore (see
+[Keep it running on a server](#keep-it-running-on-a-server)):
+
+```bash
+docker build -t sullam .
+docker run -d --restart unless-stopped -p 4310:4310 -v sullam-data:/app/data sullam
+```
+
+## Keep it running on a server
+
+Restoring a backup from **Settings → Backups** stops Sullam with exit code 75, and the backup is put
+in place when it starts again. The desktop app and `docker compose` (which has
+`restart: unless-stopped`) start it again by themselves. With plain `npm start` or `npm run serve`,
+nothing does: Sullam stays stopped until someone starts it again by hand. Nothing is lost, because the
+restore finishes at that next start.
+
+To have it come back by itself, run Sullam under a service manager. With Docker, use
+`--restart unless-stopped` as above. With systemd, build once with `npm run build`, then use a unit like
+this one, saved as `/etc/systemd/system/sullam.service`:
+
+```ini
+[Unit]
+Description=Sullam
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+User=sullam
+WorkingDirectory=/opt/sullam
+Environment=SULLAM_DATA_DIR=/var/lib/sullam
+ExecStart=/usr/bin/node --import tsx server/index.ts
+# 75 is how Sullam asks to be started again after a restore.
+Restart=on-failure
+RestartForceExitStatus=75
+RestartSec=2
+
+[Install]
+WantedBy=multi-user.target
+```
+
+Then run `sudo systemctl daemon-reload && sudo systemctl enable --now sullam`. Run `node` directly
+rather than `npm start`, so systemd sees Sullam's own exit code.
 
 ## Air-gapped installs
 
