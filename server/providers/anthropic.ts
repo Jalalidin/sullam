@@ -103,6 +103,16 @@ function stripCache(body: Record<string, any>, errBody: string): boolean {
   return true;
 }
 
+/**
+ * Drops the `fallback` blocks from assistant turns. A kept turn holds one where the API switched models, but
+ * the block is only for requests that send `fallbacks`: a later request in the same work can go to Bedrock,
+ * Google Cloud, a gateway, another model or a connection with the setting off. The declined model's thinking
+ * and calls were already dropped when the turn was kept, so nothing that needs the block is left behind.
+ */
+function dropFallbackBlocks(messages: { role: string; content: Block[] }[]) {
+  for (const t of messages) if (t.role === 'assistant' && t.content.some((b) => b.type === 'fallback')) t.content = t.content.filter((b) => b.type !== 'fallback');
+}
+
 /** Conversations where a thinking block was refused as bound to another conversation: later requests drop such blocks. */
 const dropBound = new Set<string>();
 const BINDING_BETA = 'thinking-binding-controls-2026-08-01';
@@ -125,7 +135,8 @@ export function sendsFallbacks(conn: Pick<Connection, 'kind' | 'extra'>, model: 
 
 /**
  * Declined attempts billed although they wrote nothing (the API's rule as of September 2026); any attempt
- * that wrote something is billed. Unbilled attempts are not counted.
+ * that wrote something is billed. Unbilled attempts are not counted. The docs say this list may change:
+ * re-check it at platform.claude.com/docs/en/build-with-claude/refusals-and-fallback#how-refusals-are-billed.
  */
 const BILLED_BEFORE_OUTPUT = new Set(['bio', 'frontier_llm', 'reasoning_extraction']);
 
@@ -152,6 +163,8 @@ export interface MessagesOpts {
 export async function* messagesStream(req: ChatRequest, o: MessagesOpts): AsyncGenerator<StreamEvent> {
   const mark: { at: number; block?: Block } = { at: req.cacheAt ?? -1 };
   const messages = anthropicMessages(req.messages, mark);
+  const fallbacks = !!o.fallbacks && o.wire !== 'vertex';
+  if (!fallbacks) dropFallbackBlocks(messages);
   const body: Record<string, any> = o.wire === 'vertex' ? { anthropic_version: 'vertex-2023-10-16', max_tokens: req.maxTokens || 4096, messages, stream: true } : { model: req.model, max_tokens: req.maxTokens || 4096, messages, stream: true };
   const system = systemText(req.messages);
   const cache = !!(o.cache && req.cache !== false);
@@ -173,7 +186,7 @@ export async function* messagesStream(req: ChatRequest, o: MessagesOpts): AsyncG
   }
 
   let base = o.headers;
-  if (o.fallbacks && o.wire !== 'vertex') {
+  if (fallbacks) {
     body.fallbacks = 'default';
     base = withBeta(base, FALLBACK_BETA);
   }
@@ -183,7 +196,15 @@ export async function* messagesStream(req: ChatRequest, o: MessagesOpts): AsyncG
     return withBeta(h, BINDING_BETA);
   };
   const headers = conv && dropBound.has(conv) ? dropping(body, base) : base;
-  const open = (h: Record<string, string>) => openStream(o.url, { headers: h, body, signal: req.signal, label: o.label, droppable: ['temperature', 'output_config', 'tool_choice', 'fallbacks'], onReject: stripCache });
+  // A request that refuses `fallbacks` (an organisation without the beta) is sent again without it, and then
+  // without the fallback blocks too, which belong only with it.
+  const onReject = (b: Record<string, any>, err: string) => {
+    if (!('fallbacks' in b) || !err.includes('fallback')) return stripCache(b, err);
+    delete b.fallbacks;
+    dropFallbackBlocks(b.messages);
+    return true;
+  };
+  const open = (h: Record<string, string>) => openStream(o.url, { headers: h, body, signal: req.signal, label: o.label, droppable: ['temperature', 'output_config', 'tool_choice'], onReject });
   let opened: Awaited<ReturnType<typeof openStream>>;
   try {
     opened = await open(headers);
@@ -306,7 +327,8 @@ export async function* messagesStream(req: ChatRequest, o: MessagesOpts): AsyncG
   if (served) {
     let declined = 0;
     const parts = iterations.flatMap((it): UsagePart[] => {
-      if (it?.type === 'fallback_message') return [partOf(it, served.model)];
+      // The last attempt is billed too, unless it also declined before writing anything, for a reason not billed.
+      if (it?.type === 'fallback_message') return stop === 'refusal' && !((it?.output_tokens || 0) > 0) && !(category && BILLED_BEFORE_OUTPUT.has(category)) ? [] : [partOf(it, served.model)];
       const why = switches[declined++]?.category ?? null;
       return (it?.output_tokens || 0) > 0 || (why && BILLED_BEFORE_OUTPUT.has(why)) ? [partOf(it, req.model)] : [];
     });

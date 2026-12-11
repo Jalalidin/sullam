@@ -212,8 +212,8 @@ export const PROVIDERS: ProviderInfo[] = [
         ],
         default: 'off',
         hint: {
-          en: 'With the second choice, the answer can come from a Claude model you did not choose here. Its steps name both models, and its usage is counted against the model that answered. Only for Claude Fable 5.1 and 5.2, Opus 5 and 5.5, and Sonnet 5.5.',
-          ar: 'مع الخيار الثاني قد تأتي الإجابة من نموذج Claude لم تختاروه هنا. تذكر خطواتها النموذجين، ويُحسب استهلاكها على النموذج الذي أجاب. لنماذج Claude Fable 5.1 و5.2 وOpus 5 و5.5 وSonnet 5.5 فقط.',
+          en: 'With the second choice, the answer can come from a Claude model you did not choose here. Its steps name both models, and its usage is counted against the model that answered. Only for Claude Fable 5.1 and 5.2, Mythos 5.1 and 5.2, Opus 5 and 5.5, and Sonnet 5.5.',
+          ar: 'مع الخيار الثاني قد تأتي الإجابة من نموذج Claude لم تختاروه هنا. تذكر خطواتها النموذجين، ويُحسب استهلاكها على النموذج الذي أجاب. لنماذج Claude Fable 5.1 و5.2 وMythos 5.1 و5.2 وOpus 5 و5.5 وSonnet 5.5 فقط.',
         },
       },
     ],

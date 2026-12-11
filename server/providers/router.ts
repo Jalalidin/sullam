@@ -159,8 +159,9 @@ async function* counted(inner: AsyncIterable<StreamEvent>, d: RouteDecision, use
         recordUse(use ?? { userId: null, source: 'own', what: 'other' }, d.connection.id, model, { ...t, cost, unpriced: f.billing === 'metered' && cost == null });
       };
       // Another model answered after the one asked declined (Claude's refusal fallback): each billed attempt
-      // is counted against the model that ran it, so the count says where the work went.
-      if (usage?.parts?.length) for (const p of usage.parts) record(p.model, { in: p.inputTokens, out: p.outputTokens, cached: p.cachedInputTokens, cacheWrite: p.cacheWriteTokens });
+      // is counted against the model that ran it, so the count says where the work went (none, when no
+      // attempt was billed).
+      if (usage?.parts) for (const p of usage.parts) record(p.model, { in: p.inputTokens, out: p.outputTokens, cached: p.cachedInputTokens, cacheWrite: p.cacheWriteTokens });
       else record(usage?.model || d.model, { in: usage?.inputTokens ?? Math.round(JSON.stringify(req.messages).length / 4), out: usage?.outputTokens ?? Math.round(out / 4), cached: usage?.cachedInputTokens || 0, cacheWrite: usage?.cacheWriteTokens || 0 });
     } catch (e) {
       console.warn('[models] usage', (e as Error).message);

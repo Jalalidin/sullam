@@ -498,6 +498,17 @@ await kase(RF, 'a fallback mid-output: the words stay, the declined model’s th
   await run(anth, fallbackOn(), { model: ASKED, messages: [sys, ask, { role: 'assistant', content: g.text, toolCalls: g.calls }, { role: 'tool', toolCallId: 'toolu_fb', name: 'search_knowledge', content: 'Found.' }], tools: TOOLS });
   const sent = seen[1]?.body.messages?.[1]?.content || [];
   check('sent back with the fallback block where it was', sent.map((b: any) => b.type).join() === 'text,fallback,thinking,tool_use', sent.map((b: any) => b.type));
+  // A later request that does not send fallbacks (the setting switched off, or the work routed to Claude on
+  // Bedrock) gets the same turn without the fallback block, which belongs only with fallbacks.
+  const { bedrockAdapter } = await import('../server/providers/bedrock.ts');
+  const replay = [sys, ask, { role: 'assistant', content: g.text, toolCalls: g.calls }, { role: 'tool', toolCallId: 'toolu_fb', name: 'search_knowledge', content: 'Found.' }] as any[];
+  replies.push({ sse: A.text }, { sse: A.text });
+  await run(anth, ac(), { model: ASKED, messages: replay, tools: TOOLS });
+  await run(bedrockAdapter as any, conn('bedrock', { api: 'anthropic' }, `${base}/anthropic`), { model: 'anthropic.claude-opus-5-5', messages: replay, tools: TOOLS });
+  for (const [label, s] of [['with the setting off', seen[2]], ['on Bedrock', seen[3]]] as const) {
+    const types = (s?.body.messages?.[1]?.content || []).map((b: any) => b.type).join();
+    check(`${label}: sent back without the fallback block, and no fallbacks field`, types === 'text,thinking,tool_use' && !('fallbacks' in (s?.body || {})), types);
+  }
 });
 
 await kase(RF, 'a refusal that stands after the fallback: a refusal, with its reason and the switch', async (check) => {
@@ -511,6 +522,15 @@ await kase(RF, 'a refusal that stands after the fallback: a refusal, with its re
   check('no words', g.text === '', g.text);
   // A bio refusal before any output is billed, so both attempts are counted.
   check('both attempts counted', g.usage?.parts?.length === 2, g.usage?.parts);
+});
+
+await kase(RF, 'a refusal that stands in a category not billed before output: no attempt is counted', async (check) => {
+  replies.push({
+    sse: ev(start(FELL_TO), ...switchBlock(0, ASKED, FELL_TO, 'cyber'), ...end('refusal', 0, { stop_details: { type: 'refusal', category: 'cyber', explanation: null } }, [attempt('message', ASKED, 40, 0), attempt('fallback_message', FELL_TO, 40, 0)])),
+  });
+  const g = await run(anth, fallbackOn(), { model: ASKED, messages: [sys, ask] });
+  check('done is refusal', g.done === 'refusal', g.done);
+  check('no billed attempts', Array.isArray(g.usage?.parts) && g.usage.parts.length === 0, g.usage?.parts);
 });
 
 // ---- OpenAI Responses ----------------------------------------------------------------------------------
