@@ -4,6 +4,7 @@ import crypto from 'node:crypto';
 import { Hono, type Context } from 'hono';
 import { requireUser, type AppEnv } from '../auth.ts';
 import { getSetting, now } from '../db.ts';
+import { workCalendar } from '../calendar.ts';
 import { publish } from '../events.ts';
 import { can, ROLE_INFO, type User } from '../policy.ts';
 import { record as ledger } from '../ledger.ts';
@@ -193,6 +194,7 @@ routinesRouter.get('/meta', (c) => {
     egressAllowed: getSetting<boolean>('routines.webhooks.allowEgress', false),
     systems: listConnectors().map((d) => ({ id: d.id, name: d.name, mode: d.mode, icon: d.icon, operations: d.operations.map((o) => ({ id: o.id, name: o.name, risk: o.risk, input: o.input || null })) })),
     groups: getSetting<Record<string, any>>('groups', {}),
+    weekend: workCalendar().weekend,
   });
 });
 
