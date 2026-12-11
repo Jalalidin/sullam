@@ -18,6 +18,7 @@ import { desktop } from '../lib/desktop.ts';
 import { useNarrow } from '../lib/viewport.ts';
 import { TabBar, TAB_PATHS } from './TabBar.tsx';
 import { ShortcutsHost, openShortcuts } from './Shortcuts.tsx';
+import { AiNotice } from './AiNotice.tsx';
 
 /** React.lazy that fetches again after a failure instead of remembering it. Call it while rendering. */
 function onDemand<P>(load: () => Promise<ComponentType<P>>): () => LazyExoticComponent<ComponentType<P>> {
@@ -125,10 +126,10 @@ export function Shell() {
   // Close the mobile drawer when the route changes.
   useEffect(() => setSideOpen(false), [route.path]);
 
-  // Emergency stop, branding and role or clearance changes reach every open tab at once. A first desk or
-  // a first installed app adds its link to the sidebar.
+  // Emergency stop, branding, a new AI-use notice and role or clearance changes reach every open tab at once. A
+  // first desk or a first installed app adds its link to the sidebar.
   useEvents(['global', `user:${me?.user?.id}`], (ev) => {
-    if (ev.type === 'emergency.changed' || ev.type === 'branding.changed' || ev.type === 'me.changed' || ev.type === 'modules.changed') reload();
+    if (ev.type === 'emergency.changed' || ev.type === 'branding.changed' || ev.type === 'notice.published' || ev.type === 'me.changed' || ev.type === 'modules.changed') reload();
     else if (ev.type === 'desk.changed' && !me?.workspace?.desks) reload();
   });
 
@@ -254,6 +255,7 @@ export function Shell() {
       <ConnectionBar phone={me?.door === 'phone'} />
       <ShortcutsHost />
       <SheetHost />
+      <AiNotice />
       <CallLayer />
       <ToastHost />
       <ConfirmHost />

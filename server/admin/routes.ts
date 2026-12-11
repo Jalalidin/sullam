@@ -1,5 +1,6 @@
 // /api/admin: health overview, people and roles, branding, emergency stop and demo reset.
-// Identity (SSO) settings live in identity.ts and are mounted under /api/admin/identity.
+// Identity (SSO) settings live in identity.ts and are mounted under /api/admin/identity; the AI-use notice
+// and labels in notice.ts, under /api/admin/notice.
 import { plainError } from '../errors.ts';
 import { Hono, type Context } from 'hono';
 import { config, DATA_CLASSES, classRank, APP_VERSION, type DataClass } from '../config.ts';
@@ -15,6 +16,7 @@ import { listAliases, listConnections } from '../providers/store.ts';
 import { routingPreview } from '../providers/service.ts';
 import { trimSlash } from '../providers/http.ts';
 import { getOidc, identityAdminRoutes, ssoReady } from './identity.ts';
+import { noticeAdminRoutes } from './notice.ts';
 
 class BadRequest extends Error {}
 const str = (v: any, max = 200) => (typeof v === 'string' ? v.trim().slice(0, max) : '');
@@ -122,6 +124,7 @@ export function adminRoutes() {
   const r = new Hono<AppEnv>();
 
   r.route('/identity', identityAdminRoutes());
+  r.route('/notice', noticeAdminRoutes());
 
   r.get('/overview', requirePerm('admin'), (c) => c.json(overview()));
 

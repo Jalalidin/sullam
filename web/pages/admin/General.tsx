@@ -10,6 +10,7 @@ import { Head } from './shared.tsx';
 import { useLeave } from '../../shell/leave.ts';
 import { openCapabilities } from '../../shell/Capabilities.tsx';
 import { openShortcuts } from '../../shell/Shortcuts.tsx';
+import { NoticeLang, NoticeText } from '../../shell/AiNotice.tsx';
 
 interface QuickAsk {
   enabled: boolean;
@@ -99,6 +100,8 @@ export function General() {
           </div>
         </section>
 
+        <NoticeCard />
+
         <QuickAskCard />
 
         <section className="card set-card">
@@ -139,6 +142,47 @@ export function General() {
   );
 }
 
+
+/** The organisation's AI-use notice, kept here to read again once it has been published (shell/AiNotice.tsx). */
+function NoticeCard() {
+  const { t, num, date } = useI18n();
+  const { me } = useSession();
+  const n = me?.aiNotice;
+  if (!n) return null;
+  const open = () => openSheet({ title: t('How this organisation uses AI', 'كيف تستخدم هذه الجهة الذكاء الاصطناعي'), width: 640, render: () => <NoticeSheet /> });
+  return (
+    <section className="card set-card">
+      <div className="set-row">
+        <div className="set-txt">
+          <b>{t('How this organisation uses AI', 'كيف تستخدم هذه الجهة الذكاء الاصطناعي')}</b>
+          <span>
+            {n.accepted && n.acceptedAt
+              ? t(`Version ${n.version}. You read it on ${date(n.acceptedAt)}.`, `الإصدار ${num(n.version)}. قرأته في ${date(n.acceptedAt)}.`)
+              : t(`Version ${n.version}. You have not read it yet.`, `الإصدار ${num(n.version)}. لم تقرأه بعد.`)}
+          </span>
+        </div>
+        <button className="btn" onClick={open}>
+          <Icon name="info" />
+          {t('Read it', 'اقرأه')}
+        </button>
+      </div>
+    </section>
+  );
+}
+
+function NoticeSheet() {
+  const { lang } = useI18n();
+  const { me } = useSession();
+  const [shown, setShown] = useState<'en' | 'ar'>(lang);
+  const n = me?.aiNotice;
+  if (!n) return null;
+  return (
+    <div className="col gap-12">
+      <NoticeLang value={shown} onChange={setShown} />
+      <NoticeText notice={n} lang={shown} />
+    </div>
+  );
+}
 
 /** Desktop app only: the small window that opens over any app to ask Sullam something. */
 function QuickAskCard() {
