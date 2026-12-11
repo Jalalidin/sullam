@@ -333,9 +333,14 @@ function ProfileCard({ view, onSaved }: { view: View; onSaved: () => void }) {
             )}
             <div className="field span2">
               <span className="label">{t('Laws that may apply (counsel confirms)', 'الأنظمة التي قد تنطبق (يؤكدها المستشار القانوني)')}</span>
-              <div className="col gap-8">
+              <div className="col">
                 {(Object.keys(REGIME) as Regime[]).map((r) => (
-                  <Switch key={r} on={form.regimes.includes(r)} onChange={(on) => set({ regimes: on ? [...form.regimes, r] : form.regimes.filter((x) => x !== r) })} label={tx(REGIME[r])} />
+                  <div key={r} className="admin-switch-row">
+                    <Switch on={form.regimes.includes(r)} onChange={(on) => set({ regimes: on ? [...form.regimes, r] : form.regimes.filter((x) => x !== r) })} label={tx(REGIME[r])} />
+                    <span className="grow" {...textLang(tx(REGIME[r]))}>
+                      {tx(REGIME[r])}
+                    </span>
+                  </div>
                 ))}
               </div>
             </div>
