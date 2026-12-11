@@ -261,8 +261,9 @@ function readPeople(body: any, prev?: IncidentRow) {
   const second = secondId ? getUserById(secondId) : undefined;
   if (!second || second.roles.includes('service'))
     throw new IncidentError('Choose a second person who is told about the deadline.', 'اختاروا شخصًا ثانيًا يُبلَّغ بالمهلة.');
-  // The second person is reminded and sent a link to the incident, so they must be able to open it.
-  if (!mayRead(second))
+  // The second person is reminded and sent a link to the incident, so they must be able to open it. Checked when
+  // they are chosen, so a second person who later loses access does not block every other change to the incident.
+  if (!mayRead(second) && second.id !== prev?.second_id)
     throw new IncidentError('Choose a second person who may read incidents: an administrator, a security administrator or an auditor.', 'اختاروا شخصًا ثانيًا يجوز له الاطلاع على الحوادث: مسؤول منصة أو مسؤول أمن أو مدقق.');
   if (second.id === owner.id) throw new IncidentError('The second person must be someone other than the owner.', 'يجب أن يكون الشخص الثاني غير المسؤول عن الحادثة.');
   return { owner, second };

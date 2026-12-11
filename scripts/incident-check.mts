@@ -159,7 +159,7 @@ const id: string = inc.id;
   const earlier = await open(ADMIN, { kind: 'supplier', awareAt: awareAgo(5), regime: { id: 'sa_pdpl' }, owner: ADMIN, second: SECOND, supplier: notice });
   check('an awareness time before the supplier’s notice is kept', earlier.status === 201 && Date.parse(earlier.body.incident.awareAt) < Date.parse(when), earlier.body?.incident);
   const moveLater = await raw(ADMIN, 'POST', `${base}/${s.id}/aware`, { awareAt: awareAgo(1), reason: 'Checked again' });
-  check('nor can it be moved after the supplier’s notice later', moveLater.status === 400 && !!moveLater.body.error_ar, moveLater.body);
+  check('nor can it be moved after the supplier’s notice later', moveLater.status === 400 && /supplier/.test(moveLater.body.error) && !!moveLater.body.error_ar, moveLater.body);
 }
 
 // ---- 5. The notice template -------------------------------------------------------------------------------
