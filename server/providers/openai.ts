@@ -217,7 +217,10 @@ export async function* responsesStream(req: ChatRequest, o: WireOpts): AsyncGene
   if (fns.length) body.tools = o.plan ? [{ type: 'namespace', name: 'sullam', description: 'Sullam workspace: library, records, desks and drafts.', tools: fns }] : fns;
   if (req.temperature != null && !o.plan) body.temperature = req.temperature;
   if (req.maxTokens && !o.plan) body.max_output_tokens = req.maxTokens;
-  if (req.effort) body.reasoning = { effort: req.effort };
+  // OpenAI sends a summary of the reasoning only when asked (reasoning.summary); it is what moves the line
+  // under the question while the model thinks. Some organisations and gateways refuse it: it is then dropped
+  // on its own, and the thinking level stays. Other vendors on this wire (xAI) are not asked.
+  if (req.effort) body.reasoning = { effort: req.effort, ...(req.thinkingSummary && o.flavor === 'openai' && req.effort !== 'none' ? { summary: 'auto' } : {}) };
   if (o.keepReasoning) body.include = ['reasoning.encrypted_content'];
   if (o.cacheKey && req.cacheKey) body.prompt_cache_key = req.cacheKey;
 
@@ -228,7 +231,7 @@ export async function* responsesStream(req: ChatRequest, o: WireOpts): AsyncGene
     signal: req.signal,
     label: o.label,
     // A ChatGPT plan must keep store:false, so it is never dropped there.
-    ...(o.plan ? { droppable: ['reasoning', 'include', 'prompt_cache_key'] } : {}),
+    ...(o.plan ? { droppable: ['reasoning.summary', 'reasoning', 'include', 'prompt_cache_key'] } : {}),
     // The plan route's tool rules are still in preview: if it refuses the namespace, send the tools
     // ungrouped; if it refuses those too, answer without tools rather than not at all.
     onReject: o.plan
@@ -275,6 +278,10 @@ export async function* responsesStream(req: ChatRequest, o: WireOpts): AsyncGene
       case 'response.reasoning_summary_text.delta':
       case 'response.reasoning_text.delta':
         if (j.delta) yield { type: 'reasoning', delta: j.delta };
+        break;
+      case 'response.reasoning_summary_part.added':
+        // A summary comes in parts, each a short paragraph: keep them apart.
+        if (j.summary_index > 0) yield { type: 'reasoning', delta: '\n\n' };
         break;
       case 'response.output_item.added':
         if (j.item?.type === 'function_call') slotFor(j.item.id || j.item.call_id, j.item);

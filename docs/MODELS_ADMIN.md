@@ -47,6 +47,13 @@ What this area owns, how to call it, and how to add a model provider. Code: `ser
   alias, and so on). `transcribe` ("Speech to text") has no fallback, because chat models cannot
   listen; Admin → Reading files uses it when the speech engine is "a model". The OpenAI-style
   adapters (OpenAI, and compatible servers such as vLLM and Speaches) and Azure call `/audio/transcriptions` with `response_format: verbose_json` to get timings.
+- **Seeing a model think.** Claude, OpenAI (Responses) and Gemini send the model's thinking only when
+  the request asks for a summary of it. While `models_policy.showThinking` is on (the default;
+  Settings → Models → While a model works), the router sets `thinkingSummary` and the adapters ask:
+  Claude `thinking: {type: 'adaptive', display: 'summarized'}` on every model that thinks, OpenAI
+  `reasoning.summary: 'auto'` beside the level, Gemini 2.5 and later `thinkingConfig.includeThoughts`.
+  A connection that refuses it is asked again without it. The summary streams to the line under the
+  question (`message.thinking`) and never into the answer. Gemini bills thought summaries as output.
 - **Where personal accounts may point** (`personalUrlProblem` in `server/integrations/egress.ts`):
   https only, and a public address after DNS lookup. Private, loopback and link-local addresses
   are for IT connections. Cloud metadata addresses (169.254.x, `metadata.google.internal`,
@@ -95,7 +102,7 @@ Code: `server/accounts/*`, `server/config.ts` (`thisComputerAgents`), screens
 | `GET /api/models/available` | signed in | `{aliases[{id,name,name_ar,purpose,maxClass,residency,kind,personal,isDefault}], picker, personal}` |
 | `GET /api/models/catalog` | signed in | provider kinds, presets, fields, purposes |
 | `GET /api/models/admin`, `GET /api/models/routing` | `models` | connections + aliases; class → model preview |
-| `PUT /api/models/policy` | `models` | `{userPicker, personalKeys, planSignIn}` (setting `models_policy`) |
+| `PUT /api/models/policy` | `models` | `{userPicker, personalKeys, planSignIn, showThinking}` (setting `models_policy`) |
 | `POST/PATCH/DELETE /api/models/connections[/:id]` | `models` | add (optionally with a first `alias`), edit, remove |
 | `POST /api/models/connections/:id/test`, `GET .../:id/models` | owner or `models` | tiny prompt with latency; list models |
 | `POST /api/models/draft/test`, `POST /api/models/draft/models` | signed in | same, before saving |

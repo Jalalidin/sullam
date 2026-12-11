@@ -13,6 +13,10 @@
 // Turning thinking on: the 5 family thinks when the request says nothing; Opus 4.6, 4.7, 4.8 and Sonnet 4.6
 // think only when it sets thinking {type: 'adaptive'}, so they get it, and no temperature with it (Opus
 // 4.7 and 4.8 refuse one). Older models are sent no thinking field (effort.ts, claudeThinking).
+// Seeing it think: on the 5 family and Opus 4.7 and 4.8 the thinking text is left out unless the request
+// sets display "summarized", so when the administrator lets models show their thinking (req.thinkingSummary)
+// every model that thinks gets {type: 'adaptive', display: 'summarized'}, and its summary streams to the
+// line under the question. A connection that refuses display gets the request again without it.
 // Refusals: Claude's safety classifiers can decline a request (stop_reason "refusal"); the reason they
 // give (stop_details.category, e.g. "cyber") goes with the refusal. On the Claude API, a connection the
 // administrator has switched on (extra.refusalFallback) asks the API to answer such a request with
@@ -141,6 +145,22 @@ function noThinking(body: Record<string, any>, errBody: string, o: MessagesOpts)
   return true;
 }
 
+/**
+ * A connection that does not know thinking.display (an older gateway, or a cloud that has not added it yet)
+ * gets the same request without it: the model thinks as before, only without showing it. Display changes
+ * only what is shown, so any refusal that names it is enough. For a model that thinks unasked (the 5
+ * family), the thinking field was there only for the summary, so it goes too.
+ */
+function noDisplay(body: Record<string, any>, errBody: string, unasked: boolean): boolean {
+  if (!body.thinking?.display || !/\bdisplay\b/i.test(errBody)) return false;
+  if (unasked && !body.thinking.block_binding) delete body.thinking;
+  else {
+    const { display: _drop, ...rest } = body.thinking;
+    body.thinking = rest;
+  }
+  return true;
+}
+
 /** Conversations where a thinking block was refused as bound to another conversation: later requests drop such blocks. */
 const dropBound = new Set<string>();
 const BINDING_BETA = 'thinking-binding-controls-2026-08-01';
@@ -201,8 +221,10 @@ export async function* messagesStream(req: ChatRequest, o: MessagesOpts): AsyncG
   if (system) body.system = cache ? [{ type: 'text', text: system, cache_control: EPHEMERAL }] : system;
   if (req.tools?.length) body.tools = req.tools.map((t) => ({ name: t.name, description: t.description, input_schema: t.parameters || { type: 'object', properties: {} } }));
   const thinks = claudeThinking(req.model);
-  if (thinks === 'ask') body.thinking = { type: 'adaptive' };
-  else if (req.temperature != null) body.temperature = req.temperature;
+  // A summary of the thinking, for the line under the question; never for a model that does not think here.
+  const shows = !!req.thinkingSummary && (thinks === 'ask' || thinks === 'default');
+  if (thinks === 'ask' || shows) body.thinking = { type: 'adaptive', ...(shows ? { display: 'summarized' } : {}) };
+  if (thinks !== 'ask' && req.temperature != null) body.temperature = req.temperature;
   if (req.effort) body.output_config = { effort: req.effort };
   // A last turn that must answer without tools keeps the same tool list (changing it would invalidate
   // the thinking already in the conversation) and is told not to call one.
@@ -234,7 +256,7 @@ export async function* messagesStream(req: ChatRequest, o: MessagesOpts): AsyncG
   // A request that refuses `fallbacks` (an organisation without the beta) is sent again without it, and then
   // without the fallback blocks too, which belong only with it.
   const onReject = (b: Record<string, any>, err: string) => {
-    if (!('fallbacks' in b) || !err.includes('fallback')) return stripCache(b, err) || noThinking(b, err, o);
+    if (!('fallbacks' in b) || !err.includes('fallback')) return stripCache(b, err) || noDisplay(b, err, thinks === 'default') || noThinking(b, err, o);
     delete b.fallbacks;
     dropFallbackBlocks(b.messages);
     return true;

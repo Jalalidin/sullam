@@ -98,6 +98,8 @@ const FINISH_ERROR: Record<string, string> = {
 };
 
 async function* generateStream(req: ChatRequest, o: { url: string; headers: Record<string, string>; label: string; needsSignature: boolean; schema: 'json' | 'openapi' }): AsyncGenerator<StreamEvent> {
+  // Only for models that think (2.5 and later); an endpoint that refuses it gets the request again without.
+  let summaries = !!req.thinkingSummary && THINKS.test(modelId(req.model));
   const build = (schema: 'json' | 'openapi') => {
     const body: Record<string, any> = { contents: geminiContents(req.messages, o.needsSignature) };
     const system = systemText(req.messages);
@@ -107,16 +109,29 @@ async function* generateStream(req: ChatRequest, o: { url: string; headers: Reco
     if (req.temperature != null) gc.temperature = req.temperature;
     if (req.maxTokens) gc.maxOutputTokens = req.maxTokens;
     if (req.effort) gc.thinkingConfig = { thinkingLevel: req.effort };
+    // Gemini sends its thoughts (a summary) only with includeThoughts; they count as output tokens.
+    if (summaries) gc.thinkingConfig = { ...(gc.thinkingConfig || {}), includeThoughts: true };
     if (Object.keys(gc).length) body.generationConfig = gc;
     return body;
   };
+  const onReject = (b: Record<string, any>, err: string) => {
+    const tc = b.generationConfig?.thinkingConfig;
+    if (!tc?.includeThoughts || !/includeThoughts|include_thoughts/.test(err)) return false;
+    summaries = false;
+    const { includeThoughts: _drop, ...rest } = tc;
+    b.generationConfig = { ...b.generationConfig };
+    if (Object.keys(rest).length) b.generationConfig.thinkingConfig = rest;
+    else delete b.generationConfig.thinkingConfig;
+    if (!Object.keys(b.generationConfig).length) delete b.generationConfig;
+    return true;
+  };
   let opened;
   try {
-    opened = await openStream(o.url, { headers: o.headers, body: build(o.schema), signal: req.signal, label: o.label, droppable: [] });
+    opened = await openStream(o.url, { headers: o.headers, body: build(o.schema), signal: req.signal, label: o.label, droppable: [], onReject });
   } catch (e) {
     // Older endpoints do not know parametersJsonSchema: retry with the OpenAPI subset.
     if (!(e instanceof ProviderHttpError && e.status === 400 && e.body.includes('parametersJsonSchema'))) throw e;
-    opened = await openStream(o.url, { headers: o.headers, body: build('openapi'), signal: req.signal, label: o.label, droppable: [] });
+    opened = await openStream(o.url, { headers: o.headers, body: build('openapi'), signal: req.signal, label: o.label, droppable: [], onReject });
   }
   const { res, ctl } = opened;
   let finish = '';
@@ -163,6 +178,8 @@ async function* generateStream(req: ChatRequest, o: { url: string; headers: Reco
 }
 
 const modelId = (m: string) => m.replace(/^(models\/|publishers\/google\/models\/)/, '');
+/** Gemini models that think: 2.5 and later. */
+const THINKS = /^gemini-(2\.5|[3-9]|\d{2})/;
 const needsSig = (conn: Connection, model: string) => conn.extra?.thoughtSignatures ?? /gemini-([3-9]|\d{2})/.test(model);
 const geminiRoot = (conn: Connection) => trimSlash(resolveBaseUrl(conn) || '').replace(/\/v1(beta\d*)?$/, '');
 const keyHeaders = (conn: Connection): Record<string, string> => ({ ...(conn.apiKey ? { 'x-goog-api-key': conn.apiKey } : {}), ...(conn.headers || {}) });

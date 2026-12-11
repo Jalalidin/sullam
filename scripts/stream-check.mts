@@ -7,7 +7,9 @@
 // - the finished part of an answer is cut only where building it apart gives the same HTML as building
 //   the whole (checked with the real Markdown parser), and the scan that finds it reads only new lines;
 // - the person's list hears a compact thread.row when a conversation's line changes, and no longer hears
-//   the token counts every model turn updates; the sidebar puts a changed line in place.
+//   the token counts every model turn updates; the sidebar puts a changed line in place;
+// - the model's thinking goes out as message.thinking, never into the answer, and the vendor is asked for it
+//   only while the administrator's setting is on.
 // Usage: SULLAM_DEMO_FAST=1 node --import tsx scripts/stream-check.mts
 import fs from 'node:fs';
 import os from 'node:os';
@@ -81,6 +83,11 @@ const REPEATS = 'the the the the. ab ab ab ab ab. ' + 'the end.';
 const CUT_A = 'First half of a long answer, ';
 const CUT_B = 'and the second half after the length limit.';
 let gate: { reached: () => void; open: Promise<void> } | null = null;
+const THOUGHT_A = 'Looking for the fee ';
+const THOUGHT_B = 'in the schedule.';
+const THINK_ANSWER = 'The fee is AED 1,200.';
+/** Whether each scripted request asked the vendor for a summary of the thinking (set by the router). */
+const askedSummary: (boolean | undefined)[] = [];
 
 function script(tag: string, turn: number): any[] | null {
   switch (tag) {
@@ -97,6 +104,8 @@ function script(tag: string, turn: number): any[] | null {
     case 'turns':
       if (turn < 5) return [look(turn)];
       return pieces('Done after five look-ups.');
+    case 'think':
+      return [{ type: 'reasoning', delta: THOUGHT_A }, { type: 'reasoning', delta: THOUGHT_B }, ...pieces(THINK_ANSWER)];
   }
   return null;
 }
@@ -112,6 +121,7 @@ registerAdapter({
         break;
       }
     const tag = at >= 0 ? txt(req.messages[at]).match(/\[S:(\w+)\]/)![1] : '';
+    if (tag === 'think') askedSummary.push(req.thinkingSummary);
     const out = tag ? script(tag, req.messages.slice(at + 1).filter((m: any) => m.role === 'assistant').length) : null;
     if (!out) return yield* real.chat(conn, req);
     let stop = out.some((e) => e.type === 'tool_call') ? 'tool_calls' : 'stop';
@@ -240,6 +250,26 @@ const deltasOf = (jobId: string) => of('message.delta', (e) => e.data.jobId === 
   await as(ME, 'DELETE', `/api/threads/${b.id}`);
   await sleep(5);
   check('deleting says so', events.some((e) => e.topic === `user:${ME}` && e.type === 'thread.deleted' && e.data.id === b.id));
+}
+
+// 4b. Seeing it think (#261): the model's thinking reaches the line under the question, never the answer.
+{
+  const { getModelsPolicy } = await import('../server/providers/service.ts');
+  const { setSetting } = await import('../server/db.ts');
+  check('showing the thinking is on by default', getModelsPolicy().showThinking === true);
+  const { jobId, threadId } = await as(ME, 'POST', '/api/chat', { prompt: '[S:think] What is the fee?' });
+  const d = await waitEnd(jobId);
+  const thinking = of('message.thinking', (e) => e.topic === `thread:${threadId}` && e.data.jobId === jobId).map((e) => e.data);
+  check('the request asked for a summary of the thinking', askedSummary.at(-1) === true, askedSummary);
+  check('each piece of thinking is a message.thinking event, in order', thinking.length === 2 && thinking.map((x: any) => x.delta).join('') === THOUGHT_A + THOUGHT_B && thinking.every((x: any) => Number.isInteger(x.turn)), thinking);
+  check('the answer streamed is the answer alone', byPosition(deltasOf(jobId)) === THINK_ANSWER, byPosition(deltasOf(jobId)));
+  const saved = [...(await as(ME, 'GET', `/api/threads/${threadId}`)).messages].reverse().find((m: any) => m.role === 'assistant');
+  check('the answer saved is unchanged, with no thinking in it', d.job.status === 'done' && saved?.content === THINK_ANSWER, saved?.content);
+  setSetting('models_policy', { showThinking: false });
+  const off = await as(ME, 'POST', '/api/chat', { prompt: '[S:think] And with the setting off?' });
+  await waitEnd(off.jobId);
+  check('with the setting off, no summary is asked for', askedSummary.at(-1) === false && getModelsPolicy().showThinking === false, askedSummary);
+  setSetting('models_policy', {});
 }
 
 // ---- the page's side, without a browser -------------------------------------------------------------

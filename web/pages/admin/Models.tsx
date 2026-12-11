@@ -60,7 +60,7 @@ export interface ModelFacts {
 interface AdminList {
   connections: (ConnView & { aliases: number })[];
   aliases: AliasView[];
-  policy: { userPicker: boolean; personalKeys: boolean; planSignIn: boolean };
+  policy: { userPicker: boolean; personalKeys: boolean; planSignIn: boolean; showThinking: boolean };
   personalCount: number;
   factsDate?: string;
 }
@@ -476,6 +476,26 @@ export function Models({ route, embedded }: { route: Route; embedded?: boolean }
           </div>
         </div>
       </section>
+      )}
+
+      {!embedded && (
+        <section className="card">
+          <CardHead icon="brain" title={t('While a model works', 'أثناء عمل النموذج')} />
+          <div className="card-body pt-0">
+            <div className="admin-switch-row">
+              <Switch on={d?.policy.showThinking !== false} onChange={(v) => setPolicy({ showThinking: v })} disabled={!d} label={t('Show thinking', 'عرض التفكير')} />
+              <div className="grow">
+                <b>{t('Show a summary of the model’s thinking under the question', 'عرض ملخص لتفكير النموذج تحت السؤال')}</b>
+                <div className="small muted">
+                  {t(
+                    'Claude, OpenAI and Gemini send it only when asked, so the line under the question does not sit still. It is never part of the answer. Gemini counts it as output, so it is billed.',
+                    'لا يرسله Claude و OpenAI و Gemini إلا عند طلبه، فلا يبقى السطر تحت السؤال ساكنًا. ولا يكون جزءًا من الإجابة أبدًا. ويحسبه Gemini ضمن المخرجات، فيُحتسب في الفاتورة.',
+                  )}
+                </div>
+              </div>
+            </div>
+          </div>
+        </section>
       )}
 
       <Modal open={!!factsOf} onClose={() => setFactsOf(null)} title={factsOf ? t(`Size and price of ${factsOf.model}`, `حجم ${factsOf.model} وسعره`) : ''} icon={<Tile icon="ruler" size="sm" />}>
