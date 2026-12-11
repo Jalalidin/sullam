@@ -159,6 +159,21 @@ docker compose --profile local-llm up -d  # adds Ollama; connect it at http://ol
 Data is kept in the `sullam-data` volume. Optional search models are mounted read-only from
 `./models`.
 
+For settings that only the [configuration file](#configuration) can set, copy
+`sullam.config.example.yaml` to `sullam.config.yaml` next to `docker-compose.yml` first, then
+uncomment its line under `volumes:`. Do it in that order: if the file is missing when the line is
+uncommented, Docker makes a folder with that name, and Sullam fails at start. Sullam reads it from
+`/app/sullam.config.yaml`; to keep it elsewhere in the container, set `SULLAM_CONFIG` to that path.
+The container runs as the `node` user, so the file must be readable by it.
+
+Variables set by the image (`SULLAM_HOST`, `SULLAM_PORT`, `SULLAM_DATA_DIR`, `SULLAM_MODELS_DIR`) and
+by `docker-compose.yml` under `environment:` (`SULLAM_PUBLIC_URL`, `SULLAM_AUTH_MODE`,
+`SULLAM_EGRESS`) win over the file. So `egress: local-only` in the file does nothing under Compose:
+Sullam runs with Compose's default, `SULLAM_EGRESS=open`. Set the Compose ones in a `.env` file next
+to `docker-compose.yml` instead, for example `SULLAM_EGRESS=local-only`. The image's own ones are
+fixed for the container (Compose does not pass them from `.env`), so leave the file's host, port and
+folder settings out. `PORT`, where a platform sets it, wins over `SULLAM_PORT` and the file.
+
 Set `SULLAM_PUBLIC_URL` to the address people type to open Sullam, for example
 `SULLAM_PUBLIC_URL=http://sullam.example.lan:4310` in a `.env` file next to `docker-compose.yml`.
 Single sign-on, connector sign-in and links in messages use it. The default, `http://localhost:4310`,
@@ -170,8 +185,12 @@ Without Compose, give the container a restart policy, so that Sullam comes back 
 
 ```bash
 docker build -t sullam .
-docker run -d --restart unless-stopped -p 4310:4310 -v sullam-data:/app/data sullam
+docker run -d --init --restart unless-stopped -p 4310:4310 -v sullam-data:/app/data sullam
 ```
+
+`--init` (`init: true` in Compose) starts a small init before Sullam, so the programs Sullam starts,
+such as local agents and the speech helper, are cleaned up when they end. The health check uses the
+port Sullam listens on, so `-e PORT=8080 -p 8080:8080` works too.
 
 ## Keep it running on a server
 
