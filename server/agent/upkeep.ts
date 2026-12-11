@@ -74,8 +74,6 @@ export function threadHistory(threadId: string, exceptJob: string): { msgs: Chat
 
 /** Tags a message could close or open to pass for Sullam's own: shown as plain marks instead. */
 const defuse = (s: string) => s.replace(/<(\/?)(imported_conversation|request-context|conversation)>/gi, '‹$1$2›');
-/** Who said an imported message, as the model is shown it: never "Sullam", never the person asking now. */
-export const importedSpeaker = (m: Pick<S.MessageRow, 'role' | 'meta'>) => (m.role === 'user' ? 'Person (imported, earlier, elsewhere)' : `${S.importedFrom(m)} (imported, background)`);
 /**
  * Text from another assistant's export (server/agent/chat-import.ts): what the person and that assistant
  * said earlier, outside Sullam. It is shown as background in a block of its own, never as the person's
@@ -360,7 +358,7 @@ export function sideContext(parent: S.ThreadRow): string {
     const text = clip(imported ? defuse(m.content) : m.role === 'assistant' ? dropSourceNumbers(m.content) : m.content, Math.min(SIDE_CLIP, room));
     const body = imported ? text.replace(/\n/g, '\n  ') : text;
     room -= body.length;
-    lines.unshift(`${imported ? importedSpeaker(m) : m.role === 'user' ? 'Person' : 'Sullam'}: ${body}`);
+    lines.unshift(`${imported ? S.importedSpeaker(m) : m.role === 'user' ? 'Person' : 'Sullam'}: ${body}`);
   }
   const anyImported = rows.some((m) => m.meta?.imported);
   return [

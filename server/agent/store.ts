@@ -178,6 +178,8 @@ const IMPORT_NAMES: Record<ImportSource, string> = { chatgpt: 'ChatGPT', claude:
 /** The assistant an imported message, or an imported conversation's source, was written with, by name. */
 export const importedFrom = (m: { meta?: { imported?: string } | null } | string | null | undefined) =>
   IMPORT_NAMES[(typeof m === 'string' ? m : m?.meta?.imported) as ImportSource] || 'another assistant';
+/** Who said an imported message, as the model is shown it: never "Sullam", never the person asking now. */
+export const importedSpeaker = (m: { role: string; meta?: { imported?: string } | null }) => (m.role === 'user' ? 'Person (imported, earlier, elsewhere)' : `${importedFrom(m)} (imported, background)`);
 export type ThreadListRow = ThreadRow & { last_status: string | null; last_job: string | null; /** Answers that came after the person last had it open. */ unread: number };
 
 export interface MessageRow {
@@ -485,8 +487,9 @@ export function cutMessages(threadId: string, fromSeq: number) {
  * outside and the addresses it saw: kept while a branch made from it still reads them, and kept without
  * the conversation's id for work that stays.
  * Returns what was removed, for the ledger. Files attached here are returned for the caller to remove.
+ * skipFts and skipNotices: deleteThreads does these for many conversations at once instead.
  */
-export function deleteThread(id: string, keepWork: boolean) {
+export function deleteThread(id: string, keepWork: boolean, opts: { skipFts?: boolean; skipNotices?: boolean } = {}) {
   // Its side chats and kept copies, and theirs in turn (a kept copy that was itself edited has copies of its own).
   const ids = [id];
   for (let i = 0; i < ids.length && ids.length < 500; i++) {
@@ -513,11 +516,12 @@ export function deleteThread(id: string, keepWork: boolean) {
   const read = ids.filter((x) => !!get(`SELECT 1 FROM threads WHERE parent_id = ? AND id NOT IN (${marks}) LIMIT 1`, x, ...ids));
   const gone = ids.filter((x) => !read.includes(x));
   const goneMarks = gone.map(() => '?').join(',');
-  run(`DELETE FROM messages_fts WHERE thread_id IN (${marks})`, ...ids);
+  // The search index does not index the conversation column, so this reads all of it, for every conversation deleted.
+  if (!opts.skipFts) run(`DELETE FROM messages_fts WHERE thread_id IN (${marks})`, ...ids);
   run(`DELETE FROM messages WHERE thread_id IN (${marks})`, ...ids);
   run(`DELETE FROM thread_summaries WHERE thread_id IN (${marks})`, ...ids);
   // The bell's notices that open this conversation quote it (a question, the start of an answer).
-  run(`DELETE FROM notifications WHERE href IN (${marks})`, ...ids.map((x) => `#/chat/${x}`));
+  if (!opts.skipNotices) run(`DELETE FROM notifications WHERE href IN (${marks})`, ...ids.map((x) => `#/chat/${x}`));
   /** The helpers a piece of work asked, and theirs in turn (as deep as markOutside counts them). */
   const helpersOf = (j: string) => {
     const out: string[] = [];
@@ -577,6 +581,21 @@ export function deleteThread(id: string, keepWork: boolean) {
         run(`DELETE FROM ${t} WHERE thread_id = ?`, up);
       }
   return { threads: ids, messages, work, keepFiles: branched };
+}
+/**
+ * Deletes many conversations, each as deleteThread does, for the caller to run in one transaction (an
+ * import removed, server/agent/chat-import.ts). The bell's notices that open them go in one statement for
+ * all of them, and so does their place in the search index, unless skipFts: the caller already took it out.
+ */
+export function deleteThreads(ids: string[], keepWork: boolean, opts: { skipFts?: boolean } = {}) {
+  const gone = ids.map((id) => deleteThread(id, keepWork, { skipFts: true, skipNotices: true }));
+  const every = gone.flatMap((g) => g.threads);
+  if (every.length) {
+    const marks = every.map(() => '?').join(',');
+    if (!opts.skipFts) run(`DELETE FROM messages_fts WHERE thread_id IN (${marks})`, ...every);
+    run(`DELETE FROM notifications WHERE href IN (${marks})`, ...every.map((x) => `#/chat/${x}`));
+  }
+  return gone;
 }
 /** Whether a conversation, one of its side chats or one of its kept copies still has work going. */
 export function threadBusy(id: string) {
@@ -743,8 +762,8 @@ export interface ChatHit {
   updated_at: string;
   /** Brought in from another assistant's export: where it was written. */
   imported_from: ImportSource | null;
-  /** The passages that matched, best first. */
-  snippets: { role: 'user' | 'assistant'; text: string; at: string }[];
+  /** The passages that matched, best first; imported: the message was brought in from that assistant's export. */
+  snippets: { role: 'user' | 'assistant'; text: string; at: string; imported: ImportSource | null }[];
 }
 /** Words of a search, each quoted so punctuation in them is not read as search syntax. */
 function ftsTerms(q: string) {
@@ -762,7 +781,7 @@ export function searchMessages(userId: string, query: string, opts: { limit?: nu
   const find = (match: string) => {
     try {
       return all<any>(
-        `SELECT messages_fts.thread_id AS thread_id, m.role AS role, m.created_at AS at, t.title AS title, t.kind AS kind, t.updated_at AS updated_at, t.imported_from AS imported_from,
+        `SELECT messages_fts.thread_id AS thread_id, m.role AS role, m.created_at AS at, t.title AS title, t.kind AS kind, t.updated_at AS updated_at, t.imported_from AS imported_from, json_extract(m.meta_json, '$.imported') AS imported,
                 snippet(messages_fts, 0, '', '', ' … ', 28) AS snip
          FROM messages_fts
          JOIN messages m ON m.id = messages_fts.message_id
@@ -787,7 +806,7 @@ export function searchMessages(userId: string, query: string, opts: { limit?: nu
       hit = { thread_id: r.thread_id, title: r.title, kind: r.kind, updated_at: r.updated_at, imported_from: r.imported_from ?? null, snippets: [] };
       byThread.set(r.thread_id, hit);
     }
-    if (hit.snippets.length < 2) hit.snippets.push({ role: r.role, text: String(r.snip || '').replace(/\s+/g, ' ').trim(), at: r.at });
+    if (hit.snippets.length < 2) hit.snippets.push({ role: r.role, text: String(r.snip || '').replace(/\s+/g, ' ').trim(), at: r.at, imported: r.imported ?? null });
   }
   return [...byThread.values()];
 }

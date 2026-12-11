@@ -100,10 +100,15 @@ export function BringChatsCard() {
     });
     if (!ok) return;
     try {
-      await api(`me/imports/${i.id}`, { method: 'DELETE' });
+      const r = await api<{ removed: number; kept: number }>(`me/imports/${i.id}`, { method: 'DELETE' });
       chatsChanged();
       imports.reload(true);
-      toast(t('Removed', 'تمت الإزالة'));
+      // One used while it was being removed (work, or something said): that one stays, and so does the import, to remove later.
+      toast(
+        r.kept
+          ? t(`Removed ${chats(r.removed)}. ${chats(r.kept)} stayed because they were in use meanwhile. Remove the import again when that is done.`, `أُزيلت ${chats(r.removed)}. وبقيت ${chats(r.kept)} لأنها كانت قيد الاستخدام أثناء ذلك. أزل الاستيراد مرة أخرى عند انتهائه.`)
+          : t('Removed', 'تمت الإزالة'),
+      );
     } catch (e) {
       toastError(e);
     }

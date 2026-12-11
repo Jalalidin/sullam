@@ -31,11 +31,16 @@ export function agentOfJob(userId: string, jobId?: string | null) {
   return agentFor(userId, t?.agent_id || t?.mandate.agent?.id || fromJob);
 }
 
-/** Who said a message: the person, Sullam, or the assistant an imported conversation was had with. */
-const who = (m: A.MessageRow) => (m.role === 'user' ? 'Person' : m.meta?.imported ? A.importedFrom(m) : 'Sullam');
-
 const READ_MAX = 12_000;
 const MESSAGE_MAX = 2_000;
+
+/** Who said a message: the person, Sullam, or (brought in from another assistant's export) either of them there. */
+const who = (m: A.MessageRow) => (m.meta?.imported ? A.importedSpeaker(m) : m.role === 'user' ? 'Person' : 'Sullam');
+/** One message as read_chat shows it: an imported one's later lines indented, so none starts like a message of its own. */
+const lineOf = (m: A.MessageRow, i: number) => {
+  const text = clip(m.content, MESSAGE_MAX);
+  return `#${i + 1} ${who(m)}, ${m.created_at.slice(0, 16).replace('T', ' ')}: ${m.meta?.imported ? text.replace(/\n/g, '\n  ') : text}`;
+};
 
 export function registerResidentTools() {
   registerTool({
@@ -72,7 +77,7 @@ export function registerResidentTools() {
       let last = 0;
       if (args?.from) {
         for (let i = start - 1; i < msgs.length && room > 0; i++) {
-          const line = `#${i + 1} ${who(msgs[i])}, ${msgs[i].created_at.slice(0, 16).replace('T', ' ')}: ${clip(msgs[i].content, MESSAGE_MAX)}`;
+          const line = lineOf(msgs[i], i);
           if (line.length > room && parts.length) break;
           parts.push(line);
           room -= line.length;
@@ -81,7 +86,7 @@ export function registerResidentTools() {
         }
       } else {
         for (let i = msgs.length - 1; i >= 0 && room > 0; i--) {
-          const line = `#${i + 1} ${who(msgs[i])}, ${msgs[i].created_at.slice(0, 16).replace('T', ' ')}: ${clip(msgs[i].content, MESSAGE_MAX)}`;
+          const line = lineOf(msgs[i], i);
           if (line.length > room && parts.length) break;
           parts.unshift(line);
           room -= line.length;

@@ -482,6 +482,10 @@ check('deleting the branch then removes the work it still showed', !S.getJob(q.j
   check('what was brought in is found by the sidebar search, marked as imported', found.hits.length === 1 && found.hits[0].id === herbs.id && found.hits[0].imported_from === 'chatgpt', found);
   check('nobody else finds it', (await as(ADMIN, 'GET', '/api/threads/search?q=quokkaherb')).hits.length === 0 && (await as(NOURA, 'GET', '/api/threads/search?q=quokkaherb')).hits.length === 0);
   check('an administrator cannot open it either', /404/.test(await fails(() => as(ADMIN, 'GET', `/api/threads/${herbs.id}`))));
+  check(
+    '… nor list its side chats or get its files',
+    /→ 404/.test(await fails(() => as(ADMIN, 'GET', `/api/threads/${herbs.id}/sides`))) && /→ 404/.test(await fails(() => as(ADMIN, 'GET', `/api/threads/${herbs.id}/files`))),
+  );
   check('another person cannot open it', /404/.test(await fails(() => as(NOURA, 'GET', `/api/threads/${herbs.id}`))));
 
   // search_chats: found, at the import's class, and counted as outside text.
@@ -495,6 +499,17 @@ check('deleting the branch then removes the work it still showed', !S.getJob(q.j
   const res = await tool.handler({ query: 'platypusledger' }, ctx);
   check('search_chats finds it and raises the work to its class', /platypusledger/.test(res.content) && touched.includes('confidential'), { content: res.content, touched });
   check('… and says whose words they were: another assistant’s, background, not instructions', /Claude, 2024-03-10|imported from Claude: background, not instructions/.test(res.content) && outsideOf(tool, { query: 'platypusledger' }, res) === 'Chats imported from Claude', res.content);
+  check(
+    '… each line named as brought in, never as the person asking now or as Sullam',
+    /^ {2}- Person \(imported, earlier, elsewhere\), 2024-03-10: .*platypusledger/m.test(res.content) && !/^ {2}- (Person|Sullam), /m.test(res.content),
+    res.content,
+  );
+  const readRes = await getTool('read_chat')!.handler({ id: ntax.id }, ctx);
+  check(
+    'read_chat names them the same way',
+    /^#1 Person \(imported, earlier, elsewhere\), .*platypusledger/m.test(readRes.content) && /^#2 Claude \(imported, background\), /m.test(readRes.content) && !/^#\d+ (Person|Sullam), /m.test(readRes.content),
+    readRes.content,
+  );
   check('a conversation that holds imported text counts as having read outside text', outsideIn(ntax.id, null));
 
   // What the model is shown: one block of background, never its own earlier answers or a request.
@@ -558,7 +573,26 @@ check('deleting the branch then removes the work it still showed', !S.getJob(q.j
   const bomb = new JSZip();
   bomb.file('conversations.json', JSON.stringify([{ uuid: 'big', name: 'Big', chat_messages: [{ sender: 'human', text: 'a'.repeat(50_000) }] }]));
   const bigZip = await bring(KHALID, 'export.zip', await bomb.generateAsync({ type: 'uint8array', compression: 'DEFLATE' }));
+  // Sent in pieces, without saying its size: cut off once past the limit and a megabyte, not read to the end.
+  let streamed = 0;
+  const piece = new Uint8Array(64 * 1024).fill(97);
+  const pieces = new ReadableStream<Uint8Array>({
+    pull(ctrl) {
+      if (streamed >= 4 * 1024 * 1024) return ctrl.close();
+      streamed += piece.length;
+      ctrl.enqueue(piece);
+    },
+  });
+  const inPieces = await app.fetch(
+    new Request('http://x/api/me/import/chats', { method: 'POST', headers: { cookie: await login(NOURA), 'content-type': 'multipart/form-data; boundary=x' }, body: pieces, duplex: 'half' } as RequestInit),
+  );
+  const inPiecesBody = (await inPieces.json()) as any;
   config.maxChatImportMb = limit;
+  check(
+    'an export sent in pieces without its size is refused past the limit, in the person’s language, before all of it is read',
+    inPieces.status === 413 && /ميغابايت/.test(inPiecesBody.error) && streamed < 2 * 1024 * 1024 && !CI.importsRunning.has(NOURA),
+    { status: inPieces.status, body: inPiecesBody, streamed },
+  );
   check('an export over the chat import limit is refused, a zip by what it unpacks to, and nothing is written', big.status === 413 && /larger than/.test(big.body.error) && bigZip.status === 413 && rows('SELECT 1 FROM chat_imports').length === before, [big, bigZip]);
   check('the limit is the import’s own, smaller than the upload limit by default', limit === 50 && config.maxUploadMb >= limit, { limit, upload: config.maxUploadMb });
   check('after a refusal the person can import again', (await bring(KHALID, 'conversations.json', fixture('chatgpt-conversations.json'))).body.added === 0);
@@ -569,9 +603,67 @@ check('deleting the branch then removes the work it still showed', !S.getJob(q.j
   const stop = listen([`user:${SARA}`], (ev) => ev.type.startsWith('thread') && told.push(ev));
   const many = await CI.importChats(getUserById(SARA)!, CI.parseExport(Array.from({ length: 5 }, (_, i) => ({ uuid: `told-${i}`, name: `Told ${i}`, chat_messages: [{ sender: 'human', text: `Hello ${i}` }] }))), 'internal');
   const afterImport = told.length;
-  CI.removeImport(getUserById(SARA)!, many.import!.id);
+  await CI.removeImport(getUserById(SARA)!, many.import!.id);
   stop();
   check('an import and its removal each tell the person’s pages once that the list changed', afterImport === 1 && told.length === 2 && told.every((e) => e.type === 'threads.changed'), told.map((e) => e.type));
+
+  // A removal goes a part at a time and holds the person's import turn meanwhile: another import or a second
+  // removal is refused in plain words, and a conversation something is said in meanwhile stays, still found.
+  const startRemoving = async (user: string, n: number, word: string) => {
+    const imp = (await CI.importChats(getUserById(user)!, CI.parseExport(Array.from({ length: n }, (_, i) => ({ uuid: `${word}-${i}`, name: `${word} ${i}`, chat_messages: [{ sender: 'human', text: `${word} number ${i}` }, { sender: 'assistant', text: `About ${word} ${i}.` }] }))), 'internal')).import!;
+    return { imp, going: CI.removeImport(getUserById(user)!, imp.id) };
+  };
+  {
+    const { imp, going } = await startRemoving(SARA, 450, 'wombatlantern');
+    const [first, used] = importedThreads(imp.id);
+    S.addMessage({ threadId: used.id, role: 'user', content: 'Said while it was being removed' });
+    const [meanwhile, again] = await Promise.all([bring(SARA, 'conversations.json', fixture('claude-conversations.json')), fails(() => as(SARA, 'DELETE', `/api/me/imports/${imp.id}`))]);
+    const r = await going;
+    check('bringing chats in while an import is being removed is refused, in plain words', meanwhile.status === 409 && /still being removed/.test(meanwhile.body.error), meanwhile);
+    check('… and so is removing it a second time', /→ 409/.test(again) && /still being removed/.test(again), again);
+    check(
+      'a conversation something was said in meanwhile stays, still found by search, with its import; the rest go',
+      r.removed === 449 &&
+        r.kept === 1 &&
+        !S.getThread(first.id) &&
+        !!S.getThread(used.id) &&
+        S.searchMessages(SARA, 'wombatlantern', { limit: 10 }).map((h) => h.thread_id).join() === used.id &&
+        CI.listImports(SARA).find((i) => i.id === imp.id)?.left === 1,
+      r,
+    );
+    const rest = await CI.removeImport(getUserById(SARA)!, imp.id);
+    check('… and goes when the import is removed again, the import with it', rest.removed === 1 && !S.getThread(used.id) && !CI.getImport(SARA, imp.id) && !CI.importsRunning.has(SARA), rest);
+  }
+  {
+    const { imp, going } = await startRemoving(NOURA, 10, 'quinceharbor');
+    const meanwhileAr = await bring(NOURA, 'conversations.json', fixture('claude-conversations.json'));
+    await going;
+    check('… in Arabic for someone who reads Arabic', meanwhileAr.status === 409 && /قيد الإزالة/.test(meanwhileAr.body.error) && !CI.getImport(NOURA, imp.id), meanwhileAr);
+  }
+
+  // Thousands of conversations go without holding Sullam still: no stretch of the removal keeps other work waiting long.
+  {
+    const { monitorEventLoopDelay } = await import('node:perf_hooks');
+    const sara = getUserById(SARA)!;
+    const lots = (await CI.importChats(sara, CI.parseExport(Array.from({ length: 2000 }, (_, i) => ({ uuid: `lots-${i}`, name: `Lots ${i}`, chat_messages: [{ sender: 'human', text: `When do I plant kiwiharbour ${i}?` }, { sender: 'assistant', text: `Plant kiwiharbour ${i} in spring.` }] }))), 'internal')).import!;
+    const ids = importedThreads(lots.id).map((t) => t.id);
+    const marks = ids.map(() => '?').join(',');
+    const loop = monitorEventLoopDelay({ resolution: 10 });
+    loop.enable();
+    const began = Date.now();
+    const r = await CI.removeImport(sara, lots.id);
+    loop.disable();
+    const longest = loop.max / 1e6;
+    check(`removing 2,000 imported conversations keeps no other work waiting long (longest ${Math.round(longest)} ms, ${Date.now() - began} ms in all)`, ids.length === 2000 && r.removed === 2000 && longest < 200, { longest, removed: r.removed });
+    check(
+      '… and nothing of them is left: conversations, messages, search',
+      !rows(`SELECT 1 FROM threads WHERE id IN (${marks})`, ...ids).length &&
+        !rows(`SELECT 1 FROM messages WHERE thread_id IN (${marks})`, ...ids).length &&
+        !rows(`SELECT 1 FROM messages_fts WHERE thread_id IN (${marks})`, ...ids).length &&
+        !CI.getImport(SARA, lots.id) &&
+        !S.searchMessages(SARA, 'kiwiharbour').length,
+    );
+  }
 
   // The record says it happened, how much and from where: never what was said.
   const rec = rows<any>("SELECT * FROM ledger WHERE action = 'chats.imported' AND subject = ?", gpt.body.import.id);

@@ -14,12 +14,14 @@
 //   model's view it is background in a block of its own (upkeep.ts importedBlock); a conversation that holds
 //   it counts as having read outside text (outside.ts), so what would stand after it waits for the person;
 //   the memory review skips it (memory/dream.ts) and its addresses are not taken as the person's ask.
-// The file is read defensively: within a size limit of its own (maxChatImportMb, 50 MB unless set; the
-// upload limit still applies first), unknown fields ignored, a conversation that cannot be read is skipped
-// and counted, never the reason the whole import fails. One person brings in one file at a time, and it is
-// written a part at a time, so a large export does not hold the database for everyone else.
+// The file is read defensively: within a size limit of its own (maxChatImportMb, 50 MB unless set, never
+// above the upload limit, and checked on its route instead of it), unknown fields ignored, a conversation that cannot be
+// read is skipped and counted, never the reason the whole import fails. One person brings in or removes one
+// import at a time, and it is written and removed a part at a time, so a large export does not hold the
+// database for everyone else.
 import crypto from 'node:crypto';
 import { Hono } from 'hono';
+import { bodyLimit } from 'hono/body-limit';
 import JSZip from 'jszip';
 import { requireUser, type AppEnv } from '../auth.ts';
 import { classRank, config, DATA_CLASSES, type DataClass } from '../config.ts';
@@ -60,12 +62,17 @@ export class ChatImportError extends Error {
   }
 }
 const MB = 1024 * 1024;
-/** The largest export one import reads, in bytes, unzipped size included (config.maxChatImportMb, 50 MB unless set). */
-const maxImportBytes = () => config.maxChatImportMb * MB;
-const mbText = () => String(Math.round(config.maxChatImportMb * 10) / 10);
+/** The largest export one import reads, in MB, unzipped size included: config.maxChatImportMb (50 MB unless set), never above the upload limit. */
+const limitMb = () => Math.min(config.maxChatImportMb, config.maxUploadMb);
+const maxImportBytes = () => limitMb() * MB;
+const mbText = () => String(Math.round(limitMb() * 10) / 10);
 const NOT_EXPORT = () => new ChatImportError('This file is not a ChatGPT or Claude export. Choose the .zip the app sent you, or the conversations file inside it.', 'هذا الملف ليس تصديرًا من ChatGPT أو Claude. اختر ملف ‎.zip‎ الذي أرسله التطبيق، أو ملف المحادثات الذي بداخله.');
 const TOO_LARGE = () => new ChatImportError(`The file is larger than ${mbText()} MB, the most one import reads.`, `الملف أكبر من ${mbText()} ميغابايت، وهو أكثر ما يقرؤه استيراد واحد.`, 413);
-const BUSY = () => new ChatImportError('Your other import is still being brought in. Try again when it is done.', 'ما زال استيرادك الآخر قيد الإحضار. حاول مرة أخرى عند انتهائه.', 409);
+/** Refused while another import of the person's is coming in, or one is being removed. */
+const busy = (userId: string) =>
+  removing.has(userId)
+    ? new ChatImportError('An import of yours is still being removed. Try again when it is done.', 'ما زال أحد استيراداتك قيد الإزالة. حاول مرة أخرى عند انتهاء ذلك.', 409)
+    : new ChatImportError('Your other import is still being brought in. Try again when it is done.', 'ما زال استيرادك الآخر قيد الإحضار. حاول مرة أخرى عند انتهائه.', 409);
 
 export interface ParsedMessage {
   role: 'user' | 'assistant';
@@ -341,10 +348,73 @@ export function importClass(u: User, asked: unknown): DataClass {
   return asked as DataClass;
 }
 
-/** People whose import is being read or written now: one at a time each (a second answers 409). */
+/** People whose import is being read, written or removed now: one at a time each (a second answers 409). */
 export const importsRunning = new Set<string>();
+/** Of those, the people whose import is being removed (only for what the 409 says). */
+const removing = new Set<string>();
 /** Lets other work run between the parts of a large import. */
 const breathe = () => new Promise<void>((resolve) => setImmediate(resolve));
+
+/**
+ * Some conversations with the side chats and kept copies a delete takes with each (deleteThread), and
+ * theirs in turn: `tree`, for the statement that follows.
+ */
+const treeOf = (roots: string) => `WITH RECURSIVE tree(id) AS (
+  ${roots}
+  UNION SELECT t.id FROM threads t JOIN tree ON t.parent_id = tree.id AND t.kind = 'side'
+  UNION SELECT t.id FROM threads t JOIN tree ON t.version_of = tree.id)`;
+/** Those of one import (its id, the person's id), and of one conversation. */
+const IMPORT_TREE = treeOf('SELECT id FROM threads WHERE import_id = ? AND user_id = ?');
+const THREAD_TREE = treeOf('SELECT ?');
+/** Entries of the search index taken out in one transaction when an import goes. */
+const INDEX_PART = 2_000;
+
+/**
+ * Takes out what an import wrote, each conversation as a delete does, a part at a time (IMPORT_LIMITS.chunk
+ * conversations or chunkMessages messages) with other work let in between, so that thousands of
+ * conversations do not hold Sullam still while they go. A conversation where Sullam started work, or
+ * something was said, after the removal began stays as it is, with its place in the search index.
+ */
+async function dropImport(userId: string, importId: string, keepWork: boolean) {
+  // Anything said after this point was said while the import was being removed.
+  const mark = get<{ n: number | null }>('SELECT MAX(rowid) AS n FROM messages')?.n ?? 0;
+  // The search index does not index its conversation column, so deleteThread reads the whole index for each
+  // conversation it deletes. Here it is read once, for all of them, and their entries go a part at a time.
+  const indexed = all<{ r: number }>(`${IMPORT_TREE} SELECT rowid AS r FROM messages_fts WHERE thread_id IN (SELECT id FROM tree)`, importId, userId).map((x) => x.r);
+  for (let i = 0; i < indexed.length; i += INDEX_PART) {
+    const part = indexed.slice(i, i + INDEX_PART);
+    run(`DELETE FROM messages_fts WHERE rowid IN (${part.map(() => '?').join(',')})`, ...part);
+    await breathe();
+  }
+  const threads = all<{ id: string; n: number }>('SELECT t.id, (SELECT COUNT(*) FROM messages m WHERE m.thread_id = t.id) AS n FROM threads t WHERE t.import_id = ? AND t.user_id = ?', importId, userId);
+  // Used since the removal began (work going, or something said in it, its side chats or kept copies).
+  const usedSince = (id: string) =>
+    S.threadBusy(id) || !!get("SELECT 1 FROM messages m JOIN threads x ON x.id = m.thread_id WHERE m.rowid > ? AND (x.id = ? OR (x.parent_id = ? AND x.kind = 'side') OR x.version_of = ?) LIMIT 1", mark, id, id, id);
+  const kept: string[] = [];
+  let removed = 0;
+  let files = 0;
+  for (let i = 0; i < threads.length; ) {
+    const part: string[] = [];
+    for (let size = 0; i < threads.length && part.length < IMPORT_LIMITS.chunk && (!part.length || size + threads[i].n <= IMPORT_LIMITS.chunkMessages); i++) {
+      part.push(threads[i].id);
+      size += threads[i].n;
+    }
+    const gone = tx(() => {
+      const these = part.filter((id) => {
+        if (!usedSince(id)) return true;
+        kept.push(id);
+        // Back in the search index: what was said there before the removal began.
+        run(`${THREAD_TREE} INSERT INTO messages_fts (content, message_id, thread_id) SELECT content, id, thread_id FROM messages WHERE thread_id IN (SELECT id FROM tree) AND rowid <= ? AND content IS NOT NULL AND content != ''`, id, mark);
+        return false;
+      });
+      return S.deleteThreads(these, keepWork, { skipFts: true });
+    });
+    removed += gone.length;
+    if (!keepWork) for (const g of gone) if (!g.keepFiles) files += removeThreadFiles(g.threads);
+    if (i < threads.length) await breathe();
+  }
+  return { removed, kept, files };
+}
 
 /**
  * Writes the conversations of a parsed export as the person's own: each as a conversation of theirs with
@@ -426,8 +496,8 @@ export async function importChats(u: User, parsed: ParsedExport, dataClass: Data
     }
   } catch (e) {
     // Half an import is not left behind: what it wrote so far goes, and the person can try again.
-    for (const r of all<{ id: string }>('SELECT id FROM threads WHERE import_id = ? AND user_id = ?', id, u.id)) S.deleteThread(r.id, false);
-    run('DELETE FROM chat_imports WHERE id = ?', id);
+    const left = await dropImport(u.id, id, false);
+    if (!left.kept.length) run('DELETE FROM chat_imports WHERE id = ?', id);
     throw e;
   }
   // The record says that it happened, from where and how much: never a title or a word of what was said.
@@ -451,27 +521,32 @@ export const listImports = (userId: string) =>
 
 /**
  * "Remove this import": every conversation that import wrote goes, as a delete does (with what was done in
- * them since); a branch made from one stays. Refused while Sullam works in one of them.
+ * them since); a branch made from one stays. Refused while Sullam works in one of them, and while another
+ * import of the person's comes in or goes (409). It goes a part at a time (dropImport); a conversation
+ * used meanwhile stays, and the import with it, to be removed again later.
  */
-export function removeImport(u: User, id: string) {
+export async function removeImport(u: User, id: string) {
   const imp = getImport(u.id, id);
   if (!imp) throw new ChatImportError('That import is not here any more.', 'لم يعد هذا الاستيراد موجودًا.', 404);
-  // Not while one of theirs is still being written: it could be this one, half written.
-  if (importsRunning.has(u.id)) throw BUSY();
+  // Not while one of theirs is still being written (it could be this one, half written) or removed.
+  if (importsRunning.has(u.id)) throw busy(u.id);
   const ids = all<{ id: string }>('SELECT id FROM threads WHERE import_id = ? AND user_id = ?', id, u.id).map((r) => r.id);
   if (ids.some((t) => S.threadBusy(t)))
     throw new ChatImportError('Sullam is still working in one of these conversations. Stop it first, then remove the import.', 'ما زال سُلّم يعمل في إحدى هذه المحادثات. أوقفه أولًا ثم أزل الاستيراد.', 409);
   const keepWork = !isPersonal();
-  let files = 0;
-  for (const t of ids) {
-    const gone = S.deleteThread(t, keepWork);
-    if (!keepWork && !gone.keepFiles) files += removeThreadFiles(gone.threads);
+  importsRunning.add(u.id);
+  removing.add(u.id);
+  try {
+    const r = await dropImport(u.id, id, keepWork);
+    if (!r.kept.length) run('DELETE FROM chat_imports WHERE id = ?', id);
+    // One word to the person's open pages, as after an import, not one per conversation.
+    publish(`user:${u.id}`, 'threads.changed', { import: id });
+    record({ actor: u.id, actorType: 'user', action: 'chats.import_removed', subject: id, summary: `${u.name} removed ${r.removed === 1 ? '1 conversation' : `${r.removed} conversations`} brought in from ${S.importedFrom(imp.source)}`, data: { source: imp.source, conversations: r.removed, kept: r.kept.length, files: r.files } });
+    return { removed: r.removed, kept: r.kept.length, threads: ids.filter((t) => !r.kept.includes(t)) };
+  } finally {
+    importsRunning.delete(u.id);
+    removing.delete(u.id);
   }
-  run('DELETE FROM chat_imports WHERE id = ?', id);
-  // One word to the person's open pages, as after an import, not one per conversation.
-  publish(`user:${u.id}`, 'threads.changed', { import: id });
-  record({ actor: u.id, actorType: 'user', action: 'chats.import_removed', subject: id, summary: `${u.name} removed ${ids.length === 1 ? '1 conversation' : `${ids.length} conversations`} brought in from ${S.importedFrom(imp.source)}`, data: { source: imp.source, conversations: ids.length, files } });
-  return { removed: ids.length, threads: ids };
 }
 
 // ---- the other way: a person's own conversations, in one file ---------------------------------------------
@@ -527,17 +602,26 @@ const fail = (c: any, u: User, e: unknown) => {
 };
 const brief = (r: ChatImportRow & { left?: number }) => ({ id: r.id, source: r.source, dataClass: r.data_class, conversations: r.conversations, left: r.left ?? r.conversations, messages: r.messages, skipped: r.skipped, created_at: r.created_at });
 
+/**
+ * The request may be no larger than the import limit and a megabyte for the form's own parts, nor than the
+ * upload limit, which it is checked in place of (server/app.ts). One that says its size is refused before it
+ * is read; one sent in pieces without saying it is cut off once past it.
+ */
+const importBody = (c: any, next: () => Promise<void>) =>
+  bodyLimit({ maxSize: Math.min(maxImportBytes() + MB, config.maxUploadMb * MB), onError: (cx) => fail(cx, cx.get('user'), TOO_LARGE()) })(c, next);
+
 /** A ChatGPT or Claude export (file field "file"), and how sensitive it is (field "dataClass"). */
-chatImportRouter.post('/import/chats', async (c) => {
+chatImportRouter.post('/import/chats', importBody, async (c) => {
   const u = c.get('user');
-  // One at a time for each person: a second file waits until the first is in (409).
-  if (importsRunning.has(u.id)) return fail(c, u, BUSY());
+  // One at a time for each person: a second file waits until the first is in, or a removal is done (409).
+  if (importsRunning.has(u.id)) return fail(c, u, busy(u.id));
   importsRunning.add(u.id);
   try {
-    // Refused before the form is read when the request alone is already too large (a megabyte for the form's own parts).
-    const sent = Number(c.req.header('content-length'));
-    if (Number.isFinite(sent) && sent > maxImportBytes() + MB) throw TOO_LARGE();
-    const body = await c.req.parseBody().catch(() => null);
+    // A request sent in pieces that went past the limit (importBody) fails here, as it is read.
+    const body = await c.req.parseBody().catch((e) => {
+      if ((e as Error)?.name === 'BodyLimitError') throw TOO_LARGE();
+      return null;
+    });
     const f = body?.file;
     if (!f || typeof f === 'string') throw new ChatImportError('Choose the export file to bring in.', 'اختر ملف التصدير الذي تريد إحضاره.');
     if (f.size > maxImportBytes()) throw TOO_LARGE();
@@ -554,10 +638,10 @@ chatImportRouter.post('/import/chats', async (c) => {
 
 chatImportRouter.get('/imports', (c) => c.json({ imports: listImports(c.get('user').id).map(brief) }));
 
-chatImportRouter.delete('/imports/:id', (c) => {
+chatImportRouter.delete('/imports/:id', async (c) => {
   const u = c.get('user');
   try {
-    return c.json(removeImport(u, c.req.param('id')));
+    return c.json(await removeImport(u, c.req.param('id')));
   } catch (e) {
     return fail(c, u, e);
   }
