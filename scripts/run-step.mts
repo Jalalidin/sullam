@@ -1,0 +1,104 @@
+// Starts one check for the runner (run-checks.mts) and gives it a time limit. A check that hangs (an await that
+// never settles while a server or a timer stays open) would otherwise keep its lane waiting until CI cancels
+// the whole job, and nothing would say which check it was. When the limit runs out, the check and everything
+// it started are stopped: first asked (SIGTERM), then made to (SIGKILL), and the run goes on with the check
+// counted as failed. Kept apart from run-checks.mts so runner-check.mts can try it on a check that never ends.
+import { type ChildProcess, spawn, spawnSync } from 'node:child_process';
+
+export interface Ran {
+  /** Exit code; null when the check was stopped by a signal (as on a timeout). */
+  code: number | null;
+  /** Everything it wrote, standard output and errors together, in order. */
+  out: string;
+  ms: number;
+  /** It ran past its limit and was stopped. */
+  timedOut: boolean;
+}
+
+export interface RunOptions {
+  cwd: string;
+  env: NodeJS.ProcessEnv;
+  /** Milliseconds before the check is stopped; 0 for no limit. */
+  limitMs: number;
+  /** Between asking it to stop and making it stop. */
+  graceMs?: number;
+}
+
+const onWindows = process.platform === 'win32';
+/** The checks running now, so they can be stopped if the runner itself is stopped. */
+const running = new Set<ChildProcess>();
+
+/**
+ * Stops a check and every process it started. Each check is started as the head of its own process group
+ * (see runChild), so one signal to the group reaches its servers, stand-ins and their children too. On
+ * Windows, taskkill /T does the same for the tree.
+ */
+export function stopTree(child: ChildProcess, signal: NodeJS.Signals = 'SIGTERM') {
+  if (child.pid === undefined) return;
+  try {
+    if (onWindows) spawnSync('taskkill', ['/pid', String(child.pid), '/T', ...(signal === 'SIGKILL' ? ['/F'] : [])], { stdio: 'ignore' });
+    else process.kill(-child.pid, signal);
+  } catch {
+    // Already gone.
+  }
+}
+
+/** Stops every check still running: for the runner's own exit, since a check in its own group no longer gets Ctrl-C. */
+export function stopAll() {
+  for (const child of running) stopTree(child, 'SIGKILL');
+  running.clear();
+}
+
+export function runChild(args: string[], o: RunOptions): Promise<Ran> {
+  const t0 = Date.now();
+  const grace = o.graceMs ?? 5000;
+  return new Promise((resolve) => {
+    // detached puts the check in its own process group on macOS and Linux, so stopTree can reach all of it.
+    // On Windows it would open a console window instead, and taskkill /T needs no group.
+    const child = spawn(process.execPath, args, { cwd: o.cwd, env: o.env, stdio: ['ignore', 'pipe', 'pipe'], detached: !onWindows });
+    running.add(child);
+    let out = '';
+    child.stdout!.on('data', (d) => (out += d));
+    child.stderr!.on('data', (d) => (out += d));
+    let timedOut = false;
+    let ended = false;
+    const timers: ReturnType<typeof setTimeout>[] = [];
+    const end = (code: number | null) => {
+      if (ended) return;
+      ended = true;
+      for (const t of timers) clearTimeout(t);
+      running.delete(child);
+      resolve({ code, out, ms: Date.now() - t0, timedOut });
+    };
+    if (o.limitMs > 0)
+      timers.push(
+        setTimeout(() => {
+          timedOut = true;
+          stopTree(child, 'SIGTERM');
+          timers.push(
+            setTimeout(() => {
+              stopTree(child, 'SIGKILL');
+              // A process that left the group can still hold the output open, so close is not waited for long.
+              timers.push(
+                setTimeout(() => {
+                  child.stdout!.destroy();
+                  child.stderr!.destroy();
+                  end(null);
+                }, 2000),
+              );
+            }, grace),
+          );
+        }, o.limitMs),
+      );
+    child.on('error', (e) => {
+      out += `\n${e.message}\n`;
+      end(null);
+    });
+    child.on('close', (code) => {
+      // Whatever the check started and left behind goes with it, so nothing outlives the run. On Windows the
+      // tree can no longer be found once its head has ended, so there this is done only for a timeout.
+      if (!onWindows || timedOut) stopTree(child, 'SIGKILL');
+      end(code);
+    });
+  });
+}

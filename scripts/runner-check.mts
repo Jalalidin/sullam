@@ -1,0 +1,96 @@
+// The check runner's time limit (run-step.mts): a check that never ends is stopped once its limit runs out,
+// together with the child it started, and is reported as timed out with what it wrote; one that ignores the
+// polite stop is made to stop; one that ends in time is left alone; and nothing a check started outlives it.
+// It runs scripts/fixtures/hang-check.mjs with limits of a second or two, so it takes a few seconds.
+// Usage: node --import tsx scripts/runner-check.mts
+import fs from 'node:fs';
+import os from 'node:os';
+import path from 'node:path';
+import { fileURLToPath } from 'node:url';
+import { runChild, stopAll } from './run-step.mts';
+
+const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
+const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'sullam-runner-'));
+const onWindows = process.platform === 'win32';
+
+let failures = 0;
+const check = (label: string, ok: boolean, extra?: any) => {
+  if (!ok) failures++;
+  console.log(`${ok ? 'PASS' : 'FAIL'}  ${label}${!ok && extra !== undefined ? '  ' + JSON.stringify(extra).slice(0, 900) : ''}`);
+};
+
+/** Whether a process still runs. A finished process that no one has collected yet (a zombie) does not count. */
+const alive = (pid: number) => {
+  try {
+    process.kill(pid, 0);
+  } catch {
+    return false;
+  }
+  try {
+    return fs.readFileSync(`/proc/${pid}/stat`, 'utf8').split(') ')[1]?.[0] !== 'Z';
+  } catch {
+    return true; // no /proc (macOS, Windows): the signal reached it, so it runs
+  }
+};
+/** Waits up to two seconds for a process to be gone; true when it is. */
+const gone = async (pid: number) => {
+  for (let i = 0; i < 40 && alive(pid); i++) await new Promise((r) => setTimeout(r, 50));
+  return !alive(pid);
+};
+
+let n = 0;
+const hang = (env: Record<string, string>, limitMs: number, graceMs = 500) => {
+  const pidFile = path.join(dir, `pid-${++n}`);
+  const ran = runChild([path.join(ROOT, 'scripts/fixtures/hang-check.mjs')], { cwd: ROOT, env: { ...process.env, HANG_PID_FILE: pidFile, ...env }, limitMs, graceMs });
+  return { ran, pid: () => Number(fs.readFileSync(pidFile, 'utf8')) };
+};
+
+// 1. A check that never ends: stopped soon after its limit, counted as timed out, with what it wrote.
+{
+  const h = hang({}, 1500);
+  const r = await h.ran;
+  check('a check that never ends is stopped and marked as timed out', r.timedOut && r.code !== 0, r);
+  check('it is stopped soon after its limit, not left waiting', r.ms >= 1400 && r.ms < 1500 + 4000, r.ms);
+  check('what it wrote before the limit is kept, to show where it stopped', r.out.includes('waiting for an answer that never comes') && r.out.includes('PASS  the first part ran'), r.out);
+  check('the child it started is stopped too', await gone(h.pid()), h.pid());
+}
+
+// 2. One that ignores the polite stop, and so does its child: the forced stop ends both.
+{
+  const h = hang({ HANG_IGNORE_TERM: '1' }, 1000, 500);
+  const r = await h.ran;
+  check('a check that ignores the polite stop is made to stop', r.timedOut && r.ms < 1000 + 500 + 4000, r);
+  if (!onWindows) check('it was asked first, then made to stop', r.out.includes('asked to stop, staying'), r.out);
+  check('its child, which ignores it too, is stopped', await gone(h.pid()), h.pid());
+}
+
+// 3. Checks that end in time are left alone, whatever their exit code.
+{
+  const ok = await runChild(['-e', "console.log('PASS  quick'); setTimeout(() => {}, 200)"], { cwd: ROOT, env: process.env, limitMs: 5000 });
+  check('a check that ends in time is not marked as timed out', !ok.timedOut && ok.code === 0 && ok.out.includes('PASS  quick'), ok);
+  const bad = await runChild(['-e', 'process.exit(3)'], { cwd: ROOT, env: process.env, limitMs: 5000 });
+  check('a check that fails in time keeps its own exit code', !bad.timedOut && bad.code === 3, bad);
+  const free = await runChild(['-e', 'setTimeout(() => {}, 300)'], { cwd: ROOT, env: process.env, limitMs: 0 });
+  check('a limit of 0 means no limit', !free.timedOut && free.code === 0, free);
+}
+
+// 4. A check that ends but leaves a child running: the child goes with it (each check has its own process group).
+if (!onWindows) {
+  const h = hang({ HANG_EXIT: '0' }, 5000);
+  const r = await h.ran;
+  check('a check that ends by itself is not marked as timed out', !r.timedOut && r.code === 0, r);
+  check('a child it left running is stopped when it ends', await gone(h.pid()), h.pid());
+}
+
+// 5. When the runner itself is stopped, the checks still running are stopped with it (stopAll, on exit).
+if (!onWindows) {
+  const h = hang({}, 0);
+  await new Promise((r) => setTimeout(r, 500));
+  stopAll();
+  const r = await h.ran;
+  check('stopping the runner stops a check that is still running', !r.timedOut && r.code !== 0 && (await gone(h.pid())), r);
+}
+
+fs.rmSync(dir, { recursive: true, force: true });
+console.log(failures ? `\n${failures} check(s) failed` : '\nrunner-check: all passed');
+process.exit(failures ? 1 : 0);
