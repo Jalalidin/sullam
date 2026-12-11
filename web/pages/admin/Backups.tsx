@@ -143,7 +143,7 @@ export function Backups() {
                     {b.files ? t(` · ${num(b.files)} stored files`, ` · ${num(b.files)} ملفًا محفوظًا`) : ''} · <RelTime at={b.at} />
                   </div>
                 </div>
-                <a className="btn ghost sm" href={`/api/admin/backups/${encodeURIComponent(b.name)}/download`} download={b.name}>
+                <a className="btn ghost sm" href={`/api/admin/backups/${encodeURIComponent(b.name)}/download`} download={b.name} aria-label={t('Save a copy', 'حفظ نسخة')}>
                   <Icon name="download" />
                   <span className="admin-hide-sm">{t('Save a copy', 'حفظ نسخة')}</span>
                 </a>

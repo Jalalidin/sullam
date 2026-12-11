@@ -9,6 +9,7 @@ import { useI18n } from '../../lib/i18n.tsx';
 import { Link, navigate, setQuery, type Route } from '../../lib/router.tsx';
 import { useSession } from '../../lib/session.tsx';
 import type { DataClass } from '../../lib/types.ts';
+import { scrollBehavior } from '../../lib/viewport.ts';
 import { Avatar, Badge, Cls, Empty, Icon, Loading, Markdown, RelTime, cx } from '../../ui/index.tsx';
 import { openUpload } from './Upload.tsx';
 import {
@@ -181,8 +182,7 @@ export function DocPage({ id, route }: { id: string; route: Route }) {
   useEffect(() => {
     if (!data) return;
     const el = chunk ? document.getElementById(chunk) : null;
-    const behavior = matchMedia('(prefers-reduced-motion: reduce)').matches ? 'auto' : 'smooth';
-    if (el) requestAnimationFrame(() => el.scrollIntoView({ block: 'center', behavior }));
+    if (el) requestAnimationFrame(() => el.scrollIntoView({ block: 'center', behavior: scrollBehavior() }));
     else document.getElementById('main')?.scrollTo({ top: 0 });
   }, [data?.document.id, chunk]);
 
@@ -665,7 +665,7 @@ function DataTable({ data, chunk }: { data: DocResponse; chunk: string | null })
       {many && (
         <nav className="lib-sheets" aria-label={t('Sheets', 'الأوراق')}>
           {sheets.map((s, i) => (
-            <a key={i} href={`#sheet-${i + 1}`} className="lib-sheet-tab" onClick={(e) => (e.preventDefault(), document.getElementById(`sheet-${i + 1}`)?.scrollIntoView({ behavior: 'smooth', block: 'start' }))}>
+            <a key={i} href={`#sheet-${i + 1}`} className="lib-sheet-tab" onClick={(e) => (e.preventDefault(), document.getElementById(`sheet-${i + 1}`)?.scrollIntoView({ behavior: scrollBehavior(), block: 'start' }))}>
               <Icon name="sheet" size={13} />
               <span dir="auto">{s.name}</span>
             </a>

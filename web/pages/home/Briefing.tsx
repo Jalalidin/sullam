@@ -9,6 +9,7 @@ import { useI18n } from '../../lib/i18n.tsx';
 import { Link, navigate } from '../../lib/router.tsx';
 import { refreshSummary } from '../../lib/summary.ts';
 import { useSession } from '../../lib/session.tsx';
+import { scrollBehavior } from '../../lib/viewport.ts';
 import { openJob, setPresence } from '../../shell/panel.ts';
 import { INITIATIVE, LEVELS, Orb, type Initiative, type Level, type OrbState } from '../../shell/Presence.tsx';
 import { cx, Icon, Badge, Dropdown, Kbd, RelTime, LoadError, Spinner, confirmDialog, toast, toastError } from '../../ui/index.tsx';
@@ -258,7 +259,7 @@ export function Briefing({ compact }: { compact?: boolean } = {}) {
   const jump = (id: string) => {
     const card = document.getElementById(`ap-${id}`);
     if (!card) return;
-    card.scrollIntoView({ behavior: 'smooth', block: 'center' });
+    card.scrollIntoView({ behavior: scrollBehavior(), block: 'center' });
     if (!card.contains(document.activeElement)) card.querySelector<HTMLButtonElement>('.ap-btns .btn.primary:not(:disabled)')?.focus({ preventScroll: true });
   };
 
