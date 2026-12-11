@@ -286,9 +286,9 @@ const PROBES: Probe[] = [
   },
   {
     path: '/api/modules/:m/:e/dashboard/:view',
-    what: 'an overview of inquiries',
+    // The demo pack defines no overview, so this answers 404 for anyone; it is here so the route is not unlisted.
+    what: 'an overview of inquiries (none in the demo pack)',
     ids: { m: 'inquiries', e: 'inquiry', view: 'overview' },
-    okIf: { why: 'counts only the records B may open', test: (r) => !r.text.includes(a.record) },
   },
   // Document checks: A's record is the parent. Read and assess take the record from the body.
   { path: '/api/reviews/:id/samples/:n', what: "a sample for a document check on A's record", ids: { id: a.docCheck, n: '0' }, query: `parent=${a.record}` },
@@ -329,7 +329,7 @@ const SHARED: Shared[] = [
   { path: '/api/modules/:m/:e/records', methods: ['POST'], why: 'adds a record of the caller’s own; no one else’s id is in the path' },
   { path: '/api/parameters/:id', why: 'an organisation setting with its own rule for who may change it' },
   { path: '/api/imports/:id', why: 'an import is defined by the organisation; its sample and a preview are the caller’s own' },
-  { path: '/api/accounts/tools/:id', why: 'the AI tools on this computer (Claude Code, Codex); each person uses their own sign-in' },
+  { path: '/api/accounts/tools/:id', why: 'the AI tools on this computer (Claude Code, Codex): not called, because signing in starts a command-line tool on the server' },
   { path: '/api/ready/:id', why: 'what this computer can switch on, switched for the caller and only at the computer' },
 ];
 
