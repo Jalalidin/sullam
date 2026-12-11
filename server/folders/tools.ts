@@ -9,6 +9,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { config, type DataClass } from '../config.ts';
 import { registerTool, type ToolContext } from '../agent/tools.ts';
+import { cutText } from '../agent/text.ts';
 import { AttachError, MAX_FILE, addFile, citationFor, partsOf, pickParts } from '../attachments/service.ts';
 import { attachToThread, mergeMeta, threadAttachments, type AttachmentRow } from '../attachments/store.ts';
 import { uid } from '../db.ts';
@@ -60,7 +61,7 @@ function spotlight(dir: string, q: { words: string[]; types: Set<string>; contai
   });
 }
 
-const clip = (s: string, n: number) => (s.length > n ? s.slice(0, n - 1).trimEnd() + '…' : s);
+const clip = (s: string, n: number) => (s.length > n ? cutText(s, n - 1).trimEnd() + '…' : s);
 const fail = (content: string, en: string, ar: string) => ({ content, isError: true, summary: en, data: { summary: { en, ar } } });
 const folderFail = (e: unknown) => {
   if (e instanceof FolderError) return fail(e.message, clip(e.message, 160), clip(e.message, 160));

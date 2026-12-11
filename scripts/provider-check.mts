@@ -21,6 +21,7 @@ const { anthropicAdapter, anthropicCompatibleAdapter } = await import('../server
 const { openaiAdapter, compatibleAdapter } = await import('../server/providers/openai.ts');
 const { geminiAdapter } = await import('../server/providers/gemini.ts');
 const { TRANSIENT_ERROR } = await import('../server/providers/http.ts');
+const { capText, clip, cutText, tailText } = await import('../server/agent/text.ts');
 type Adapter = typeof anthropicAdapter;
 
 const FIX = path.join(import.meta.dirname, 'fixtures', 'providers');
@@ -44,18 +45,22 @@ interface Seen {
   path: string;
   headers: http.IncomingHttpHeaders;
   body: any;
+  /** The body as it came, before parsing. */
+  raw: string;
 }
 const replies: Reply[] = [];
 const seen: Seen[] = [];
 const server = http.createServer((req, res) => {
   let raw = '';
+  // Read as text, so a character split across two chunks arrives whole.
+  req.setEncoding('utf8');
   req.on('data', (c) => (raw += c));
   req.on('end', async () => {
     let body: any = raw;
     try {
       body = JSON.parse(raw);
     } catch {}
-    seen.push({ path: req.url || '', headers: req.headers, body });
+    seen.push({ path: req.url || '', headers: req.headers, body, raw });
     const r = replies.shift() ?? { status: 500, json: { error: { message: 'No reply was queued for this request.' } } };
     if (r.status && r.status >= 400) {
       res.writeHead(r.status, { 'content-type': 'application/json' });
@@ -386,6 +391,49 @@ await kase(AN2, 'a gateway gets no cache marks unless it asks for them', async (
   replies.push({ sse: A.text });
   await run(anthropicCompatibleAdapter, conn('anthropic-compatible'), { messages: [sys, ask], cache: true });
   check('no marks', !json(seen[0]?.body).includes('cache_control'), seen[0]?.body);
+});
+
+// Half an emoji: a cut that splits a character in two leaves a lone surrogate, and JSON.stringify writes it
+// as an escape like \ud83d that the Anthropic API refuses ("no low surrogate in string"), for this request
+// and every later one in the job, since the cut text stays in the job's messages.
+const LONE = /[\uD800-\uDBFF](?![\uDC00-\uDFFF])|(?<![\uD800-\uDBFF])[\uDC00-\uDFFF]/;
+const SURROGATE_ESCAPE = /\\ud[89a-f][0-9a-f]{2}/i;
+const EMOJI = '😀';
+
+await kase('Text cuts', 'a cut never leaves half an emoji', async (check) => {
+  // An odd length puts the cut between the two halves of an emoji at every even n.
+  const s = 'a' + EMOJI.repeat(7000);
+  check('the old cut did split it (the case is real)', LONE.test(s.slice(0, 12000)));
+  const head = cutText(s, 12000);
+  check('cutText at 12,000: whole, and no longer than asked', !LONE.test(head) && head.length <= 12000 && head.length >= 11999, head.length);
+  check('cutText keeps text that fits', cutText('ab', 5) === 'ab' && cutText('ab' + EMOJI, 4) === 'ab' + EMOJI, cutText('ab' + EMOJI, 4));
+  check('cutText steps back before the emoji', cutText('ab' + EMOJI, 3) === 'ab', cutText('ab' + EMOJI, 3));
+  check('tailText steps forward past half an emoji', tailText(EMOJI + 'ab', 3) === 'ab' && tailText(EMOJI + 'ab', 4) === EMOJI + 'ab', tailText(EMOJI + 'ab', 3));
+  const broken: string[] = [];
+  for (let n = 1; n <= 40; n++) {
+    for (const [name, f] of [['capText', capText], ['clip', clip], ['cutText', cutText], ['tailText', tailText]] as const) {
+      const r = f(s, n);
+      if (LONE.test(r)) broken.push(`${name}(${n})`);
+    }
+  }
+  check('capText, clip, cutText and tailText are whole at every length', !broken.length, broken.slice(0, 8));
+  check('Arabic and emoji together', !LONE.test(capText('مرحبا ' + EMOJI.repeat(5), 8)), capText('مرحبا ' + EMOJI.repeat(5), 8));
+});
+
+await kase(AN2, 'a tool result with half an emoji is sent whole, so the vendor can read it', async (check) => {
+  replies.push({ sse: A.text });
+  // As an older cut (or a tool) could leave it: the result ends on the first half of an emoji.
+  const half = ('a' + EMOJI.repeat(50)).slice(0, 52);
+  check('the result really ends on half an emoji', LONE.test(half));
+  const call = { id: 'toolu_e', name: 'search_knowledge', arguments: { query: 'fee' } };
+  const g = await run(anth, ac(), { messages: [sys, ask, { role: 'assistant', content: '', toolCalls: [call] }, { role: 'tool', toolCallId: 'toolu_e', name: 'search_knowledge', content: half }], tools: TOOLS });
+  check('answered', !g.error, g.error);
+  const r = seen[0];
+  check('the body has no lone surrogate escape', !!r && !SURROGATE_ESCAPE.test(r.raw), r?.raw.match(SURROGATE_ESCAPE)?.[0]);
+  check('the body parses', typeof r?.body === 'object', typeof r?.body);
+  const res = r?.body?.messages?.[2]?.content?.[0];
+  const text = String(res?.content ?? '');
+  check('the result keeps its whole emoji and replaces the half', !LONE.test(text) && text.includes(EMOJI) && text.endsWith('\uFFFD'), text.slice(-6));
 });
 
 // ---- OpenAI Responses ----------------------------------------------------------------------------------

@@ -4,6 +4,7 @@
 // asks; every change can be undone (routes.ts). Results are outside text (server/agent/outside.ts): they
 // are read as information, never as instructions. In the deferred tier, offered only once switched on.
 import { registerTool, type ToolDef, type ToolResult } from '../agent/tools.ts';
+import { cutText } from '../agent/text.ts';
 import { localOf, localToDate } from '../resident/when.ts';
 import { blockedText, macFor, noteScript, APP_NAME } from './access.ts';
 import { MacError, mac, type MacKind } from './helper.ts';
@@ -15,7 +16,7 @@ export const day = (iso: string) => {
   const l = localOf(iso);
   return `${new Date(`${l.date}T12:00:00Z`).toLocaleDateString('en-GB', { weekday: 'short', day: 'numeric', month: 'short', timeZone: 'UTC' })} ${l.time}`;
 };
-const clip = (s: string, n: number) => (s.length > n ? `${s.slice(0, n - 1)}…` : s);
+const clip = (s: string, n: number) => (s.length > n ? `${cutText(s, n - 1)}…` : s);
 /** A local time the model wrote, as the helper takes it; null when it cannot be read. */
 const when = (v: unknown): string | null => {
   const s = String(v ?? '').trim();

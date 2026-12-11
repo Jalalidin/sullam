@@ -2,6 +2,7 @@
 // timeout that works with the caller's AbortSignal, plain-language errors, and a stream guard
 // that guarantees exactly one terminal event ('done' or 'error').
 import { assertEgress, EgressError } from '../integrations/egress.ts';
+import { wellFormedJson } from '../agent/text.ts';
 import type { ChatMessage, ContentPart, StreamEvent } from './types.ts';
 
 export class ProviderHttpError extends Error {
@@ -190,7 +191,9 @@ export async function openStream(
       res = await fetch(url, {
         method: 'POST',
         headers: { 'content-type': 'application/json', accept: 'text/event-stream', ...(init.headers || {}) },
-        body: JSON.stringify(body),
+        // Half an emoji left by a cut somewhere upstream would make the vendor refuse the whole request,
+        // and every later one in the job, so each string is made whole before it is written.
+        body: JSON.stringify(body, wellFormedJson),
         signal: ctl.signal,
       });
     } catch (e) {
@@ -220,7 +223,7 @@ export async function fetchJson<T = any>(url: string, init: RequestInit2): Promi
     res = await fetch(url, {
       method: init.method || (init.body !== undefined ? 'POST' : 'GET'),
       headers: { accept: 'application/json', ...(init.body !== undefined ? { 'content-type': 'application/json' } : {}), ...(init.headers || {}) },
-      body: init.body !== undefined ? (typeof init.body === 'string' ? init.body : JSON.stringify(init.body)) : undefined,
+      body: init.body !== undefined ? (typeof init.body === 'string' ? init.body : JSON.stringify(init.body, wellFormedJson)) : undefined,
       signal,
     });
   } catch (e) {

@@ -19,6 +19,7 @@ import { ask } from '../providers/router.ts';
 import { MEETING_HEAD } from '../agent/prompts.ts';
 import { addThreadContext } from '../agent/api.ts';
 import { createThread, getThread, touchThread } from '../agent/store.ts';
+import { cutText } from '../agent/text.ts';
 import * as M from './store.ts';
 
 export const meetingsRouter = new Hono<AppEnv>();
@@ -29,7 +30,7 @@ const LINE_MAX = 4000;
 const CONTEXT_CHARS = 60_000;
 const NOTES_CHARS = 120_000;
 
-const clip = (s: string, n: number) => (s.length > n ? s.slice(0, n - 1) + '…' : s);
+const clip = (s: string, n: number) => (s.length > n ? cutText(s, n - 1) + '…' : s);
 const str = (v: unknown, n: number) => (typeof v === 'string' ? v.replace(/\s+/g, ' ').trim().slice(0, n) : '');
 
 /** 0:42, 12:05 or 1:02:05 from the start of the meeting. */

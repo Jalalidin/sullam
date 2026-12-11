@@ -38,7 +38,7 @@ import { argsObject } from './validate.ts';
 import { halt } from './decisions.ts';
 import { checkDone, repairNote } from './donecheck.ts';
 import { foldThread, handoffNote, keepVersion, sideContext, threadHistory, titleThread } from './upkeep.ts';
-import { clip, estimateTokens, isArabicChar } from './text.ts';
+import { clip, cutText, estimateTokens, isArabicChar } from './text.ts';
 // Parts moved to their own files (stage 9E); importers of harness.ts keep their names.
 export { answerQuestion, decideApproval, haltJob, lapse, mayDecide, placeOf, startLapses, stopJob, stopLapses } from './decisions.ts';
 export { cleanNext, cleanTitle, suggestNext, titleThread } from './upkeep.ts';
@@ -1509,7 +1509,7 @@ async function answerCalls(rt: Runtime, st: LoopState) {
     if (batch.some((c) => getTool(c.name)?.risk !== 'read')) st.seen.clear();
     batch.forEach((c, i) => {
       const r = out[i];
-      const content = r.content.length > MAX_TOOL_CONTENT ? r.content.slice(0, MAX_TOOL_CONTENT) + '\n…(cut)' : r.content;
+      const content = r.content.length > MAX_TOOL_CONTENT ? cutText(r.content, MAX_TOOL_CONTENT) + '\n…(cut)' : r.content;
       // A tool's pictures (stage 9B) go with its result to a model that sees them; another is told.
       const pics = r.images?.length ? r.images : null;
       const sees = !!pics && !!st.lastDecision && seesImages(st.lastDecision);

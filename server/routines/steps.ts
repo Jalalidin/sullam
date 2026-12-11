@@ -9,6 +9,7 @@ import { canSee } from '../policy.ts';
 import type { User } from '../policy.ts';
 import { classRank } from '../config.ts';
 import { startJob, type StartedJob } from '../agent/api.ts';
+import { cutText } from '../agent/text.ts';
 import { egressCheck } from '../integrations/egress.ts';
 import { addNoteAs, createRecordAs, entityFor, manifestFor, namer, personName, subtitleOf, updateRecordAs, validate, type Actor } from '../modules/registry.ts';
 import { insertOutbox } from '../modules/store.ts';
@@ -64,7 +65,7 @@ export class StepError extends Error {
 
 const DAY = 86_400_000;
 const L = (b: Bi | string | undefined | null, lang: Lang) => (b == null ? '' : typeof b === 'string' ? b : lang === 'ar' ? b.ar || b.en : b.en);
-const clip = (s: string, n: number) => (s.length > n ? s.slice(0, n - 1).trimEnd() + '…' : s);
+const clip = (s: string, n: number) => (s.length > n ? cutText(s, n - 1).trimEnd() + '…' : s);
 /** A notification is plain text: a table becomes one line per row ("CHQ-2026-0407 · Qamar Print House · 33,000"). */
 const TABLE_LINE = /^\s*\|.*\|\s*$/;
 const plainNote = (s: string) => {

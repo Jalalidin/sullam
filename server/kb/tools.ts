@@ -1,6 +1,7 @@
 // Agent tools for the Library. All read-only. Every passage returned is cited (so the answer can
 // say [n] and open the exact place) and raises the conversation's data class to the passage's.
 import { registerTool, type ToolContext } from '../agent/tools.ts';
+import { cutText } from '../agent/text.ts';
 import type { DataClass } from '../config.ts';
 import { relevant, searchForThread, searchImages, passageText, type Hit } from './search.ts';
 import { readDocument } from './api.ts';
@@ -16,7 +17,7 @@ const hasDocs = (u: Parameters<typeof userMaySee>[0], kind?: string) => {
 
 const clip = (s: string, n: number) => {
   const one = s.replace(/\s*\n\s*/g, ' ').trim();
-  return one.length > n ? one.slice(0, n - 1).trimEnd() + '…' : one;
+  return one.length > n ? cutText(one, n - 1).trimEnd() + '…' : one;
 };
 
 const href = (docId: string, chunkId: string) => `#/library/doc/${docId}?chunk=${encodeURIComponent(chunkId)}`;

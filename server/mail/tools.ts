@@ -3,6 +3,7 @@
 // the person can edit the subject and text; the recipients are shown and cannot be changed there, and a
 // reply goes only to the people the original came from. Nothing about sending can be set to "always".
 import { registerTool } from '../agent/tools.ts';
+import { cutText } from '../agent/text.ts';
 import type { Draft } from '../drafts.ts';
 import { HEAD, day, mk } from '../mac/tools.ts';
 import { blockedText, macFor } from '../mac/access.ts';
@@ -39,7 +40,7 @@ function sender(userId: string, account?: string): MailAccount | null {
   return apple(userId) ? null : accts[0] || null;
 }
 
-const clip = (s: string, n: number) => (s.length > n ? `${s.slice(0, n - 1)}…` : s);
+const clip = (s: string, n: number) => (s.length > n ? `${cutText(s, n - 1)}…` : s);
 const EMAIL = /^[^\s@,<>"]+@[^\s@,<>"]+\.[^\s@,<>"]+$/;
 /** "Name <a@b.c>, d@e.f" → ["a@b.c", "d@e.f"]; null when one of them is not an address. */
 function addresses(v: unknown): string[] | null {
