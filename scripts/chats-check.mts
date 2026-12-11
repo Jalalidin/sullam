@@ -296,22 +296,29 @@ check('deleting the branch then removes the work it still showed', !S.getJob(q.j
   const edited = long('Fold check, edited');
   const f2 = foldThread(edited, null);
   const waited = await until(() => gate.asked === 2);
+  // An edit of message 3 ends, through keepVersion, in this same cut: messages 3 and later go.
   S.cutMessages(edited, 3);
   S.addMessage({ threadId: edited, role: 'user', content: 'Fold check: the edited question' });
   S.addMessage({ threadId: edited, role: 'assistant', content: 'Fold check: the answer to the edited question' });
   letGo();
   await f2;
   const sent = threadHistory(edited, '').msgs.map((m) => String(m.content));
+  // The number of an original message, or 0 for the two new ones.
+  const num = (c: string) => Number(/Fold check (\d+):/.exec(c)?.[1] ?? 0);
   check('a summary of messages that an edit removed is not kept', waited && !S.getThreadSummary(edited), S.getThreadSummary(edited));
-  check('the next request is shown the edited question, and nothing the edit removed', sent.some((c) => /the edited question/.test(c)) && !sent.some((c) => /Fold check \d+:/.test(c)), sent);
+  check(
+    'the next request is shown the messages before the edit, the edited question, and nothing the edit removed',
+    sent.some((c) => num(c) === 1) && sent.some((c) => num(c) === 2) && sent.some((c) => /the edited question/.test(c)) && !sent.some((c) => num(c) >= 3),
+    sent,
+  );
 
   const gone = long('Fold check, deleted');
   const f3 = foldThread(gone, null);
-  await until(() => gate.asked === 3);
+  const waited3 = await until(() => gate.asked === 3);
   S.deleteThread(gone, false);
   letGo();
   await f3;
-  check('a conversation deleted while its summary was written leaves no summary behind', !S.getThreadSummary(gone), S.getThreadSummary(gone));
+  check('a conversation deleted while its summary was written leaves no summary behind', waited3 && !S.getThreadSummary(gone), S.getThreadSummary(gone));
   registerAdapter(real);
 }
 
