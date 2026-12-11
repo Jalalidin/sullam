@@ -1436,8 +1436,10 @@ async function answerCalls(rt: Runtime, st: LoopState) {
     if (rt.abort.signal.aborted) throw new StopError(rt.stoppedBy);
     const call = st.pending[0];
     // A call that cannot run (cut off, no name for call_tool, arguments that do not fit) is answered with why.
+    // It still counts for the loop guard: the same unfit call asked for a third time running is a loop below.
     const problem = unfit.get(call.id);
-    if (problem || (call.name === TOOL_HELP && !wire.has(call.id))) {
+    if ((problem && !looping(call)) || (!problem && call.name === TOOL_HELP && !wire.has(call.id))) {
+      if (problem) noteCall(call);
       const r = problem ? { content: problem, isError: true } : toolHelp(rt, argsObjectOf(call).names);
       append(rt, st, { role: 'tool', toolCallId: call.id, name: wireName(call), content: r.content, ...(r.isError ? { isError: true } : {}) });
       st.results.push({ at: st.messages.length - 1, turn, full: r.content, stub: problem ? 'A call that did not fit its tool.' : 'Tool forms, shown earlier.', masked: false, ...(r.isError ? { error: true } : {}) });

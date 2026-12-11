@@ -198,7 +198,8 @@ export function unwrapCall(c: ToolCall, offered?: ReadonlySet<string>): { call: 
     const t = getTool(c.name);
     // A tool that is not known or not offered is left to runTool, which refuses it on a step of its own.
     if (!t || META_TOOLS.has(c.name) || !offered?.has(c.name)) return { call: c };
-    const why = argsProblem(t.parameters, c.arguments ?? {});
+    // Leniently: only what the tool itself would refuse (its handler reads "3" as 3, and takes empty text).
+    const why = argsProblem(t.parameters, c.arguments ?? {}, { lenient: true });
     return why ? { call: c, problem: unfitText(t, why) } : { call: c };
   }
   const a: any = argsObject(c.arguments);

@@ -83,7 +83,7 @@ registerTool({
   name: 'check_fast_read',
   title: { en: 'Quick look-up', ar: 'بحث سريع' },
   description: 'Looks something up quickly (test).',
-  parameters: { type: 'object', properties: { n: { type: 'number' } } },
+  parameters: { type: 'object', properties: { n: { type: 'number' }, exact: { type: 'boolean' } } },
   risk: 'read',
   source: 'core',
   handler: async (a) => ({ content: `fast result ${a?.n}` }),
@@ -309,6 +309,18 @@ function script(tag: string, turn: number, req: any): any[] | null {
     case 'unfit':
       if (turn === 0) return [call('check_form', { to: 'the licensing office' })];
       return say('The letter needs its text first.');
+    case 'emptyok':
+      // An empty text is a value the tool takes (an empty file, a box cleared on a page).
+      if (turn === 0) return [call('check_form', { to: 'the licensing office', body: '' })];
+      return say('Left the letter empty.');
+    case 'astext':
+      // Smaller and local models often send numbers and yes/no as text: the tool reads them, so they run.
+      if (turn === 0) return [call('check_fast_read', { n: 'three' })];
+      if (turn === 1) return [call('check_fast_read', { n: '3', exact: 'true' })];
+      return say('Read it.');
+    case 'unfitloop':
+      if (!req.tools?.length) return say('The letter still needs its text.');
+      return [call('check_form', { to: 'the licensing office' })];
     case 'failed':
       if (turn === 0) return [call('check_fail', {})];
       return say('The record service is down.');
@@ -731,6 +743,38 @@ async function inflight(tag: 'inflight' | 'again', option: 'done' | 'again') {
   const res = (seen.unfit || [])[1]?.find((m: any) => m.role === 'tool');
   check('a call that leaves out a field it needs makes no approval and no step', d.job.rung === 'draft' && d.job.status === 'done' && d.approvals.length === 0 && !d.steps.some((s: any) => s.tool === 'check_form') && formRuns === before, { rung: d.job.rung, status: d.job.status, approvals: d.approvals.length, steps: d.steps.map((s: any) => [s.tool, s.status]) });
   check('the model is told which field is missing, with the form', res?.isError === true && /"body" is required/.test(txt(res)) && /Its form \(JSON Schema\)/.test(txt(res)), res);
+}
+// The check of a directly offered tool takes what the tool itself takes. An empty text is given: the step
+// gets its card as before.
+{
+  const before = formRuns;
+  const c = await chat('[S:emptyok] Clear the letter to the licensing office.', { rung: 'draft' });
+  const ap = (await until(c.jobId, (d) => d.approvals.some((a: any) => a.status === 'pending'), 'the approval')).approvals.find((a: any) => a.status === 'pending');
+  check('a required field given as empty text is not refused: the step gets its card', /Send a letter to the licensing office/.test(ap?.preview || '') && formRuns === before, ap);
+  try {
+    await as(ME, 'POST', `/api/approvals/${ap.id}`, { decision: 'reject' });
+  } catch {
+    await as(ADMIN, 'POST', `/api/approvals/${ap.id}`, { decision: 'reject' });
+  }
+  await waitEnd(c.jobId);
+}
+// A number sent as text ("3") and "true" for a yes/no run; text that is not a number is still refused.
+{
+  const c = await chat('[S:astext] Look up number three.');
+  const d = await waitEnd(c.jobId);
+  const res = (seen.astext || [])[1]?.find((m: any) => m.role === 'tool');
+  check('text that is not a number is refused with the form', res?.isError === true && /"n" should be number, not string/.test(txt(res)), res);
+  const reads = d.steps.filter((s: any) => s.tool === 'check_fast_read');
+  check('a number sent as "3" and a yes/no sent as "true" run', d.job.status === 'done' && reads.length === 1 && reads[0].args?.n === '3' && reads[0].status === 'done', reads.map((s: any) => [s.args, s.status]));
+}
+// The same unfit call asked for again and again counts as a loop: stopped twice, then the work answers.
+{
+  const before = formRuns;
+  const c = await chat('[S:unfitloop] Write to the licensing office.', { rung: 'draft' });
+  const d = await waitEnd(c.jobId);
+  const loops = d.steps.filter((s: any) => s.verb === 'loop');
+  const a = await lastAnswer(c.threadId);
+  check('an unfit call repeated again and again is stopped as a loop, and the work answers with what it has', loops.length === 2 && d.approvals.length === 0 && formRuns === before && a?.content === 'The letter still needs its text.', { loops: loops.map((s: any) => s.title), approvals: d.approvals.length, answer: a?.content });
 }
 // A failed tool reaches the model marked as a failure.
 {
