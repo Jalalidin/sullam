@@ -44,6 +44,17 @@ export interface Me {
   roles: Record<string, { en: string; ar: string; can: string[] }>;
   rungs: Record<Rung, Bilingual>;
   sso: { enabled: boolean; label?: string; label_ar?: string } | null;
+  /** The organisation's AI-use notice, once an administrator has published one; shown until this person acknowledges it. */
+  aiNotice?: AiNotice | null;
+}
+
+export interface AiNotice {
+  version: number;
+  en: string;
+  ar: string;
+  publishedAt: string;
+  accepted: boolean;
+  acceptedAt: string | null;
 }
 
 export interface Citation {

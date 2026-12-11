@@ -64,6 +64,7 @@ export const SECTIONS: SectionDef[] = [
   { id: 'users', icon: 'users-round', label: { en: 'People and roles', ar: 'الأشخاص والأدوار' }, sub: { en: 'Who can do what, and which data each person may see.', ar: 'من يستطيع فعل ماذا، وما البيانات التي يجوز لكل شخص رؤيتها.' }, perm: 'identity', group: 'workspace', solo: { tier: 'team' } },
   { id: 'identity', icon: 'fingerprint', label: { en: 'Sign-in', ar: 'تسجيل الدخول' }, sub: { en: "Single sign-on with your organisation's identity provider.", ar: 'تسجيل دخول موحّد عبر مزوّد الهوية لدى جهتكم.' }, perm: 'identity', group: 'workspace', solo: { tier: 'team' } },
   { id: 'branding', icon: 'palette', label: { en: 'Branding', ar: 'الهوية البصرية' }, sub: { en: 'Your name and colours across Sullam.', ar: 'اسم جهتكم وألوانها في سُلّم.' }, perm: 'branding', group: 'workspace', solo: { tier: 'team' } },
+  { id: 'notice', icon: 'megaphone', label: { en: 'AI notice', ar: 'إشعار الذكاء الاصطناعي' }, sub: { en: 'Tell people how AI is used here, see who has read it, and label what Sullam writes.', ar: 'أخبروا الناس كيف يُستخدم الذكاء الاصطناعي هنا، واعرفوا من قرأ ذلك، ووسموا ما يكتبه سُلّم.' }, perm: 'admin', group: 'workspace', solo: { tier: 'team' } },
   { id: 'emergency', icon: 'octagon-x', label: { en: 'Emergency stop', ar: 'الإيقاف الطارئ' }, sub: { en: 'Stop every agent from changing anything, at once.', ar: 'إيقاف كل الوكلاء عن تغيير أي شيء فورًا.' }, perm: 'emergency', group: 'workspace', solo: { tier: 'team' } },
   { id: 'ledger', icon: 'scroll-text', label: { en: 'Ledger', ar: 'السجل' }, sub: { en: 'Every action Sullam took, in order, and who approved it.', ar: 'كل إجراء اتخذه سُلّم بالترتيب، ومن وافق عليه.' }, perm: null, group: 'workspace', href: '/ledger', solo: { tier: 'advanced', label: { en: 'Activity record', ar: 'سجل النشاط' }, sub: { en: 'Everything Sullam did, in order, and what you said yes to.', ar: 'كل ما فعله سُلّم بالترتيب، وما وافقت عليه.' } } },
   { id: 'backups', icon: 'archive', label: { en: 'Backups', ar: 'النسخ الاحتياطية' }, sub: { en: 'Daily copies of the data on this server, and how to put one back.', ar: 'نسخ يومية من البيانات على هذا الخادم، وطريقة استعادة إحداها.' }, perm: 'admin', group: 'workspace', solo: { tier: 'main', sub: { en: 'Copies of your conversations, memory and settings, made every day on this computer.', ar: 'نسخ من محادثاتك وذاكرتك وإعداداتك، تُنشأ كل يوم على هذا الجهاز.' } } },
@@ -74,7 +75,7 @@ export const SECTIONS: SectionDef[] = [
 export const sectionHref = (s: SectionDef) => s.href || `/settings/${s.id}`;
 
 /** Settings that are changed on the Mac itself, so a paired phone does not list them. */
-const MAC_SETTINGS = new Set(['me', 'models', 'reading', 'tools', 'parameters', 'integrations', 'systems', 'agents', 'tokens', 'users', 'identity', 'branding', 'reset']);
+const MAC_SETTINGS = new Set(['me', 'models', 'reading', 'tools', 'parameters', 'integrations', 'systems', 'agents', 'tokens', 'users', 'identity', 'branding', 'notice', 'reset']);
 
 // Sections that exist only on a demonstration installation (me.demo).
 const DEMO_ONLY = new Set(['reset']);

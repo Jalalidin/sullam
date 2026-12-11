@@ -2,6 +2,7 @@
 // into the bytes of the file. The kind follows the name's extension.
 import path from 'node:path';
 import { parseCsvRows } from '../kb/ingest.ts';
+import { docxLabel } from '../labels.ts';
 import { makeDocx, titleOf } from './docx.ts';
 import { clean, tables } from './markdown.ts';
 import { MAX_CELLS, makeXlsx, type Cell, type SheetIn } from './xlsx.ts';
@@ -66,7 +67,7 @@ export async function makeFile(args: any, author?: string): Promise<Made> {
 
   if (ext === '.docx') {
     if (!content.trim()) throw new MakeError('Give content: the document in Markdown (# headings, paragraphs, lists, | tables |).');
-    const buf = await makeDocx(content, { title: titleOf(content, base), author });
+    const buf = await makeDocx(content, { title: titleOf(content, base), author, label: docxLabel(content) });
     return { name, buf, text: content, about: `${content.trim().split(/\s+/).length} words` };
   }
   if (ext === '.xlsx') {
