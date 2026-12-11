@@ -13,7 +13,7 @@ import { notify } from '../notify.ts';
 import { getRecord, getRecordFor, listRecords, type RecordRow } from '../records.ts';
 import { canSee, type User } from '../policy.ts';
 import { addNoteAs, entityFor, personName, updateRecordAs, ValidationError, type Actor } from '../modules/registry.ts';
-import { activeRunFor, createRun, dueRuns, getRoutine, getRun, interruptedRuns, listRoutineRows, saveRun, type RunRow } from './store.ts';
+import { activeRunFor, claimEscalation, claimWaitingRun, createRun, dueRuns, getRoutine, getRun, interruptedRuns, listRoutineRows, saveRun, type RunRow } from './store.ts';
 import { evaluate, executeStep, handleFailure, money, seriesValue, StepError, type StepOutcome } from './steps.ts';
 import { localToday } from '../modules/compute.ts';
 import { describeConditions, duration } from './describe.ts';
@@ -132,10 +132,37 @@ export async function runSchedule(def: RoutineDef): Promise<RunRow[]> {
   return out;
 }
 
-/** One round of due waits and late sign-offs. Exported so tests need not wait for the timer. */
-export async function tick() {
-  for (const r of dueRuns()) {
-    if (executing.has(r.id)) continue;
+let ticking: Promise<void> | null = null; // the round under way
+let again: Promise<void> | null = null; // one more round, after it
+
+/**
+ * One round of due waits and late sign-offs. Rounds never overlap: a call while one is under way gets one
+ * more round after it, shared by every call meanwhile, so nothing due by then is missed and a slow step
+ * cannot pile up rounds. Exported so tests need not wait for the timer.
+ */
+export function tick(): Promise<void> {
+  if (!ticking) {
+    ticking = tickRound().finally(() => {
+      ticking = null;
+    });
+    return ticking;
+  }
+  again ??= ticking
+    .catch(() => {})
+    .then(() => {
+      again = null;
+      return tick();
+    });
+  return again;
+}
+
+async function tickRound() {
+  for (const listed of dueRuns()) {
+    if (executing.has(listed.id)) continue;
+    // The list was read when the round began, and an earlier run in it may have worked for minutes. Read this
+    // one again: someone may have skipped its wait, answered its sign-off or seen it finish meanwhile.
+    const r = getRun(listed.id);
+    if (!r || r.status !== 'waiting' || !r.resume_at || r.resume_at > now()) continue;
     // A sign-off past its deadline is escalated, never approved by the clock.
     if (waitingApproval(r)) {
       try {
@@ -374,6 +401,8 @@ function markRest(run: RunRow, from: number) {
 async function resumeRun(r: RunRow, skippedBy?: User): Promise<RunRow> {
   // Only a person's answer (decide) moves a run past a sign-off; neither the clock nor a skip does.
   if (waitingApproval(r)) throw new StepError('A sign-off is answered by the people asked, not skipped.', 'يُجيب عن الاعتماد من طُلب منهم ذلك، ولا يمكن تخطيه.');
+  // Take it first: if it no longer waits at this step, another round or a person carried it on already.
+  if (!claimWaitingRun(r.id, r.cursor)) throw new StepError('This run is not waiting.', 'هذا التشغيل ليس في حالة انتظار.');
   const i = r.cursor - 1;
   const w = r.steps[i];
   const step = r.def.steps[i];
@@ -417,6 +446,8 @@ function waitingSummary(st: ApprovalState): Bi {
 /** The deadline passed: hand the sign-off to the escalation contact (once) and keep waiting for a person. */
 function escalate(r: RunRow) {
   const w = waitingApproval(r)!;
+  // Take the deadline first, so a sign-off is escalated once and one a person answered meanwhile is left alone.
+  if (!claimEscalation(r.id, r.cursor, r.resume_at)) return;
   const st = w.state;
   r.resume_at = null; // escalation happens once; after that only a person's answer continues the run
   if (st.escalated) {

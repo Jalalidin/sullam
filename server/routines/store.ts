@@ -239,6 +239,22 @@ export function saveRun(r: RunRow) {
   );
 }
 
+/**
+ * Takes a waiting run so that this caller alone carries it on: it moves to running only if it still waits at
+ * the same step. A copy read earlier, or a second timer, then cannot run its steps again. True when taken.
+ */
+export function claimWaitingRun(id: string, cursor: number): boolean {
+  return Number(run("UPDATE routine_runs SET status = 'running' WHERE id = ? AND status = 'waiting' AND cursor = ?", id, cursor).changes) === 1;
+}
+
+/**
+ * Takes a sign-off's passed deadline so that it is escalated once: only if the run still waits at the same step
+ * with the same deadline (a person's answer clears or moves it). The run keeps waiting. True when taken.
+ */
+export function claimEscalation(id: string, cursor: number, resumeAt: string | null): boolean {
+  return Number(run("UPDATE routine_runs SET resume_at = NULL WHERE id = ? AND status = 'waiting' AND cursor = ? AND resume_at IS ?", id, cursor, resumeAt).changes) === 1;
+}
+
 export function listRuns(routineId: string, limit = 30): RunRow[] {
   return all('SELECT * FROM routine_runs WHERE routine_id = ? ORDER BY started_at DESC LIMIT ?', routineId, limit).map(toRun);
 }
