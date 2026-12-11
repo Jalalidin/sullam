@@ -31,6 +31,7 @@
 .ledger-system { background: var(--surface-3); color: var(--ink-2); }
 .ledger-main { flex: 1; min-width: 0; display: flex; flex-direction: column; gap: 4px; }
 .ledger-summary { font-size: var(--fs-body); line-height: 1.4; overflow-wrap: anywhere; }
+.ledger-job { color: var(--ink-2); }
 .ledger-meta { display: flex; flex-wrap: wrap; align-items: center; gap: 4px 10px; font-size: var(--fs-small); color: var(--ink-3); }
 .ledger-meta > span { display: inline-flex; align-items: center; gap: 4px; }
 .ledger-action { font-size: var(--fs-micro); }

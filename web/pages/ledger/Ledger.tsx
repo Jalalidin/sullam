@@ -19,6 +19,8 @@ interface Entry {
   desk_id: string | null;
   job_id: string | null;
   summary: string;
+  /** A job line's work, while it is still there (job lines name the work by its kind). */
+  job_title?: string | null;
   data: any;
   prev_hash: string;
   hash: string;
@@ -290,6 +292,12 @@ export function LedgerPage({ route }: { route: Route }) {
                       <span className="ledger-main">
                         <span className="ledger-summary" dir="auto">
                           {e.summary}
+                          {e.job_title && (
+                            <>
+                              {' · '}
+                              <bdi className="ledger-job">{e.job_title}</bdi>
+                            </>
+                          )}
                         </span>
                         <span className="ledger-meta">
                           <Badge tone={toneOf(e.action) as any} className="ledger-action" title={e.action}>
