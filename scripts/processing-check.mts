@@ -55,7 +55,8 @@ const nearAlias = saveAlias({ name: 'Nearby model', purpose: 'agent', connection
 // A person's own account, named after them: a record must never carry that name.
 const staffName = listPeople().find((p) => p.id === OFFICER)!.name as string;
 const own = saveConnection({ kind: 'openai', name: `${staffName} ChatGPT`, owner: OFFICER, residency: 'global-cloud', maxClass: 'internal', enabled: false, apiKey: 'made-up-key-87654321' } as any);
-const ownAlias = saveAlias({ name: 'My model', purpose: 'agent', connectionId: own.id, model: 'mine-1', owner: OFFICER } as any);
+// Its alias carries the same name, as the form for one's own AI account gives both the one name.
+const ownAlias = saveAlias({ name: `${staffName} ChatGPT`, purpose: 'agent', connectionId: own.id, model: 'mine-1', owner: OFFICER } as any);
 
 // Use 1, a desk task: Internal work to the faraway model, Confidential work to the nearby one, a letter about a scan.
 const TASK = 'task:licensing:new-licence-review';
@@ -65,7 +66,7 @@ const j2 = S.insertJob({ user_id: 'u_khalid', desk_id: 'licensing', task_id: 'ne
 S.updateJob(j2.id, { alias: { id: nearAlias.id, name: 'Nearby model', model: 'near-1', kind: 'openai-compatible', reason: 'check' }, final_text: `Decision about ${MARK}` } as any);
 S.insertStep({ jobId: j2.id, kind: 'tool', tool: 'send_letter', title: `Send the letter about ${FILE}`, status: 'done' } as any);
 const j3 = S.insertJob({ user_id: OFFICER, desk_id: 'licensing', task_id: 'new-licence-review', title: `Mine ${MARK}`, prompt: `Mine ${MARK}`, origin: 'desk', rung: 'watch', data_class: 'internal' });
-S.updateJob(j3.id, { alias: { id: ownAlias.id, name: 'My model', model: 'mine-1', kind: 'openai', reason: 'check' } } as any);
+S.updateJob(j3.id, { alias: { id: ownAlias.id, name: `${staffName} ChatGPT`, model: 'mine-1', kind: 'openai', reason: 'check' } } as any);
 // Use 2, an outside agent in the cloud, called once from that desk work.
 const agent = saveAgent({ name: 'Check reviewer', kind: 'a2a', url: 'https://agents.example.org/a2a', headers: {}, config: {}, residency: 'cloud', maxClass: 'internal', desks: [], roles: [], risk: 'read', askFirst: true, timeoutS: 60, description: '', enabled: false, createdBy: ADMIN } as any);
 record({ actor: 'u_khalid', actorType: 'agent', action: 'agents.delegated', subject: agent.id, jobId: j1.id, summary: 'Sullam asked Check reviewer.', data: { agent: agent.name } });
@@ -122,7 +123,7 @@ const FLOW = `routine:${flowId}`;
   const m = drafts.measures.map((x: any) => x.en).join('\n');
   check('the security measures read the egress mode as it is set', new RegExp(config.egress === 'local-only' ? 'local only' : 'Outgoing connections: open').test(m), m);
   check('they read the residency ceilings and every organisation connection that is switched on', /on this server or inside your network up to Secret/.test(m) && /cloud outside .* up to Internal/.test(m) && listConnections(false, null).filter((c) => c.enabled).every((c) => m.includes(`${c.name} (`)), m);
-  check('they read the result of checking the activity record and the way people sign in', /checked on \d{4}-\d{2}-\d{2}, \d+ entries, unbroken/.test(m) && /Sign-in/.test(m), m);
+  check('they read the result of checking the activity record and the way people sign in', /checked on \d{4}-\d{2}-\d{2}: \d+ entries, unbroken/.test(m) && /Sign-in/.test(m), m);
   // The administrator fills the organisation and the record.
   const p = await raw(ADMIN, 'PUT', '/api/admin/processing/profile', { legalName: 'Wadi Al Noor Municipality', legalName_ar: 'بلدية وادي النور', contact: 'Privacy office, privacy@example.org', contact_ar: 'مكتب الخصوصية، privacy@example.org', country: 'AE', regimes: ['uae', 'difc'] });
   check('the organisation is saved, its blanks are gone, and the change is a ledger line naming who', p.status === 200 && p.body.drafts.profile.todo.length === 0 && lines('processing.changed', 'profile').at(-1)?.actor === ADMIN && /Aisha/.test(lines('processing.changed', 'profile').at(-1)?.summary), p.body?.drafts?.profile);
@@ -163,6 +164,8 @@ const FLOW = `routine:${flowId}`;
   const judged = task.assessment.headings.filter((h: any) => h.judgement);
   check('necessity, proportionality, risks and measures to address them are left empty', judged.map((h: any) => h.id).join() === 'necessity,proportionality,risks,mitigation' && judged.every((h: any) => h.lines.length === 0), judged);
   check('the factual headings are filled', task.assessment.headings.filter((h: any) => !h.judgement).every((h: any) => h.lines.length > 0));
+  const tech = task.assessment.headings.find((h: any) => h.id === 'technology').lines.map((l: any) => `${l.en} | ${l.ar}`).join(' | ');
+  check("the models a use called are named by their alias, a person's own AI account by its kind and model only", tech.includes('Faraway model (far-1)') && tech.includes("A person's own AI account (openai) · mine-1") && !tech.includes(staffName), tech);
   check('handling Confidential data indicates an assessment', task.assessment.needed && task.assessment.triggers.includes('sensitive'), task.assessment);
   const flow = await rec(FLOW);
   check('a workflow not used yet that acts before a person approves: a new technology and automated processing', flow.assessment.triggers.includes('new') && flow.assessment.triggers.includes('automated') && !flow.assessment.triggers.includes('sensitive'), flow.assessment.triggers);
@@ -201,8 +204,10 @@ let v1 = 0;
   await as(ADMIN, 'PUT', `/api/admin/register/${encodeURIComponent(FLOW)}`, { status: 'retired', reason: 'The renewals team stopped using it.' });
   const r = await rec(FLOW);
   check('retiring the use ends its processing today; the record stays, kept for five years', r?.ended === true && r.endedOn === day && r.keepUntil === Pr.keepUntil(day) && /Ended on/.test(en(field(r, 'period'))), r && [r.ended, r.endedOn, r.keepUntil]);
-  const old = `${Number(day.slice(0, 4)) - 6}${day.slice(4)}`;
-  const recent = `${Number(day.slice(0, 4)) - 4}${day.slice(4)}`;
+  // 29 February has no match six years back, so on that day count from the 28th.
+  const md = day.slice(4) === '-02-29' ? '-02-28' : day.slice(4);
+  const old = `${Number(day.slice(0, 4)) - 6}${md}`;
+  const recent = `${Number(day.slice(0, 4)) - 4}${md}`;
   await as(ADMIN, 'PUT', `/api/admin/processing/records/${encodeURIComponent(FLOW)}`, { endedOn: recent });
   check('ended four years ago: still listed', !!(await rec(FLOW)), recent);
   await as(ADMIN, 'PUT', `/api/admin/processing/records/${encodeURIComponent(FLOW)}`, { endedOn: old });
@@ -248,6 +253,10 @@ let v1 = 0;
   const paras = ar.match(/<w:p>(?:(?!<\/w:p>).)*<w:t[ >](?:(?!<\/w:p>).)*<\/w:p>/g) || [];
   check('the Arabic Word file reads right to left: every paragraph and table', paras.length > 20 && paras.every((x) => x.includes('<w:bidi/>')) && (ar.match(/<w:tbl>/g) || []).length === (ar.match(/<w:bidiVisual\/>/g) || []).length, paras.find((x) => !x.includes('<w:bidi/>'))?.slice(0, 300));
   check('in Arabic, names, dates and numbers are kept in their own order', ar.includes(`⁨${day}⁩`) && ar.includes('⁨Faraway Cloud⁩') && /الإصدار ⁨1⁩/.test(ar), ar.slice(ar.indexOf('الإصدار'), ar.indexOf('الإصدار') + 120));
+  // A `)` closing an Arabic bracket must stay outside the isolate, or Word draws two `)` and no `(`.
+  const difc = ar.indexOf('مركز دبي المالي العالمي');
+  check('in Arabic, the laws that apply keep their brackets: the closing one is outside the isolate', difc > 0 && ar.includes('⁨10⁩)') && !/\)⁩/.test(ar.replace(/⁨[^⁩]*\([^⁩]*\)⁩/g, '')), ar.slice(difc, difc + 160));
+  check('a host in Arabic brackets is isolated inside them; balanced brackets stay inside', Pr.mdt('الجهة (login.example.ae)', 'ar') === 'الجهة \\(⁨login\\.example\\.ae⁩\\)' && Pr.mdt('المادة 25(2)', 'ar') === 'المادة ⁨25\\(2\\)⁩', [Pr.mdt('الجهة (login.example.ae)', 'ar'), Pr.mdt('المادة 25(2)', 'ar')]);
   const enAll = ['docx-en', 'csv-en', 'json-en'].map((x) => got[x].text).join('\n');
   const arAll = ['docx-ar', 'csv-ar', 'json-ar'].map((x) => got[x].text).join('\n');
   check('no file says the organisation complies', !/\bcompl(y|ies|iant|iance)\b/i.test(enAll) && !/ممتثل|امتثال/.test(arAll), (enAll.match(/.{60}\bcompl\w*.{60}/i) || [])[0]);

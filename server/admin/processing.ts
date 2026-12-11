@@ -209,6 +209,18 @@ export function recipientsOf(u: Use, home: Bi, grounds: Map<string, Bi | null>):
 
 const NO_GROUND: Bi = { en: 'no ground recorded', ar: 'لم يُسجَّل سند' };
 /** One transfer in words: "Model X (Cloud outside the UAE): ground …" or "…: no ground recorded". */
+/** One model a use's work called, by its alias. A person's own AI account is named by its kind and model, never by the name its owner gave it. */
+const modelText = (id: string): Bi => {
+  const alias = getAlias(id);
+  if (!alias) return { en: 'A model since removed', ar: 'نموذج أُزيل لاحقًا' };
+  const conn = getConnection(alias.connectionId);
+  if (alias.owner || conn?.owner) {
+    const kind = conn?.kind || 'unknown';
+    return { en: `A person's own AI account (${kind}) · ${alias.model}`, ar: `حساب ذكاء اصطناعي خاص بشخص (${kind}) · ${alias.model}` };
+  }
+  return { en: `${alias.name} (${alias.model})`, ar: `${alias.name} (${alias.model})` };
+};
+
 export const transferText = (r: Recipient): Bi => {
   const g = r.ground || NO_GROUND;
   return { en: `${r.name} (${r.where.en}): ${r.abroad === 'unknown' ? 'check where it runs; ' : ''}${g.en}`, ar: `${r.name} (${r.where.ar}): ${r.abroad === 'unknown' ? 'تحقّقوا من مكان عمله؛ ' : ''}${g.ar}` };
@@ -352,7 +364,7 @@ export function securityMeasures(home: Bi, day: string): Bi[] {
   const chain = verifyChain();
   out.push(
     chain.ok
-      ? { en: `The activity record cannot be changed afterwards: its chain of fingerprints was checked on ${day}, ${chain.checked} entries, unbroken.`, ar: `لا يمكن تغيير سجل النشاط لاحقًا: فُحصت سلسلة بصماته في ${day}، وعدد قيوده ${chain.checked}، ولم تنقطع.` }
+      ? { en: `Any later change to the activity record would show as a break in its chain of fingerprints, checked on ${day}: ${chain.checked} entries, unbroken.`, ar: `أي تغيير لاحق في سجل النشاط يظهر انقطاعًا في سلسلة بصماته، التي فُحصت في ${day}: عدد قيوده ${chain.checked}، ولم تنقطع.` }
       : { en: `The activity record's chain of fingerprints was checked on ${day} and is broken at entry ${chain.brokenAt}. [Find out why before relying on it.]`, ar: `فُحصت سلسلة بصمات سجل النشاط في ${day} ووُجد انقطاع عند القيد ${chain.brokenAt}. [اعرفوا السبب قبل الاعتماد عليه.]` },
   );
   const oidc = getOidc();
@@ -414,8 +426,10 @@ function recordOf(u: Use, f: Fields, home: Bi, grounds: Map<string, Bi | null>, 
     const v = both(f[k], f[`${k}_ar` as TextField]);
     return v ? [v] : [];
   };
+  // Built from the aliases, not from the names the jobs kept: a personal alias carries the name its owner gave it.
+  const models = [...new Map(u.aliasIds.map(modelText).map((b) => [b.en, b])).values()];
   const tech: Bi[] = [
-    { en: `Models: ${u.models.length ? u.models.join(', ') : 'none used yet'}`, ar: `النماذج: ${u.models.length ? u.models.join('، ') : 'لم يُستخدم أي نموذج بعد'}` },
+    { en: `Models: ${models.length ? models.map((b) => b.en).join(', ') : 'none used yet'}`, ar: `النماذج: ${models.length ? models.map((b) => b.ar).join('، ') : 'لم يُستخدم أي نموذج بعد'}` },
     { en: `Tools its work called: ${u.tools.length ? u.tools.join(', ') : 'none yet'}`, ar: `الأدوات التي استدعاها عمله: ${u.tools.length ? u.tools.join('، ') : 'لا شيء بعد'}` },
     OVERSIGHT_TEXT[u.oversight],
   ];
@@ -581,8 +595,21 @@ export function exportJson(d: Drafts, m: VersionMeta, lang: Lang, exportedOn: st
 
 /** Markdown with its marks taken as text, and, in Arabic, names, dates and numbers kept in their own order. */
 const md = (s: string) => s.replace(/\r?\n/g, ' ').replace(/([\\`*_{}[\]()#+\-.!|>~])/g, '\\$1');
-const iso = (s: string, lang: Lang) => (lang === 'ar' && /[A-Za-z0-9]/.test(s) ? s.replace(/([A-Za-z0-9][^؀-ۿ«»،؛]*[A-Za-z0-9)]|[A-Za-z0-9])/g, '⁨$1⁩') : s);
-const mdt = (s: string, lang: Lang) => iso(md(s), lang);
+// A span may end on a `)` whose `(` is outside it, as in «(المرسوم ... لسنة 2021)». That `)` stays outside the isolate,
+// with its escape, or Word draws it unmirrored inside the left-to-right run and shows two `)` and no `(`.
+const iso = (s: string, lang: Lang) =>
+  lang !== 'ar' || !/[A-Za-z0-9]/.test(s)
+    ? s
+    : s.replace(/([A-Za-z0-9][^؀-ۿ«»،؛]*[A-Za-z0-9)]|[A-Za-z0-9])/g, (m) => {
+        let tail = '';
+        while (m.endsWith('\\)') && (m.match(/\(/g) || []).length < (m.match(/\)/g) || []).length) {
+          tail = '\\)' + tail;
+          m = m.slice(0, -2);
+        }
+        return `⁨${m}⁩${tail}`;
+      });
+/** Plain text as Markdown for the Word file, isolated in Arabic. Exported for scripts/processing-check.mts. */
+export const mdt = (s: string, lang: Lang) => iso(md(s), lang);
 
 /** The Word file: the organisation, the security measures, each record as a table, then each assessment indicated. */
 export function exportMarkdown(d: Drafts, m: VersionMeta, lang: Lang, exportedOn: string) {
@@ -715,8 +742,9 @@ export function processingRoutes() {
 
   r.get('/versions', (c) => c.json({ versions: versions() }));
 
-  // A saved version as a file: Word, CSV or JSON, in English or Arabic. Each export is a line in the ledger.
-  r.get('/versions/:version/export', (c) => {
+  // A saved version as a file: Word, CSV or JSON, in English or Arabic. Each export is a line in the ledger, written
+  // once the file is built, so a failed export is not logged. An export changes nothing, so nothing is published.
+  r.get('/versions/:version/export', async (c) => {
     const me = c.get('user');
     const n = Number(c.req.param('version'));
     const v = Number.isInteger(n) ? getVersion(n) : undefined;
@@ -728,29 +756,33 @@ export function processingRoutes() {
     const m = metaOf(v);
     const day = today();
     const name = `sullam-privacy-records-v${v.version}-${v.made_at.slice(0, 10)}-${lang}.${format}`;
-    record({
-      actor: me.id,
-      actorType: 'user',
-      action: 'processing.exported',
-      subject: `version:${v.version}`,
-      summary: `${me.name} exported version ${v.version} of the records of processing and impact assessments (${format === 'docx' ? 'Word' : format.toUpperCase()}, ${lang === 'ar' ? 'Arabic' : 'English'}).`,
-      data: { version: v.version, format, lang, file: name },
-    });
-    publish('global', 'processing.changed', { version: v.version });
+    const logged = () =>
+      record({
+        actor: me.id,
+        actorType: 'user',
+        action: 'processing.exported',
+        subject: `version:${v.version}`,
+        summary: `${me.name} exported version ${v.version} of the records of processing and impact assessments (${format === 'docx' ? 'Word' : format.toUpperCase()}, ${lang === 'ar' ? 'Arabic' : 'English'}).`,
+        data: { version: v.version, format, lang, file: name },
+      });
     c.header('Content-Disposition', `attachment; filename="${name}"`);
     c.header('Cache-Control', 'no-store');
     if (format === 'json') {
+      const body = JSON.stringify(exportJson(d, m, lang, day), null, 2);
+      logged();
       c.header('Content-Type', 'application/json; charset=utf-8');
-      return c.body(JSON.stringify(exportJson(d, m, lang, day), null, 2));
+      return c.body(body);
     }
     if (format === 'csv') {
+      const body = exportCsv(d, m, lang);
+      logged();
       c.header('Content-Type', 'text/csv; charset=utf-8');
-      return c.body(exportCsv(d, m, lang));
+      return c.body(body);
     }
-    return exportDocx(d, m, lang, day).then((buf) => {
-      c.header('Content-Type', 'application/vnd.openxmlformats-officedocument.wordprocessingml.document');
-      return c.body(new Uint8Array(buf));
-    });
+    const buf = await exportDocx(d, m, lang, day);
+    logged();
+    c.header('Content-Type', 'application/vnd.openxmlformats-officedocument.wordprocessingml.document');
+    return c.body(new Uint8Array(buf));
   });
 
   // ---- only administrators below ----------------------------------------------------------------------------
@@ -901,8 +933,10 @@ export function processingRoutes() {
     const b = await json(c);
     const note = str(b.note, 500);
     const at = now();
-    tx(() => {
-      run('UPDATE processing_versions SET signed_by = ?, signed_at = ?, signed_note = ? WHERE version = ? AND signed_at IS NULL', me.id, at, note, v.version);
+    // Another administrator may have signed off between the read above and now: the ledger line is written
+    // only when this request is the one that signed it.
+    const signed = tx(() => {
+      if (Number(run('UPDATE processing_versions SET signed_by = ?, signed_at = ?, signed_note = ? WHERE version = ? AND signed_at IS NULL', me.id, at, note, v.version).changes) !== 1) return false;
       record({
         actor: me.id,
         actorType: 'user',
@@ -911,7 +945,9 @@ export function processingRoutes() {
         summary: `${me.name} signed off version ${v.version} of the records of processing and impact assessments.${note ? ` Note: ${note}` : ''}`,
         data: { version: v.version, note },
       });
+      return true;
     });
+    if (!signed) return bad(c, 'This version is already signed off. Save a new version to sign off changes.', 'اعتُمد هذا الإصدار من قبل. احفظوا إصدارًا جديدًا لاعتماد التغييرات.', 409);
     publish('global', 'processing.changed', { version: v.version });
     return c.json({ versions: versions() });
   });
