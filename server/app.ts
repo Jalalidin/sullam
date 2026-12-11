@@ -107,10 +107,11 @@ const tooLarge = (c: any) => c.json({ error: 'That is too large to send.' }, 413
 const smallBody = bodyLimit({ maxSize: 2 * MB, onError: tooLarge });
 const largeBody = bodyLimit({ maxSize: config.maxUploadMb * MB, onError: tooLarge });
 // Bringing chats in has a limit of its own, never above this one, on its route (server/agent/chat-import.ts).
-// It is the only one there, so that a request sent in pieces is not read on to this one after it is met.
-const OWN_LIMIT = new Set(['/api/me/import/chats']);
+// It is the only one there for the POST that brings them in, so that a request sent in pieces is not read on
+// to this one after it is met. Any other method on that path keeps this one.
+const OWN_LIMIT = new Set(['POST /api/me/import/chats']);
 app.use('*', (c, next) => {
-  if (c.req.method === 'GET' || c.req.method === 'HEAD' || OWN_LIMIT.has(c.req.path)) return next();
+  if (c.req.method === 'GET' || c.req.method === 'HEAD' || OWN_LIMIT.has(`${c.req.method} ${c.req.path}`)) return next();
   const multipart = (c.req.header('content-type') || '').startsWith('multipart/');
   return (multipart || UPLOAD_PATHS.test(c.req.path) ? largeBody : smallBody)(c, next);
 });

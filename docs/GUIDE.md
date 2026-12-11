@@ -286,11 +286,11 @@ and how to grow this into a vector database.
   them as background, never as your request or as its own answers: a step you ask for in one still
   waits for you, and memory does not learn from them. The same file brought in twice adds nothing.
   **Remove this import** deletes what one import brought in (a branch you made from one stays); it
-  goes a part at a time, so Sullam keeps working meanwhile, and one used while it goes stays until you
-  remove the import again. One import per person, brought in or removed, runs at a time. **Download your
+  goes a part at a time, so Sullam keeps working meanwhile, and one Sullam starts work in while it goes
+  stays until you remove the import again. One import per person, brought in or removed, runs at a time. **Download your
   chats** saves all of your conversations as one file that another Sullam can bring in, as sensitive
-  as they were. Conversations you brought in are yours alone: an administrator who opens one, follows
-  it live or asks for its files gets "Conversation not found". Sullam's own work in them stays in the
+  as they were. Conversations you brought in are yours alone: an administrator who opens one or asks
+  for its files gets "Conversation not found", and following it live shows nothing. Sullam's own work in them stays in the
   job records, approvals and the ledger.
 - **Work that finishes properly.** For work with a clear finish, the plan states it ("Done when").
   Before the answer is shown, a separate model call checks it against those points; a missing point

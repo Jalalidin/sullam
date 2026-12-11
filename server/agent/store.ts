@@ -490,11 +490,7 @@ export function cutMessages(threadId: string, fromSeq: number) {
  * skipFts and skipNotices: deleteThreads does these for many conversations at once instead.
  */
 export function deleteThread(id: string, keepWork: boolean, opts: { skipFts?: boolean; skipNotices?: boolean } = {}) {
-  // Its side chats and kept copies, and theirs in turn (a kept copy that was itself edited has copies of its own).
-  const ids = [id];
-  for (let i = 0; i < ids.length && ids.length < 500; i++) {
-    for (const r of all<{ id: string }>("SELECT id FROM threads WHERE (parent_id = ? AND kind = 'side') OR version_of = ?", ids[i], ids[i])) if (!ids.includes(r.id)) ids.push(r.id);
-  }
+  const ids = threadTree(id);
   const marks = ids.map(() => '?').join(',');
   const messages = get<{ n: number }>(`SELECT COUNT(*) AS n FROM messages WHERE thread_id = ?`, id)?.n ?? 0;
   // A branch made from this conversation keeps its copied answers, the work behind them and the files.
@@ -581,6 +577,17 @@ export function deleteThread(id: string, keepWork: boolean, opts: { skipFts?: bo
         run(`DELETE FROM ${t} WHERE thread_id = ?`, up);
       }
   return { threads: ids, messages, work, keepFiles: branched };
+}
+/**
+ * A conversation with its side chats and kept copies, and theirs in turn (a kept copy that was itself edited
+ * has copies of its own): what deleteThread takes with it. It stops collecting at 500.
+ */
+export function threadTree(id: string) {
+  const ids = [id];
+  for (let i = 0; i < ids.length && ids.length < 500; i++) {
+    for (const r of all<{ id: string }>("SELECT id FROM threads WHERE (parent_id = ? AND kind = 'side') OR version_of = ?", ids[i], ids[i])) if (!ids.includes(r.id)) ids.push(r.id);
+  }
+  return ids;
 }
 /**
  * Deletes many conversations, each as deleteThread does, for the caller to run in one transaction (an

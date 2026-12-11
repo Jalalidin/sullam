@@ -355,41 +355,34 @@ const removing = new Set<string>();
 /** Lets other work run between the parts of a large import. */
 const breathe = () => new Promise<void>((resolve) => setImmediate(resolve));
 
-/**
- * Some conversations with the side chats and kept copies a delete takes with each (deleteThread), and
- * theirs in turn: `tree`, for the statement that follows.
- */
-const treeOf = (roots: string) => `WITH RECURSIVE tree(id) AS (
-  ${roots}
-  UNION SELECT t.id FROM threads t JOIN tree ON t.parent_id = tree.id AND t.kind = 'side'
-  UNION SELECT t.id FROM threads t JOIN tree ON t.version_of = tree.id)`;
-/** Those of one import (its id, the person's id), and of one conversation. */
-const IMPORT_TREE = treeOf('SELECT id FROM threads WHERE import_id = ? AND user_id = ?');
-const THREAD_TREE = treeOf('SELECT ?');
+/** Conversations given as one JSON list, for a statement that reads them as `IN (SELECT value FROM json_each(?))`. */
+const IN_LIST = 'IN (SELECT value FROM json_each(?))';
 /** Entries of the search index taken out in one transaction when an import goes. */
 const INDEX_PART = 2_000;
 
 /**
  * Takes out what an import wrote, each conversation as a delete does, a part at a time (IMPORT_LIMITS.chunk
  * conversations or chunkMessages messages) with other work let in between, so that thousands of
- * conversations do not hold Sullam still while they go. A conversation where Sullam started work, or
- * something was said, after the removal began stays as it is, with its place in the search index.
+ * conversations do not hold Sullam still while they go. A conversation where Sullam started work after the
+ * removal began (sending, a side chat and a call all start work) stays as it is, with its place in the
+ * search index.
  */
 async function dropImport(userId: string, importId: string, keepWork: boolean) {
-  // Anything said after this point was said while the import was being removed.
-  const mark = get<{ n: number | null }>('SELECT MAX(rowid) AS n FROM messages')?.n ?? 0;
+  const threads = all<{ id: string; n: number }>('SELECT t.id, (SELECT COUNT(*) FROM messages m WHERE m.thread_id = t.id) AS n FROM threads t WHERE t.import_id = ? AND t.user_id = ?', importId, userId);
+  // Each with what a delete takes with it (S.threadTree, as deleteThread collects it), a part at a time.
+  const trees: string[] = [];
+  for (let i = 0; i < threads.length; i += IMPORT_LIMITS.chunk) {
+    for (const t of threads.slice(i, i + IMPORT_LIMITS.chunk)) trees.push(...S.threadTree(t.id));
+    await breathe();
+  }
   // The search index does not index its conversation column, so deleteThread reads the whole index for each
   // conversation it deletes. Here it is read once, for all of them, and their entries go a part at a time.
-  const indexed = all<{ r: number }>(`${IMPORT_TREE} SELECT rowid AS r FROM messages_fts WHERE thread_id IN (SELECT id FROM tree)`, importId, userId).map((x) => x.r);
+  const indexed = all<{ r: number }>(`SELECT rowid AS r FROM messages_fts WHERE thread_id ${IN_LIST}`, JSON.stringify([...new Set(trees)])).map((x) => x.r);
   for (let i = 0; i < indexed.length; i += INDEX_PART) {
     const part = indexed.slice(i, i + INDEX_PART);
     run(`DELETE FROM messages_fts WHERE rowid IN (${part.map(() => '?').join(',')})`, ...part);
     await breathe();
   }
-  const threads = all<{ id: string; n: number }>('SELECT t.id, (SELECT COUNT(*) FROM messages m WHERE m.thread_id = t.id) AS n FROM threads t WHERE t.import_id = ? AND t.user_id = ?', importId, userId);
-  // Used since the removal began (work going, or something said in it, its side chats or kept copies).
-  const usedSince = (id: string) =>
-    S.threadBusy(id) || !!get("SELECT 1 FROM messages m JOIN threads x ON x.id = m.thread_id WHERE m.rowid > ? AND (x.id = ? OR (x.parent_id = ? AND x.kind = 'side') OR x.version_of = ?) LIMIT 1", mark, id, id, id);
   const kept: string[] = [];
   let removed = 0;
   let files = 0;
@@ -401,10 +394,13 @@ async function dropImport(userId: string, importId: string, keepWork: boolean) {
     }
     const gone = tx(() => {
       const these = part.filter((id) => {
-        if (!usedSince(id)) return true;
+        if (!S.threadBusy(id)) return true;
         kept.push(id);
-        // Back in the search index: what was said there before the removal began.
-        run(`${THREAD_TREE} INSERT INTO messages_fts (content, message_id, thread_id) SELECT content, id, thread_id FROM messages WHERE thread_id IN (SELECT id FROM tree) AND rowid <= ? AND content IS NOT NULL AND content != ''`, id, mark);
+        // Back in the search index, all of it once: what the index holds of it now goes first, so that
+        // nothing said since the removal began (already indexed as it was said) is there twice.
+        const tree = JSON.stringify(S.threadTree(id));
+        run(`DELETE FROM messages_fts WHERE thread_id ${IN_LIST}`, tree);
+        run(`INSERT INTO messages_fts (content, message_id, thread_id) SELECT content, id, thread_id FROM messages WHERE thread_id ${IN_LIST} AND content IS NOT NULL AND content != ''`, tree);
         return false;
       });
       return S.deleteThreads(these, keepWork, { skipFts: true });
@@ -523,7 +519,7 @@ export const listImports = (userId: string) =>
  * "Remove this import": every conversation that import wrote goes, as a delete does (with what was done in
  * them since); a branch made from one stays. Refused while Sullam works in one of them, and while another
  * import of the person's comes in or goes (409). It goes a part at a time (dropImport); a conversation
- * used meanwhile stays, and the import with it, to be removed again later.
+ * Sullam starts work in meanwhile stays, and the import with it, to be removed again later.
  */
 export async function removeImport(u: User, id: string) {
   const imp = getImport(u.id, id);
