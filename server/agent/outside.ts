@@ -42,6 +42,9 @@ export function outsideOf(t: ToolDef, args: any, res: ToolResult): string | null
   return hostOf(args?.url) || 'a web page';
 }
 
+/** How text brought in from another assistant's export is named among what a conversation read from outside. */
+export const importLabel = (from: string) => `Chats imported from ${S.importedFrom(from)}`;
+
 /** Records that this work read outside text; a helper's reading also counts for the work that asked it. */
 export function markOutside(job: { id: string; thread_id?: string | null; parent_job_id?: string | null }, source: string, depth = 0) {
   const src = source.replace(/\s+/g, ' ').trim().slice(0, 120) || 'outside text';
@@ -95,6 +98,9 @@ export function outsideSources(threadId?: string | null, jobId?: string | null):
     const ids = threadLine(threadId);
     const marks = ids.map(() => '?').join(',');
     for (const r of all<{ source: string }>(`SELECT source FROM outside_marks WHERE thread_id IN (${marks}) ORDER BY at DESC LIMIT 12`, ...ids)) found.add(r.source);
+    // A conversation brought in from another assistant (server/agent/chat-import.ts) is outside text from the
+    // start, before any work in it has read it.
+    for (const r of all<{ imported_from: string }>(`SELECT DISTINCT imported_from FROM threads WHERE id IN (${marks}) AND imported_from IS NOT NULL`, ...ids)) found.add(importLabel(r.imported_from));
     if (!found.size) {
       const used = all<{ tool: string }>(`SELECT DISTINCT s.tool AS tool FROM job_steps s JOIN jobs j ON j.id = s.job_id WHERE j.thread_id IN (${marks}) AND s.tool IS NOT NULL AND s.status = 'done'`, ...ids);
       for (const r of used) if (legacy(r.tool)) found.add(getTool(r.tool)?.title.en || r.tool);

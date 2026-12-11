@@ -6,6 +6,7 @@ import path from 'node:path';
 import crypto from 'node:crypto';
 import { config, classRank, type DataClass } from '../config.ts';
 import { can, type User } from '../policy.ts';
+import { get } from '../db.ts';
 import { record } from '../ledger.ts';
 import { imageSize, MIME, noTextReason, parseFile } from '../kb/ingest.ts';
 import { docById, docTitle, MD_KINDS, resolveDoc, userMaySee } from '../kb/store.ts';
@@ -270,12 +271,15 @@ export function addLibrary(u: User, docId: string) {
 
 // ---- access ------------------------------------------------------------------------------------
 
-/** The owner always; an administrator only once it is part of a conversation (to review that conversation). */
+/**
+ * The owner always; an administrator only once it is part of a conversation (to review that conversation),
+ * and not in a conversation the person brought in from another assistant's export, which is theirs alone.
+ */
 export function attachmentFor(u: User, id: string) {
   const a = A.getAttachment(id);
   if (!a) return undefined;
   if (a.user_id === u.id) return a;
-  if (a.thread_id && can(u, 'admin')) return a;
+  if (a.thread_id && can(u, 'admin') && !get('SELECT 1 FROM threads WHERE id = ? AND imported_from IS NOT NULL', a.thread_id)) return a;
   return undefined;
 }
 

@@ -164,7 +164,8 @@ export function nightly(at = new Date()) {
     if (!prefs.enabled || prefs.dream === 'off' || openDream(id)) continue;
     const last = lastDream(id);
     if (last && at.getTime() - Date.parse(last.created_at) < 20 * 3600_000) continue;
-    const fresh = get<{ n: number }>('SELECT COUNT(*) AS n FROM threads WHERE user_id = ? AND updated_at > ?', id, last?.created_at || '')?.n || 0;
+    // A conversation only brought in from another assistant is not new activity: the review skips its text.
+    const fresh = get<{ n: number }>('SELECT COUNT(*) AS n FROM threads t WHERE t.user_id = ? AND t.updated_at > ? AND (t.import_id IS NULL OR EXISTS (SELECT 1 FROM jobs j WHERE j.thread_id = t.id))', id, last?.created_at || '')?.n || 0;
     if (!fresh) continue;
     const user = getUserById(id);
     if (!user || isService(user) || ownBlocked(id)) continue;

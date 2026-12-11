@@ -723,3 +723,13 @@ button.admin-chip { font-family: inherit; cursor: pointer; }
 
 /* Settings → AI notice: room to read the notice while writing it. */
 .admin-notice-input { min-block-size: 220px; }
+/* Settings → General → Bring your chats (ChatImport.tsx): how sensitive, then the file; one line per import. */
+.set-row > .chat-import-acts { flex: none; display: flex; align-items: center; gap: 8px; }
+.chat-import-cls { gap: 4px; padding-inline: 8px; }
+.chat-import-cls .cls { font-size: var(--fs-micro); }
+.set-row > .chat-import-ico { flex: none; color: var(--ink-3); }
+.set-row > .cls { flex: none; }
+@media (max-width: 560px) {
+  .set-row:has(> .chat-import-acts) { flex-wrap: wrap; }
+  .set-row:has(> .chat-import-acts) > .set-txt { flex-basis: 100%; }
+}

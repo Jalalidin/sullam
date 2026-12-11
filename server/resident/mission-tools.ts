@@ -24,11 +24,11 @@ const hoursOf = (a: any) => {
   return Number.isFinite(h) && h >= 0.5 ? Math.min(MISSION_MAX_HOURS, Math.round(h * 2) / 2) : 8;
 };
 
-/** The person's own words in the chat: what the mission is judged against. Never Sullam's or a program's. */
+/** The person's own words in the chat: what the mission is judged against. Never Sullam's or a program's, and never text brought in from another assistant's export. */
 function wordsOf(threadId: string | null | undefined): string[] {
   if (!threadId) return [];
   return A.listMessages(threadId)
-    .filter((m) => m.role === 'user' && !m.meta?.from && m.content.trim())
+    .filter((m) => m.role === 'user' && !m.meta?.from && !m.meta?.imported && m.content.trim())
     .slice(-3)
     .map((m) => m.content.trim().slice(0, 1500));
 }
