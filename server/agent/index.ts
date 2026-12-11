@@ -6,6 +6,7 @@ import { getUserById } from '../auth.ts';
 import { can } from '../policy.ts';
 import { all } from '../db.ts';
 import { router } from './routes.ts';
+import { chatImportRouter } from './chat-import.ts';
 import { registerCoreTools } from './core-tools.ts';
 import { registerHelperTool } from './helpers.ts';
 import { registerReadyTool } from './ready.ts';
@@ -22,7 +23,8 @@ registerTopicGuard('job:', (u, id) => {
 registerTopicGuard('thread:', (u, id) => {
   const t = getThread(id);
   const user = getUserById(u.id);
-  return !!(t && user && (t.user_id === u.id || can(user, 'admin')));
+  // A conversation brought in from another assistant's export is its owner's alone, as on the REST route.
+  return !!(t && user && (t.user_id === u.id || (can(user, 'admin') && !t.imported_from)));
 });
 
 registerSearchProvider('chats', (user, q, limit) => {
@@ -65,6 +67,8 @@ export const feature: Feature = {
     registerHelperTool();
     registerReadyTool();
     api.route('/', router);
+    // Bring your chats (#275): a person's conversations from ChatGPT or Claude, and all of theirs as one file.
+    api.route('/me', chatImportRouter);
   },
   start() {
     // Interrupted work that can carry on is kept; the rest is stopped so nobody waits on it.

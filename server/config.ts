@@ -94,6 +94,8 @@ export interface SullamConfig {
   reading: { readonly ocrOff: boolean; readonly speechOff: boolean };
   /** Largest file upload accepted, in MB (SULLAM_MAX_UPLOAD_MB): any number 0 or more, fractions too. Anything else gives 200 and a warning. */
   maxUploadMb: number;
+  /** Largest ChatGPT or Claude export one chat import reads, in MB, the unzipped conversations file included (SULLAM_MAX_CHAT_IMPORT_MB): same rules as maxUploadMb; 50 unless set. */
+  maxChatImportMb: number;
   /** Backups of the data folder (stage 6D): daily and before an update, `keep` kept. */
   backups: { on: boolean; keep: number };
   // True when the Sullam desktop app started this server for one person on their own computer.
@@ -274,6 +276,7 @@ export const config: SullamConfig = {
     },
   },
   maxUploadMb: sizeOrWarn('SULLAM_MAX_UPLOAD_MB', 'maxUploadMb', raw.maxUploadMb, 200),
+  maxChatImportMb: sizeOrWarn('SULLAM_MAX_CHAT_IMPORT_MB', 'maxChatImportMb', raw.maxChatImportMb, 50),
   backups: {
     on: flag(env.SULLAM_BACKUPS, raw.backups?.on, true),
     keep: Math.max(1, Math.min(60, Number(env.SULLAM_BACKUPS_KEEP ?? raw.backups?.keep ?? 7) || 7)),

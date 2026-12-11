@@ -1,0 +1,41 @@
+[
+  {
+    "uuid": "c1a5e000-0000-4000-8000-000000000001",
+    "name": "Filing a tax return",
+    "created_at": "2024-03-10T09:00:00.000000Z",
+    "updated_at": "2024-03-10T09:30:00.000000Z",
+    "account": { "uuid": "acct-0001" },
+    "chat_messages": [
+      { "uuid": "m-1", "sender": "human", "text": "How do I file my platypusledger return?", "content": [{ "type": "text", "text": "How do I file my platypusledger return?" }], "created_at": "2024-03-10T09:00:05.000000Z", "attachments": [], "files": [{ "file_name": "receipt.pdf" }] },
+      {
+        "uuid": "m-2",
+        "sender": "assistant",
+        "text": "",
+        "content": [
+          { "type": "text", "text": "First gather your income statements." },
+          { "type": "tool_use", "name": "web_search", "input": { "query": "TOOL-CALL filing deadline" } },
+          { "type": "tool_result", "name": "web_search", "content": [{ "type": "text", "text": "TOOL-RESULT: deadline" }] },
+          { "type": "thinking", "thinking": "THINKING-TEXT" },
+          { "type": "text", "text": "Then fill in the form online before the deadline." }
+        ],
+        "created_at": "2024-03-10T09:00:30.000000Z",
+        "new_field_from_the_future": { "a": 1 }
+      },
+      { "uuid": "m-3", "sender": "human", "text": "Thanks!", "created_at": "2024-03-10T09:29:00.000000Z" }
+    ]
+  },
+  {
+    "uuid": "c1a5e000-0000-4000-8000-000000000002",
+    "name": "",
+    "created_at": "2024-04-02T10:00:00.000Z",
+    "updated_at": "2024-04-02T10:03:00.000Z",
+    "chat_messages": [
+      { "uuid": "n-1", "parent_message_uuid": "00000000-0000-4000-8000-000000000000", "sender": "human", "text": "What is a good name for a bakery in Sharjah?", "created_at": "2024-04-02T10:00:00.000Z" },
+      { "uuid": "n-2a", "parent_message_uuid": "n-1", "sender": "assistant", "text": "STALE-ANSWER: Bread Box.", "created_at": "2024-04-02T10:01:00.000Z" },
+      { "uuid": "n-2b", "parent_message_uuid": "n-1", "sender": "assistant", "text": "How about Al Khubz House?", "created_at": "2024-04-02T10:02:00.000Z" },
+      { "uuid": "n-3", "parent_message_uuid": "n-2b", "sender": "human", "text": "I like that one.", "created_at": "2024-04-02T10:03:00.000Z" }
+    ]
+  },
+  { "uuid": "c1a5e000-0000-4000-8000-000000000003", "name": "Broken", "chat_messages": "not a list" },
+  { "uuid": "c1a5e000-0000-4000-8000-000000000004", "name": "Empty", "created_at": "2024-05-01T00:00:00Z", "chat_messages": [] }
+]

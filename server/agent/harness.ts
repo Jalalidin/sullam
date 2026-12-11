@@ -3,7 +3,7 @@
 // Authority is decided here and in policy.ts, never by the model. Every step is stored and
 // published, so the person sees plain-language progress ("Searched the library", "Waiting for
 // Khalid to approve") and an auditor can replay it later.
-import { markOutside } from './outside.ts';
+import { importLabel, markOutside } from './outside.ts';
 import { actLevel } from './level.ts';
 import { rungNow, underCheck } from './rules.ts';
 import { missionOf } from './missions.ts';
@@ -720,6 +720,11 @@ async function runChat(rt: Runtime, hist: { msgs: ChatMessage[]; saved: number }
     ledger({ actor: job.user_id, actorType: 'agent', action: 'job.started', subject: job.id, deskId: job.desk_id, jobId: job.id, summary: `${rt.user.name} started: ${workName(job)}`, data: { origin: job.origin, rung: rt.rung, attachments: rt.attachments.map((a) => a.id), ...(job.mandate?.skills?.length ? { skills: (job.mandate.skills as SkillBrief[]).map((s) => s.slug) } : {}) } });
     for (const s of (job.mandate?.skills || []) as SkillBrief[])
       addStep(rt, { kind: 'note', verb: 'skill', title: `Using the “${s.name.en}” skill`, titleAr: `يستخدم مهارة «${s.name.ar || s.name.en}»`, detail: `/${s.slug}`, status: 'done' });
+    // A conversation brought in from another assistant (or a branch of one): its text is handled at the class
+    // the person gave the import, and it counts as outside text, so nothing in it acts as an instruction.
+    const own = job.thread_id ? S.getThread(job.thread_id) : undefined;
+    if (own?.data_class) touch(rt, own.data_class as DataClass);
+    if (own?.imported_from) markOutside(job, importLabel(own.imported_from));
     const att = rt.attachments.length ? readAttachments(rt, aliasId) : { text: '', images: [] };
     // A web page the person attached is outside text like one Sullam read itself (server/agent/outside.ts).
     for (const a of rt.attachments) if (a.kind === 'link') markOutside(job, (() => { try { return new URL(a.final_url || a.url || '').hostname.replace(/^www\./, ''); } catch { return 'an attached link'; } })());

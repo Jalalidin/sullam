@@ -171,7 +171,8 @@ export async function noticeJob(jobId: string): Promise<NoticeRow[]> {
   if (!thread || thread.desk_id || !['chat', 'branch', 'side'].includes(thread.kind)) return [];
   const userId = job.user_id;
   if (!getUserById(userId) || !getPrefs(userId).noticing || R.isPaused(userId) || stopActive() || underPressure()) return [];
-  const msgs = S.listMessages(thread.id).filter((m) => m.role === 'user');
+  // Text brought in from another assistant's export was said elsewhere: never read as the person's message here.
+  const msgs = S.listMessages(thread.id).filter((m) => m.role === 'user' && !m.meta?.imported);
   const mine = msgs.find((m) => m.job_id === job.id);
   if (!mine || (mine.meta as any)?.secondOpinion) return [];
   const text = mine.content.slice(0, 1500);

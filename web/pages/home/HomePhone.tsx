@@ -56,7 +56,7 @@ export function HomePhone({ wide = false, onContent }: { wide?: boolean; onConte
   const chats = useApi<{ threads: Chat[] }>(wide ? null : 'threads?limit=6&projects=none');
   useEvents(me?.user ? [`user:${me.user.id}`] : null, (ev) => {
     // thread.row is for the sidebar's list: what it says also comes as job.updated or thread.changed.
-    if ((/^(approval|question|thread|job|reminder|notice|notification)\./.test(ev.type) && ev.type !== 'thread.row') || ev.type === 'job.done') {
+    if ((/^(approval|question|threads?|job|reminder|notice|notification)\./.test(ev.type) && ev.type !== 'thread.row') || ev.type === 'job.done') {
       void page.reload(true);
       void today.reload(true);
       if (!wide) void chats.reload(true);

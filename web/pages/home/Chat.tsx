@@ -24,7 +24,7 @@ import { MadeFiles, MessageAttachments } from '../../agent/attachments.tsx';
 import { ConnectModel, nameList, stillChecking } from '../../shell/ConnectModel.tsx';
 import { forSpeech } from '../../voice/speech.ts';
 import { MoveToProject, projectsChanged, useProjects } from '../../shell/Projects.tsx';
-import { archiveChat, deleteChat } from '../../shell/chats.tsx';
+import { archiveChat, deleteChat, importedLabel } from '../../shell/chats.tsx';
 import { NoticeCards, type Notice } from '../../agent/NoticeCards.tsx';
 
 interface Message {
@@ -86,7 +86,7 @@ export interface AgentSlot {
   note: ReactNode;
 }
 interface ThreadData {
-  thread: { id: string; title: string; desk_id: string | null; pinned: number; user_id: string; kind: ThreadKind; parent_id: string | null; branch_seq: number | null; /** Set on a copy kept from before an edit. */ version_of?: string | null; /** The project it sits in (server/projects). */ project_id: string | null };
+  thread: { id: string; title: string; desk_id: string | null; pinned: number; user_id: string; kind: ThreadKind; parent_id: string | null; branch_seq: number | null; /** Set on a copy kept from before an edit. */ version_of?: string | null; /** The project it sits in (server/projects). */ project_id: string | null; /** Brought in from another assistant's export, or a branch of such a conversation. */ imported_from?: string | null };
   /** The conversation this one was branched from, or is a side chat of. */
   parent?: { id: string; title: string; kind: ThreadKind } | null;
   sides?: { id: string }[];
@@ -719,6 +719,12 @@ export function ChatPage({ id, variant = 'page', agent }: { id: string; variant?
           >
             <Icon name="shield-alert" size={narrow ? 15 : 12} />
             {!narrow && t('Read outside text', 'قرأت نصًا خارجيًا')}
+          </span>
+        )}
+        {!!data.thread.imported_from && (
+          <span className={narrow ? 'muted row' : 'badge outline'} title={t('What was said there came from its export. Sullam reads it as background, never as a request.', 'ما قيل هنا جاء من تصديره. يقرؤه سُلّم كخلفية، لا كطلب أبدًا.')}>
+            <Icon name="import" size={narrow ? 15 : 12} />
+            {narrow ? <span className="sr-only">{importedLabel(data.thread.imported_from, t)}</span> : importedLabel(data.thread.imported_from, t)}
           </span>
         )}
         {(kind === 'task' || kind === 'agent') && (

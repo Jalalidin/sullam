@@ -278,6 +278,20 @@ and how to grow this into a vector database.
   started or finished name its kind ("a request in a conversation"), not the words of the request;
   Activity shows the request's title beside them only while the work itself is still there. On a team
   installation the record of the work stays in Activity and the Ledger for whoever must answer for it.
+- **Bringing your chats in, and taking them out.** Settings → General → Bring your chats takes the
+  export ChatGPT or Claude sends you (the .zip, or the conversations.json inside it, up to 50 MB unless
+  `maxChatImportMb` says otherwise). Each conversation comes in as one of yours, with its title and
+  dates and a mark saying where it came from, holding only what you and that assistant said along the
+  branch you left it on. You choose how sensitive they are, never above your clearance. Sullam reads
+  them as background, never as your request or as its own answers: a step you ask for in one still
+  waits for you, and memory does not learn from them. The same file brought in twice adds nothing.
+  **Remove this import** deletes what one import brought in (a branch you made from one stays); it
+  goes a part at a time, so Sullam keeps working meanwhile, and one Sullam starts work in while it goes
+  stays until you remove the import again. One import per person, brought in or removed, runs at a time. **Download your
+  chats** saves all of your conversations as one file that another Sullam can bring in, as sensitive
+  as they were. Conversations you brought in are yours alone: an administrator who opens one or asks
+  for its files gets "Conversation not found", and following it live shows nothing. Sullam's own work in them stays in the
+  job records, approvals and the ledger.
 - **Work that finishes properly.** For work with a clear finish, the plan states it ("Done when").
   Before the answer is shown, a separate model call checks it against those points; a missing point
   that more work could meet goes back for one more round, and anything still missing is listed under

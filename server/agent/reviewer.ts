@@ -148,11 +148,12 @@ const inert = (s: string) => s.replace(/</g, '\\u003c');
 
 /**
  * The person's own messages in this conversation: never what a routine, an agent, another program or Sullam
- * itself wrote. In a mission, the words they wrote in the chat it started from come first.
+ * itself wrote, and never text brought in from another assistant's export (said elsewhere, not a request
+ * here). In a mission, the words they wrote in the chat it started from come first.
  */
 export function personWords(rt: Pick<Runtime, 'job'>): string[] {
   const msgs = rt.job.thread_id ? S.listMessages(rt.job.thread_id) : [];
-  const here = msgs.filter((m) => m.role === 'user' && !m.meta?.from && m.content.trim()).map((m) => capText(m.content.trim(), 1500));
+  const here = msgs.filter((m) => m.role === 'user' && !m.meta?.from && !m.meta?.imported && m.content.trim()).map((m) => capText(m.content.trim(), 1500));
   const before = missionOf(rt.job)?.words.map((w) => capText(w, 1500)) || [];
   return [...before, ...here].slice(-12);
 }
