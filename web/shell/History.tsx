@@ -101,11 +101,14 @@ export function History({ route }: { route: Route }) {
     (ev) => {
       if (ev.type === 'thread.row') patch((list, rule) => patchRows(list, ev.data as RowLike, rule));
       else if (ev.type === 'thread.deleted') patch((list, rule) => dropRow(list, ev.data?.id, rule));
+      // Many at once (chats brought in, or an import removed): both lists are read again, once.
+      else if (ev.type === 'threads.changed') reloadSoon();
     },
     !!userId,
   );
   // On the live line (when it first comes up, and after a drop): what changed before is read once. Changes
-  // made on this page (rename, pin, archive, branch, a move) come back as thread.row or thread.deleted.
+  // made on this page (rename, pin, archive, branch, a move) come back as thread.row or thread.deleted, and
+  // many at once (an import) as threads.changed.
   useOnReconnect(reloadSoon);
   const current = route.path.startsWith('/chat/') || route.path.startsWith('/meeting/') ? route.parts[1] : null;
 

@@ -535,6 +535,44 @@ check('deleting the branch then removes the work it still showed', !S.getJob(q.j
   const { topicAllowed } = await import('../server/events.ts');
   check('an administrator cannot follow an imported conversation live; its owner can', !topicAllowed({ id: ADMIN }, `thread:${herbs.id}`) && topicAllowed({ id: KHALID }, `thread:${herbs.id}`));
 
+  // One import at a time for each person, and a size limit of its own.
+  const { config } = await import('../server/config.ts');
+  CI.importsRunning.add(KHALID);
+  const twice = await bring(KHALID, 'conversations.json', fixture('claude-conversations.json'));
+  const twiceAr = await (async () => {
+    CI.importsRunning.add(NOURA);
+    try {
+      return await bring(NOURA, 'conversations.json', fixture('claude-conversations.json'));
+    } finally {
+      CI.importsRunning.delete(NOURA);
+    }
+  })();
+  const removeWhile = await fails(() => as(KHALID, 'DELETE', `/api/me/imports/${claude.body.import.id}`));
+  CI.importsRunning.delete(KHALID);
+  check('a second import while one of the person’s is still coming in is refused, in plain words', twice.status === 409 && /still being brought in/.test(twice.body.error) && twiceAr.status === 409 && /ما زال استيرادك الآخر/.test(twiceAr.body.error), [twice, twiceAr]);
+  check('… and so is removing an import meanwhile', /409/.test(removeWhile) && !!S.getThread(tax.id), removeWhile);
+  const before = rows('SELECT 1 FROM chat_imports').length;
+  const limit = config.maxChatImportMb;
+  config.maxChatImportMb = 2000 / (1024 * 1024); // 2,000 bytes
+  const big = await bring(KHALID, 'conversations.json', fixture('chatgpt-conversations.json'));
+  const bomb = new JSZip();
+  bomb.file('conversations.json', JSON.stringify([{ uuid: 'big', name: 'Big', chat_messages: [{ sender: 'human', text: 'a'.repeat(50_000) }] }]));
+  const bigZip = await bring(KHALID, 'export.zip', await bomb.generateAsync({ type: 'uint8array', compression: 'DEFLATE' }));
+  config.maxChatImportMb = limit;
+  check('an export over the chat import limit is refused, a zip by what it unpacks to, and nothing is written', big.status === 413 && /larger than/.test(big.body.error) && bigZip.status === 413 && rows('SELECT 1 FROM chat_imports').length === before, [big, bigZip]);
+  check('the limit is the import’s own, smaller than the upload limit by default', limit === 50 && config.maxUploadMb >= limit, { limit, upload: config.maxUploadMb });
+  check('after a refusal the person can import again', (await bring(KHALID, 'conversations.json', fixture('chatgpt-conversations.json'))).body.added === 0);
+
+  // The person's open pages are told once that their list changed, after an import and after a removal.
+  const told: any[] = [];
+  const { subscribe: listen } = await import('../server/events.ts');
+  const stop = listen([`user:${SARA}`], (ev) => ev.type.startsWith('thread') && told.push(ev));
+  const many = await CI.importChats(getUserById(SARA)!, CI.parseExport(Array.from({ length: 5 }, (_, i) => ({ uuid: `told-${i}`, name: `Told ${i}`, chat_messages: [{ sender: 'human', text: `Hello ${i}` }] }))), 'internal');
+  const afterImport = told.length;
+  CI.removeImport(getUserById(SARA)!, many.import!.id);
+  stop();
+  check('an import and its removal each tell the person’s pages once that the list changed', afterImport === 1 && told.length === 2 && told.every((e) => e.type === 'threads.changed'), told.map((e) => e.type));
+
   // The record says it happened, how much and from where: never what was said.
   const rec = rows<any>("SELECT * FROM ledger WHERE action = 'chats.imported' AND subject = ?", gpt.body.import.id);
   check(

@@ -135,7 +135,7 @@ check('saying something in passing saves nothing by itself', (await as(NOURA, 'G
       ],
     },
   ]);
-  CI.importChats(getUserById(NOURA)!, parsed, 'internal');
+  await CI.importChats(getUserById(NOURA)!, parsed, 'internal');
 }
 const mr = await review(NOURA);
 check('the review never learns from what a routine or another program sent', !JSON.stringify(mr.open?.changes || []).match(/pharmacist|French/), mr.open?.changes);

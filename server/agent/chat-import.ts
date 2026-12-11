@@ -14,8 +14,10 @@
 //   model's view it is background in a block of its own (upkeep.ts importedBlock); a conversation that holds
 //   it counts as having read outside text (outside.ts), so what would stand after it waits for the person;
 //   the memory review skips it (memory/dream.ts) and its addresses are not taken as the person's ask.
-// The file is read defensively: within the upload limit, unknown fields ignored, a conversation that cannot
-// be read is skipped and counted, never the reason the whole import fails.
+// The file is read defensively: within a size limit of its own (maxChatImportMb, 50 MB unless set; the
+// upload limit still applies first), unknown fields ignored, a conversation that cannot be read is skipped
+// and counted, never the reason the whole import fails. One person brings in one file at a time, and it is
+// written a part at a time, so a large export does not hold the database for everyone else.
 import crypto from 'node:crypto';
 import { Hono } from 'hono';
 import JSZip from 'jszip';
@@ -42,6 +44,9 @@ export const IMPORT_LIMITS = {
   /** Messages brought in by one file, all conversations together. */
   total: 500_000,
   title: 120,
+  /** Conversations written in one transaction (fewer when they hold chunkMessages messages); other work runs between parts. */
+  chunk: 200,
+  chunkMessages: 20_000,
 };
 
 export class ChatImportError extends Error {
@@ -54,10 +59,13 @@ export class ChatImportError extends Error {
     this.status = status;
   }
 }
-/** The upload limit (config.maxUploadMb) in bytes. */
-const MAX_UPLOAD_BYTES = config.maxUploadMb * 1024 * 1024;
+const MB = 1024 * 1024;
+/** The largest export one import reads, in bytes, unzipped size included (config.maxChatImportMb, 50 MB unless set). */
+const maxImportBytes = () => config.maxChatImportMb * MB;
+const mbText = () => String(Math.round(config.maxChatImportMb * 10) / 10);
 const NOT_EXPORT = () => new ChatImportError('This file is not a ChatGPT or Claude export. Choose the .zip the app sent you, or the conversations file inside it.', 'هذا الملف ليس تصديرًا من ChatGPT أو Claude. اختر ملف ‎.zip‎ الذي أرسله التطبيق، أو ملف المحادثات الذي بداخله.');
-const TOO_LARGE = () => new ChatImportError(`The file is larger than ${Math.round(MAX_UPLOAD_BYTES / 1024 / 1024)} MB.`, `الملف أكبر من ${Math.round(MAX_UPLOAD_BYTES / 1024 / 1024)} ميغابايت.`, 413);
+const TOO_LARGE = () => new ChatImportError(`The file is larger than ${mbText()} MB, the most one import reads.`, `الملف أكبر من ${mbText()} ميغابايت، وهو أكثر ما يقرؤه استيراد واحد.`, 413);
+const BUSY = () => new ChatImportError('Your other import is still being brought in. Try again when it is done.', 'ما زال استيرادك الآخر قيد الإحضار. حاول مرة أخرى عند انتهائه.', 409);
 
 export interface ParsedMessage {
   role: 'user' | 'assistant';
@@ -220,7 +228,7 @@ export function parseExport(data: unknown): ParsedExport {
   else throw NOT_EXPORT();
   if (!items.length) throw new ChatImportError('There are no conversations in this file.', 'لا توجد محادثات في هذا الملف.');
   if (items.length > IMPORT_LIMITS.conversations)
-    throw new ChatImportError(`The file has more than ${IMPORT_LIMITS.conversations.toLocaleString('en')} conversations, more than one import can bring in.`, `في الملف أكثر من ${IMPORT_LIMITS.conversations} محادثة، وهذا أكثر مما يحمله استيراد واحد.`, 413);
+    throw new ChatImportError(`The file has more than ${IMPORT_LIMITS.conversations.toLocaleString('en')} conversations, more than one import can bring in.`, `في الملف أكثر من ${IMPORT_LIMITS.conversations.toLocaleString('en')} محادثة، وهذا أكثر مما يحمله استيراد واحد.`, 413);
   if (!source) {
     const sample = items.slice(0, 50).filter(isObj);
     const gpt = sample.filter((c) => isObj(c.mapping)).length;
@@ -248,7 +256,7 @@ export function parseExport(data: unknown): ParsedExport {
   return { source, chats, skipped };
 }
 
-/** The conversations file inside an export's zip, read a piece at a time and stopped at the upload limit. */
+/** The conversations file inside an export's zip, read a piece at a time and stopped at the import's size limit. */
 async function fromZip(buf: Buffer): Promise<string> {
   let zip: JSZip;
   try {
@@ -260,8 +268,10 @@ async function fromZip(buf: Buffer): Promise<string> {
     .filter((f) => !f.dir && /(^|\/)conversations\.json$/i.test(f.name) && !/(^|\/)__MACOSX\//.test(f.name))
     .sort((a, b) => a.name.split('/').length - b.name.split('/').length)[0];
   if (!entry) throw new ChatImportError('There is no conversations file in this zip. Choose the export ChatGPT or Claude sent you.', 'لا يوجد ملف محادثات في هذا الملف المضغوط. اختر التصدير الذي أرسله إليك ChatGPT أو Claude.');
+  // An early refusal only: _data is JSZip's own, not part of its interface, and may go in a later version.
+  // The real guard is the byte count on the stream below.
   const declared = Number((entry as any)._data?.uncompressedSize);
-  if (Number.isFinite(declared) && declared > MAX_UPLOAD_BYTES) throw TOO_LARGE();
+  if (Number.isFinite(declared) && declared > maxImportBytes()) throw TOO_LARGE();
   // What the zip says about its size is not trusted: the inflating stops at the limit whatever it said.
   const chunks: Buffer[] = [];
   let size = 0;
@@ -269,7 +279,7 @@ async function fromZip(buf: Buffer): Promise<string> {
     const s = entry.nodeStream('nodebuffer');
     s.on('data', (d: Buffer) => {
       size += d.length;
-      if (size > MAX_UPLOAD_BYTES) {
+      if (size > maxImportBytes()) {
         s.pause();
         (s as any).destroy?.();
         reject(TOO_LARGE());
@@ -285,7 +295,7 @@ async function fromZip(buf: Buffer): Promise<string> {
 
 /** What an uploaded file holds: a zip's conversations file, or the file itself, as JSON. */
 export async function readExport(buf: Buffer): Promise<unknown> {
-  if (buf.length > MAX_UPLOAD_BYTES) throw TOO_LARGE();
+  if (buf.length > maxImportBytes()) throw TOO_LARGE();
   const zip = buf.length >= 4 && buf[0] === 0x50 && buf[1] === 0x4b && buf[2] === 0x03 && buf[3] === 0x04;
   const text = (zip ? await fromZip(buf) : buf.toString('utf8')).replace(/^﻿/, '');
   try {
@@ -331,13 +341,20 @@ export function importClass(u: User, asked: unknown): DataClass {
   return asked as DataClass;
 }
 
+/** People whose import is being read or written now: one at a time each (a second answers 409). */
+export const importsRunning = new Set<string>();
+/** Lets other work run between the parts of a large import. */
+const breathe = () => new Promise<void>((resolve) => setImmediate(resolve));
+
 /**
- * Writes the conversations of a parsed export as the person's own, all in one go: each as a conversation
- * of theirs with its title and dates from the export, and its messages in order, marked as imported.
- * A conversation already brought in (the same id from the same app) is left as it is, so the same file
- * brought in twice adds nothing. Starts no work and asks nothing: it only stores what was said.
+ * Writes the conversations of a parsed export as the person's own: each as a conversation of theirs with
+ * its title and dates from the export, and its messages in order, marked as imported. A conversation
+ * already brought in (the same id from the same app) is left as it is, so the same file brought in twice
+ * adds nothing. It is written a part at a time (IMPORT_LIMITS.chunk), with other work let in between; if a
+ * part fails, what this import wrote is taken out again. Starts no work and asks nothing: it only stores
+ * what was said.
  */
-export function importChats(u: User, parsed: ParsedExport, dataClass: DataClass): ImportOutcome {
+export async function importChats(u: User, parsed: ParsedExport, dataClass: DataClass): Promise<ImportOutcome> {
   const have = new Set(all<{ import_key: string }>('SELECT import_key FROM threads WHERE user_id = ? AND import_key IS NOT NULL', u.id).map((r) => r.import_key));
   // From Sullam's own export, a conversation of this person's that is still here is not brought in again.
   const stillHere = (key: string) => key.startsWith('sullam:') && !!get('SELECT 1 FROM threads WHERE id = ? AND user_id = ?', key.slice(7), u.id);
@@ -364,38 +381,55 @@ export function importChats(u: User, parsed: ParsedExport, dataClass: DataClass)
   const id = uid('ci_');
   const at = now();
   const messages = fresh.reduce((n, c) => n + c.messages.length, 0);
-  tx(() => {
-    run('INSERT INTO chat_imports (id, user_id, source, data_class, conversations, messages, skipped, created_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?)', id, u.id, parsed.source, dataClass, fresh.length, messages, parsed.skipped, at);
-    const meta = J({ imported: parsed.source });
-    for (const c of fresh) {
-      const tid = uid('th_');
-      const created = c.created || c.messages[0].at || at;
-      const updated = c.updated || c.messages[c.messages.length - 1].at || created;
-      // Its own title, or else the start of what the person first said, as a new conversation is named.
-      const first = c.messages.find((m) => m.role === 'user') || c.messages[0];
-      const title = cut((c.title || first.text).replace(/\s+/g, ' ').trim(), c.title ? IMPORT_LIMITS.title : 70);
-      // Seen as of now: what was said there is not a new answer waiting to be read.
-      run(
-        "INSERT INTO threads (id, user_id, title, kind, title_auto, archived, import_id, import_key, imported_from, data_class, created_at, updated_at, seen_at) VALUES (?, ?, ?, 'chat', 0, 0, ?, ?, ?, ?, ?, ?, ?)",
-        tid,
-        u.id,
-        title,
-        id,
-        c.key,
-        parsed.source,
-        classOf(c),
-        created,
-        updated,
-        at > updated ? at : updated,
-      );
-      let seq = 0;
-      let when = created;
-      for (const m of c.messages) {
-        when = m.at || when;
-        run('INSERT INTO messages (id, thread_id, seq, role, content, meta_json, created_at) VALUES (?, ?, ?, ?, ?, ?, ?)', uid('msg_'), tid, ++seq, m.role, m.text, meta, when);
-      }
+  const meta = J({ imported: parsed.source });
+  const write = (c: ParsedChat) => {
+    const tid = uid('th_');
+    const created = c.created || c.messages[0].at || at;
+    const updated = c.updated || c.messages[c.messages.length - 1].at || created;
+    // Its own title, or else the start of what the person first said, as a new conversation is named.
+    const first = c.messages.find((m) => m.role === 'user') || c.messages[0];
+    const title = cut((c.title || first.text).replace(/\s+/g, ' ').trim(), c.title ? IMPORT_LIMITS.title : 70);
+    // Seen as of now: what was said there is not a new answer waiting to be read.
+    run(
+      "INSERT INTO threads (id, user_id, title, kind, title_auto, archived, import_id, import_key, imported_from, data_class, created_at, updated_at, seen_at) VALUES (?, ?, ?, 'chat', 0, 0, ?, ?, ?, ?, ?, ?, ?)",
+      tid,
+      u.id,
+      title,
+      id,
+      c.key,
+      parsed.source,
+      classOf(c),
+      created,
+      updated,
+      at > updated ? at : updated,
+    );
+    let seq = 0;
+    let when = created;
+    for (const m of c.messages) {
+      when = m.at || when;
+      run('INSERT INTO messages (id, thread_id, seq, role, content, meta_json, created_at) VALUES (?, ?, ?, ?, ?, ?, ?)', uid('msg_'), tid, ++seq, m.role, m.text, meta, when);
     }
-  });
+  };
+  run('INSERT INTO chat_imports (id, user_id, source, data_class, conversations, messages, skipped, created_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?)', id, u.id, parsed.source, dataClass, fresh.length, messages, parsed.skipped, at);
+  try {
+    let part: ParsedChat[] = [];
+    let size = 0;
+    for (const [i, c] of fresh.entries()) {
+      part.push(c);
+      size += c.messages.length;
+      if (part.length < IMPORT_LIMITS.chunk && size < IMPORT_LIMITS.chunkMessages && i < fresh.length - 1) continue;
+      const these = part;
+      tx(() => these.forEach(write));
+      part = [];
+      size = 0;
+      if (i < fresh.length - 1) await breathe();
+    }
+  } catch (e) {
+    // Half an import is not left behind: what it wrote so far goes, and the person can try again.
+    for (const r of all<{ id: string }>('SELECT id FROM threads WHERE import_id = ? AND user_id = ?', id, u.id)) S.deleteThread(r.id, false);
+    run('DELETE FROM chat_imports WHERE id = ?', id);
+    throw e;
+  }
   // The record says that it happened, from where and how much: never a title or a word of what was said.
   record({
     actor: u.id,
@@ -405,6 +439,8 @@ export function importChats(u: User, parsed: ParsedExport, dataClass: DataClass)
     summary: `${u.name} brought in ${fresh.length === 1 ? '1 conversation' : `${fresh.length} conversations`} from ${S.importedFrom(parsed.source)}`,
     data: { source: parsed.source, conversations: fresh.length, messages, already, skipped: parsed.skipped, above, dataClass },
   });
+  // One word to the person's open pages that their list changed, not one per conversation (there may be thousands).
+  publish(`user:${u.id}`, 'threads.changed', { import: id });
   return { ...base, import: getImport(u.id, id)!, added: fresh.length, messages };
 }
 
@@ -420,6 +456,8 @@ export const listImports = (userId: string) =>
 export function removeImport(u: User, id: string) {
   const imp = getImport(u.id, id);
   if (!imp) throw new ChatImportError('That import is not here any more.', 'لم يعد هذا الاستيراد موجودًا.', 404);
+  // Not while one of theirs is still being written: it could be this one, half written.
+  if (importsRunning.has(u.id)) throw BUSY();
   const ids = all<{ id: string }>('SELECT id FROM threads WHERE import_id = ? AND user_id = ?', id, u.id).map((r) => r.id);
   if (ids.some((t) => S.threadBusy(t)))
     throw new ChatImportError('Sullam is still working in one of these conversations. Stop it first, then remove the import.', 'ما زال سُلّم يعمل في إحدى هذه المحادثات. أوقفه أولًا ثم أزل الاستيراد.', 409);
@@ -428,9 +466,10 @@ export function removeImport(u: User, id: string) {
   for (const t of ids) {
     const gone = S.deleteThread(t, keepWork);
     if (!keepWork && !gone.keepFiles) files += removeThreadFiles(gone.threads);
-    publish(`user:${u.id}`, 'thread.deleted', { id: t });
   }
   run('DELETE FROM chat_imports WHERE id = ?', id);
+  // One word to the person's open pages, as after an import, not one per conversation.
+  publish(`user:${u.id}`, 'threads.changed', { import: id });
   record({ actor: u.id, actorType: 'user', action: 'chats.import_removed', subject: id, summary: `${u.name} removed ${ids.length === 1 ? '1 conversation' : `${ids.length} conversations`} brought in from ${S.importedFrom(imp.source)}`, data: { source: imp.source, conversations: ids.length, files } });
   return { removed: ids.length, threads: ids };
 }
@@ -491,17 +530,25 @@ const brief = (r: ChatImportRow & { left?: number }) => ({ id: r.id, source: r.s
 /** A ChatGPT or Claude export (file field "file"), and how sensitive it is (field "dataClass"). */
 chatImportRouter.post('/import/chats', async (c) => {
   const u = c.get('user');
+  // One at a time for each person: a second file waits until the first is in (409).
+  if (importsRunning.has(u.id)) return fail(c, u, BUSY());
+  importsRunning.add(u.id);
   try {
+    // Refused before the form is read when the request alone is already too large (a megabyte for the form's own parts).
+    const sent = Number(c.req.header('content-length'));
+    if (Number.isFinite(sent) && sent > maxImportBytes() + MB) throw TOO_LARGE();
     const body = await c.req.parseBody().catch(() => null);
     const f = body?.file;
     if (!f || typeof f === 'string') throw new ChatImportError('Choose the export file to bring in.', 'اختر ملف التصدير الذي تريد إحضاره.');
-    if (f.size > MAX_UPLOAD_BYTES) throw TOO_LARGE();
+    if (f.size > maxImportBytes()) throw TOO_LARGE();
     const dataClass = importClass(u, body?.dataClass);
     const parsed = parseExport(await readExport(Buffer.from(await f.arrayBuffer())));
-    const r = importChats(u, parsed, dataClass);
+    const r = await importChats(u, parsed, dataClass);
     return c.json({ import: r.import ? brief(r.import) : null, source: r.source, added: r.added, messages: r.messages, already: r.already, skipped: r.skipped, above: r.above });
   } catch (e) {
     return fail(c, u, e);
+  } finally {
+    importsRunning.delete(u.id);
   }
 });
 
