@@ -1,4 +1,4 @@
-// Settings → General → "Bring your chats" (#275): the person's conversations from ChatGPT or Claude come in
+// Settings → General → "Bring your chats" (issue 275): the person's conversations from ChatGPT or Claude come in
 // from the export those apps send them, each import can be removed as a whole, and all of their own
 // conversations can be downloaded as one file that Sullam reads back the same way.
 import { useRef, useState } from 'react';
