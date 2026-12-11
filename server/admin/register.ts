@@ -7,7 +7,7 @@
 // /api/admin/register: administrators and auditors read and export it; only administrators change it.
 // The export holds no message text: no prompt, answer, goal brief or conversation, only names and the facts below.
 import { Hono, type Context } from 'hono';
-import { all, get, run, now, registerMigration, P, J } from '../db.ts';
+import { all, get, run, now, registerMigration, tx, P, J } from '../db.ts';
 import { listPeople, requirePerm, type AppEnv } from '../auth.ts';
 import { can, RUNG_LABEL, type Rung } from '../policy.ts';
 import { classRank, DATA_CLASSES, type DataClass } from '../config.ts';
@@ -612,31 +612,33 @@ export function registerRoutes() {
     };
     const LABEL: Record<(typeof FIELDS)[number], string> = { purpose: 'purpose', purpose_ar: 'Arabic purpose', owner: 'owner', tier: 'risk tier', status: 'status', reviewed_on: 'last review', review_due: 'next review' };
     const parts = changed.map((f) => `${LABEL[f]} ${words[f](before)} → ${words[f](next)}`);
-    const at = now();
-    run(
-      `INSERT INTO ai_register (key, name_json, purpose, purpose_ar, owner, tier, status, reviewed_on, review_due, updated_by, updated_at) VALUES (?,?,?,?,?,?,?,?,?,?,?)
-       ON CONFLICT(key) DO UPDATE SET name_json = excluded.name_json, purpose = excluded.purpose, purpose_ar = excluded.purpose_ar, owner = excluded.owner, tier = excluded.tier,
-       status = excluded.status, reviewed_on = excluded.reviewed_on, review_due = excluded.review_due, updated_by = excluded.updated_by, updated_at = excluded.updated_at`,
-      key,
-      J(use.name),
-      next.purpose,
-      next.purpose_ar,
-      next.owner,
-      next.tier,
-      next.status,
-      next.reviewed_on,
-      next.review_due,
-      me.id,
-      at,
-    );
-    const pick = (e: Entry) => Object.fromEntries(FIELDS.map((f) => [f, e[f] ?? null]));
-    record({
-      actor: me.id,
-      actorType: 'user',
-      action: 'register.changed',
-      subject: key,
-      summary: `${me.name} changed “${use.name.en}” in the register of AI uses: ${parts.join('; ')}.${reason ? ` Why: ${reason}` : ''}`,
-      data: { key, kind: use.kind, before: pick(before), after: pick(next), reason },
+    tx(() => {
+      const at = now();
+      run(
+        `INSERT INTO ai_register (key, name_json, purpose, purpose_ar, owner, tier, status, reviewed_on, review_due, updated_by, updated_at) VALUES (?,?,?,?,?,?,?,?,?,?,?)
+         ON CONFLICT(key) DO UPDATE SET name_json = excluded.name_json, purpose = excluded.purpose, purpose_ar = excluded.purpose_ar, owner = excluded.owner, tier = excluded.tier,
+         status = excluded.status, reviewed_on = excluded.reviewed_on, review_due = excluded.review_due, updated_by = excluded.updated_by, updated_at = excluded.updated_at`,
+        key,
+        J(use.name),
+        next.purpose,
+        next.purpose_ar,
+        next.owner,
+        next.tier,
+        next.status,
+        next.reviewed_on,
+        next.review_due,
+        me.id,
+        at,
+      );
+      const pick = (e: Entry) => Object.fromEntries(FIELDS.map((f) => [f, e[f] ?? null]));
+      record({
+        actor: me.id,
+        actorType: 'user',
+        action: 'register.changed',
+        subject: key,
+        summary: `${me.name} changed “${use.name.en}” in the register of AI uses: ${parts.join('; ')}.${reason ? ` Why: ${reason}` : ''}`,
+        data: { key, kind: use.kind, before: pick(before), after: pick(next), reason },
+      });
     });
     publish('global', 'register.changed', { key });
     const after = listUses().find((u) => u.key === key)!;

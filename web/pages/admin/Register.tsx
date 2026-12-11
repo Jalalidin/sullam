@@ -226,7 +226,7 @@ function UseDialog({ use, view, onClose, onSaved }: { use: Use; view: View; onCl
   const h = useApi<{ use: Use; history: Change[] }>(`admin/register/${encodeURIComponent(use.key)}`, [use.key, use.updatedAt]);
   const [form, setForm] = useState<Form>(() => formOf(use));
   const [busy, setBusy] = useState(false);
-  useEffect(() => setForm(formOf(use)), [use]);
+  useEffect(() => setForm(formOf(use)), [use.key, use.updatedAt]);
   const set = (p: Partial<Form>) => setForm({ ...form, ...p });
   const base = formOf(use);
   const dirty = (Object.keys(base) as (keyof Form)[]).some((k) => k !== 'reason' && form[k] !== base[k]);
@@ -294,7 +294,7 @@ function UseDialog({ use, view, onClose, onSaved }: { use: Use; view: View; onCl
           <dd dir="ltr">{list(use.tools)}</dd>
           <dt>{t('Work done', 'العمل المنجز')}</dt>
           <dd>
-            {t(`${use.jobs} times`, `${num(use.jobs)} مرة`)}
+            {t(`${use.jobs} ${use.jobs === 1 ? 'time' : 'times'}`, `${num(use.jobs)} مرة`)}
             {use.lastUsed && (
               <>
                 {' · '}

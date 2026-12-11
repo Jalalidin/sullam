@@ -117,7 +117,7 @@ const FLOW = `routine:${flowId}`;
   check('the next review cannot come before the last', backwards.status === 400, backwards.status);
   const owner = await put(FLOW, { owner: STAFF, reason: 'Noura runs the renewals queue.' });
   check('naming an accountable owner needs a reason and replaces the desk owner', owner.status === 200 && owner.body.use.owner.id === STAFF && owner.body.use.derivedOwner.id === 'u_khalid' && lines(FLOW).at(-1).after.owner === STAFF, owner.body.use);
-  const ok = await put(FLOW, { status: 'approved', reviewDue: '2027-12-01', reason: 'Reviewed with the section head.' });
+  const ok = await put(FLOW, { status: 'approved', reviewDue: new Date(Date.now() + 365 * 86400000).toISOString().slice(0, 10), reason: 'Reviewed with the section head.' });
   check('marking it approved stamps today as the last review', ok.status === 200 && ok.body.use.status === 'approved' && ok.body.use.reviewedOn === new Date().toISOString().slice(0, 10) && !ok.body.use.flags.length, ok.body.use);
   const bare = await put('task:licensing:new-licence-review', { status: 'approved', reason: 'x' });
   check('a use cannot be marked approved without a purpose and a tier', bare.status === 400 && !!bare.body.error_ar, bare);
