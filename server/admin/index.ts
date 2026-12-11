@@ -1,4 +1,4 @@
-// Admin feature: /api/admin (overview, people, branding, emergency stop, reset, identity, AI-use notice),
+// Admin feature: /api/admin (overview, people, branding, emergency stop, reset, identity, AI-use notice, register of AI uses),
 // the OIDC sign-in routes under /api/auth/oidc, each person's notice under /api/notice and the admin ⌘K entries.
 import type { Feature } from '../feature.ts';
 import { registerSearchProvider } from '../search.ts';
