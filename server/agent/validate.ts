@@ -1,7 +1,8 @@
-// A small check of a tool call's arguments against the tool's form (its JSON Schema), for calls that come
-// through call_tool (stage 6F): the model saw only a one-line summary of the tool, so a mistake is caught
-// here and answered with the form, instead of reaching the tool. One level deep: required fields, types and
-// allowed values. Fields the form does not name are left to the tool.
+// A small check of a tool call's arguments against the tool's form (its JSON Schema), for each call the
+// model makes to a tool it was offered (stage 6F; first only for calls through call_tool, where the model
+// sees just a one-line summary of the tool): a mistake is caught here and answered with the form, before the
+// tool's fix, its card or the tool itself. One level deep: required fields, types and allowed values. Fields
+// the form does not name are left to the tool.
 
 const typeOf = (v: unknown) => (Array.isArray(v) ? 'array' : v === null ? 'null' : typeof v);
 

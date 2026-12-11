@@ -182,12 +182,25 @@ export function toolHelp(rt: Runtime, names: unknown): { content: string; isErro
   return { content: parts.join('\n\n') };
 }
 
+const unfitText = (t: ToolDef, why: string) => `The arguments for ${t.name} do not fit its form: ${why}. Nothing was run. Its form (JSON Schema): ${JSON.stringify(t.parameters)}`;
+
 /**
  * A call through call_tool, as the call to the tool it names (same id), or the reason it cannot run: no
  * name, or arguments that do not fit the tool's form (answered with the form, so the model can correct it).
+ * A tool offered directly (named in `offered`) gets the same check of its form, before its fix, preview,
+ * policy and approval, so no card is made for a half-written step. Arguments that were not whole JSON (most
+ * often a call cut off at the model's output limit, which vendors still report as a tool call) never run.
  */
-export function unwrapCall(c: ToolCall): { call: ToolCall; problem?: string } {
-  if (c.name !== CALL_TOOL) return { call: c };
+export function unwrapCall(c: ToolCall, offered?: ReadonlySet<string>): { call: ToolCall; problem?: string } {
+  if (c.arguments?._invalid_json != null)
+    return { call: c, problem: `The arguments for ${c.name} were not complete JSON, so nothing was run. This happens when a reply is cut off at the length limit. Make the call again, with shorter arguments if you can.` };
+  if (c.name !== CALL_TOOL) {
+    const t = getTool(c.name);
+    // A tool that is not known or not offered is left to runTool, which refuses it on a step of its own.
+    if (!t || META_TOOLS.has(c.name) || !offered?.has(c.name)) return { call: c };
+    const why = argsProblem(t.parameters, c.arguments ?? {});
+    return why ? { call: c, problem: unfitText(t, why) } : { call: c };
+  }
   const a: any = argsObject(c.arguments);
   const name = typeof a?.name === 'string' ? a.name.trim() : '';
   if (!name) return { call: c, problem: 'call_tool needs the name of a tool from the "More tools" list.' };
@@ -196,7 +209,7 @@ export function unwrapCall(c: ToolCall): { call: ToolCall; problem?: string } {
   const call: ToolCall = { ...c, name, arguments: (args && typeof args === 'object' ? args : {}) as Record<string, unknown> };
   if (!t || META_TOOLS.has(name)) return { call };
   const why = argsProblem(t.parameters, args);
-  return why ? { call, problem: `The arguments for ${name} do not fit its form: ${why}. Its form (JSON Schema): ${JSON.stringify(t.parameters)}` } : { call };
+  return why ? { call, problem: unfitText(t, why) } : { call };
 }
 
 export const toSpec = (t: ToolDef): ToolSpec => ({ name: t.name, description: t.description, parameters: t.parameters || { type: 'object', properties: {} } });

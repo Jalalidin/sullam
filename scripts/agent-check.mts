@@ -102,6 +102,18 @@ registerTool({
     return { content: `changed ${a.label}`, summary: `Changed ${a.label}` };
   },
 });
+// A form with fields it needs (a letter: who it is to and what it says), for calls that leave one out.
+let formRuns = 0;
+registerTool({
+  name: 'check_form',
+  title: { en: 'Send a letter', ar: 'إرسال رسالة' },
+  description: 'Sends a letter (test). Needs approval.',
+  parameters: { type: 'object', properties: { to: { type: 'string' }, body: { type: 'string' } }, required: ['to', 'body'] },
+  risk: 'write',
+  source: 'core',
+  preview: (a) => `Send a letter to ${a?.to}`,
+  handler: async () => (formRuns++, { content: 'sent' }),
+});
 const acts: Record<string, number> = {};
 let gate: Promise<void> | null = null;
 let openGate = () => {};
@@ -289,6 +301,14 @@ function script(tag: string, turn: number, req: any): any[] | null {
       if (turn === 0) return [call('check_fast_read', { _invalid_json: '{"n": ' }), { type: 'done', stopReason: 'length' }];
       if (turn === 1) return [call('check_fast_read', { n: 2 })];
       return say('Read it.');
+    case 'cutwire':
+      // As the vendors' adapters report it: the call was parsed from cut JSON, and the stop says tool calls.
+      if (turn === 0) return [call('check_write', { _invalid_json: '{"label": "a long le' }), { type: 'done', stopReason: 'tool_calls' }];
+      if (turn === 1) return [call('check_fast_read', { n: 3 })];
+      return say('Read it.');
+    case 'unfit':
+      if (turn === 0) return [call('check_form', { to: 'the licensing office' })];
+      return say('The letter needs its text first.');
     case 'failed':
       if (turn === 0) return [call('check_fail', {})];
       return say('The record service is down.');
@@ -690,6 +710,27 @@ async function inflight(tag: 'inflight' | 'again', option: 'done' | 'again') {
   const d = await waitEnd(c.jobId);
   const reads = d.steps.filter((s: any) => s.tool === 'check_fast_read');
   check('a cut-off call is not run, and the one asked for again is', reads.length === 1 && reads[0].args?.n === 2 && d.job.status === 'done', reads.map((s: any) => s.args));
+}
+// The same when the stop says "tool calls", as every vendor's adapter reports a call cut at the limit:
+// nothing runs, no card is made, and the model is told to make the call again.
+{
+  const before = Object.keys(writes).length;
+  const c = await chat('[S:cutwire] Change the record with the long letter.', { rung: 'draft' });
+  const d = await waitEnd(c.jobId);
+  const res = (seen.cutwire || [])[1]?.find((m: any) => m.role === 'tool');
+  check('a call cut off inside its input makes no step and no card, and the tool is not run', d.job.status === 'done' && d.approvals.length === 0 && !d.steps.some((s: any) => s.tool === 'check_write') && Object.keys(writes).length === before, { status: d.job.status, approvals: d.approvals.length, steps: d.steps.map((s: any) => [s.tool, s.status]) });
+  check('the model is told it was cut off and asked to make the call again, marked as a failure', res?.isError === true && /not complete JSON/.test(txt(res)) && /Make the call again/.test(txt(res)), res);
+  check('then the next call runs', d.steps.some((s: any) => s.tool === 'check_fast_read' && s.args?.n === 3 && s.status === 'done'), d.steps.map((s: any) => [s.tool, s.status]));
+}
+// A tool called by its own name (not through call_tool) without a field it needs is answered with its form,
+// as through call_tool: at the Draft rung no approval, no step, nothing run.
+{
+  const before = formRuns;
+  const c = await chat('[S:unfit] Write to the licensing office.', { rung: 'draft' });
+  const d = await waitEnd(c.jobId);
+  const res = (seen.unfit || [])[1]?.find((m: any) => m.role === 'tool');
+  check('a call that leaves out a field it needs makes no approval and no step', d.job.rung === 'draft' && d.job.status === 'done' && d.approvals.length === 0 && !d.steps.some((s: any) => s.tool === 'check_form') && formRuns === before, { rung: d.job.rung, status: d.job.status, approvals: d.approvals.length, steps: d.steps.map((s: any) => [s.tool, s.status]) });
+  check('the model is told which field is missing, with the form', res?.isError === true && /"body" is required/.test(txt(res)) && /Its form \(JSON Schema\)/.test(txt(res)), res);
 }
 // A failed tool reaches the model marked as a failure.
 {
