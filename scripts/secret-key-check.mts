@@ -216,12 +216,13 @@ fs.cpSync(dir, oddDir, { recursive: true });
   for (const { name } of d.prepare("SELECT name FROM sqlite_master WHERE type = 'table' AND name NOT LIKE 'sqlite_%'").all() as any[]) {
     for (const { name: col } of d.prepare(`PRAGMA table_info("${name}")`).all() as any[]) {
       if (name === 'ledger' || !/sealed|_json$/.test(col)) continue;
-      for (const r of d.prepare(`SELECT rowid AS id, "${col}" AS v FROM "${name}" WHERE "${col}" LIKE '%v1:%'`).all() as any[]) {
+      // By value, not rowid: some tables are WITHOUT ROWID.
+      for (const r of d.prepare(`SELECT DISTINCT "${col}" AS v FROM "${name}" WHERE "${col}" LIKE '%v1:%'`).all() as any[]) {
         const v = String(r.v).replace(/v1:[A-Za-z0-9+/]{16}:[A-Za-z0-9+/]{22}==:[A-Za-z0-9+/]+={0,2}/g, (m) => {
           moved++;
           return reseal(m);
         });
-        d.prepare(`UPDATE "${name}" SET "${col}" = ? WHERE rowid = ?`).run(v, r.id);
+        d.prepare(`UPDATE "${name}" SET "${col}" = ? WHERE "${col}" = ?`).run(v, r.v);
       }
     }
   }
