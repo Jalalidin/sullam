@@ -170,6 +170,55 @@ const off = await run('calendar_events', {});
 check('switched off, the tool is no longer offered and refuses', !offered(admin).includes('calendar_events') && !!off.isError);
 check('a page that is not on the list cannot be opened', (await call(ADMIN, 'POST', '/api/mac/open', { pane: 'x-apple.anything' })).status === 400 && (await call(ADMIN, 'POST', '/api/mac/open', { pane: 'calendar' })).status === 200);
 
+// ---- Arabic split between two reads of the pipe ----------------------------------------------------------
+// A stand-in that prints 200,000 Arabic letters in pieces of an odd number of bytes, with a pause between
+// pieces, so most letters' two bytes land in different reads. Whatever decodes each read on its own would
+// give back replacement characters (U+FFFD). Runs on any system: nothing here needs a Mac.
+const LETTERS = 200_000;
+const pieces = path.join(tmp, 'arabic-in-pieces.mjs');
+fs.writeFileSync(
+  pieces,
+  `#!${process.execPath}
+const argv = process.argv.slice(2);
+const wait = (ms) => new Promise((r) => setTimeout(r, ms));
+const big = argv[0] === 'notes.big' || argv.includes('big');
+const body = 'م'.repeat(big ? 2_100_000 : ${LETTERS});
+// As the helper: one JSON line. As osascript ('-' first) or any other program: the text itself.
+const text = argv[0] === 'notes.read' || argv[0] === 'notes.big' ? JSON.stringify({ ok: true, data: { body } }) + '\\n' : body + '\\n';
+const all = Buffer.from(text);
+if (big) process.stdout.write(all);
+else for (let i = 0; i < all.length; i += 4097) {
+  process.stdout.write(all.subarray(i, i + 4097));
+  await wait(1);
+}
+`,
+);
+fs.chmodSync(pieces, 0o755);
+const whole = (s: unknown) => typeof s === 'string' && !s.includes('\uFFFD') && [...s.trim()].length === LETTERS && /^م+$/.test(s.trim());
+const { mac, osa, MacError } = await import('../server/mac/helper.ts');
+const keepHelper = process.env.SULLAM_MAC_HELPER;
+const keepOsa = process.env.SULLAM_OSASCRIPT;
+process.env.SULLAM_MAC_HELPER = pieces;
+process.env.SULLAM_OSASCRIPT = pieces;
+const read = await mac<{ body: string }>('notes.read').catch((e) => e);
+check('Arabic from the Mac helper comes back whole when its letters are split between reads', whole(read?.body), { fffd: String(read?.body ?? read).split('\uFFFD').length - 1 });
+const script = await osa('-- sullam:notes.read', [], 'notes').catch((e) => e);
+check('…and from AppleScript (Notes and Mail)', whole(script), { fffd: String(script).split('\uFFFD').length - 1 });
+const huge = await mac('notes.big').catch((e) => e);
+check('an answer past the limit says it was too large, not that the helper gave no answer', huge instanceof MacError && /too large/.test(huge.message) && !/gave no answer/.test(huge.message), huge?.message);
+const hugeOsa = await osa('-- sullam:notes.read', ['big'], 'notes').catch((e) => e);
+check('…and so does a script’s', hugeOsa instanceof MacError && /too large/.test(hugeOsa.message), hugeOsa?.message);
+process.env.SULLAM_MAC_HELPER = keepHelper;
+process.env.SULLAM_OSASCRIPT = keepOsa;
+if (process.platform !== 'win32') {
+  const { runQuick } = await import('../server/providers/cli.ts');
+  const quick = await runQuick(pieces, ['status'], 15_000, 2_000_000);
+  check('a plan tool’s short command (runQuick) gives Arabic back whole', quick.code === 0 && whole(quick.out), { code: quick.code, fffd: quick.out.split('\uFFFD').length - 1 });
+  const { runLimited } = await import('../server/code/sandbox.ts');
+  const boxed = await runLimited({ bin: process.execPath, args: [pieces, 'print'], cwd: tmp, env: { PATH: '/usr/bin:/bin' }, timeoutMs: 20_000, memoryMb: 256, profilePath: null });
+  check('a program’s output (run_code, run_command, scripts) gives Arabic back whole', boxed.exitCode === 0 && !boxed.stdout.includes('\uFFFD') && /^م+$/.test(boxed.stdout.trim()), { code: boxed.exitCode, fffd: boxed.stdout.split('\uFFFD').length - 1 });
+}
+
 fs.rmSync(tmp, { recursive: true, force: true });
 console.log(failed ? `\n${failed} check(s) failed` : '\nmac-check: all passed');
 process.exit(failed ? 1 : 0);

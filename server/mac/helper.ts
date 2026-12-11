@@ -27,26 +27,41 @@ export const helperOn = () => !!process.env.SULLAM_MAC_HELPER || (process.platfo
 /** Notes (through AppleScript): in the Mac app, or where a stand-in is set. */
 export const scriptOn = () => !!process.env.SULLAM_OSASCRIPT || (process.platform === 'darwin' && config.desktop);
 
-function runProgram(file: string, args: string[], input: string, timeoutMs: number): Promise<{ code: number | null; out: string; err: string; timedOut: boolean }> {
+/** The most an answer may hold, in characters. A longer one is stopped and reported as too large. */
+const OUT_CAP = 2_000_000;
+const TOO_LARGE = 'The answer from the Mac was too large to use. Ask for less at a time (fewer days, fewer items, or one note or message).';
+
+function runProgram(file: string, args: string[], input: string, timeoutMs: number): Promise<{ code: number | null; out: string; err: string; timedOut: boolean; tooLarge: boolean }> {
   const viaNode = file.endsWith('.mjs') || file.endsWith('.js');
   const child = spawn(viaNode ? process.execPath : file, viaNode ? [file, ...args] : args, { env: { ...cleanEnv(), ...(process.env.SULLAM_MAC_WORLD ? { SULLAM_MAC_WORLD: process.env.SULLAM_MAC_WORLD } : {}) }, stdio: ['pipe', 'pipe', 'pipe'] });
   return new Promise((resolve) => {
     let out = '';
     let err = '';
     let timedOut = false;
+    let tooLarge = false;
     const timer = setTimeout(() => {
       timedOut = true;
       child.kill('SIGKILL');
     }, timeoutMs);
-    child.stdout.on('data', (d) => (out.length < 2_000_000 ? (out += d) : null));
-    child.stderr.on('data', (d) => (err.length < 20_000 ? (err += d) : null));
+    // Decoded as one stream, not chunk by chunk: an Arabic letter is two bytes, and one split between two
+    // reads of the pipe would otherwise come back as two replacement characters.
+    child.stdout.setEncoding('utf8');
+    child.stderr.setEncoding('utf8');
+    child.stdout.on('data', (d: string) => {
+      if (tooLarge) return;
+      if (out.length + d.length > OUT_CAP) {
+        tooLarge = true;
+        child.kill('SIGKILL');
+      } else out += d;
+    });
+    child.stderr.on('data', (d: string) => (err.length < 20_000 ? (err += d) : null));
     child.on('error', (e) => {
       clearTimeout(timer);
-      resolve({ code: -1, out, err: err || e.message, timedOut });
+      resolve({ code: -1, out, err: err || e.message, timedOut, tooLarge });
     });
     child.on('close', (code) => {
       clearTimeout(timer);
-      resolve({ code, out, err, timedOut });
+      resolve({ code, out, err, timedOut, tooLarge });
     });
     child.stdin.on('error', () => {});
     child.stdin.end(input);
@@ -58,6 +73,7 @@ export async function mac<T = any>(cmd: string, req: Record<string, unknown> = {
   if (!helperOn()) throw new MacError('unavailable', '', 'This needs the Sullam app on a Mac.');
   const r = await runProgram(helperPath(), [cmd], JSON.stringify(req), timeoutMs);
   const kind = cmd.split('.')[0];
+  if (r.tooLarge) throw new MacError('internal', kind, TOO_LARGE);
   if (r.timedOut) throw new MacError('timeout', kind, 'The Mac did not answer in time. If macOS is asking something on the Mac’s screen, answer it there.');
   let j: any = null;
   try {
@@ -79,6 +95,7 @@ const OSASCRIPT = () => process.env.SULLAM_OSASCRIPT || '/usr/bin/osascript';
 export async function osa(script: string, args: string[], kind: MacKind, timeoutMs = 25_000): Promise<string> {
   if (!scriptOn()) throw new MacError('unavailable', kind, 'This needs the Sullam app on a Mac.');
   const r = await runProgram(OSASCRIPT(), ['-', ...args.map((a) => String(a))], script, timeoutMs);
+  if (r.tooLarge) throw new MacError('internal', kind, TOO_LARGE);
   if (r.timedOut) throw new MacError('timeout', kind, 'The Mac did not answer in time. If macOS is asking something on the Mac’s screen, answer it there.');
   if (r.code !== 0) {
     const msg = r.err.trim();
