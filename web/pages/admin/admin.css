@@ -337,7 +337,6 @@
 .btn-chatgpt { display: inline-flex; align-items: center; justify-content: center; gap: 8px; height: 40px; width: 100%; padding: 0 16px; border: 0; border-radius: var(--r-pill); background: var(--ink); color: var(--paper); font: inherit; font-size: var(--fs-body); font-weight: 600; cursor: pointer; transition: transform 0.12s var(--ease, ease), opacity 0.12s; }
 .btn-chatgpt:hover { opacity: 0.88; }
 .btn-chatgpt:active { transform: scale(0.99); }
-.btn-chatgpt:focus-visible { outline: none; box-shadow: var(--focus-ring); }
 .subs-link { align-self: center; display: inline-flex; align-items: center; gap: 3px; padding: 2px 4px; border: 0; background: none; color: var(--ink-3); font: inherit; cursor: pointer; }
 .subs-link:hover { color: var(--ink); text-decoration: underline; text-underline-offset: 2px; }
 .subs-account { display: flex; align-items: center; gap: 10px; padding: 9px 10px; border-radius: var(--r); border: 1px solid var(--line); background: var(--surface-2); }

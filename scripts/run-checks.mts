@@ -2,15 +2,18 @@
 // afterwards so a busy machine cannot make them fail, and lists every failure at the end instead of
 // stopping at the first. Each check script keeps its own throwaway data folder; here they all land in one
 // scratch folder that is removed when the run ends, so nothing piles up in the system's temporary folder.
+// Each check has a time limit (10 minutes unless it sets its own): one that runs past it is stopped with
+// everything it started, and counted as failed with the end of what it wrote, so a hang names itself.
 // Usage: node --import tsx scripts/run-checks.mts [--full] [--jobs N] [--only name,name] [--verbose] [--keep]
+//   SULLAM_CHECK_TIMEOUT_MIN=N  gives every check N minutes instead, its own limit included (0: no limit)
 //   npm run test:core   the core checks
 //   npm test            the core checks, plus the ladder and any organisation's own pack in packs/ (git-ignored)
-import { spawn } from 'node:child_process';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { dropProviderKeys } from './kit.mts';
+import { runChild, stopAll } from './run-step.mts';
 
 const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
 
@@ -27,7 +30,12 @@ interface Step {
    * refuse /var, where macOS keeps temporary folders). Left out on any other system, and the run says so.
    */
   mac?: boolean;
+  /** Minutes before it is stopped and counted as failed, when the usual limit (LIMIT_MIN) is too short. */
+  limitMin?: number;
 }
+
+/** Minutes a check may run. The whole core run takes about a minute, so only a hang comes near it. */
+const LIMIT_MIN = 10;
 
 const FAST = { SULLAM_DEMO_FAST: '1' };
 const tsx = (file: string, ...rest: string[]) => ['--import', 'tsx', file, ...rest];
@@ -48,7 +56,7 @@ const ownPackSteps = (id: string): Step[] => [
 
 // Longest first, so the side-by-side lane finishes sooner.
 const STEPS: Step[] = [
-  check('e2e', { env: { ...FAST, SULLAM_PACK_DIR: 'packs/demo-municipal' } }),
+  check('e2e', { env: { ...FAST, SULLAM_PACK_DIR: 'packs/demo-municipal' }, limitMin: 15 }),
   check('agent-check'),
   check('act-check'),
   check('mission-check'),
@@ -87,6 +95,7 @@ const STEPS: Step[] = [
   check('meeting-check'),
   check('project-check'),
   check('backup-check'),
+  check('import-check'),
   check('phone-desktop-check', { env: {} }),
   check('desktop-check', { env: {} }),
   check('desktop-guard-check', { env: {} }),
@@ -99,9 +108,10 @@ const STEPS: Step[] = [
   check('check-colors', { env: {} }),
   check('check-wording', { env: {} }),
   check('check-style', { env: {} }),
+  check('runner-check', { env: {} }),
   // Alone: they time things.
   check('speed-check', { alone: true }),
-  check('soak-check', { alone: true }),
+  check('soak-check', { alone: true, limitMin: 15 }),
   check('presence-check', { env: {}, alone: true }),
   check('voice-local-check', { env: {}, alone: true }),
   // Only with --full: the ladder practice, and each organisation's own pack found in packs/.
@@ -119,6 +129,9 @@ const verbose = argv.includes('--verbose');
 // --keep leaves the scratch folder in place, to look at what a failing check left behind.
 const keep = argv.includes('--keep');
 const scratch = fs.mkdtempSync(path.join(os.tmpdir(), 'sullam-run-'));
+// Each check runs in its own process group (run-step.mts), out of reach of Ctrl-C, so the runner stops any
+// still running, before their scratch folder goes.
+process.on('exit', stopAll);
 process.on('exit', () => {
   if (keep) console.log(`\nScratch folder kept: ${scratch}`);
   else fs.rmSync(scratch, { recursive: true, force: true });
@@ -135,6 +148,15 @@ if (only && picked.length !== only.length) {
 const onMac = process.platform === 'darwin';
 const notHere = picked.filter((s) => s.mac && !onMac);
 const steps = picked.filter((s) => !notHere.includes(s));
+const limitEnv = process.env.SULLAM_CHECK_TIMEOUT_MIN?.trim();
+const limitAll = limitEnv && Number.isFinite(Number(limitEnv)) && Number(limitEnv) >= 0 ? Number(limitEnv) : undefined;
+if (limitEnv && limitAll === undefined) {
+  console.error(`SULLAM_CHECK_TIMEOUT_MIN should be a number of minutes (0 for no limit), not "${limitEnv}".`);
+  process.exit(2);
+}
+const limitMs = (s: Step) => (limitAll ?? s.limitMin ?? LIMIT_MIN) * 60_000;
+// In CI, or with --verbose, each check is named as it starts, so a run cut short still shows what was running.
+const announce = verbose || !!process.env.CI;
 
 interface Result {
   step: Step;
@@ -143,39 +165,38 @@ interface Result {
   pass: number;
   fails: string[];
   tail: string[];
+  /** Set when it ran past its limit and was stopped: the limit, in milliseconds. */
+  timedOut?: number;
 }
 
-function run(step: Step): Promise<Result> {
-  const t0 = Date.now();
-  return new Promise((resolve) => {
-    // No check ever fetches the real voice models by itself (voice-ready-check uses a stand-in and its own switch),
-    // and none sees the provider keys in this shell: each runs as on a computer with no AI key (see kit.mts).
-    const env = { SULLAM_VOICE_AUTO_FETCH: '0', ...dropProviderKeys({ ...process.env }), TMPDIR: scratch, TMP: scratch, TEMP: scratch, ...step.env };
-    const child = spawn(process.execPath, step.args, { cwd: ROOT, env, stdio: ['ignore', 'pipe', 'pipe'] });
-    let out = '';
-    child.stdout.on('data', (d) => (out += d));
-    child.stderr.on('data', (d) => (out += d));
-    child.on('close', (code) => {
-      const lines = out.split('\n');
-      resolve({
-        step,
-        code,
-        ms: Date.now() - t0,
-        pass: lines.filter((l) => /^PASS\b/.test(l)).length,
-        fails: lines.filter((l) => /^FAIL\b/.test(l)).map((l) => l.slice(0, 400)),
-        tail: lines.filter((l) => l.trim()).slice(-15),
-      });
-      if (verbose) process.stdout.write(out);
-    });
-  });
+async function run(step: Step): Promise<Result> {
+  if (announce) console.log(`start  ${step.name}`);
+  // No check ever fetches the real voice models by itself (voice-ready-check uses a stand-in and its own switch),
+  // and none sees the provider keys in this shell: each runs as on a computer with no AI key (see kit.mts).
+  const env = { SULLAM_VOICE_AUTO_FETCH: '0', ...dropProviderKeys({ ...process.env }), TMPDIR: scratch, TMP: scratch, TEMP: scratch, ...step.env };
+  const limit = limitMs(step);
+  const r = await runChild(step.args, { cwd: ROOT, env, limitMs: limit });
+  const lines = r.out.split('\n');
+  if (verbose) process.stdout.write(r.out);
+  return {
+    step,
+    code: r.code,
+    ms: r.ms,
+    pass: lines.filter((l) => /^PASS\b/.test(l)).length,
+    fails: lines.filter((l) => /^FAIL\b/.test(l)).map((l) => l.slice(0, 400)),
+    tail: lines.filter((l) => l.trim()).slice(-15),
+    timedOut: r.timedOut ? limit : undefined,
+  };
 }
 
-const failed = (r: Result) => r.code !== 0 || r.fails.length > 0;
+const failed = (r: Result) => r.timedOut !== undefined || r.code !== 0 || r.fails.length > 0;
 const secs = (ms: number) => `${(ms / 1000).toFixed(1)} s`;
+const timedOutText = (r: Result) => `timed out after ${secs(r.timedOut!)}`;
 function report(r: Result) {
   const mark = failed(r) ? 'FAILED' : 'ok';
   const counts = r.pass || r.fails.length ? ` · ${r.pass} passed${r.fails.length ? `, ${r.fails.length} failed` : ''}` : '';
-  console.log(`${mark.padEnd(7)}${r.step.name.padEnd(22)}${secs(r.ms).padStart(8)}${counts}${r.code !== 0 && !r.fails.length ? ` · exit ${r.code}` : ''}`);
+  const why = r.timedOut !== undefined ? ` · ${timedOutText(r)}` : r.code !== 0 && !r.fails.length ? ` · exit ${r.code}` : '';
+  console.log(`${mark.padEnd(7)}${r.step.name.padEnd(22)}${secs(r.ms).padStart(8)}${counts}${why}`);
 }
 
 async function lane(list: Step[], width: number): Promise<Result[]> {
@@ -205,8 +226,9 @@ console.log(`\n${total} checks passed in ${results.length} scripts, ${secs(Date.
 if (bad.length) {
   console.log(`\n${bad.length} script${bad.length === 1 ? '' : 's'} failed:`);
   for (const r of bad) {
-    console.log(`\n${r.step.name}${r.code !== 0 ? ` (exit ${r.code})` : ''}`);
-    for (const f of r.fails.length ? r.fails : r.tail) console.log(`  ${f}`);
+    console.log(`\n${r.step.name}${r.timedOut !== undefined ? ` (${timedOutText(r)}; the end of what it wrote)` : r.code !== 0 ? ` (exit ${r.code})` : ''}`);
+    // A check that timed out shows where it stopped, even after some FAIL lines.
+    for (const f of r.fails.length && r.timedOut === undefined ? r.fails : r.tail) console.log(`  ${f}`);
   }
   process.exit(1);
 }

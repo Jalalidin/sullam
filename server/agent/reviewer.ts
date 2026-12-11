@@ -2,7 +2,9 @@
 // person's place, whether one step that reaches outside may run (which steps: server/agent/rules.ts).
 // It is shown only what can be trusted: the person's own words in this conversation, facts Sullam's code
 // gathered, and the step itself as data. It never sees a page, a message from outside or a tool's result,
-// so text Sullam read cannot argue its own case here. An answer that cannot be read is a refusal.
+// so text Sullam read cannot argue its own case here. An answer that cannot be read, or one cut off at the
+// output limit (a model that thinks can spend the room on thinking), leaves the step to the person: it is
+// never a refusal and never counts toward switching the check off.
 // Too many refusals switch it off, for the work (three running) or for the person (ten of their last
 // fifty), and Sullam goes back to asking them. Every outcome is kept (action_reviews) and written to the record.
 import { all, get, getSetting, J, now, registerMigration, run, setSetting, uid } from '../db.ts';
@@ -278,8 +280,8 @@ function afterRefusal(rt: Runtime) {
 
 /**
  * Asks the second check about one step. Allowed without asking it when the person overruled an earlier refusal
- * of this very step in this work. Left to the person when there is nothing of theirs to judge against, or the
- * check cannot run; refused when its answer cannot be read.
+ * of this very step in this work. Left to the person when there is nothing of theirs to judge against, when the
+ * check cannot run, or when it gives no whole answer (cut off at the output limit, or not readable).
  */
 export async function secondCheck(rt: Runtime, a: ReviewAsk): Promise<Checked> {
   // The same step (tool and input) in this work, or in later work in the same conversation: the work that was
@@ -308,30 +310,32 @@ export async function secondCheck(rt: Runtime, a: ReviewAsk): Promise<Checked> {
   const t0 = Date.now();
   let model: string | null = null;
   let verdict: Verdict | null = null;
+  let cut = false;
   try {
-    // Twice at most: a reply that cannot be read is asked for once more.
-    for (let tries = 0; tries < 2 && !verdict; tries++) {
+    // Twice at most: a reply that cannot be read is asked for once more. A reply cut off at the output limit is
+    // not: the same limit would most likely cut it again.
+    for (let tries = 0; tries < 2 && !verdict && !cut; tries++) {
       const release = await takeSlot(rt.abort.signal);
       let r: Awaited<ReturnType<typeof ask>>;
       try {
-        r = await ask({ purpose: 'grader', dataClass: rt.dataClass, userId: rt.job.user_id, system: REVIEW_SYSTEM, prompt, maxTokens: 300, use: { source: useOf(rt, 'review').source, what: 'review' } });
+        // A model that thinks counts its thinking in this limit, so it is given room for both (roomFor).
+        r = await ask({ purpose: 'grader', dataClass: rt.dataClass, userId: rt.job.user_id, system: REVIEW_SYSTEM, prompt, maxTokens: 300, roomToThink: true, use: { source: useOf(rt, 'review').source, what: 'review' } });
       } finally {
         release();
       }
       if (rt.abort.signal.aborted) throw new StopError(rt.stoppedBy);
       model = r.decision.model;
-      verdict = readReview(r.text);
+      // Cut off, the reply is not a whole answer, whatever it holds: it is never taken as a verdict.
+      if (r.stopReason === 'length') cut = true;
+      else verdict = readReview(r.text);
     }
   } catch (e) {
     if (e instanceof StopError || e instanceof DeadError || rt.dead || rt.abort.signal.aborted) throw e;
     // A check that could not run finds nothing wrong and nothing right: the person decides.
     return keep(rt, a, { decision: 'ask', reason: 'The second check could not run just now.', risk: null, authorised: null }, model, Date.now() - t0);
   }
-  if (!verdict) {
-    const out = keep(rt, a, { decision: 'deny', reason: 'The second check gave no answer that could be read.', risk: null, authorised: null }, model, Date.now() - t0);
-    afterRefusal(rt);
-    return out;
-  }
+  // No whole answer is not a refusal: the person decides, and it does not count toward switching the check off.
+  if (!verdict) return keep(rt, a, { decision: 'ask', reason: cut ? 'The second check ran out of room before it gave its answer.' : 'The second check gave no answer that could be read.', risk: null, authorised: null }, model, Date.now() - t0);
   const out = keep(rt, a, verdict, model, Date.now() - t0);
   if (verdict.decision === 'deny') afterRefusal(rt);
   return out;
