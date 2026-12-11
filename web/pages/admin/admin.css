@@ -720,6 +720,9 @@ button.admin-chip { font-family: inherit; cursor: pointer; }
 .backup-ico { flex: none; width: 30px; height: 30px; display: grid; place-items: center; border-radius: var(--r-s); background: var(--paper-2); color: var(--ink-2); }
 .backup-foot { border-top: 1px solid var(--line); overflow-wrap: anywhere; }
 .backup-restarting { align-items: center; text-align: center; padding: 8px 0; }
+
+/* Settings → AI notice: room to read the notice while writing it. */
+.admin-notice-input { min-block-size: 220px; }
 /* Settings → General → Bring your chats (ChatImport.tsx): how sensitive, then the file; one line per import. */
 .set-row > .chat-import-acts { flex: none; display: flex; align-items: center; gap: 8px; }
 .chat-import-cls { gap: 4px; padding-inline: 8px; }

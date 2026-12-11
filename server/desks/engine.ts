@@ -9,6 +9,7 @@ import { selfImproving } from '../initiative.ts';
 import { config, type DataClass } from '../config.ts';
 import { can, principals, DEFAULT_LADDER, wilsonLower, RUNGS, rungRank, RUNG_LABEL, ROLE_INFO, type User, type Rung } from '../policy.ts';
 import { record as ledger } from '../ledger.ts';
+import { letterLabel, withLabel } from '../labels.ts';
 import { notify } from '../notify.ts';
 import { publish } from '../events.ts';
 import { getRecord, listRecords, type RecordRow } from '../records.ts';
@@ -480,8 +481,12 @@ function getPendingOr(id: string) {
   return rv;
 }
 
-/** Applies an accepted (or edited) draft: record status, outbox letter, ledger. Callers check permission. */
-export function applyDecision(u: User, rv: ReviewRow, status: 'accepted' | 'edited', letter: Bi, opts: { note?: string | null; jobId?: string | null; via?: 'review' | 'chat' } = {}) {
+/**
+ * Applies an accepted (or edited) draft: record status, outbox letter, ledger. Callers check permission.
+ * `reviewedBy` is for the chat path: the person who approved this letter on its card, or null when the second
+ * check or "similar actions" let it go ahead. On the review page the person deciding is the reviewer.
+ */
+export function applyDecision(u: User, rv: ReviewRow, status: 'accepted' | 'edited', letter: Bi, opts: { note?: string | null; jobId?: string | null; via?: 'review' | 'chat'; reviewedBy?: string | null } = {}) {
   const d = St.getDesk(rv.desk_id)!;
   const rec = rv.record_id ? getRecord(rv.record_id) : undefined;
   if (rv.kind === 'decision' && rv.decision === 'approve_with_conditions') letter = applySignOff(letter, nameBi(u.id));
@@ -495,7 +500,8 @@ export function applyDecision(u: User, rv: ReviewRow, status: 'accepted' | 'edit
   }
   const updated = St.updateReview(rv.id, patch);
   const lang = rv.kind === 'reply' ? rv.meta?.lang || 'en' : 'ar+en';
-  const body = rv.kind === 'reply' ? (lang === 'ar' ? letter.ar : letter.en) : [letter.ar, letter.en].filter(Boolean).join('\n\n———\n\n');
+  const bodyOf = (l: Bi) => (rv.kind === 'reply' ? (lang === 'ar' ? l.ar : l.en) : [l.ar, l.en].filter(Boolean).join('\n\n———\n\n'));
+  const body = bodyOf(letter);
   let recordNote = '';
   if (rec) {
     const fields = rv.kind === 'decision' ? { status: STATUS_FOR[rv.decision || ''] || 'in_review', draft_decision: rv.decision, draft_letter: letter.en } : { status: STATUS_FOR[rv.decision || ''] || 'answered', draft_reply: body };
@@ -504,19 +510,6 @@ export function applyDecision(u: User, rv: ReviewRow, status: 'accepted' | 'edit
     } catch (e) {
       recordNote = ` (record not updated: ${(e as Error).message})`;
     }
-    St.queueOutbox({
-      desk_id: d.id,
-      record_id: rec.id,
-      ref: rv.ref || rec.title,
-      to_name: contactOf(rec).name,
-      to_address: contactOf(rec).email,
-      subject: rv.kind === 'reply' ? `Re: ${rv.head || rv.ref}` : `${rv.ref} · ${DECISION_LABEL[rv.decision as keyof typeof DECISION_LABEL]?.en || rv.decision}`,
-      body,
-      lang,
-      queued_by: u.id,
-      review_id: rv.id,
-      job_id: opts.jobId ?? rv.job_id,
-    });
   }
   const what = rv.kind === 'reply' ? 'reply' : `${(DECISION_LABEL[rv.decision as keyof typeof DECISION_LABEL]?.en || rv.decision || '').toLowerCase()} decision`;
   ledger({
@@ -527,8 +520,32 @@ export function applyDecision(u: User, rv: ReviewRow, status: 'accepted' | 'edit
     deskId: d.id,
     jobId: opts.jobId ?? rv.job_id,
     summary: `${u.name} ${status === 'edited' ? 'edited and accepted' : 'accepted'} the draft ${what} for ${rv.ref}. The letter is queued in the outbox; nothing was sent.${recordNote}`,
-    data: { ref: rv.ref, decision: rv.decision, recordId: rv.record_id, via: opts.via || 'review' },
+    data: { ref: rv.ref, decision: rv.decision, recordId: rv.record_id, via: opts.via || 'review', reviewedBy: opts.via === 'chat' ? opts.reviewedBy ?? null : u.id },
   });
+  if (rec) {
+    // Queued after the acceptance is in the ledger, so an AI label (off unless an administrator turns it on)
+    // can say who reviewed the letter only from that line's reviewedBy. The review keeps the letter without it.
+    // A label never stops a letter: if it cannot be made, the letter is queued without it.
+    let label: Bi | null = null;
+    try {
+      label = letterLabel(rv.id);
+    } catch (e) {
+      console.warn(`[sullam] no AI label on the ${rv.ref} letter: ${(e as Error).message}`);
+    }
+    St.queueOutbox({
+      desk_id: d.id,
+      record_id: rec.id,
+      ref: rv.ref || rec.title,
+      to_name: contactOf(rec).name,
+      to_address: contactOf(rec).email,
+      subject: rv.kind === 'reply' ? `Re: ${rv.head || rv.ref}` : `${rv.ref} · ${DECISION_LABEL[rv.decision as keyof typeof DECISION_LABEL]?.en || rv.decision}`,
+      body: label ? bodyOf(withLabel(letter, label)) : body,
+      lang,
+      queued_by: u.id,
+      review_id: rv.id,
+      job_id: opts.jobId ?? rv.job_id,
+    });
+  }
   publish('global', 'desk.changed', { deskId: d.id });
   return updated;
 }
@@ -539,7 +556,7 @@ export function acceptReview(u: User, id: string, note?: string) {
   return applyDecision(u, rv, 'accepted', { en: rv.letter_en || '', ar: rv.letter_ar || '' }, { note });
 }
 
-export function editReview(u: User, id: string, body: { letter_en?: string; letter_ar?: string; note?: string }, opts: { jobId?: string | null; via?: 'review' | 'chat' } = {}) {
+export function editReview(u: User, id: string, body: { letter_en?: string; letter_ar?: string; note?: string }, opts: { jobId?: string | null; via?: 'review' | 'chat'; reviewedBy?: string | null } = {}) {
   const rv = getPendingOr(id);
   if (!mayDecideReview(u, rv)) fail(403, blockedReason(u, rv).en);
   const before: Bi = { en: rv.letter_en || '', ar: rv.letter_ar || '' };

@@ -583,3 +583,6 @@ html.embed .main { padding-bottom: 0; }
 .side-mode .seg button { flex: 1; justify-content: center; height: 28px; }
 .side-mode-note { padding-inline: 4px; }
 
+
+/* The AI-use notice (shell/AiNotice.tsx): set apart from the line above it. */
+.ai-notice-text { border-block-start: 1px solid var(--line); padding-block-start: 12px; }

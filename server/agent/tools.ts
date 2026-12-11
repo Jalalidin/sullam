@@ -20,6 +20,11 @@ export interface ToolContext {
   approved?: { draft: Draft; edited: boolean };
   /** A person approved this very call on its card (stage 14): what starts only with their OK checks it. */
   personApproved?: boolean;
+  /**
+   * The user id of the person who approved this very call on its card, or before a restart. Unset when the
+   * second check, "similar actions in this job" or "always allowed" let it go ahead: then no person saw it.
+   */
+  approvedBy?: string | null;
   /** At "Act and report" the second check allowed this call in the person's place (server/agent/reviewer.ts). */
   reviewed?: boolean;
   /**

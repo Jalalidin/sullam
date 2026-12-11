@@ -472,6 +472,7 @@ export async function runTool(rt: Runtime, call: ToolCall, callId: string | null
       edits = earlier.edited || {};
       editStep(rt, st.id, { status: 'running', detail: `Approved by ${getUserById(earlier.decided_by || '')?.name || 'you'} before the restart` });
       ctx.personApproved = true;
+      ctx.approvedBy = earlier.decided_by || null;
       ask = false;
     } else if (via === 'check' && reuse && allowedBefore(st.id)) {
       editStep(rt, st.id, { status: 'running', detail: 'Allowed by the second check before the restart' });
@@ -519,6 +520,7 @@ export async function runTool(rt: Runtime, call: ToolCall, callId: string | null
       const changed = Object.keys(edits);
       editStep(rt, st.id, { status: 'running', detail: changed.length ? `Approved by ${by} · edited ${changedWords(changed)}` : `Approved by ${by}` });
       ctx.personApproved = res.status === 'approved';
+      ctx.approvedBy = res.status === 'approved' ? res.by : null;
     }
     if (draft) ctx.approved = { draft: withEdits(draft, edits), edited: Object.keys(edits).length > 0 };
   }
