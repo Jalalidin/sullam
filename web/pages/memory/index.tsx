@@ -708,7 +708,7 @@ function ReviewCard({ review, phase, onDone }: { review: Review; phase: string |
                     ))}
                     {c.text && (
                       <p className="mem-after" dir="auto">
-                        {c.op !== 'add' && <Icon name="arrow-right" size={14} className="flip-rtl" />}
+                        {c.op !== 'add' && <Icon name="arrow-right" size={14} />}
                         <span>{c.text}</span>
                       </p>
                     )}

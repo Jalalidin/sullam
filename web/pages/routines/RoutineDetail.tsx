@@ -447,7 +447,7 @@ export function RoutineDetail({ id, route }: { id: string; route: Route }) {
             <Link to="/routines">{t('Workflows', 'مسارات العمل')}</Link>
             {r.desk && (
               <>
-                <Icon name="chevron-right" size={12} className="flip-rtl" />
+                <Icon name="chevron-right" size={12} />
                 <Link to={`/routines?desk=${r.desk_id}`}>{tx(r.desk)}</Link>
               </>
             )}

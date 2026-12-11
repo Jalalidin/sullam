@@ -101,7 +101,7 @@ function Head({ a, open, onToggle, onMenu }: { a?: AgentBrief; open?: boolean; o
     <div className="topbar agp-top">
       {onMenu && (
         <button className="btn icon ghost topbar-menu" onClick={() => setSideOpen(true)} aria-label={t('Menu', 'القائمة')}>
-          <Icon name="panel-left" className="flip-rtl" />
+          <Icon name="panel-left" />
         </button>
       )}
       {a && onToggle && (

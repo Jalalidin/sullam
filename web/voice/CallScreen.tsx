@@ -67,7 +67,7 @@ function WorkChip({ s, onAsk }: { s: CallState; onAsk: () => void }) {
       <button type="button" className="call-chip needs" onClick={onAsk}>
         <Icon name="hand" size={15} />
         <span>{s.waiting === 'question' ? t('Needs you · Answer', 'بانتظارك · أجب') : t('Needs you · Review', 'بانتظارك · راجِع')}</span>
-        <Icon name="chevron-right" size={15} className="flip-rtl" />
+        <Icon name="chevron-right" size={15} />
       </button>
     );
   if (!s.jobId) return <span className="call-chip-space" />;

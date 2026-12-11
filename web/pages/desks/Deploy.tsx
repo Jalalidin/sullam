@@ -228,7 +228,7 @@ function TaskLadder({ view, task, reload }: { view: DeskView; task: Task; reload
           <div className="desk-raise">
             <div className="desk-raise-rungs">
               <RungBadge rung={task.rung} />
-              <Icon name="arrow-right" className="flip-rtl" />
+              <Icon name="arrow-right" />
               <RungBadge rung={next} climb />
             </div>
             <p>{tx(RUNG_HELP[next])}</p>

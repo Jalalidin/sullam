@@ -7,7 +7,7 @@ import { getSetting } from '../db.ts';
 import { type AgentBrief, type SkillBrief } from './api.ts';
 import * as S from './store.ts';
 import { underCheck } from './rules.ts';
-import { HELPER_CHARS, lengthLine, localToday, placeLine, memoryResolver, memoryPrepare, projectResolver, type Runtime, live } from './runtime.ts';
+import { HELPER_CHARS, hijriToday, lengthLine, localToday, placeLine, memoryResolver, memoryPrepare, projectResolver, type Runtime, live } from './runtime.ts';
 import { catalogueLines, tierSpecs, toolsFor, toSpec } from './toolrun.ts';
 
 const NOTE_CAP = 1_600;
@@ -64,8 +64,11 @@ export function contextParts(rt: Runtime): PromptPart[] {
   const u = rt.user;
   const part = (label: string, lines: string[]): PromptPart[] => (lines.length ? [{ label, lines }] : []);
   const notes = memoryOf(rt)?.data || '';
+  const now = new Date();
   return [
-    ...part('today', [`Today is ${localToday()}.${placeLine(u.id)}`]),
+    // The Umm al-Qura date too, for Ramadan, Eid and Hajj and for "1 Shawwal": it changes at the same midnight as the
+    // Gregorian one, and rides with the request, so the instructions stay the same.
+    ...part('today', [`Today is ${[localToday(now), hijriToday(now)].filter(Boolean).join('; ')}.${placeLine(u.id)}`]),
     ...part('memory', notes ? ['', notes] : []),
     ...part('skills', skillBlock(rt.job.mandate?.skills)),
     ...part('journal', journalBlock(rt.job.mandate?.agent)),

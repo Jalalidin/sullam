@@ -685,7 +685,7 @@ export function ChatPage({ id, variant = 'page', agent }: { id: string; variant?
       <div className="topbar chat-top">
         {/* On a narrow screen this bar is the only one, so it opens the menu (styles/phone.css). */}
         <button className="btn icon ghost topbar-menu" onClick={() => setSideOpen(true)} aria-label={t('Menu', 'القائمة')}>
-          <Icon name="panel-left" className="flip-rtl" />
+          <Icon name="panel-left" />
         </button>
         {renaming ? (
           <input
@@ -766,7 +766,7 @@ export function ChatPage({ id, variant = 'page', agent }: { id: string; variant?
         {!side && <CallButton className="sm" />}
         {!narrow && (
           <button className={cx('btn icon sm ghost', dock.open && !sideOn && 'on')} onClick={togglePanel} title={t('Side panel: work, side chats and files', 'اللوحة الجانبية: العمل والمحادثات الجانبية والملفات')} aria-label={t('Side panel', 'اللوحة الجانبية')} aria-pressed={dock.open}>
-            <Icon name="panel-right" className="flip-rtl" />
+            <Icon name="panel-right" />
           </button>
         )}
         <Dropdown
@@ -779,7 +779,7 @@ export function ChatPage({ id, variant = 'page', agent }: { id: string; variant?
           items={[
             ...(narrow
               ? [
-                  { icon: <Icon name="panel-right" className="flip-rtl" />, label: t('Work, side chats and files', 'العمل والمحادثات الجانبية والملفات'), onClick: togglePanel },
+                  { icon: <Icon name="panel-right" />, label: t('Work, side chats and files', 'العمل والمحادثات الجانبية والملفات'), onClick: togglePanel },
                   { divider: true },
                 ]
               : []),
@@ -789,7 +789,7 @@ export function ChatPage({ id, variant = 'page', agent }: { id: string; variant?
                   { icon: <Icon name={data.thread.pinned ? 'pin-off' : 'pin'} />, label: data.thread.pinned ? t('Unpin', 'إلغاء التثبيت') : t('Pin', 'تثبيت'), onClick: togglePin },
                   { divider: true },
                   { icon: <Icon name="git-branch" />, label: t('Branch this conversation', 'تفريع هذه المحادثة'), onClick: () => branch() },
-                  ...(kind === 'side' ? [{ icon: <Icon name="arrow-up-right" className="flip-rtl" />, label: t('Keep as a chat of its own', 'الاحتفاظ بها كمحادثة مستقلة'), onClick: keepSide }] : [{ icon: <Icon name="messages-square" />, label: t('Side chat', 'محادثة جانبية'), onClick: () => openDock('side', { sideId: null }) }]),
+                  ...(kind === 'side' ? [{ icon: <Icon name="arrow-up-right" />, label: t('Keep as a chat of its own', 'الاحتفاظ بها كمحادثة مستقلة'), onClick: keepSide }] : [{ icon: <Icon name="messages-square" />, label: t('Side chat', 'محادثة جانبية'), onClick: () => openDock('side', { sideId: null }) }]),
                   { icon: <Icon name="calendar-clock" />, label: t('Make it a workflow…', 'اجعلها سير عمل…'), onClick: () => navigate(`/routines?describe=${encodeURIComponent(firstAsk.slice(0, 400))}`) },
                 ]
               : []),
@@ -1079,11 +1079,12 @@ function FollowUps({ m, onAsk }: { m: Message; onAsk: (q: string) => void }) {
   return (
     <div className="chat-next" role="group" aria-label={t('Ask next', 'اسأل بعد ذلك')}>
       {next.map((q) => {
-        // Each question in its own direction and language, its arrow too (an English question on an Arabic screen reads left to right).
+        // Each question in its own direction and language, its arrow too (an English question on an Arabic screen reads left to right):
+        // home.css turns the arrow with the question, so mirror={false} keeps the page's direction out of it.
         const own = textLang(q);
         return (
           <button key={q} type="button" className={cx('chat-next-q', own.dir === 'rtl' && 'rtl')} {...own} onClick={() => onAsk(q)}>
-            <Icon name="corner-down-right" size={14} />
+            <Icon name="corner-down-right" size={14} mirror={false} />
             <span>{q}</span>
           </button>
         );
@@ -1397,7 +1398,7 @@ function RunHead({ run, at, live }: { run: RunMeta; at: string; live: boolean })
   const ended = run.status === 'failed' || run.status === 'stopped';
   return (
     <div className={cx('chat-run-head', ended && 'ended')}>
-      <Icon name={run.source === 'watch' ? 'eye' : run.source === 'phone' ? 'smartphone' : run.source === 'goal' ? 'repeat' : 'corner-down-right'} size={13} className={run.source === 'manual' || run.source === 'long' ? 'flip-rtl' : undefined} />
+      <Icon name={run.source === 'watch' ? 'eye' : run.source === 'phone' ? 'smartphone' : run.source === 'goal' ? 'repeat' : 'corner-down-right'} size={13} />
       <span className="ellipsis" dir="auto">
         <b>{run.title}</b> · {why}
       </span>
@@ -1419,7 +1420,7 @@ function RunHead({ run, at, live }: { run: RunMeta; at: string; live: boolean })
       )}
       {run.thread && (
         <Link to={`/chat/${run.thread}`} className="chat-run-open" title={t('Open the work in a conversation of its own', 'افتح العمل في محادثة مستقلة')} aria-label={t('Open the work', 'افتح العمل')}>
-          <Icon name="arrow-up-right" size={13} className="flip-rtl" />
+          <Icon name="arrow-up-right" size={13} />
         </Link>
       )}
     </div>
@@ -1816,7 +1817,7 @@ function WorkTrace({ job, approvals, questions, onChange, panelOpen, live: liveT
           )}
           {!bare && (canOpen || active) && (
             <button type="button" className={cx('btn icon sm ghost chat-work-panel', panelOpen && 'on')} onClick={() => openJob(panelOpen ? null : job.id)} title={t('Open in the work panel', 'فتح في لوحة العمل')} aria-label={t('Open in the work panel', 'فتح في لوحة العمل')}>
-              <Icon name="panel-right" className="flip-rtl" />
+              <Icon name="panel-right" />
             </button>
           )}
         </div>

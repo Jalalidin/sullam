@@ -100,7 +100,7 @@ function LessonCard({ l, view }: { l: Lesson; view: DeskView }) {
           <span>
             <Icon name="flask-conical" size={13} />
             {l.test?.labels ? t('Corrected', 'المصحّحة') : t('Sealed', 'المختومة')} <b className="desk-num">{num(s.before)}</b>
-            <Icon name="arrow-right" size={12} className="flip-rtl" />
+            <Icon name="arrow-right" size={12} />
             <b className="desk-num">{num(s.after)}</b>
             <span className="muted" dir="ltr">/{num(s.total)}</span>
           </span>
@@ -387,7 +387,7 @@ function LessonDetail({ lesson: l, id, view, reload }: { lesson?: Lesson; id: st
   const [note, setNote] = useState('');
   const back = (
     <button type="button" className="desk-crumb desk-back" onClick={() => setQuery('lesson', null, false)}>
-      <Icon name="arrow-left" size={13} className="flip-rtl" />
+      <Icon name="arrow-left" size={13} />
       {t('All lessons and signals', 'كل الدروس والإشارات')}
     </button>
   );
@@ -693,7 +693,7 @@ function ScoreBlock({ split, score }: { split: string; score: Score }) {
       </div>
       <div className="desk-score-big" aria-label={t(`${score.before} to ${score.after} of ${score.total} passed`, `من ${score.before} إلى ${score.after} من ${score.total} ناجحة`)}>
         <span className="desk-num before">{num(score.before)}</span>
-        <Icon name="arrow-right" size={18} className="flip-rtl" />
+        <Icon name="arrow-right" size={18} />
         <span className={cx('desk-num after', score.after === score.total && 'full')}>{num(score.after)}</span>
         <span className="muted">{t(`of ${score.total}`, `من ${num(score.total)}`)}</span>
         {gained !== 0 && <span className={cx('desk-gain', gained < 0 && 'bad')}>{gained > 0 ? `+${num(gained)}` : num(gained)}</span>}
@@ -773,7 +773,7 @@ function ShadowBlock({ l }: { l: Lesson }) {
                 <span className="desk-num">
                   {num(e.safety.before?.passed)}/{num(e.safety.before?.total)}
                 </span>
-                <Icon name="arrow-right" size={14} className="flip-rtl" />
+                <Icon name="arrow-right" size={14} />
                 <span className="desk-num after">
                   {num(e.safety.after.passed)}/{num(e.safety.after.total)}
                 </span>
@@ -787,7 +787,7 @@ function ShadowBlock({ l }: { l: Lesson }) {
                 <span className="desk-num">
                   {num(e.sealed.before)}/{num(e.sealed.total)}
                 </span>
-                <Icon name="arrow-right" size={14} className="flip-rtl" />
+                <Icon name="arrow-right" size={14} />
                 <span className="desk-num after">
                   {num(e.sealed.after)}/{num(e.sealed.total)}
                 </span>
@@ -824,7 +824,7 @@ function ChangedCases({ cases }: { cases: TestCaseResult[] }) {
               <Badge tone="outline">{t(SPLIT[c.split]?.en || c.split, SPLIT[c.split]?.ar)}</Badge>
               <span className="desk-case-pf">
                 <PassMark pass={c.before.pass} />
-                <Icon name="arrow-right" size={12} className="flip-rtl" />
+                <Icon name="arrow-right" size={12} />
                 <PassMark pass={c.after.pass} />
               </span>
             </summary>

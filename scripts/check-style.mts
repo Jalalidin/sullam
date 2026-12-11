@@ -10,7 +10,9 @@
 //      draw its outline in a line colour (var(--accent-line), var(--line…)): those reach only about 2:1 too.
 //   5. Text that may be in the other language gets lang beside dir (WCAG 3.1.2), so a screen reader reads it
 //      in the right voice: textLang() gives both, and no page works out dir from isArabic() alone.
-//   6. A live region (role status, alert or log, or aria-live other than off) holds no clock (Elapsed, Clock) and
+//   6. Icons that point along the line (MIRROR in web/ui/icon-set.ts: arrows, chevrons, sign in and out, send,
+//      side panels) are turned round in right to left by Icon itself, so no page writes flip-rtl on one by hand.
+//   7. A live region (role status, alert or log, or aria-live other than off) holds no clock (Elapsed, Clock) and
 //      not the model's thinking as it streams: a screen reader would read it out over and over (#273).
 // Run: node --import tsx scripts/check-style.mts (--counts prints the current inline style counts).
 import { readFileSync, readdirSync, statSync } from 'node:fs';
@@ -88,7 +90,33 @@ for (const file of files.filter((f) => f.endsWith('.tsx'))) {
   }
 }
 
-// 6: live regions stay calm. A region (role status, alert or log, or aria-live other than off) is read out each
+// 6: no hand-written flip-rtl on an icon in MIRROR. First the finder itself, then every page. Each <Icon …> tag
+// runs to the > outside every {…}; it is flagged when it says flip-rtl and names an icon in MIRROR.
+const iconSet = readFileSync(join(root, 'web/ui/icon-set.ts'), 'utf8');
+const MIRROR = new Set([...(iconSet.match(/export const MIRROR\b[^[]*\[([^\]]*)\]/)?.[1] || '').matchAll(/'([a-z0-9-]+)'/g)].map((m) => m[1]));
+check(['arrow-left', 'arrow-right', 'chevron-left', 'chevron-right', 'corner-down-right', 'log-in', 'log-out', 'panel-left'].every((n) => MIRROR.has(n)), 'icons: MIRROR in web/ui/icon-set.ts is missing or leaves out an arrow; run scripts/gen-icons.mts');
+const handFlips = (src: string) => {
+  const found: { at: number; name: string }[] = [];
+  for (const m of src.matchAll(/<Icon\b/g)) {
+    let depth = 0;
+    let i = m.index! + m[0].length;
+    for (; i < src.length && !(src[i] === '>' && !depth); i++) depth += src[i] === '{' ? 1 : src[i] === '}' ? -1 : 0;
+    const tag = src.slice(m.index!, i);
+    const name = /\bflip-rtl\b/.test(tag) && [...tag.matchAll(/['"]([a-z0-9-]+)['"]/g)].map((n) => n[1]).find((n) => MIRROR.has(n));
+    if (name) found.push({ at: m.index!, name });
+  }
+  return found;
+};
+check(handFlips('<Icon name="arrow-right" size={12} className="flip-rtl muted" />').length === 1, 'icons: a hand-written flip-rtl on arrow-right is not found');
+check(handFlips(`<Icon name={open ? 'chevron-down' : 'chevron-right'} className={open ? undefined : 'flip-rtl'} />`).length === 1, 'icons: a hand-written flip-rtl on a chevron chosen in the tag is not found');
+check(handFlips(`<Icon name="play" className="flip-rtl" /><Icon name="arrow-right" /><Icon name="corner-down-right" mirror={false} /><Icon name="log-in" onClick={() => go(a > b)} />`).length === 0, 'icons: a flip-rtl on an icon outside MIRROR, or an icon with no flip-rtl, is flagged');
+for (const file of files.filter((f) => f.endsWith('.tsx'))) {
+  const rel = relative(root, file);
+  const src = readFileSync(file, 'utf8');
+  for (const f of handFlips(src)) check(false, `${rel}:${lineOf(src, f.at)} flip-rtl written by hand on “${f.name}”: Icon turns the icons in MIRROR (web/ui/icon-set.ts) round in right to left by itself, so take the class away (mirror={false} keeps one as drawn, beside text with its own direction)`);
+}
+
+// 7: live regions stay calm. A region (role status, alert or log, or aria-live other than off) is read out each
 // time its text changes, so a clock or the model's thinking as it streams inside one talks over the person
 // without end. Each region's markup is searched, with what it pulls in from the same file, a few levels deep: a
 // const or let it shows ({line}) and what a function or component defined there returns (<WorkChip />). The live

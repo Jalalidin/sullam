@@ -232,7 +232,7 @@ export function ConnectModel({
                   ) : (
                     signedOut.includes(x) && (
                       <button type="button" className="btn sm" onClick={() => signIn(x)} disabled={busy || !!waiting}>
-                        <Icon name="log-in" className="flip-rtl" />
+                        <Icon name="log-in" />
                         {t('Sign in', 'دخول')}
                       </button>
                     )
@@ -267,7 +267,7 @@ export function ConnectModel({
             <b>{t('Paste an API key', 'لصق مفتاح API')}</b>
             <span>{t('From any provider, or your organisation’s cloud account.', 'من أي مزوّد، أو من حساب جهتك السحابي.')}</span>
           </span>
-          <Icon name="arrow-right" className="flip-rtl" />
+          <Icon name="arrow-right" />
         </button>
         {admin && (
           <button type="button" className="setup-choice" onClick={() => go('/settings/models?add=local')} disabled={busy}>
@@ -278,7 +278,7 @@ export function ConnectModel({
               <b>{t('Use a model on this computer', 'استخدام نموذج على هذا الحاسوب')}</b>
               <span>{t('Ollama or LM Studio. Nothing leaves this computer.', 'Ollama أو LM Studio. لا يغادر هذا الحاسوب شيء.')}</span>
             </span>
-            <Icon name="arrow-right" className="flip-rtl" />
+            <Icon name="arrow-right" />
           </button>
         )}
       </div>

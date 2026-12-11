@@ -148,7 +148,7 @@ function AppCard({ m, canInstall, onChanged }: { m: ModuleSummary; canInstall: b
           m.access ? (
             <span className="apps-open">
               {t('Open', 'فتح')}
-              <Icon name="arrow-right" size={14} className="flip-rtl" />
+              <Icon name="arrow-right" size={14} />
             </span>
           ) : (
             <Badge icon="lock">{t('No access', 'لا صلاحية')}</Badge>
@@ -317,7 +317,7 @@ function Builder({ canInstall, onInstalled }: { canInstall: boolean; onInstalled
                 run(v);
               }}
             >
-              <Icon name="corner-down-right" size={13} className="flip-rtl" />
+              <Icon name="corner-down-right" size={13} />
               {t(x.en, x.ar)}
             </button>
           ))}
@@ -378,7 +378,7 @@ function Builder({ canInstall, onInstalled }: { canInstall: boolean; onInstalled
                     <div className="apps-flow" aria-label={t('States', 'الحالات')}>
                       {sf.options.map((o, i) => (
                         <span key={o.id} className="row" style={{ gap: 4 }}>
-                          {i > 0 && <Icon name="chevron-right" size={12} className="flip-rtl muted" />}
+                          {i > 0 && <Icon name="chevron-right" size={12} className="muted" />}
                           <Badge tone={badgeTone(toneFor(sf, o.id))}>{tx(o)}</Badge>
                         </span>
                       ))}

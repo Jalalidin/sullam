@@ -155,7 +155,7 @@ function Change({ ent, change, refs }: { ent: EntityDef; change: any; refs: Deta
                     <s className="apps-from">
                       <FieldValue f={f} v={change[k].from} compact refTitle={refs[k]?.title} />
                     </s>
-                    <Icon name="arrow-right" size={12} className="flip-rtl muted" />
+                    <Icon name="arrow-right" size={12} className="muted" />
                   </>
                 )}
                 <FieldValue f={f} v={change[k]?.to} compact badge={k === ent.statusField} refTitle={refs[k]?.title} />
@@ -312,7 +312,7 @@ function Documents({ d }: { d: Detail }) {
                 {doc.issued ? t(`printed ${num(doc.issued)}×`, `طُبع ${num(doc.issued)} مرة`) : t('not printed yet', 'لم يُطبع بعد')}
               </span>
             </span>
-            <Icon name="chevron-right" size={14} className="flip-rtl muted" />
+            <Icon name="chevron-right" size={14} className="muted" />
           </Link>
         ))}
       </div>
@@ -917,9 +917,9 @@ export function RecordPage({ id }: { id: string }) {
     <div className="page wide apps-record">
       <nav className="apps-breadcrumb caps" aria-label={t('Breadcrumb', 'مسار التنقل')}>
         <Link to="/apps">{t('Apps', 'التطبيقات')}</Link>
-        <Icon name="chevron-right" size={12} className="flip-rtl" />
+        <Icon name="chevron-right" size={12} />
         <Link to={`/apps/${d.module.id}`}>{tx(d.module.name)}</Link>
-        <Icon name="chevron-right" size={12} className="flip-rtl" />
+        <Icon name="chevron-right" size={12} />
         <Link to={`/apps/${d.module.id}/${e.id}`}>{tx(e.plural)}</Link>
       </nav>
       <header className="apps-rec-head">

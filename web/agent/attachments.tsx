@@ -588,7 +588,7 @@ export function AttachmentPreview({ id, focus }: { id: string; focus?: number })
                     <span className="grow" />
                     {p.href && (
                       <button className="ag-link" onClick={() => goLibrary(p.href!)}>
-                        {t('Open', 'فتح')} <Icon name="arrow-right" size={12} className="flip-rtl" />
+                        {t('Open', 'فتح')} <Icon name="arrow-right" size={12} />
                       </button>
                     )}
                   </div>

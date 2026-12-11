@@ -237,7 +237,7 @@ export function CommandPalette() {
                     {it.badge && <span className="badge outline tiny">{it.badge}</span>}
                     {it.subtitle && <span className="s">{it.subtitle}</span>}
                     {it.attention && <span className="attn" aria-label={t('Needs you', 'بانتظارك')} />}
-                    {i === sel && <Icon name="corner-down-left" className="flip-rtl" />}
+                    {i === sel && <Icon name="corner-down-left" />}
                   </button>
                 );
               })}
