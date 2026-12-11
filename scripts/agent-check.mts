@@ -1007,6 +1007,8 @@ const liveIn = async (threadId: string) => (await as(ME, 'GET', `/api/threads/${
   const aMix = (await lastAnswer(mix.threadId))?.content || '';
   const note = (seen.needsmix || []).flat().map(txt).find((t: string) => /Check by Sullam, not from the person/.test(t)) || '';
   check('a mixed verdict sends back only the point more work could meet', /renewal fee/.test(note) && !/signed form/.test(note) && /do not try to reach them another way/.test(note) && dMix.steps.filter((s: any) => s.verb === 'check').length === 2, { note, checks: dMix.steps.filter((s: any) => s.verb === 'check').map((s: any) => s.title) });
+  // Three model turns: the plan, the first answer and the repaired one. The repair round is the only extra turn.
+  check('the repair round is the only extra model turn', (seen.needsmix || []).length === 3, (seen.needsmix || []).length);
   check('and the point that needs the person is listed under "Needs you"', /500 dirhams/.test(aMix) && /(Needs you|يحتاجك):[\s\S]*signed form/.test(aMix) && !/Not finished yet|لم يكتمل بعد/.test(aMix), aMix);
 
   const t = await as(ME, 'POST', '/api/chat', { prompt: '[S:cont] Read all sixty files.', task: true });

@@ -1307,6 +1307,8 @@ async function runLoop(rt: Runtime, st: LoopState) {
           // Only what more steps with the tools could meet goes back. A point that needs the person (an
           // approval, a signature, a sign-in) or cannot be done here is not work for the model: it is said
           // as it is, without extra turns or a second check, and without inviting another way round.
+          // A point with no `needs` counts as more work, as before the check said what each point needs
+          // (the checker in measure-agent.mts never sets it).
           const work = missing.filter((p) => !p.needs || p.needs === 'more_work');
           if (st.repairs < 1 && work.length) {
             st.repairs++;
