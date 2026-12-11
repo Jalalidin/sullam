@@ -960,6 +960,68 @@ await kase('Gemini', 'an endpoint that refuses includeThoughts gets the request 
   });
 }
 
+// A key pasted at first run (#277): its start names the provider, the connection starts on the catalog's
+// model, the key reaches the stand-in vendor where that provider reads it, and a refused key brings back the
+// provider's own words, which setup shows under the field.
+{
+  const { KEY_PROVIDERS, providerForKey } = await import('../server/providers/keyPrefix.ts');
+  const { PROVIDERS, PRESETS } = await import('../server/providers/catalog.ts');
+  const { xaiAdapter } = await import('../server/providers/openai.ts');
+  const KEYS = 'Keys pasted at setup';
+  await kase(KEYS, 'the start of a key names its provider; the longer start wins over sk-', async (check) => {
+    const table: [string, string | null][] = [
+      ['sk-ant-api03-abcdefghijklmnop', 'anthropic'],
+      ['sk-or-v1-0123456789abcdef', 'openrouter'],
+      ['xai-0123456789abcdefABCDEF', 'xai'],
+      ['AIzaSyA-0123456789abcdefghij', 'gemini'],
+      ['gsk_0123456789abcdefABCDEF', 'groq'],
+      ['sk-proj-0123456789abcdef', 'openai'],
+      ['sk-0123456789abcdef', 'openai'],
+      ['  sk-ant-api03-pasted-with-spaces \n', 'anthropic'],
+      ['pk-0123456789abcdef', null],
+      ['0123456789abcdef', null],
+      ['sk-ant-', null],
+      ['sk-', null],
+      ['', null],
+    ];
+    for (const [key, id] of table) check(`${JSON.stringify(key.slice(0, 12))} is ${id ?? 'not known'}`, (providerForKey(key)?.id ?? null) === id, providerForKey(key)?.id ?? null);
+    check('six providers, each named once', KEY_PROVIDERS.length === 6 && new Set(KEY_PROVIDERS.map((p) => p.id)).size === 6, KEY_PROVIDERS.map((p) => p.id));
+  });
+  await kase(KEYS, 'each starts on the catalog model, with a kind the personal key form takes', async (check) => {
+    for (const k of KEY_PROVIDERS) {
+      const info = PROVIDERS.find((p) => p.kind === k.kind);
+      check(`${k.id}: a personal kind`, !!info?.personal, k.kind);
+      check(`${k.id}: an address only where the kind needs one`, !!k.baseUrl === !!info?.baseUrlRequired && (!k.baseUrl || k.baseUrl.startsWith('https://')), k.baseUrl);
+      const preset = k.baseUrl ? PRESETS.find((p) => p.kind === k.kind && p.baseUrl === k.baseUrl) : undefined;
+      const catalogModel = k.baseUrl ? preset?.models[0] : info?.models[0];
+      // Groq has no entry in the catalog: its model is the one written beside its prefix.
+      if (catalogModel !== undefined || k.id !== 'groq') check(`${k.id}: the catalog's first model`, k.model === catalogModel, { model: k.model, catalogModel });
+      check(`${k.id}: a model`, !!k.model, k);
+    }
+  });
+  const adapterFor: Record<string, Adapter> = { anthropic: anthropicAdapter, openai: openaiAdapter, xai: xaiAdapter as Adapter, gemini: geminiAdapter, 'openai-compatible': compatibleAdapter };
+  const sample: Record<string, string> = { anthropic: 'sk-ant-api03-test', openrouter: 'sk-or-v1-test', xai: 'xai-test', gemini: 'AIzaSy-test', groq: 'gsk_test', openai: 'sk-proj-test' };
+  for (const k of KEY_PROVIDERS) {
+    await kase(KEYS, `${k.label}: the key goes where it is read; a refused key gives the provider's words`, async (check) => {
+      const key = sample[k.id];
+      check('the sample is recognised', providerForKey(key)?.id === k.id);
+      const c = { ...conn(k.kind, { model: k.model, ...(k.baseUrl ? { api: 'chat' } : {}) }), apiKey: key };
+      replies.push({ sse: k.kind === 'anthropic' ? A.text : k.kind === 'gemini' ? G.text : k.baseUrl ? O.chat_text : O.responses_text });
+      const ok = await run(adapterFor[k.kind], c, { model: k.model, messages: [sys, ask] });
+      check('answered', ok.text === 'Hello' && !ok.error, ok.error || ok.text);
+      const h = seen[0]?.headers || {};
+      const sent = k.kind === 'anthropic' ? h['x-api-key'] : k.kind === 'gemini' ? h['x-goog-api-key'] : h.authorization;
+      check('the key in its header', sent === (k.kind === 'anthropic' || k.kind === 'gemini' ? key : `Bearer ${key}`), sent);
+      check('the model asked for', json(seen[0]?.body).includes(k.model) || (seen[0]?.path || '').includes(k.model), seen[0]?.path);
+      seen.length = 0;
+      replies.push({ status: 401, json: { error: { message: 'Incorrect API key provided.' } } });
+      const bad = await run(adapterFor[k.kind], c, { model: k.model, messages: [sys, ask] });
+      check('one request, not tried again', seen.length === 1 && !transient(bad.error), { n: seen.length, error: bad.error });
+      check("the provider's own words, and what they mean", /HTTP 401/.test(bad.error || '') && (bad.error || '').includes('Incorrect API key provided.'), bad.error);
+    });
+  }
+}
+
 server.closeAllConnections();
 server.close();
 console.log('');
