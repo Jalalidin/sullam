@@ -5,7 +5,7 @@
 //   2. An API key. In one person's own setup it is pasted right here, in one field (PasteKey); a team's
 //      administrator adds it on the Models page, where its full sheet is.
 //   3. A model that runs on this computer.
-import { useEffect, useRef, useState, type FormEvent } from 'react';
+import { useEffect, useRef, useState, type KeyboardEvent } from 'react';
 import { KEY_PROVIDERS, providerForKey, type KeyProvider } from '../../server/providers/keyPrefix.ts';
 import { api, useApi } from '../lib/api.ts';
 import { errorText } from '../lib/errors.ts';
@@ -84,6 +84,8 @@ export function ConnectModel({
   const [failed, setFailed] = useState<UseReady['results']>([]);
   const [waiting, setWaiting] = useState<string | null>(null);
   const [keyOpen, setKeyOpen] = useState(false);
+  // The pasted key's test and save, kept here so "Skip for now" waits for them too.
+  const [keyBusy, setKeyBusy] = useState<KeyBusy>(null);
   const timer = useRef<number | null>(null);
   const stopWaiting = () => {
     if (timer.current) window.clearInterval(timer.current);
@@ -201,7 +203,7 @@ export function ConnectModel({
     );
 
   const skip = onSkip && (
-    <button type="button" className="connect-skip" onClick={onSkip} disabled={busy}>
+    <button type="button" className="connect-skip" onClick={onSkip} disabled={busy || !!keyBusy}>
       {t('Skip for now', 'تخطٍّ الآن')}
       <span className="muted"> · {t('answers will only quote your documents', 'ستقتصر الإجابات على الاقتباس من مستنداتك')}</span>
     </button>
@@ -210,7 +212,7 @@ export function ConnectModel({
   if (keyHere && keyOpen)
     return (
       <div className="connect">
-        <PasteKey onConnected={onConnected} onBack={() => setKeyOpen(false)} go={go} />
+        <PasteKey busy={keyBusy} setBusy={setKeyBusy} onConnected={onConnected} onBack={() => setKeyOpen(false)} go={go} />
         {skip}
       </div>
     );
@@ -314,27 +316,48 @@ export function ConnectModel({
   );
 }
 
+/** The pasted key is being tested, saved, or has just been connected. */
+type KeyBusy = 'test' | 'save' | 'done' | null;
+
 /**
  * One person's own setup: one field for the key. How the key starts names the provider (keyPrefix.ts); a
- * short list of providers shows only when it does not. One real request tests it, then it is saved the way
- * the key form in Settings saves it (MyAccounts.tsx, POST /api/models/mine): the server sets where it runs
- * and the most sensitive data it may receive, so nothing here can widen either.
+ * short list of providers shows when it does not, and again when a key read as OpenAI's is refused, since
+ * other providers' keys start with "sk-" too. One real request tests it, then it is saved the way the key
+ * form in Settings saves it (MyAccounts.tsx, POST /api/models/mine): the server sets where it runs and the
+ * most sensitive data it may receive, so nothing here can widen either.
+ * No <form>, and autoComplete="new-password", as SecretInput (pages/admin/shared.tsx) does: a password
+ * field in a form that goes away after a fetch makes the browser offer to save the key as this site's
+ * password, and then offer it at Sullam's own sign-in.
  */
-function PasteKey({ onConnected, onBack, go }: { onConnected: (plans: string[], pending: string[]) => void; onBack: () => void; go: (to: string) => void }) {
+function PasteKey({
+  busy,
+  setBusy,
+  onConnected,
+  onBack,
+  go,
+}: {
+  busy: KeyBusy;
+  setBusy: (b: KeyBusy) => void;
+  onConnected: (plans: string[], pending: string[]) => void;
+  onBack: () => void;
+  go: (to: string) => void;
+}) {
   const { t } = useI18n();
   const [key, setKey] = useState('');
   const [show, setShow] = useState(false);
   const [pick, setPick] = useState<KeyProvider['id'] | null>(null);
-  const [busy, setBusy] = useState<'test' | 'save' | 'done' | null>(null);
   const [err, setErr] = useState<string | null>(null);
+  // The key the provider refused, as sent: while it is still in the field, a key read as OpenAI's may be another's.
+  const [refused, setRefused] = useState<string | null>(null);
   const k = key.trim();
   const found = providerForKey(k);
   // Long enough to be a key, and a start we do not know: ask whose it is.
   const unknown = !found && k.length >= 8;
-  const p = found || (unknown && KEY_PROVIDERS.find((x) => x.id === pick)) || null;
+  const doubted = found?.id === 'openai' && refused === k;
+  const choosing = unknown || doubted;
+  const p = (choosing && KEY_PROVIDERS.find((x) => x.id === pick)) || found || null;
 
-  const connect = async (e: FormEvent) => {
-    e.preventDefault();
+  const connect = async () => {
     if (!p || !k || busy) return;
     setErr(null);
     setBusy('test');
@@ -344,6 +367,8 @@ function PasteKey({ onConnected, onBack, go }: { onConnected: (plans: string[], 
       const r = await api<{ ok: boolean; error?: string }>('models/draft/test', { body: { ...draft, extra: { ...draft.extra, model: p.model }, model: p.model, tools: false } });
       if (!r.ok) {
         setErr(r.error ? errorText(r.error) : t(`${p.label} did not accept the key.`, `لم يقبل ${p.label} المفتاح.`));
+        if (!choosing) setPick(null);
+        setRefused(k);
         setBusy(null);
         return;
       }
@@ -358,8 +383,14 @@ function PasteKey({ onConnected, onBack, go }: { onConnected: (plans: string[], 
     }
   };
 
+  const enter = (e: KeyboardEvent<HTMLInputElement>) => {
+    if (e.key !== 'Enter' || e.nativeEvent.isComposing) return;
+    e.preventDefault();
+    void connect();
+  };
+
   return (
-    <form className="connect-key" onSubmit={connect}>
+    <div className="connect-key">
       <div className="signin-email">
         <label className="signin-label" htmlFor="setup-key">
           {t('Paste your key', 'الصق مفتاحك')}
@@ -369,7 +400,9 @@ function PasteKey({ onConnected, onBack, go }: { onConnected: (plans: string[], 
             id="setup-key"
             className={cx('input lg mono', err && 'bad')}
             type={show ? 'text' : 'password'}
-            autoComplete="off"
+            autoComplete="new-password"
+            data-1p-ignore
+            data-lpignore="true"
             spellCheck={false}
             dir={key ? 'ltr' : undefined}
             value={key}
@@ -381,6 +414,7 @@ function PasteKey({ onConnected, onBack, go }: { onConnected: (plans: string[], 
               setKey(e.target.value);
               setErr(null);
             }}
+            onKeyDown={enter}
             readOnly={!!busy}
           />
           <button type="button" className="signin-eye" onClick={() => setShow((s) => !s)} aria-label={show ? t('Hide the key', 'إخفاء المفتاح') : t('Show the key', 'إظهار المفتاح')} aria-pressed={show}>
@@ -389,15 +423,10 @@ function PasteKey({ onConnected, onBack, go }: { onConnected: (plans: string[], 
         </div>
       </div>
 
-      {found ? (
-        <span className="connect-kind" id="setup-key-about">
-          <Icon name={found.icon} size={14} />
-          {t(`${found.label} key`, `مفتاح ${found.label}`)}
-        </span>
-      ) : unknown ? (
+      {choosing ? (
         <div className="connect-pick" id="setup-key-about">
           <span className="connect-head" id="setup-key-whose">
-            {t('Which provider is this key from?', 'من أي مزوّد هذا المفتاح؟')}
+            {doubted ? t('Not an OpenAI key? Choose the provider.', 'ليس مفتاح OpenAI؟ اختر المزوّد.') : t('Which provider is this key from?', 'من أي مزوّد هذا المفتاح؟')}
           </span>
           <div className="connect-chips" role="radiogroup" aria-labelledby="setup-key-whose">
             {KEY_PROVIDERS.map((x) => (
@@ -411,6 +440,11 @@ function PasteKey({ onConnected, onBack, go }: { onConnected: (plans: string[], 
             {t('Another provider, or a model server', 'مزوّد آخر، أو خادم نماذج')}
           </button>
         </div>
+      ) : found ? (
+        <span className="connect-kind" id="setup-key-about">
+          <Icon name={found.icon} size={14} />
+          {t(`${found.label} key`, `مفتاح ${found.label}`)}
+        </span>
       ) : (
         <span className="tiny muted" id="setup-key-about">
           {t('Sullam tells the provider from how the key starts.', 'يعرف سُلّم المزوّد من بداية المفتاح.')}
@@ -423,15 +457,15 @@ function PasteKey({ onConnected, onBack, go }: { onConnected: (plans: string[], 
         </span>
       )}
 
-      <button type="submit" className="btn primary lg connect-use" disabled={!p || !!busy}>
+      <button type="button" className="btn primary lg connect-use" onClick={() => void connect()} disabled={!p || !!busy}>
         {busy && <Spinner />}
         {busy === 'test' ? t('Testing the key…', 'نختبر المفتاح…') : busy ? t('Connecting…', 'نربط…') : p ? t(`Connect ${p.label}`, `ربط ${p.label}`) : t('Connect', 'ربط')}
       </button>
-      <p className="tiny muted connect-note">{t('Sullam sends one short test message with it, then keeps it encrypted on this computer. It is never shown again.', 'يرسل سُلّم به رسالة اختبار قصيرة واحدة، ثم يحفظه مشفّرًا على هذا الحاسوب، ولا يُعرض مرة أخرى.')}</p>
+      <p className="tiny muted connect-note">{t('Sullam sends one short test message with it, then keeps it encrypted. It is never shown again.', 'يرسل سُلّم به رسالة اختبار قصيرة واحدة، ثم يحفظه مشفّرًا، ولا يُعرض مرة أخرى.')}</p>
       <button type="button" className="connect-skip" onClick={onBack} disabled={!!busy}>
         <Icon name="arrow-left" size={14} />
         {t('Other ways to connect', 'طرق أخرى للربط')}
       </button>
-    </form>
+    </div>
   );
 }
