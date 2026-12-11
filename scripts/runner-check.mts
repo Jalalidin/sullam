@@ -82,6 +82,15 @@ if (!onWindows) {
   check('a child it left running is stopped when it ends', await gone(h.pid()), h.pid());
 }
 
+// 4b. The same, but the child holds the check's output open: the check is still reported with its own exit
+// code as soon as it ends, not as timed out once the limit runs out.
+if (!onWindows) {
+  const h = hang({ HANG_EXIT: '0', HANG_CHILD_PIPE: '1' }, 5000);
+  const r = await h.ran;
+  check('a check that ends while its child holds its output is not marked as timed out', !r.timedOut && r.code === 0 && r.ms < 4000, r);
+  check('that child is stopped when the check ends', await gone(h.pid()), h.pid());
+}
+
 // 5. When the runner itself is stopped, the checks still running are stopped with it (stopAll, on exit).
 if (!onWindows) {
   const h = hang({}, 0);

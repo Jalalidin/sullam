@@ -94,6 +94,12 @@ export function runChild(args: string[], o: RunOptions): Promise<Ran> {
       out += `\n${e.message}\n`;
       end(null);
     });
+    // A check can end while something it started still holds its output open, and close waits for every
+    // holder. So its group is stopped as soon as the check itself exits: the pipes then close, and close
+    // reports the check's own exit code instead of a timeout.
+    child.on('exit', () => {
+      if (!onWindows) stopTree(child, 'SIGKILL');
+    });
     child.on('close', (code) => {
       // Whatever the check started and left behind goes with it, so nothing outlives the run. On Windows the
       // tree can no longer be found once its head has ended, so there this is done only for a timeout.
