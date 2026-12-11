@@ -74,6 +74,9 @@ function gather(userId: string, since: string | null): Convo[] {
     );
     const lines: Line[] = [];
     for (const r of rows) {
+      // What was said with another assistant and brought in from its export is not reviewed (#275): only
+      // what the person says in Sullam afterwards, in that conversation, is.
+      if (/"imported":/.test(r.meta_json || '')) continue;
       const text = String(r.content).replace(/<attachments>[\s\S]*?<\/attachments>/g, '').replace(/\s+/g, ' ').trim().slice(0, 1200);
       if (!text) continue;
       room -= text.length;

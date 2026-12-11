@@ -137,6 +137,9 @@ agents:
 # ignored with a warning and 200 is used.
 # maxUploadMb: 200                      # SULLAM_MAX_UPLOAD_MB
 
+# Largest ChatGPT or Claude export one chat import reads, in MB, unzipped size included. Same rules.
+# maxChatImportMb: 50                   # SULLAM_MAX_CHAT_IMPORT_MB
+
 # Connectors that run a command on this computer. Left out: allowed in the desktop app only.
 # true allows them on this server too (an admin could then run any command here); false turns them off.
 # mcp:

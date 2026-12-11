@@ -77,7 +77,8 @@ function personWrote(threadId: string | null | undefined, jobId: string | null |
   const texts: string[] = [];
   if (threadId) {
     const ids = threadLine(threadId);
-    for (const r of all<{ content: string | null }>(`SELECT content FROM messages WHERE role = 'user' AND thread_id IN (${ids.map(() => '?').join(',')})`, ...ids)) texts.push(r.content || '');
+    // Text brought in from another assistant's export was not written to Sullam: its addresses are not the person's ask.
+    for (const r of all<{ content: string | null }>(`SELECT content FROM messages WHERE role = 'user' AND thread_id IN (${ids.map(() => '?').join(',')}) AND (meta_json IS NULL OR json_extract(meta_json, '$.imported') IS NULL)`, ...ids)) texts.push(r.content || '');
   }
   for (const id of jobId ? jobLine(jobId) : []) texts.push(String((S.getJob(id) as any)?.prompt || ''));
   return texts.map((t) => t.split('<request-context>')[0]).join('\n');

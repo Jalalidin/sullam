@@ -103,13 +103,14 @@ router.get('/threads/search', (c) => {
   const q = (c.req.query('q') || '').trim().slice(0, 200);
   if (q.length < 2) return c.json({ hits: [] });
   const hits = S.searchMessages(u.id, q, { limit: 30, prefix: true });
-  return c.json({ hits: hits.map((h) => ({ id: h.thread_id, title: h.title, kind: h.kind, updated_at: h.updated_at, snippet: h.snippets[0]?.text || '' })) });
+  return c.json({ hits: hits.map((h) => ({ id: h.thread_id, title: h.title, kind: h.kind, updated_at: h.updated_at, imported_from: h.imported_from, snippet: h.snippets[0]?.text || '' })) });
 });
 
 router.get('/threads/:id', (c) => {
   const u = c.get('user');
   const t = S.getThread(c.req.param('id'));
-  if (!t || (t.user_id !== u.id && !can(u, 'admin'))) return c.json({ error: 'Conversation not found' }, 404);
+  // What a person brought in from another assistant is theirs alone: an administrator does not open it here.
+  if (!t || (t.user_id !== u.id && (!can(u, 'admin') || !!t.imported_from))) return c.json({ error: 'Conversation not found' }, 404);
   // Opened by its owner: what it holds now counts as read in the list.
   if (t.user_id === u.id && c.req.query('peek') !== '1' && S.markSeen(t.id)) publish(`user:${u.id}`, 'thread.seen', { id: t.id });
   // A long conversation comes a page at a time (stage 7A): the latest PAGE messages, or everything from
@@ -326,7 +327,7 @@ router.post('/threads/:id/branch', async (c) => {
 router.get('/threads/:id/sides', (c) => {
   const u = c.get('user');
   const t = S.getThread(c.req.param('id'));
-  if (!t || (t.user_id !== u.id && !can(u, 'admin'))) return c.json({ error: 'Conversation not found' }, 404);
+  if (!t || (t.user_id !== u.id && (!can(u, 'admin') || !!t.imported_from))) return c.json({ error: 'Conversation not found' }, 404);
   return c.json({ sides: S.listSideThreads(t.id).map((x) => ({ id: x.id, title: x.title, updated_at: x.updated_at, last_status: x.last_status })) });
 });
 
@@ -334,7 +335,7 @@ router.get('/threads/:id/sides', (c) => {
 router.get('/threads/:id/files', (c) => {
   const u = c.get('user');
   const t = S.getThread(c.req.param('id'));
-  if (!t || (t.user_id !== u.id && !can(u, 'admin'))) return c.json({ error: 'Conversation not found' }, 404);
+  if (!t || (t.user_id !== u.id && (!can(u, 'admin') || !!t.imported_from))) return c.json({ error: 'Conversation not found' }, 404);
   const attachments = threadAttachments(t.id)
     .filter((a) => a.user_id === t.user_id && !!a.message_id)
     .map(attachmentBrief)

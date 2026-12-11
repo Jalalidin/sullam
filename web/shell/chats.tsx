@@ -14,6 +14,11 @@ export interface ChatRef {
   version?: boolean;
 }
 
+/** Where a conversation brought in from another assistant was had (Settings → General → Bring your chats). */
+export const importSourceName = (from: string | null | undefined, t: T) => (from === 'chatgpt' ? 'ChatGPT' : from === 'claude' ? 'Claude' : t('another Sullam', 'سُلّم آخر'));
+/** "Imported from ChatGPT": how such a conversation is marked in the lists and at its top. */
+export const importedLabel = (from: string, t: T) => t(`Imported from ${importSourceName(from, t)}`, `مستوردة من ${importSourceName(from, t)}`);
+
 /** Open lists of chats (a project's, the conversation's own page) read again when one of them changes. The sidebar's history is told by the server (thread.row). */
 export const chatsChanged = () => window.dispatchEvent(new Event('sullam:threads'));
 

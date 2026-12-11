@@ -91,6 +91,7 @@ if (process.argv[2] === '--config') {
   const reach = Object.fromEntries(['llm.gateway.example.gov', 'other.example.gov', '169.254.169.254'].map((h) => [h, egressCheck(`https://${h}/v1`).ok]));
   const more = {
     maxUploadMb: config.maxUploadMb,
+    maxChatImportMb: config.maxChatImportMb,
     egress: config.egress,
     egressAllow: config.egressAllow,
     personalHosts: config.personalHosts,
@@ -189,6 +190,7 @@ check('a provider the person already set up (even switched off) gets no second c
 // ---- the port and the public address ------------------------------------------------------------------------
 type More = {
   maxUploadMb: number;
+  maxChatImportMb: number;
   egress: string;
   egressAllow: string[];
   personalHosts: string[];
@@ -202,7 +204,7 @@ type More = {
 };
 type Settings = { server: { port: number; host: string; publicUrl: string }; tenant: string; warnings: string[]; more: More; stderr: string };
 // The settings once read from the environment only; none of them comes from this shell.
-const FILE_TOO = ['SULLAM_EGRESS', 'SULLAM_EGRESS_ALLOW', 'SULLAM_PERSONAL_HOSTS', 'SULLAM_LINK_ALLOW', 'SULLAM_EMBED_ORIGINS', 'SULLAM_EMBED_MODEL', 'SULLAM_MCP_LOCAL', 'SULLAM_MAX_UPLOAD_MB', 'SULLAM_OCR', 'SULLAM_SPEECH'];
+const FILE_TOO = ['SULLAM_EGRESS', 'SULLAM_EGRESS_ALLOW', 'SULLAM_PERSONAL_HOSTS', 'SULLAM_LINK_ALLOW', 'SULLAM_EMBED_ORIGINS', 'SULLAM_EMBED_MODEL', 'SULLAM_MCP_LOCAL', 'SULLAM_MAX_UPLOAD_MB', 'SULLAM_MAX_CHAT_IMPORT_MB', 'SULLAM_OCR', 'SULLAM_SPEECH'];
 /** Reads the settings with exactly these variables (none of those removed below comes from this shell) and this config file. */
 function settings(vars: Record<string, string>, file: { text?: string; path?: string } = {}): Settings {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'sullam-env-config-'));
@@ -271,6 +273,16 @@ const up5 = settings({}, { text: 'maxUploadMb: 1GB\n' });
 check('maxUploadMb in the config file is used, and SULLAM_MAX_UPLOAD_MB wins over it', up3.more.maxUploadMb === 500 && up4.more.maxUploadMb === 300 && !uploadWarnings(up3).length && !uploadWarnings(up4).length, [up3.more.maxUploadMb, up4.more.maxUploadMb]);
 check('a bad maxUploadMb in the file: 200, and the warning names the file key', up5.more.maxUploadMb === 200 && uploadWarnings(up5).length === 1 && uploadWarnings(up5)[0].includes('maxUploadMb'), uploadWarnings(up5));
 check('no upload limit set anywhere: 200 MB and no warning', w2.more.maxUploadMb === 200 && !uploadWarnings(w2).length, w2.more.maxUploadMb);
+// The chat import's own, smaller limit (Settings → General → Bring your chats), read the same way.
+const importWarnings = (s: Settings) => s.stderr.split('\n').filter((l) => /SULLAM_MAX_CHAT_IMPORT_MB|maxChatImportMb/.test(l));
+const ci1 = settings({}, { text: 'maxChatImportMb: 20\n' });
+const ci2 = settings({ SULLAM_MAX_CHAT_IMPORT_MB: '10' }, { text: 'maxChatImportMb: 20\n' });
+const ci3 = settings({ SULLAM_MAX_CHAT_IMPORT_MB: '50MB' });
+check(
+  'the chat import limit: 50 MB unless set, maxChatImportMb in the file is used, SULLAM_MAX_CHAT_IMPORT_MB wins, and "50MB" is 50 with one warning',
+  w2.more.maxChatImportMb === 50 && !importWarnings(w2).length && ci1.more.maxChatImportMb === 20 && ci2.more.maxChatImportMb === 10 && !importWarnings(ci1).length && ci3.more.maxChatImportMb === 50 && importWarnings(ci3).length === 1,
+  [w2, ci1, ci2, ci3].map((s) => [s.more.maxChatImportMb, importWarnings(s)]),
+);
 
 const LOCAL_ONLY = 'egress: local-only\n';
 const eg0 = settings({}, { text: LOCAL_ONLY });

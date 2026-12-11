@@ -2,8 +2,8 @@
 // that has an id: a conversation with its job, step, approval, question and waiting message, an attachment,
 // a meeting, a project, a skill and a proposed one, memory notes and a memory review, a record with a file
 // and a draft letter, a desk review and lesson, a finding, a library gap, a workflow and its run, goals,
-// tickets, reminders and long work, a mail account, a phone, a shared folder, personal AI accounts and an API
-// token. Then the check reads the app's own route table (Hono's app.routes), and calls every route with a
+// tickets, reminders and long work, a mail account, a phone, a shared folder, personal AI accounts, an API
+// token and chats brought in from another assistant. Then the check reads the app's own route table (Hono's app.routes), and calls every route with a
 // path parameter as Noura (B) with A's ids. B must never get a 2xx or see A's words: a refusal (403 or 404)
 // or a bad request (400) passes; a 2xx fails, unless the rule below says why that answer is B's own; a 5xx
 // or no answer fails too, since the rule was then never reached.
@@ -47,6 +47,7 @@ const { insertNotice, insertReminder } = await import('../server/resident/notice
 const { insertLong, setLong } = await import('../server/resident/long-store.ts');
 const { insertRun, listImports } = await import('../server/imports/store.ts');
 const { upsertReview } = await import('../server/reviews/store.ts');
+const { importChats, parseExport } = await import('../server/agent/chat-import.ts');
 const { openIncident } = await import('../server/admin/incidents.ts');
 
 const A = 'u_sara'; // officer, Citizen Inquiries desk, clearance internal
@@ -149,6 +150,8 @@ a.run = Rt.createRun({ routine: Rt.getRoutine(a.routine)!, trigger: { type: 'man
 // An incident that names A's words (#287): only administrators and security administrators handle one, auditors read it.
 a.incident = openIncident(getUserById('u_aisha')!, { title: `Leak about ${MARK}`, kind: 'personal_data', awareAt: new Date().toISOString(), regime: { id: 'sa_pdpl' }, owner: 'u_aisha', second: 'u_khalid' }).id;
 a.importRun = insertRun({ import_id: listImports()[0]?.id || 'none', file_name: `${MARK}.csv`, file_id: null, by: A, lines: [], counts: {} });
+// Chats A brought in from another assistant's export (Settings → General → Bring your chats).
+a.chatImport = (await importChats(userA, parseExport([{ uuid: 'route-access-check', name: `Chat ${MARK}`, chat_messages: [{ sender: 'human', text: MARK }] }]), 'internal')).import?.id || 'no-chat-import';
 
 // The assistant's side: goal, ticket (set aside, so nothing runs it), journal, notice, reminder, long work.
 a.agent = defaultAgent(A).id;
@@ -176,7 +179,7 @@ b.project = (await as(B, 'POST', '/api/projects', { name: 'Licensing notes' })).
 b.meeting = (await as(B, 'POST', '/api/meetings', { consent: true, title: 'Licensing sync' })).meeting.id;
 b.record = createRecord({ module: 'inquiries', entity: 'inquiry', data: { ref: 'INQ-CHECK-0002', subject: 'Licensing question' }, acl: [`user:${B}`] }, { by: B, silent: true } as any).id;
 
-check("A's things are all there to try", [a.stream, a.proposal, a.hiddenDoc].every((x) => !/^(ev_none|no-)/.test(x)), { stream: a.stream, proposal: a.proposal, hiddenDoc: a.hiddenDoc });
+check("A's things are all there to try", [a.stream, a.proposal, a.hiddenDoc, a.chatImport].every((x) => !/^(ev_none|no-)/.test(x)), { stream: a.stream, proposal: a.proposal, hiddenDoc: a.hiddenDoc, chatImport: a.chatImport });
 
 // ---- the rules ------------------------------------------------------------------------------------------
 interface Reply {
@@ -279,6 +282,7 @@ const PROBES: Probe[] = [
   // The document is checked only after the record: any name will do.
   { path: '/api/documents/:record/:doc', what: "a letter printed from A's record", ids: { record: a.record, doc: 'reply-letter' } },
   { path: '/api/imports/runs/:run', what: 'an import A previewed', ids: { run: a.importRun } },
+  { path: '/api/me/imports/:id', what: "A's chats brought in from another assistant", ids: { id: a.chatImport } },
   { path: '/api/imports/lines/:id', what: 'a record only A may open, matched by hand', ids: { id: a.record }, body: () => ({ targetId: b.record }) },
   {
     path: '/api/modules/:m/:e/records',
