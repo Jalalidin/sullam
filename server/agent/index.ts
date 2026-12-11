@@ -23,7 +23,8 @@ registerTopicGuard('job:', (u, id) => {
 registerTopicGuard('thread:', (u, id) => {
   const t = getThread(id);
   const user = getUserById(u.id);
-  return !!(t && user && (t.user_id === u.id || can(user, 'admin')));
+  // A conversation brought in from another assistant's export is its owner's alone, as on the REST route.
+  return !!(t && user && (t.user_id === u.id || (can(user, 'admin') && !t.imported_from)));
 });
 
 registerSearchProvider('chats', (user, q, limit) => {
