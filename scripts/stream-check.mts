@@ -275,6 +275,13 @@ const deltasOf = (jobId: string) => of('message.delta', (e) => e.data.jobId === 
   await waitEnd(off.jobId);
   check('with the setting off, no summary is asked for', askedSummary.at(-1) === false && getModelsPolicy().showThinking === false, askedSummary);
   setSetting('models_policy', {});
+  // Issue 564: Gemini bills all its thought tokens whether or not the summary is returned, so the switch's
+  // help text, in either language, must not say that showing the thinking is billed or counted as output.
+  const page = fs.readFileSync(new URL('../web/pages/admin/Models.tsx', import.meta.url), 'utf8');
+  const from = page.indexOf("'Show thinking'");
+  const help = from < 0 ? '' : page.slice(from, page.indexOf('</section>', from));
+  check('the Show thinking help text is on the models page', help.length > 0);
+  check('the Show thinking help text does not say Gemini bills the summary', !/\bbilled\b|as output|ضمن المخرجات|يُحتسب في الفاتورة/i.test(help), help.match(/[^.،]*(?:billed|as output|ضمن المخرجات|الفاتورة)[^.]*/)?.[0]);
 }
 
 // ---- the page's side, without a browser -------------------------------------------------------------
