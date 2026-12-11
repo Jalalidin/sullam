@@ -169,8 +169,13 @@ export function scrubStoredUserinfo() {
 }
 
 export function deleteConnection(id: string) {
+  const wasDefault = !!get("SELECT 1 FROM aliases WHERE connection_id = ? AND is_default = 1 AND owner IS NULL AND purpose = 'agent' LIMIT 1", id);
   for (const a of all<any>('SELECT id FROM aliases WHERE connection_id = ?', id)) deleteAlias(a.id);
   run('DELETE FROM connections WHERE id = ?', id);
+  // Removing the default model (one connected from an environment key is made the default) hands "Auto" back to the
+  // built-in offline model (service.ts DEFAULT_ALIAS), so the composer always has a default to offer.
+  if (wasDefault && !get("SELECT 1 FROM aliases WHERE purpose = 'agent' AND is_default = 1 AND owner IS NULL LIMIT 1"))
+    run("UPDATE aliases SET is_default = 1 WHERE id = 'al_auto' AND owner IS NULL");
 }
 
 function toAlias(r: any): Alias {

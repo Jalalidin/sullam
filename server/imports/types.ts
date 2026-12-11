@@ -5,6 +5,8 @@ import type { Bi } from '../modules/manifest.ts';
 import { toConds, type Cond } from '../modules/dashboard-def.ts';
 
 export type ColumnType = 'text' | 'number' | 'date' | 'datetime';
+/** The decimal sign a file's numbers use; the other one separates thousands. */
+export type Decimal = '.' | ',';
 export const COLUMN_TYPES: ColumnType[] = ['text', 'number', 'date', 'datetime'];
 /** Values the status field on an imported line takes. */
 export const LINE_STATUSES = ['matched', 'matched_by_hand', 'unmatched', 'skipped'] as const;
@@ -48,6 +50,7 @@ export interface ImportDef {
   header: string[]; // the header row is the first row that has all of these
   columns: Record<string, ColumnDef>;
   dateFormat: string;
+  decimal: Decimal; // "." (1,234.50) or "," (1.234,50); default "."
   skip: Pattern[];
   classify: ClassifyRule[];
   typeField?: string;
@@ -102,6 +105,7 @@ export function normalizeImport(raw: any): ImportDef {
     header: (raw.header?.find || []).map(String),
     columns,
     dateFormat: String(raw.date_format || 'DD/MM/YYYY'),
+    decimal: String(raw.decimal ?? '.').trim() === ',' ? ',' : '.',
     skip: (raw.skip || []).map((s: any, i: number) => pat(s, `import “${raw.id}” skip ${i + 1}`)),
     classify: rules.map((r: any, i: number) => ({ ...pat(r, `import “${raw.id}” classify ${r.type || i + 1}`), type: String(r.type), label: biOpt(r.label), when: toConds(r.when) })),
     typeField: cls.field || raw.type_field || undefined,

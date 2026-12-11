@@ -49,13 +49,16 @@ export async function checkDone(rt: Runtime, st: LoopState, answer: string): Pro
     const release = await takeSlot(rt.abort.signal);
     let r: Awaited<ReturnType<typeof ask>>;
     try {
-      r = await ask({ purpose: 'grader', dataClass: rt.dataClass, aliasId: st.aliasId, userId: job.user_id, system: CHECK_SYSTEM, prompt, maxTokens: 600, use: { source: useOf(rt, 'check').source, what: 'check' } });
+      // A model that thinks counts its thinking in this limit, so it is given room for both (roomFor).
+      r = await ask({ purpose: 'grader', dataClass: rt.dataClass, aliasId: st.aliasId, userId: job.user_id, system: CHECK_SYSTEM, prompt, maxTokens: 600, roomToThink: true, use: { source: useOf(rt, 'check').source, what: 'check' } });
     } finally {
       release();
     }
     if (rt.abort.signal.aborted) throw new StopError(rt.stoppedBy);
     st.tin += r.usage.inputTokens ?? estimateTokens(CHECK_SYSTEM + prompt);
     st.tout += r.usage.outputTokens ?? estimateTokens(r.text);
+    // Cut off at the output limit, the reply is not a whole verdict, whatever it holds.
+    if (r.stopReason === 'length') throw new Error('The check ran out of room before it gave its verdict.');
     const verdict = readVerdict(r.text, points.length);
     if (!verdict) throw new Error('The check gave no verdict that could be read.');
     const check: S.PlanCheck = { met: verdict.every((v) => v.met), points: points.map((text, i) => ({ text, met: verdict[i].met, ...(verdict[i].why ? { why: verdict[i].why } : {}), ...(verdict[i].needs ? { needs: verdict[i].needs } : {}) })), round: st.checks, at: new Date().toISOString() };
