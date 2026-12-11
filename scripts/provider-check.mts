@@ -339,6 +339,99 @@ await kase(AN2, 'a thinking block bound to another conversation: sent again drop
   await run(anth, ac(), { messages: [sys, ask], cacheKey: 'conv-bound' });
   check('the conversation’s next request drops at once', seen[2]?.body.thinking?.block_binding?.prefix_mismatch_behavior === 'drop_block');
 });
+// Thinking per model (Anthropic, "Thinking": behaviour with the field left out). The 5 family thinks
+// unasked; Opus 4.6-4.8 and Sonnet 4.6 only when asked, and then with no temperature; Opus 4.5 is sent none.
+await kase(AN2, 'thinking asked for where the model needs it, and the request otherwise unchanged', async (check) => {
+  const sent = async (model: string) => {
+    replies.push({ sse: A.text });
+    seen.length = 0;
+    const g = await run(anth, ac(), { model, messages: [sys, ask], temperature: 0.2, effort: 'high' });
+    check(`${model} answered`, g.text === 'Hello' && !g.error, g.error);
+    return seen[0]?.body || {};
+  };
+  for (const model of ['claude-opus-4-8', 'claude-sonnet-4-6', 'claude-opus-4-6']) {
+    const b = await sent(model);
+    check(`${model}: thinking {type: adaptive}`, json(b.thinking) === json({ type: 'adaptive' }), b.thinking);
+    check(`${model}: no temperature with it`, !('temperature' in b), b.temperature);
+    check(`${model}: effort kept`, b.output_config?.effort === 'high', b.output_config);
+  }
+  const five = await sent('claude-opus-5-5');
+  check('Opus 5.5 unchanged: no thinking field, the temperature as asked', !('thinking' in five) && five.temperature === 0.2 && five.output_config?.effort === 'high', five);
+  const old = await sent('claude-opus-4-5');
+  check('Opus 4.5 is sent no thinking field (it would take a budget)', !('thinking' in old) && old.temperature === 0.2, old);
+  const bed = await sent('global.anthropic.claude-opus-4-8');
+  check('a Bedrock id is read the same way', json(bed.thinking) === json({ type: 'adaptive' }), bed.thinking);
+});
+await kase(AN2, 'a refused binding on a model that was asked to think: the drop goes into the thinking already set', async (check) => {
+  replies.push({ status: 400, json: { type: 'error', error: { type: 'invalid_request_error', message: 'messages.1.content.0: The block is bound to a different conversation.' } } }, { sse: A.text });
+  const g = await run(anth, ac(), { model: 'claude-opus-4-8', messages: [sys, ask], cacheKey: 'conv-bound-48' });
+  check('answered', g.text === 'Hello' && !g.error, g);
+  check('the first try asked for thinking, with no drop', seen[0]?.body.thinking?.type === 'adaptive' && !seen[0]?.body.thinking?.block_binding, seen[0]?.body.thinking);
+  check('sent again with both', seen[1]?.body.thinking?.type === 'adaptive' && seen[1]?.body.thinking?.block_binding?.prefix_mismatch_behavior === 'drop_block' && /thinking-binding-controls-2026-08-01/.test(String(seen[1]?.headers['anthropic-beta'])), seen[1]?.body.thinking);
+});
+await kase(AN2, 'a model that does not think here is never given thinking by the binding recovery', async (check) => {
+  replies.push({ status: 400, json: { type: 'error', error: { type: 'invalid_request_error', message: 'messages.1.content.0: The block is bound to a different conversation.' } } });
+  const g = await run(anth, ac(), { model: 'claude-opus-4-5', messages: [sys, ask], cacheKey: 'conv-bound-45' });
+  check('the error is reported, not retried with thinking', !!g.error && seen.length === 1 && !('thinking' in (seen[0]?.body || {})), { error: g.error, tries: seen.length });
+  // A conversation already marked (it dropped blocks on a model that thinks) that moves to one that does not.
+  replies.push({ status: 400, json: { type: 'error', error: { type: 'invalid_request_error', message: 'messages.1.content.0: The block is bound to a different conversation.' } } }, { sse: A.text }, { sse: A.text });
+  seen.length = 0;
+  await run(anth, ac(), { model: 'claude-opus-5-5', messages: [sys, ask], cacheKey: 'conv-bound-move' });
+  await run(anth, ac(), { model: 'claude-opus-4-5', messages: [sys, ask], cacheKey: 'conv-bound-move' });
+  check('marked on Opus 5.5', seen[1]?.body.thinking?.block_binding?.prefix_mismatch_behavior === 'drop_block', seen[1]?.body.thinking);
+  check('then Opus 4.5 is sent no thinking and no beta header', !('thinking' in (seen[2]?.body || {})) && !seen[2]?.headers['anthropic-beta'], { thinking: seen[2]?.body.thinking, beta: seen[2]?.headers['anthropic-beta'] });
+});
+await kase(AN2, 'a gateway that does not know the thinking field gets the request again without it', async (check) => {
+  replies.push({ status: 400, json: { type: 'error', error: { type: 'invalid_request_error', message: 'thinking: Extra inputs are not permitted' } } }, { sse: A.text });
+  const g = await run(anthropicCompatibleAdapter, conn('anthropic-compatible'), { model: 'claude-sonnet-4-6', messages: [sys, ask] });
+  check('answered', g.text === 'Hello' && !g.error, g.error);
+  check('first with thinking, then without', seen[0]?.body.thinking?.type === 'adaptive' && seen.length === 2 && !('thinking' in (seen[1]?.body || {})), seen.map((x) => x.body.thinking));
+});
+// Anthropic's own errors about thinking are real (a thinking block changed or missing in the history):
+// they are reported, never hidden by sending the request again with thinking off.
+await kase(AN2, "Anthropic's own error about thinking is reported, not resent without thinking", async (check) => {
+  const modified = 'messages.1.content.0: `thinking` or `redacted_thinking` blocks in the latest assistant message cannot be modified. These blocks must remain as they were in the original response.';
+  replies.push({ status: 400, json: { type: 'error', error: { type: 'invalid_request_error', message: modified } } });
+  const g = await run(anth, ac(), { model: 'claude-opus-4-8', messages: [sys, ask] });
+  check('reported after one request', !!g.error && seen.length === 1, { error: g.error, tries: seen.length });
+  check('that request asked for thinking', seen[0]?.body.thinking?.type === 'adaptive', seen[0]?.body.thinking);
+  // The same words through a gateway are not "unknown field" either.
+  replies.push({ status: 400, json: { type: 'error', error: { type: 'invalid_request_error', message: modified } } });
+  seen.length = 0;
+  const gw = await run(anthropicCompatibleAdapter, conn('anthropic-compatible'), { model: 'claude-sonnet-4-6', messages: [sys, ask] });
+  check('through a gateway too', !!gw.error && seen.length === 1, { error: gw.error, tries: seen.length });
+});
+await kase('Effort levels', "Claude's levels and defaults, model by model", async (check) => {
+  const { effortSpec, fitEffort, claudeThinking } = await import('../server/providers/effort.ts');
+  const table: [string, string[] | null, string | null, string | null][] = [
+    // model, levels, default, how it comes to think
+    ['claude-opus-5-5', ['low', 'medium', 'high', 'xhigh', 'max'], 'medium', 'default'],
+    ['claude-sonnet-5-5', ['low', 'medium', 'high', 'xhigh', 'max'], 'high', 'default'],
+    ['claude-fable-5-2', ['low', 'medium', 'high', 'xhigh', 'max'], 'high', 'default'],
+    ['claude-opus-4-8', ['low', 'medium', 'high', 'xhigh', 'max'], 'high', 'ask'],
+    ['claude-opus-4-7', ['low', 'medium', 'high', 'xhigh', 'max'], 'high', 'ask'],
+    ['claude-opus-4-6', ['low', 'medium', 'high', 'max'], 'high', 'ask'],
+    ['claude-sonnet-4-6', ['low', 'medium', 'high', 'max'], 'high', 'ask'],
+    ['anthropic.claude-opus-4-6-v1', ['low', 'medium', 'high', 'max'], 'high', 'ask'],
+    ['claude-opus-4-5', ['low', 'medium', 'high'], 'high', 'off'],
+    ['claude-opus-4-5-20251101', ['low', 'medium', 'high'], 'high', 'off'],
+    ['claude-sonnet-4-5', null, null, 'off'],
+    ['claude-haiku-4-5', null, null, 'off'],
+    ['claude-opus-4-1@20250805', null, null, 'off'],
+    ['claude-sonnet-4-20250514', null, null, 'off'],
+    ['claude-opus-4-20250514', null, null, 'off'],
+    ['glm-4.6', null, null, null],
+  ];
+  for (const [model, levels, def, thinks] of table) {
+    const s = effortSpec('anthropic', model);
+    check(`${model}: levels`, json(s?.levels ?? null) === json(levels), s?.levels);
+    check(`${model}: default`, (s?.default ?? null) === def, s?.default);
+    check(`${model}: thinking`, claudeThinking(model) === thinks, claudeThinking(model));
+  }
+  check('Sonnet 4.6 keeps the person’s Max', fitEffort('anthropic', 'claude-sonnet-4-6', 'max') === 'max');
+  check('Extra high on Opus 4.6 fits to a level it has', ['high', 'max'].includes(String(fitEffort('anthropic', 'claude-opus-4-6', 'xhigh'))), fitEffort('anthropic', 'claude-opus-4-6', 'xhigh'));
+  check('Opus 4.8 keeps Extra high', fitEffort('bedrock', 'us.anthropic.claude-opus-4-8', 'xhigh') === 'xhigh');
+});
 await kase(AN2, 'a last turn that must answer keeps the same tools and forbids calling one', async (check) => {
   replies.push({ sse: A.text });
   await run(anth, ac(), { messages: [sys, ask], tools: TOOLS, toolChoice: 'none' });

@@ -17,15 +17,16 @@ export const day = (iso: string) => {
   return `${new Date(`${l.date}T12:00:00Z`).toLocaleDateString('en-GB', { weekday: 'short', day: 'numeric', month: 'short', timeZone: 'UTC' })} ${l.time}`;
 };
 const clip = (s: string, n: number) => (s.length > n ? `${cutText(s, n - 1)}…` : s);
-/** A local time the model wrote, as the helper takes it; null when it cannot be read. */
+/** A local time the model wrote, as the helper takes it; null when it cannot be read. A time written with
+ * a zone ("…Z", "…+04:00") is turned into this computer's clock first. */
 const when = (v: unknown): string | null => {
   const s = String(v ?? '').trim();
   if (!s) return null;
-  if (/^\d{4}-\d{2}-\d{2}$/.test(s)) return s;
-  const m = s.match(/^(\d{4}-\d{2}-\d{2})[T ](\d{2}:\d{2})/);
-  if (!m) return null;
-  const d = localToDate(`${m[1]}T${m[2]}`);
-  return d ? `${m[1]}T${m[2]}` : null;
+  if (/^\d{4}-\d{2}-\d{2}$/.test(s)) return localToDate(`${s}T00:00`) ? s : null;
+  const d = localToDate(s);
+  if (!d) return null;
+  const l = localOf(d);
+  return `${l.date}T${l.time}`;
 };
 
 export function mk(kind: MacKind, def: Omit<ToolDef, 'source' | 'available' | 'usable' | 'handler'> & { run: (args: any, ctx: any) => Promise<ToolResult>; gate?: (userId: string) => boolean }): ToolDef {
