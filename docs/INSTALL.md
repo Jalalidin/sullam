@@ -157,6 +157,49 @@ docker compose --profile local-llm up -d  # adds Ollama; connect it at http://ol
 Data is kept in the `sullam-data` volume. Optional search models are mounted read-only from
 `./models`.
 
+Without Compose, give the container a restart policy, so that Sullam comes back after a restore (see
+[Keep it running on a server](#keep-it-running-on-a-server)):
+
+```bash
+docker build -t sullam .
+docker run -d --restart unless-stopped -p 4310:4310 -v sullam-data:/app/data sullam
+```
+
+## Keep it running on a server
+
+Restoring a backup from **Settings → Backups** stops Sullam with exit code 75, and the backup is put
+in place when it starts again. The desktop app and `docker compose` (which has
+`restart: unless-stopped`) start it again by themselves. With plain `npm start` or `npm run serve`,
+nothing does: Sullam stays stopped until someone starts it again by hand. Nothing is lost, because the
+restore finishes at that next start.
+
+To have it come back by itself, run Sullam under a service manager. With Docker, use
+`--restart unless-stopped` as above. With systemd, build once with `npm run build`, then use a unit like
+this one, saved as `/etc/systemd/system/sullam.service`:
+
+```ini
+[Unit]
+Description=Sullam
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+User=sullam
+WorkingDirectory=/opt/sullam
+Environment=SULLAM_DATA_DIR=/var/lib/sullam
+ExecStart=/usr/bin/node --import tsx server/index.ts
+# 75 is how Sullam asks to be started again after a restore.
+Restart=on-failure
+RestartForceExitStatus=75
+RestartSec=2
+
+[Install]
+WantedBy=multi-user.target
+```
+
+Then run `sudo systemctl daemon-reload && sudo systemctl enable --now sullam`. Run `node` directly
+rather than `npm start`, so systemd sees Sullam's own exit code.
+
 ## Air-gapped installs
 
 1. On a connected machine, run `npm run models:fetch` to download the optional search models into
