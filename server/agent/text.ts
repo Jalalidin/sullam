@@ -26,7 +26,8 @@ const LONE = /[\uD800-\uDBFF](?![\uDC00-\uDFFF])|(?<![\uD800-\uDBFF])[\uDC00-\uD
 /** s with any half character replaced by U+FFFD, as String.prototype.toWellFormed does. */
 export const wellFormed = (s: string) => s.replace(LONE, '\uFFFD');
 
-/** A JSON.stringify replacer that makes every string well-formed before it is written. */
+/** A JSON.stringify replacer that makes every string value well-formed before it is written. Property names
+ * are left as they are: a half character in a key is not expected. */
 export const wellFormedJson = (_key: string, v: unknown) => (typeof v === 'string' ? wellFormed(v) : v);
 
 /** Shortens long text at its end, keeping its lines. */

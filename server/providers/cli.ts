@@ -19,6 +19,7 @@ import readline from 'node:readline';
 import type { ChatRequest, Connection, ModelInfo, ProviderAdapter, StreamEvent } from './types.ts';
 import type { Effort } from './effort.ts';
 import { FriendlyError, StoppedError, guardStream, safeJson } from './http.ts';
+import { wellFormedJson } from '../agent/text.ts';
 import { ToolTagParser, plainTurns, transcript } from './custom.ts';
 import type { ChatMessage, ToolSpec } from './types.ts';
 import { PlanProc, dropKept, getKept, keepSpare, parkKept, pictureBlocks, procDir, sessionsOn, setKept, takeKept, takeSpare, type Kept } from './cli-session.ts';
@@ -573,7 +574,7 @@ async function* cliStream(conn: Connection, req: ChatRequest): AsyncGenerator<St
   const plan = d.plan_({ model: req.model, effort: req.effort, system, prompt, dir });
   // With pictures, the message goes as JSON with them in it (stage 7F).
   const args = pics.length && d.pictures ? d.pictures.oneOff(plan.args) : plan.args;
-  const stdin = pics.length ? `${JSON.stringify({ type: 'user', message: { role: 'user', content: [...pictureBlocks(pics), { type: 'text', text: plan.stdin ?? prompt }] } })}\n` : (plan.stdin ?? '');
+  const stdin = pics.length ? `${JSON.stringify({ type: 'user', message: { role: 'user', content: [...pictureBlocks(pics), { type: 'text', text: plan.stdin ?? prompt }] } }, wellFormedJson)}\n` : (plan.stdin ?? '');
   const child = spawn(bin, args, { env: cleanEnv(), stdio: ['pipe', 'pipe', 'pipe'], cwd: dir, windowsHide: true, shell: process.platform === 'win32' });
   let stderr = '';
   child.stderr.on('data', (b) => (stderr = (stderr + b).slice(-4000)));
