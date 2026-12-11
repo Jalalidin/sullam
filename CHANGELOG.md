@@ -50,7 +50,7 @@ Every finished update gets a version number, an entry here, a `vX.Y.Z` git tag a
 - Any other redirect from a server to another site now opens in your browser instead of in the Sullam window, as links already did.
 - The app accepts a message from a page only when it comes from Sullam's own page in that window, not from a frame inside it or another site.
 - Choosing your organisation's server: an address that redirects elsewhere is no longer saved; the welcome screen asks for the final address.
-- A change made with the sign-in cookie is accepted only from Sullam's own pages (and from the systems listed in `SULLAM_EMBED_ORIGINS`); the browser says where each request comes from. Programs with an API token, MCP and A2A are unchanged. Single sign-on now finishes only in the browser that started it. On an https address the session cookie is called `__Host-sullam_session`; people already signed in stay signed in and move to the new name on their next visit. Plain http on a local network and the desktop app keep the old name.
+- A change made with the sign-in cookie is accepted only from Sullam's own pages; the browser says where each request comes from. Embedded panels keep working, because the panel is Sullam's own page inside the frame; the page around it cannot make changes. Programs with an API token, MCP and A2A are unchanged. Single sign-on now finishes only in the browser that started it. On an https address the session cookie is called `__Host-sullam_session`; people already signed in stay signed in and move to the new name on their next visit. Plain http on a local network and the desktop app keep the old name.
 
 ## [0.9.2] - 2026-12-02 (pre-release)
 

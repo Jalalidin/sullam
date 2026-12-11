@@ -194,7 +194,7 @@ path. Every value can also be set with an environment variable:
 | `SULLAM_PROACTIVITY_CAP` | `draft` | Highest rung Sullam may reach on its own: `suggest` or `draft` |
 | `SULLAM_SELF_IMPROVE` | `true` | Whether Sullam may propose lessons and tuning at all |
 | `SULLAM_LINK_ALLOW` | | Internal hosts pasted links may open, e.g. `intranet.example,*.wiki.example` |
-| `SULLAM_EMBED_ORIGINS` | | Sites allowed to show Sullam in a panel inside their own pages, e.g. `https://leasing.example.com`. Changes made from them with a person's sign-in are accepted, as from Sullam's own pages |
+| `SULLAM_EMBED_ORIGINS` | | Sites allowed to show Sullam in a panel inside their own pages, e.g. `https://leasing.example.com` |
 | `SULLAM_EGRESS_ALLOW` | | Hosts allowed even with `local-only` egress (also the only way to allow a metadata address) |
 | `SULLAM_PERSONAL_HOSTS` | | Hosts personal model accounts may use even though they are not public https addresses |
 | `SULLAM_TOKEN_SAVER` | `true` | Trim what the agent resends each turn and let vendors cache the stable start of each request |

@@ -6,7 +6,6 @@ import crypto from 'node:crypto';
 import { config } from './config.ts';
 import { all, get, run, now, uid, hydrate, J, getSetting, setSetting } from './db.ts';
 import { can, type User } from './policy.ts';
-import { embedOrigins } from './embed.ts';
 
 // door: how the request reached the desktop app's server (see server/phone/door.ts); unset on a team server.
 // device: the paired phone a session belongs to.
@@ -119,7 +118,8 @@ export function pruneSessions() {
 }
 
 export function destroySession(c: Context) {
-  const id = getCookie(c, COOKIE);
+  // loadUser has read the session, under the old name too when it carried that over on this request.
+  const id = c.get('session') ?? getCookie(c, COOKIE);
   if (id) run('DELETE FROM sessions WHERE id = ?', id);
   deleteCookie(c, COOKIE, { path: '/', secure: HTTPS });
   if (COOKIE !== OLD_COOKIE) deleteCookie(c, OLD_COOKIE, { path: '/' });
@@ -188,27 +188,30 @@ export const loadUser: MiddlewareHandler<AppEnv> = async (c, next) => {
 // A browser sends the session cookie with a request that another site's page makes, so a page could
 // make a signed-in person's browser change things here. Browsers say where each request came from
 // (Sec-Fetch-Site, Origin) and no page can change either, so a write is accepted only from Sullam's own
-// pages or from a system allowed to embed Sullam (SULLAM_EMBED_ORIGINS).
+// pages. A system allowed to embed Sullam (SULLAM_EMBED_ORIGINS) is not one of them: the panel's requests
+// come from the frame's own document, which is Sullam's, so they are same-origin whatever page holds it.
 const SAFE = /^(GET|HEAD|OPTIONS)$/;
 // These make a session, so they are checked without one: nobody can sign someone else's browser in.
 const STARTS_SESSION = /^\/api\/(auth\/(login|demo)|setup(\/sample)?)$/;
 // Bodies a page on another site can send without asking the browser first. Sullam's own pages send
-// JSON, files (multipart) or recordings (octet-stream), never these.
+// JSON, files (multipart) or recordings (octet-stream), never these. The third such body, multipart, is
+// not refused: uploads need it, from Sullam's pages and from programs holding the cookie. So this rule adds
+// something only for a request that says nothing of where it came from (no Sec-Fetch-Site, no Origin);
+// every other request from another site is already refused by where it came from.
 const PLAIN_BODY = new Set(['text/plain', 'application/x-www-form-urlencoded']);
 
+/** Sullam's own public address, the only origin trusted by name (a proxy in front may change the Host). */
 const trustedOrigins = () => {
-  let own = '';
   try {
-    own = new URL(config.server.publicUrl).origin.toLowerCase();
+    return [new URL(config.server.publicUrl).origin.toLowerCase()];
   } catch {
-    /* no usable public address: same-origin requests still pass by Host */
+    return []; // no usable public address: same-origin requests still pass by Host
   }
-  return [own, ...embedOrigins().map((o) => o.toLowerCase())].filter(Boolean);
 };
 
 /**
  * Whether a write came from a page allowed to make it. Same origin, a request the person started
- * themselves (Sec-Fetch-Site: none), the public address or a listed embedding system pass. A request
+ * themselves (Sec-Fetch-Site: none) or the public address pass. A request
  * with neither header did not come from a web page (a program, a check) or comes from a browser too
  * old to say; the cookie's SameSite rule still applies to it.
  */

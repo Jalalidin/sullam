@@ -1,7 +1,8 @@
 // Where a change comes from, on a team server whose public address is https: a change signed by the
-// session cookie is taken only from Sullam's own pages (or a system listed in SULLAM_EMBED_ORIGINS),
-// programs with a token are unaffected, single sign-on finishes only in the browser that started it,
-// and the session cookie carries the __Host- prefix (a session from before the prefix moves over once).
+// session cookie is taken only from Sullam's own pages, not from a system listed in SULLAM_EMBED_ORIGINS
+// (the embedded panel's own requests are same-origin and pass), programs with a token are unaffected,
+// single sign-on finishes only in the browser that started it, and the session cookie carries the __Host-
+// prefix (a session from before the prefix moves over once, and signing out there ends it).
 // Usage: node --import tsx scripts/origin-check.mts
 import crypto from 'node:crypto';
 import fs from 'node:fs';
@@ -68,12 +69,12 @@ const userByEmail = (email: string) => get<any>('SELECT id FROM users WHERE lowe
 
 // ---- the rule itself ------------------------------------------------------------------------------
 {
-  const t = [PUBLIC, EMBED];
+  const t = [PUBLIC];
   check('same origin passes', writeAllowed({ site: 'same-origin', origin: PUBLIC, host: HOST }, t));
   check('a request the person started passes', writeAllowed({ site: 'none', host: HOST }, t));
   check('a neighbouring site is refused', !writeAllowed({ site: 'same-site', origin: 'https://wiki.example.org', host: HOST }, t));
   check('another site is refused', !writeAllowed({ site: 'cross-site', origin: 'https://elsewhere.example.net', host: HOST }, t));
-  check('a listed embedding system passes', writeAllowed({ site: 'same-site', origin: EMBED, host: HOST }, t));
+  check('an embedding system is refused like any other site', !writeAllowed({ site: 'same-site', origin: EMBED, host: HOST }, t) && !writeAllowed({ origin: EMBED, host: HOST }, t));
   check('without Sec-Fetch-Site, Origin must match the host or the public address', writeAllowed({ origin: 'http://localhost:5173', host: 'localhost:5173' }, t) && writeAllowed({ origin: PUBLIC, host: '10.0.0.5:4310' }, t) && !writeAllowed({ origin: 'https://wiki.example.org', host: HOST }, t));
   check('an opaque origin ("null") is refused', !writeAllowed({ origin: 'null', host: HOST }, t));
   check('a request with neither header (a program) passes', writeAllowed({ host: HOST }, t));
@@ -120,7 +121,11 @@ const NEW = (email: string) => ({ name: 'New Person', email, password: 'Copper-K
   const read = await send({ host: HOST, origin: 'https://elsewhere.example.net', 'sec-fetch-site': 'cross-site' }, admin, 'GET', '/api/me');
   check('reading is unchanged (a link from elsewhere still opens Sullam)', read.status === 200 && read.body?.user?.id === ADMIN, read.status);
   const embed = await send({ host: HOST, origin: EMBED, 'sec-fetch-site': 'same-site' }, admin, 'PATCH', '/api/me/prefs', { answerLength: 'short' });
-  check('a system listed in SULLAM_EMBED_ORIGINS may make a change', embed.status === 200, embed);
+  const embedOld = await send({ host: HOST, origin: EMBED }, admin, 'PATCH', '/api/me/prefs', { answerLength: 'short' });
+  check('a page of a system listed in SULLAM_EMBED_ORIGINS cannot make a change with the cookie', embed.status === 403 && embedOld.status === 403, [embed.status, embedOld.status]);
+  // The embedded panel is Sullam's own page inside the frame: its requests are same-origin, whatever page holds it.
+  const frame = await send({ host: HOST, origin: PUBLIC, 'sec-fetch-site': 'same-origin', 'sec-fetch-dest': 'empty' }, admin, 'PATCH', '/api/me/prefs', { answerLength: 'short' });
+  check('the embedded panel itself still makes changes (same origin)', frame.status === 200, frame);
   const proxy = await send({ host: '10.0.0.5:4310', origin: PUBLIC }, admin, 'PATCH', '/api/me/prefs', { answerLength: 'short' });
   check('behind a proxy that rewrites the host, the public address counts as Sullam', proxy.status === 200, proxy);
   const dev = await send({ host: 'localhost:5173', origin: 'http://localhost:5173', 'sec-fetch-site': 'same-origin' }, admin, 'PATCH', '/api/me/prefs', { answerLength: 'short' });
@@ -154,6 +159,11 @@ const NEW = (email: string) => ({ name: 'New Person', email, password: 'Copper-K
   check('…and keeps working there', again.body?.user?.id === ADMIN, again.body);
   const planted = await page({ sullam_session: admin['__Host-sullam_session'] }, 'GET', '/api/me');
   check('a session made since is not accepted under the old name (a neighbouring site could set that one)', planted.status === 200 && planted.body?.user === null, planted.body);
+  const old2 = crypto.randomBytes(24).toString('base64url');
+  run('INSERT INTO sessions (id, user_id, created_at, expires_at, via) VALUES (?,?,?,?,?)', old2, ADMIN, '2026-01-01T00:00:00.000Z', new Date(Date.now() + 3600_000).toISOString(), 'password');
+  const leaving: Jar = { sullam_session: old2 };
+  const out = await page(leaving, 'POST', '/api/auth/logout', {});
+  check('signing out on the request that still carries the old name ends that session too', out.status === 200 && !get('SELECT 1 FROM sessions WHERE id = ?', old2) && !leaving['__Host-sullam_session'] && !leaving.sullam_session, { status: out.status, jar: Object.keys(leaving) });
 }
 
 // ---- single sign-on ---------------------------------------------------------------------------------

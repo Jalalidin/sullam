@@ -364,8 +364,7 @@ is the first of the two ways in; the second, building a new system on Sullam as 
 
    Only the origins named in `SULLAM_EMBED_ORIGINS` may show the panel. On a different site in
    production the panel needs single sign-on and a session cookie the browser will send across
-   sites (`SameSite=None; Secure`, https on both sides). A listed origin is trusted like Sullam's
-   own pages: changes a signed-in person makes from it are accepted, so list only systems you run.
+   sites (`SameSite=None; Secure`, https on both sides).
 
 6. **Share with other AI tools.** Every operation switched on is also an MCP tool at
    `https://<this server>/mcp` (the address is shown on the Connected systems page). An assistant
