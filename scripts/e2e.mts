@@ -90,6 +90,20 @@ check('briefing: Sullam drafted the 0425 and 0415 letters on its own, not sent',
 check('briefing: the 0425 draft is filled in both languages', /TL-2026-0425/.test(f425?.draft?.subject || '') && !/\{\{/.test((f425?.draft?.body || '') + (f425?.draft?.body_ar || '')) && /[\u0600-\u06FF]/.test(f425?.draft?.body_ar || ''), f425?.draft?.subject);
 const f413 = card(nb.notify, 'app_0413', 'lease-expiring');
 check('briefing: 0413 lease is for information only', !!f413 && !f413.canApprove, nb.notify.map((f: any) => [f.checkId, f.recordId]));
+{
+  // The ⌘↵ / Ctrl+↵ shortcut on the Activity page approves only the approval card that holds the keyboard focus:
+  // never the first card by default, never the one under the pointer, nothing with focus elsewhere.
+  const { shortcutCard, isApproveChord } = await import('../web/pages/home/approve-shortcut.ts');
+  const cards = [...nb.ask, ...nb.done.filter((f: any) => f.status === 'open' && f.stage === 'drafted')];
+  const none = new Set<string>();
+  check('shortcut: focus outside every card approves nothing (no first-card default)', cards[0]?.canApprove && shortcutCard(cards, null, none) === null && shortcutCard(cards, undefined, none) === null, cards.map((f: any) => f.id));
+  const later = cards.find((f: any, i: number) => i > 0 && f.canApprove);
+  check('shortcut: approves the focused card, not the first one', !!later && shortcutCard(cards, later.id, none)?.id === later.id && shortcutCard(cards, f425?.id, none)?.id === f425?.id, cards.map((f: any) => f.id));
+  check('shortcut: a card that cannot be approved, or is not an approval, is never approved', shortcutCard(cards, f413?.id, none) === null && shortcutCard(cards.map((f: any) => (f.id === f425?.id ? { ...f, canApprove: false } : f)), f425?.id, none) === null);
+  check('shortcut: nothing is approved while a letter is open for editing', shortcutCard(cards, f425?.id, new Set([f415?.id])) === null && shortcutCard(cards, f415?.id, new Set([f415?.id])) === null);
+  const key = (o: object) => ({ key: 'Enter', metaKey: false, ctrlKey: false, ...o });
+  check('shortcut: only ⌘↵ or Ctrl+↵, pressed once', isApproveChord(key({ ctrlKey: true })) && isApproveChord(key({ metaKey: true })) && !isApproveChord(key({})) && !isApproveChord(key({ ctrlKey: true, repeat: true })) && !isApproveChord(key({ ctrlKey: true, shiftKey: true })) && !isApproveChord(key({ key: 'a', ctrlKey: true })));
+}
 check('heartbeat says what it looked at and kept quiet', nb.heartbeat.looked > 0 && nb.heartbeat.quiet > 0 && nb.heartbeat.quietReasons.length > 0 && nb.heartbeat.worth === nb.ask.length + nb.done.length + nb.notify.length, nb.heartbeat);
 const ns = await as('u_noura', 'GET', '/api/activity/summary');
 check('drafts and proposals show in Needs you', ns.needsYou.some((i: any) => i.kind === 'proactive' && i.id === `fnd-${f425?.id}`), ns.counts);
@@ -405,6 +419,7 @@ if (ap) {
   const fp = await raw('u_noura', 'GET', `/api/attachments/${img.attachment.id}/file`);
   const fx = await raw('u_noura', 'GET', `/api/attachments/${xl.attachment.id}/file`);
   check('photos open in the browser, other files download', fp.headers.get('content-type') === 'image/png' && /^inline/.test(fp.headers.get('content-disposition') || '') && /^attachment/.test(fx.headers.get('content-disposition') || '') && fx.headers.get('x-content-type-options') === 'nosniff', [fp.headers.get('content-disposition'), fx.headers.get('content-disposition'), fx.headers.get('x-content-type-options')]);
+  check('files keep their own short cache, and only Sullam\'s own pages load them', [fp, fx].every((r) => r.headers.get('cache-control') === 'private, max-age=300' && r.headers.get('cross-origin-resource-policy') === 'same-origin'), [fp, fx].map((r) => [r.headers.get('cache-control'), r.headers.get('cross-origin-resource-policy')]));
   const tl = await as('u_noura', 'POST', `/api/attachments/${xl.attachment.id}/to-library`, { access: 'me' });
   check('an attachment can be added to the Library, in the file\'s own language', !!tl.document?.id && tl.document.lang === 'en', tl.document && [tl.document.id, tl.document.lang]);
   const proof = await as('u_noura', 'GET', `/api/jobs/${chat.jobId}/proof`);
@@ -673,11 +688,17 @@ if (ap) {
   check('pages carry a strict content policy', /script-src 'self'/.test(csp) && /frame-ancestors 'none'/.test(csp) && /object-src 'none'/.test(csp), csp);
   const hj = await raw('u_noura', 'GET', '/api/health');
   check('every answer says: no sniffing, no framing, no referrer outside', hj.headers.get('x-content-type-options') === 'nosniff' && hj.headers.get('x-frame-options') === 'DENY' && hj.headers.get('referrer-policy') === 'same-origin', [...hj.headers.entries()].filter(([k]) => /x-|referrer|permissions/.test(k)));
+  // What /api answers stays out of the browser's disk cache (a shared computer at a counter) and out of other sites' pages.
+  const apiAnswers = [await raw('u_noura', 'GET', '/api/me'), await raw('u_noura', 'GET', '/api/threads')];
+  check('api answers: not kept by the browser, not loaded by other sites', apiAnswers.every((r) => r.status === 200 && r.headers.get('cache-control') === 'no-store' && r.headers.get('cross-origin-resource-policy') === 'same-origin'), apiAnswers.map((r) => [r.status, r.headers.get('cache-control'), r.headers.get('cross-origin-resource-policy')]));
+  const embedJs = await raw('u_noura', 'GET', '/embed.js');
+  check('the embed script keeps its own headers: loadable from other sites, cached a few minutes', embedJs.status === 200 && embedJs.headers.get('cross-origin-resource-policy') === 'cross-origin' && embedJs.headers.get('cache-control') === 'public, max-age=300', [embedJs.status, embedJs.headers.get('cross-origin-resource-policy'), embedJs.headers.get('cache-control')]);
 
   const theirs = (await as('u_khalid', 'GET', '/api/routines')).routines.map((r: any) => r.id);
   const saras = new Set((await as('u_sara', 'GET', '/api/routines')).routines.map((r: any) => r.id));
   const hidden = theirs.find((id: string) => !saras.has(id));
   const es = await raw('u_sara', 'GET', `/api/events?topics=${encodeURIComponent(['made-up:1', `routine:${hidden}`, 'ledger', ...Array.from({ length: 30 }, (_, i) => `job:x${i}`)].join(','))}`);
+  check('live events: still a stream, never cached', (es.headers.get('content-type') || '').startsWith('text/event-stream') && /no-(cache|store)/.test(es.headers.get('cache-control') || '') && es.headers.get('cross-origin-resource-policy') === 'same-origin', [es.headers.get('content-type'), es.headers.get('cache-control'), es.headers.get('cross-origin-resource-policy')]);
   const reader = es.body!.getReader();
   const first = new TextDecoder().decode((await reader.read()).value);
   await reader.cancel();
