@@ -3,7 +3,7 @@
 import { errorText } from '../../lib/errors.ts';
 import { Fragment, memo, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore, type ReactNode, type RefObject } from 'react';
 import { api, ApiError, useApi, useEvents, useOnReconnect } from '../../lib/api.ts';
-import { useI18n, isArabic } from '../../lib/i18n.tsx';
+import { useI18n, isArabic, textLang } from '../../lib/i18n.tsx';
 import { firstWords, takeJustSent } from '../../lib/speed.ts';
 import { LiveText } from './live-text.ts';
 import { Link, navigate } from '../../lib/router.tsx';
@@ -1078,13 +1078,16 @@ function FollowUps({ m, onAsk }: { m: Message; onAsk: (q: string) => void }) {
   if (!next?.length) return null;
   return (
     <div className="chat-next" role="group" aria-label={t('Ask next', 'اسأل بعد ذلك')}>
-      {next.map((q) => (
-        // Each question in its own direction, its arrow too (an English question on an Arabic screen reads left to right).
-        <button key={q} type="button" className={cx('chat-next-q', isArabic(q) && 'rtl')} dir={isArabic(q) ? 'rtl' : 'ltr'} onClick={() => onAsk(q)}>
-          <Icon name="corner-down-right" size={14} />
-          <span>{q}</span>
-        </button>
-      ))}
+      {next.map((q) => {
+        // Each question in its own direction and language, its arrow too (an English question on an Arabic screen reads left to right).
+        const own = textLang(q);
+        return (
+          <button key={q} type="button" className={cx('chat-next-q', own.dir === 'rtl' && 'rtl')} {...own} onClick={() => onAsk(q)}>
+            <Icon name="corner-down-right" size={14} />
+            <span>{q}</span>
+          </button>
+        );
+      })}
     </div>
   );
 }
@@ -1271,7 +1274,7 @@ function UserBubble({ m, onEdit }: { m: Message; onEdit?: (m: Message, text: str
           </div>
         </form>
       ) : (
-        <div className="chat-bubble" dir="auto">
+        <div className="chat-bubble" {...textLang(said, lang === 'ar' ? 'rtl' : 'ltr')}>
           {said}
         </div>
       )}

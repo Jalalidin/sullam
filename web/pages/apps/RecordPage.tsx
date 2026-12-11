@@ -3,7 +3,7 @@
 // the record named, so the agent's tools pick it up and cite it.
 import { useRef, useState, type ReactNode } from 'react';
 import { api, useApi, useEvents } from '../../lib/api.ts';
-import { useI18n, isArabic } from '../../lib/i18n.tsx';
+import { useI18n, textLang } from '../../lib/i18n.tsx';
 import { Link, navigate } from '../../lib/router.tsx';
 import { openJob } from '../../shell/panel.ts';
 import { Avatar, Badge, Cls, CopyButton, Empty, Icon, Loading, RelTime, Spinner, closeSheet, confirmDialog, cx, openSheet, toast, toastError } from '../../ui/index.tsx';
@@ -500,7 +500,7 @@ function Message({ o, recordId, reload }: { o: Detail['outbox'][number]; recordI
         </>
       ) : (
         body && (
-          <div className={cx('apps-msg-body', !open && 'clamped')} dir={isArabic(body) ? 'rtl' : 'ltr'}>
+          <div className={cx('apps-msg-body', !open && 'clamped')} {...textLang(body)}>
             {body}
           </div>
         )
@@ -588,7 +588,7 @@ function Notes({ d, reload }: { d: Detail; reload: () => void }) {
                       </>
                     )}
                   </div>
-                  <div className="apps-note-body" dir={isArabic(body) ? 'rtl' : 'ltr'}>
+                  <div className="apps-note-body" {...textLang(body)}>
                     {body}
                   </div>
                 </div>
@@ -1022,7 +1022,7 @@ export function RecordPage({ id }: { id: string }) {
                   {v && <CopyButton icon text={String(v)} />}
                 </div>
                 {v ? (
-                  <div className="apps-doc-body" dir={isArabic(String(v)) ? 'rtl' : lang === 'ar' && !/[A-Za-z]/.test(String(v)) ? 'rtl' : 'ltr'}>
+                  <div className="apps-doc-body" {...textLang(String(v), lang === 'ar' ? 'rtl' : 'ltr')}>
                     {String(v)}
                   </div>
                 ) : (
