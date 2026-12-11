@@ -187,7 +187,7 @@ export function Shell() {
         {EMBED && <EmbedBar />}
         <div className="mobile-bar">
           <button className="btn icon ghost" onClick={() => setSideOpen(!sideOpen)} aria-label={t('Menu', 'القائمة')} aria-expanded={sideOpen}>
-            <Icon name="panel-left" className="flip-rtl" />
+            <Icon name="panel-left" />
           </button>
           <b className="grow ellipsis">{pageLabel}</b>
           <CallButton />
@@ -219,7 +219,7 @@ export function Shell() {
       {hidden && (
         <div className="side-reveal">
           <button onClick={toggleSide} title={t('Show sidebar (⌘\\)', 'إظهار الشريط الجانبي (⌘\\)')} aria-label={t('Show sidebar', 'إظهار الشريط الجانبي')}>
-            <Icon name="panel-left-open" className="flip-rtl" />
+            <Icon name="panel-left-open" />
           </button>
           <button onClick={() => navigate('/?focus=1')} title={t('New chat', 'محادثة جديدة')} aria-label={t('New chat', 'محادثة جديدة')}>
             <Icon name="square-pen" />
@@ -484,7 +484,7 @@ function Notifications({ onClose }: { onClose: () => void }) {
         <Link to="/activity" className="ntf-all" onClick={onClose}>
           <Icon name="activity" size={14} />
           {t('See all activity', 'عرض كل النشاط')}
-          <Icon name="arrow-right" size={13} className="flip-rtl" />
+          <Icon name="arrow-right" size={13} />
         </Link>
       </div>
     </>

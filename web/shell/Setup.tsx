@@ -257,7 +257,7 @@ export function Setup() {
                   <b>{t('Just for me', 'لي وحدي')}</b>
                   <span>{t('Your own assistant. Takes 1 minute: your name, then connect a model.', 'مساعدكم الخاص. دقيقة واحدة: اسمكم ثم ربط نموذج.')}</span>
                 </span>
-                <Icon name="arrow-right" className="flip-rtl" />
+                <Icon name="arrow-right" />
               </button>
               <button type="button" className="setup-choice" onClick={() => setStep('form')}>
                 <span className="setup-choice-icon">
@@ -267,7 +267,7 @@ export function Setup() {
                   <b>{t('For my team or organisation', 'لفريقي أو جهتي')}</b>
                   <span>{t('Starts empty. You name it, then add people, systems and workflows.', 'يبدأ فارغًا. تسمّونه ثم تضيفون الأشخاص والأنظمة ومسارات العمل.')}</span>
                 </span>
-                <Icon name="arrow-right" className="flip-rtl" />
+                <Icon name="arrow-right" />
               </button>
               {d.sample && (
                 <button type="button" className="setup-choice" onClick={loadSample}>
@@ -278,7 +278,7 @@ export function Setup() {
                     <b>{t('Look around with sample data', 'استكشاف ببيانات نموذجية')}</b>
                     <span>{t('A fictional organisation with people, records and documents. You can start for real later.', 'جهة خيالية بأشخاصها وسجلاتها ومستنداتها. ويمكن البدء الفعلي لاحقًا.')}</span>
                   </span>
-                  <Icon name="arrow-right" className="flip-rtl" />
+                  <Icon name="arrow-right" />
                 </button>
               )}
             </div>
@@ -357,7 +357,7 @@ export function Setup() {
               <div className="signin-actions">
                 {!(personal && local) && (
                   <button type="button" className="btn ghost" onClick={() => (setErr(null), setStep(start))} disabled={busy}>
-                    <Icon name="arrow-left" className="flip-rtl" />
+                    <Icon name="arrow-left" />
                     {t('Back', 'رجوع')}
                   </button>
                 )}

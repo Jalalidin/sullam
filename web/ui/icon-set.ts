@@ -382,3 +382,25 @@ export const ICONS: Record<string, LucideIcon> = {
   'x': X,
   'zap': Zap,
 };
+
+/** Icons that point along the line of text. Icon adds flip-rtl to these, so they turn round in right to left. */
+export const MIRROR: ReadonlySet<string> = new Set([
+  'arrow-left',
+  'arrow-right',
+  'arrow-up-right',
+  'chevron-left',
+  'chevron-right',
+  'corner-down-left',
+  'corner-down-right',
+  'forward',
+  'log-in',
+  'log-out',
+  'message-square-reply',
+  'panel-left',
+  'panel-left-close',
+  'panel-left-open',
+  'panel-right',
+  'panel-right-open',
+  'reply',
+  'send',
+]);

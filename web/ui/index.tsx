@@ -1,7 +1,7 @@
 // Sullam UI kit. Small, typed wrappers over the CSS in styles/components.css. Every area of the
 // app uses these so screens stay consistent and translate cleanly to Arabic.
 import type { LucideProps } from 'lucide-react';
-import { ICONS } from './icon-set.ts';
+import { ICONS, MIRROR } from './icon-set.ts';
 import { useEffect, useRef, useState, type ReactNode, type CSSProperties, type KeyboardEvent } from 'react';
 import { useI18n, type Bi } from '../lib/i18n.tsx';
 import type { DataClass, Rung } from '../lib/types.ts';
@@ -18,10 +18,13 @@ export const cx = (...c: any[]) => c.filter(Boolean).join(' ');
 /**
  * A lucide icon by kebab-case name, e.g. <Icon name="file-badge" />. Only the icons in icon-set.ts are
  * in the build (scripts/gen-icons.mts lists every name in use); unknown names fall back to a circle.
+ * An icon that points along the line (MIRROR in icon-set.ts: arrows, chevrons, sign in and out, send, side
+ * panels) turns round in right to left by itself, so never add flip-rtl to one. mirror={false} keeps it as
+ * drawn, for an icon beside text that has its own direction, where that text's CSS turns it instead.
  */
-export function Icon({ name, size = 16, className, style, strokeWidth = 1.75, ...rest }: { name: string; size?: number } & Omit<LucideProps, 'ref'>) {
+export function Icon({ name, size = 16, className, style, strokeWidth = 1.75, mirror = true, ...rest }: { name: string; size?: number; mirror?: boolean } & Omit<LucideProps, 'ref'>) {
   const C = ICONS[name] || ICONS.circle;
-  return <C size={size} strokeWidth={strokeWidth} className={className} style={style} aria-hidden {...rest} />;
+  return <C size={size} strokeWidth={strokeWidth} className={cx(mirror && MIRROR.has(name) && 'flip-rtl', className) || undefined} style={style} aria-hidden {...rest} />;
 }
 
 export function Spinner({ className }: { className?: string }) {

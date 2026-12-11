@@ -774,7 +774,7 @@ function TuningCard({ sg, onDone }: { sg: Suggestion; onDone: () => void }) {
           <div className="pro-tune-change">
             <span className="tiny muted">{label ? tx(label) : sg.param}</span>
             <span className="pro-tune-from">{sg.from}×</span>
-            <Icon name="arrow-right" size={14} className="flip-rtl" />
+            <Icon name="arrow-right" size={14} />
             <span className="pro-tune-to">{sg.to}×</span>
           </div>
         </div>

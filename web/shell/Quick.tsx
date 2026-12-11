@@ -149,7 +149,7 @@ export function Quick() {
           {ready && (
             <button type="button" className="quick-link" onClick={() => open('/')}>
               {t('Open Sullam', 'فتح سُلّم')}
-              <Icon name="arrow-up-right" size={12} className="flip-rtl" />
+              <Icon name="arrow-up-right" size={12} />
             </button>
           )}
           <span className="quick-key">

@@ -304,7 +304,7 @@ function ImportFlow({ def, ent, onDone }: { def: ImportDefView; ent: EntityDef; 
       {pv && (
         <div className="imp-foot">
           <button className="btn ghost" onClick={() => (setPv(null), setError(null))} disabled={!!busy}>
-            <Icon name="arrow-left" className="flip-rtl" />
+            <Icon name="arrow-left" />
             {t('Choose another file', 'اختر ملفًا آخر')}
           </button>
           <span className="grow tiny muted">

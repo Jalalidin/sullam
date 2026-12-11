@@ -115,7 +115,7 @@ function SoloList({ allowed, current, item, route }: { allowed: SectionDef[]; cu
       {more.length > 0 && (
         <div className="side-group">
           <button type="button" className="side-item side-more" aria-expanded={open} onClick={() => setOpen(!open)}>
-            <Icon name={open ? 'chevron-down' : 'chevron-right'} className={open ? undefined : 'flip-rtl'} />
+            <Icon name={open ? 'chevron-down' : 'chevron-right'} />
             <span className="label">{t('Advanced', 'متقدّم')}</span>
           </button>
           {open && more.map(item)}

@@ -214,7 +214,7 @@ function WorkflowRow({ r }: { r: Brief }) {
       <div className="ag2-goal-acts">
         <Link className="btn sm ghost" to={`/routines/${r.id}`}>
           {r.stats.waiting > 0 ? t('Waiting', 'بانتظار') : t('Open', 'فتح')}
-          <Icon name="chevron-right" size={14} className="flip-rtl" />
+          <Icon name="chevron-right" size={14} />
         </Link>
       </div>
     </div>

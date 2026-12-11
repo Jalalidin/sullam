@@ -748,7 +748,7 @@ function ApprovalCard({ f, busy, armed, onArm, onDisarm, onAct, onDiscuss, onEdi
         </button>
         {openHref && (
           <Link to={strip(openHref)}>
-            <Icon name="arrow-up-right" size={13} className="flip-rtl" />
+            <Icon name="arrow-up-right" size={13} />
             {t('Open', 'فتح')}
           </Link>
         )}
@@ -799,7 +799,7 @@ function TrackRow({ f, busy, onAct, onDiscuss }: { f: FindingCard; busy: string 
         <span className="trk-acts">
           {f.href && (
             <Link to={strip(f.href)} className="btn icon sm ghost" title={t('Open', 'فتح')} aria-label={t('Open', 'فتح')}>
-              <Icon name="arrow-up-right" className="flip-rtl" />
+              <Icon name="arrow-up-right" />
             </Link>
           )}
           <button className="btn icon sm ghost" onClick={() => onDiscuss(f)} title={t('Discuss', 'ناقش')} aria-label={t('Discuss', 'ناقش')}>
