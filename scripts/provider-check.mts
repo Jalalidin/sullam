@@ -805,18 +805,30 @@ await kase('OpenAI Responses', 'an organisation that refuses reasoning.summary g
   seen.length = 0;
   const again = await run(openaiAdapter, conn('openai'), { messages: [sys, ask], effort: 'high', thinkingSummary: true });
   check('the next request on that connection goes once, without the summary', again.text === 'Hello' && seen.length === 1 && json(seen[0]?.body.reasoning) === json({ effort: 'high' }), seen.map((x) => x.body.reasoning));
+  // Another connection with the same address, name and model (another account's key) still asks: the
+  // refusal is remembered for the connection, not for its address or name.
+  replies.push({ sse: O.responses_text });
+  seen.length = 0;
+  const other = await run(openaiAdapter, { ...conn('openai'), id: 'c_openai_b' }, { messages: [sys, ask], effort: 'high', thinkingSummary: true });
+  check('another connection, same address and name, still asks for the summary', other.text === 'Hello' && seen.length === 1 && json(seen[0]?.body.reasoning) === json({ effort: 'high', summary: 'auto' }), seen.map((x) => x.body.reasoning));
   // The same on a ChatGPT plan's route, which has its own list of settings it may drop.
   const { responsesStream } = await import('../server/providers/openai.ts');
   replies.push(refused, { sse: O.responses_text });
   seen.length = 0;
   let text = '';
-  for await (const e of responsesStream({ model: 'gpt-test', messages: [sys, ask] as any, effort: 'high', thinkingSummary: true }, { url: `${base}/responses`, headers: {}, label: 'Plan', flavor: 'openai', plan: true })) if (e.type === 'text') text += e.delta;
+  for await (const e of responsesStream({ model: 'gpt-test', messages: [sys, ask] as any, effort: 'high', thinkingSummary: true }, { url: `${base}/responses`, headers: {}, label: 'Plan', connId: 'plan_a', flavor: 'openai', plan: true })) if (e.type === 'text') text += e.delta;
   check('a plan too', text === 'Hello' && seen.length === 2 && seen[0]?.body.reasoning?.summary === 'auto' && json(seen[1]?.body.reasoning) === json({ effort: 'high' }), seen.map((x) => x.body.reasoning));
   replies.push({ sse: O.responses_text });
   seen.length = 0;
   text = '';
-  for await (const e of responsesStream({ model: 'gpt-test', messages: [sys, ask] as any, effort: 'high', thinkingSummary: true }, { url: `${base}/responses`, headers: {}, label: 'Plan', flavor: 'openai', plan: true })) if (e.type === 'text') text += e.delta;
+  for await (const e of responsesStream({ model: 'gpt-test', messages: [sys, ask] as any, effort: 'high', thinkingSummary: true }, { url: `${base}/responses`, headers: {}, label: 'Plan', connId: 'plan_a', flavor: 'openai', plan: true })) if (e.type === 'text') text += e.delta;
   check('and the plan is not asked again', text === 'Hello' && seen.length === 1 && json(seen[0]?.body.reasoning) === json({ effort: 'high' }), seen.map((x) => x.body.reasoning));
+  // Every plan has the same address and name; another person's plan still asks.
+  replies.push({ sse: O.responses_text });
+  seen.length = 0;
+  text = '';
+  for await (const e of responsesStream({ model: 'gpt-test', messages: [sys, ask] as any, effort: 'high', thinkingSummary: true }, { url: `${base}/responses`, headers: {}, label: 'Plan', connId: 'plan_b', flavor: 'openai', plan: true })) if (e.type === 'text') text += e.delta;
+  check("another person's plan still asks", text === 'Hello' && seen.length === 1 && json(seen[0]?.body.reasoning) === json({ effort: 'high', summary: 'auto' }), seen.map((x) => x.body.reasoning));
 });
 
 // ---- Chat Completions (local servers, gateways) -------------------------------------------------------

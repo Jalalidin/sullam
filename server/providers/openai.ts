@@ -11,6 +11,8 @@ export interface WireOpts {
   url: string;
   headers: Record<string, string>;
   label: string;
+  /** The connection's id: what a refused setting is remembered by (never the URL or the name, which other accounts share). */
+  connId: string;
   /** 'openai' sends max_completion_tokens; others send max_tokens. */
   flavor?: 'openai' | 'compat';
   streamUsage?: boolean;
@@ -209,7 +211,7 @@ function respInput(msgs: ChatMessage[]) {
   return input;
 }
 
-/** Each connection and model that refused reasoning.summary: later requests are sent without it (until a restart). */
+/** Each connection (by id) and model that refused reasoning.summary: later requests are sent without it (until a restart). */
 const noSummary = new Set<string>();
 
 export async function* responsesStream(req: ChatRequest, o: WireOpts): AsyncGenerator<StreamEvent> {
@@ -224,7 +226,7 @@ export async function* responsesStream(req: ChatRequest, o: WireOpts): AsyncGene
   // under the question while the model thinks. Some organisations and gateways refuse it: it is then dropped
   // on its own, the thinking level stays, and the connection is not asked again. Other vendors on this wire
   // (xAI) are not asked.
-  const summaryKey = `${o.url}|${o.label}|${body.model}`;
+  const summaryKey = `${o.connId}|${body.model}`;
   const summary = !!req.thinkingSummary && o.flavor === 'openai' && req.effort !== 'none' && !noSummary.has(summaryKey);
   if (req.effort) body.reasoning = { effort: req.effort, ...(summary ? { summary: 'auto' } : {}) };
   if (o.keepReasoning) body.include = ['reasoning.encrypted_content'];
@@ -448,6 +450,7 @@ function family(kind: 'openai' | 'xai' | 'openai-compatible', label: string, def
         url: joinUrl(base, api === 'chat' ? 'chat/completions' : 'responses'),
         headers,
         label: conn.name || label,
+        connId: conn.id,
         flavor: kind === 'openai' ? 'openai' : 'compat',
         streamUsage: conn.extra?.streamUsage !== false,
         keepReasoning: kind === 'openai' && conn.extra?.keepReasoning !== false,

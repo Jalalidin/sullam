@@ -97,10 +97,10 @@ const FINISH_ERROR: Record<string, string> = {
   MALFORMED_FUNCTION_CALL: 'the model produced an invalid tool call',
 };
 
-async function* generateStream(req: ChatRequest, o: { url: string; headers: Record<string, string>; label: string; needsSignature: boolean; schema: 'json' | 'openapi' }): AsyncGenerator<StreamEvent> {
+async function* generateStream(req: ChatRequest, o: { url: string; headers: Record<string, string>; label: string; connId: string; needsSignature: boolean; schema: 'json' | 'openapi' }): AsyncGenerator<StreamEvent> {
   // Only for models that think (2.5 and later); an endpoint that refuses it gets the request again without,
   // and that connection and model are not asked again.
-  const key = `${o.url}|${o.label}|${modelId(req.model)}`;
+  const key = `${o.connId}|${modelId(req.model)}`;
   let summaries = !!req.thinkingSummary && THINKS.test(modelId(req.model)) && !noThoughts.has(key);
   const build = (schema: 'json' | 'openapi') => {
     const body: Record<string, any> = { contents: geminiContents(req.messages, o.needsSignature) };
@@ -183,7 +183,7 @@ async function* generateStream(req: ChatRequest, o: { url: string; headers: Reco
 const modelId = (m: string) => m.replace(/^(models\/|publishers\/google\/models\/)/, '');
 /** Gemini models that think: 2.5 and later, not the picture, speech and audio models. */
 const THINKS = /^gemini-(2\.5|[3-9]|\d{2})(?!.*-(image|tts|audio))/;
-/** Each endpoint and model that refused includeThoughts: later requests are sent without it (until a restart). */
+/** Each connection (by id) and model that refused includeThoughts: later requests are sent without it (until a restart). */
 const noThoughts = new Set<string>();
 const needsSig = (conn: Connection, model: string) => conn.extra?.thoughtSignatures ?? /gemini-([3-9]|\d{2})/.test(model);
 const geminiRoot = (conn: Connection) => trimSlash(resolveBaseUrl(conn) || '').replace(/\/v1(beta\d*)?$/, '');
@@ -222,7 +222,7 @@ export const geminiAdapter: ProviderAdapter = {
     const label = conn.name || 'Google Gemini';
     const model = modelId(req.model);
     const url = joinUrl(geminiRoot(conn), `v1beta/models/${encodeURIComponent(model)}:streamGenerateContent?alt=sse`);
-    return guardStream(label, req.signal, () => generateStream(req, { url, headers: keyHeaders(conn), label, needsSignature: needsSig(conn, model), schema: conn.extra?.schemaField === 'parameters' ? 'openapi' : 'json' }));
+    return guardStream(label, req.signal, () => generateStream(req, { url, headers: keyHeaders(conn), label, connId: conn.id, needsSignature: needsSig(conn, model), schema: conn.extra?.schemaField === 'parameters' ? 'openapi' : 'json' }));
   },
   async listModels(conn) {
     const out: ModelInfo[] = [];
@@ -284,10 +284,10 @@ export const vertexAdapter: ProviderAdapter = {
           yield { type: 'error' as const, message: `${label}: Claude on Google Cloud needs the project and a sign-in token, not an API key.` };
         });
       const url = joinUrl(resolveBaseUrl(conn)!, `v1/projects/${encodeURIComponent(x.project)}/locations/${encodeURIComponent(x.location || 'global')}/publishers/anthropic/models/${encodeURIComponent(model)}:streamRawPredict`);
-      return guardStream(label, req.signal, () => messagesStream(req, { url, headers: vertexAuth(conn), label, wire: 'vertex', cache: x.promptCache !== false, keepThinking: keepsThinking(conn, model) }));
+      return guardStream(label, req.signal, () => messagesStream(req, { url, headers: vertexAuth(conn), label, connId: conn.id, wire: 'vertex', cache: x.promptCache !== false, keepThinking: keepsThinking(conn, model) }));
     }
     const url = joinUrl(resolveBaseUrl(conn)!, `${vertexModelPath(conn, model)}:streamGenerateContent?alt=sse`);
-    return guardStream(label, req.signal, () => generateStream(req, { url, headers: vertexAuth(conn), label, needsSignature: needsSig(conn, model), schema: conn.extra?.schemaField === 'parameters' ? 'openapi' : 'json' }));
+    return guardStream(label, req.signal, () => generateStream(req, { url, headers: vertexAuth(conn), label, connId: conn.id, needsSignature: needsSig(conn, model), schema: conn.extra?.schemaField === 'parameters' ? 'openapi' : 'json' }));
   },
   async listModels(conn) {
     const j = await fetchJson<any>(joinUrl(resolveBaseUrl(conn)!, 'v1beta1/publishers/google/models?pageSize=100'), { headers: vertexAuth(conn), label: conn.name || 'Google Vertex AI' });

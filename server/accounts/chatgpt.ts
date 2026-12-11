@@ -326,7 +326,7 @@ export const chatgptPlanAdapter: ProviderAdapter = {
   chat(conn, req) {
     return guardStream('ChatGPT plan', req.signal, async function* () {
       const token = await planToken(conn);
-      const o: WireOpts = { url: `${RESOURCE}/responses`, headers: { authorization: `Bearer ${token}` }, label: 'ChatGPT plan', flavor: 'openai', keepReasoning: true, store: false, plan: true };
+      const o: WireOpts = { url: `${RESOURCE}/responses`, headers: { authorization: `Bearer ${token}` }, label: 'ChatGPT plan', connId: conn.id, flavor: 'openai', keepReasoning: true, store: false, plan: true };
       // Temporary unavailability gets two bounded retries; every other plan error is explained, not retried.
       for (let attempt = 0; ; attempt++) {
         try {

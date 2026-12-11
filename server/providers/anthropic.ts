@@ -149,7 +149,7 @@ function noThinking(body: Record<string, any>, errBody: string, o: MessagesOpts)
   return true;
 }
 
-/** Each connection and model that refused thinking.display: later requests are sent without it (until a restart). */
+/** Each connection (by id) and model that refused thinking.display: later requests are sent without it (until a restart). */
 const noDisplayFor = new Set<string>();
 
 /**
@@ -208,6 +208,8 @@ export interface MessagesOpts {
   url: string;
   headers: Record<string, string>;
   label: string;
+  /** The connection's id: what a refused setting is remembered by (never the URL or the name, which other accounts share). */
+  connId: string;
   cache?: boolean;
   /** Keep thinking blocks with tool calls and send them back (see the top of this file). */
   keepThinking?: boolean;
@@ -232,7 +234,7 @@ export async function* messagesStream(req: ChatRequest, o: MessagesOpts): AsyncG
   const thinks = claudeThinking(req.model);
   // A summary of the thinking, for the line under the question; never for a model that does not think here,
   // nor on a connection that has refused it for this model.
-  const displayKey = `${o.url}|${o.label}|${req.model}`;
+  const displayKey = `${o.connId}|${req.model}`;
   const shows = !!req.thinkingSummary && (thinks === 'ask' || thinks === 'default') && !noDisplayFor.has(displayKey);
   if (thinks === 'ask' || shows) body.thinking = { type: 'adaptive', ...(shows ? { display: 'summarized' } : {}) };
   if (thinks !== 'ask' && req.temperature != null) body.temperature = req.temperature;
@@ -482,7 +484,7 @@ function make(kind: 'anthropic' | 'anthropic-compatible', label: string): Provid
       const root = anthropicRoot(resolveBaseUrl(conn) || '');
       const cache = kind === 'anthropic' ? conn.extra?.promptCache !== false : conn.extra?.promptCache === true;
       const fallbacks = sendsFallbacks(conn, req.model);
-      return guardStream(name, req.signal, () => messagesStream(req, { url: joinUrl(root, 'v1/messages'), headers: anthropicHeaders(conn), label: name, cache, keepThinking: keepsThinking(conn), fallbacks, gateway: kind === 'anthropic-compatible' }));
+      return guardStream(name, req.signal, () => messagesStream(req, { url: joinUrl(root, 'v1/messages'), headers: anthropicHeaders(conn), label: name, connId: conn.id, cache, keepThinking: keepsThinking(conn), fallbacks, gateway: kind === 'anthropic-compatible' }));
     },
     listModels(conn) {
       return listAnthropicModels(anthropicRoot(resolveBaseUrl(conn) || ''), anthropicHeaders(conn), conn.name || label);
