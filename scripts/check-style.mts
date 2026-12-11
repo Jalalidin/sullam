@@ -10,8 +10,9 @@
 //      draw its outline in a line colour (var(--accent-line), var(--line…)): those reach only about 2:1 too.
 //   5. Text that may be in the other language gets lang beside dir (WCAG 3.1.2), so a screen reader reads it
 //      in the right voice: textLang() gives both, and no page works out dir from isArabic() alone.
-//   6. Icons that point along the line (MIRROR in web/ui/icon-set.ts: arrows, chevrons, sign in and out, send,
-//      side panels) are turned round in right to left by Icon itself, so no page writes flip-rtl on one by hand.
+//   6. Icons that point along the line (MIRROR in web/ui/icon-set.ts: arrows, chevrons, opening elsewhere, sign in
+//      and out, send, side panels) are turned round in right to left by Icon itself, and every other icon is drawn
+//      as it is: no page writes flip-rtl on an icon by hand, or gives an icon in MIRROR a class with a transform.
 //   7. A live region (role status, alert or log, or aria-live other than off) holds no clock (Elapsed, Clock) and
 //      not the model's thinking as it streams: a screen reader would read it out over and over (#273).
 //   8. A scripted scroll glides only when the system allows motion: scrollBehavior() in web/lib/viewport.ts gives
@@ -93,30 +94,73 @@ for (const file of files.filter((f) => f.endsWith('.tsx'))) {
   }
 }
 
-// 6: no hand-written flip-rtl on an icon in MIRROR. First the finder itself, then every page. Each <Icon …> tag
-// runs to the > outside every {…}; it is flagged when it says flip-rtl and names an icon in MIRROR.
+// 6: an icon turns round in right to left only through MIRROR. First the finders themselves, then every page. Each
+// <Icon …> tag runs to the > outside every {…}. It is flagged when it says flip-rtl: Icon already turns an icon in
+// MIRROR, and one left out of MIRROR is drawn as it is everywhere, so a flip written on one page made the same icon
+// point two ways in Arabic (issue 566). It is flagged too when it names an icon in MIRROR beside a class that a style
+// sheet gives a transform (rotate, scale, translate, none): the turn is a transform too, so one of the two is lost
+// (the open chevron under "Cannot open it" in the Library still pointed along the line in Arabic). Only a class
+// written in the tag and in the last part of a selector is seen: a transform on `.menu svg` or on a class passed in
+// a variable is not.
 const iconSet = readFileSync(join(root, 'web/ui/icon-set.ts'), 'utf8');
 const MIRROR = new Set([...(iconSet.match(/export const MIRROR\b[^[]*\[([^\]]*)\]/)?.[1] || '').matchAll(/'([a-z0-9-]+)'/g)].map((m) => m[1]));
-check(['arrow-left', 'arrow-right', 'chevron-left', 'chevron-right', 'corner-down-right', 'log-in', 'log-out', 'panel-left'].every((n) => MIRROR.has(n)), 'icons: MIRROR in web/ui/icon-set.ts is missing or leaves out an arrow; run scripts/gen-icons.mts');
-const handFlips = (src: string) => {
-  const found: { at: number; name: string }[] = [];
-  for (const m of src.matchAll(/<Icon\b/g)) {
+check(['arrow-left', 'arrow-right', 'arrow-up-right', 'chevron-left', 'chevron-right', 'corner-down-right', 'external-link', 'log-in', 'log-out', 'panel-left', 'square-arrow-out-up-right'].every((n) => MIRROR.has(n)), 'icons: MIRROR in web/ui/icon-set.ts is missing or leaves out an arrow; run scripts/gen-icons.mts');
+/** Each <Icon …> tag in a page: where it starts, the tag, its quoted words, and the icon names it may show. */
+const iconTags = (src: string) =>
+  [...src.matchAll(/<Icon\b/g)].map((m) => {
     let depth = 0;
     let i = m.index! + m[0].length;
     for (; i < src.length && !(src[i] === '>' && !depth); i++) depth += src[i] === '{' ? 1 : src[i] === '}' ? -1 : 0;
     const tag = src.slice(m.index!, i);
-    const name = /\bflip-rtl\b/.test(tag) && [...tag.matchAll(/['"]([a-z0-9-]+)['"]/g)].map((n) => n[1]).find((n) => MIRROR.has(n));
-    if (name) found.push({ at: m.index!, name });
+    const words = [...tag.matchAll(/['"`]([^'"`]*)['"`]/g)].flatMap((n) => n[1].split(/\s+/)).filter(Boolean);
+    const names = [...tag.matchAll(/\bname=(?:"([a-z0-9-]+)"|\{([^}]*)\})/g)].flatMap((n) => (n[1] ? [n[1]] : [...n[2].matchAll(/['"]([a-z0-9-]+)['"]/g)].map((q) => q[1])));
+    return { at: m.index!, tag, words, names };
+  });
+const handFlips = (src: string) =>
+  iconTags(src)
+    .filter((t) => t.words.includes('flip-rtl'))
+    .map((t) => {
+      const mirrored = t.words.find((w) => MIRROR.has(w));
+      return { at: t.at, name: mirrored || t.names[0] || '?', mirrored: !!mirrored };
+    });
+/** The classes a style sheet gives a transform, from the last part of each selector (not a ::before or ::after). */
+const transformClasses = (css: string) => {
+  const found = new Set<string>();
+  for (const m of css.replace(/\/\*[\s\S]*?\*\//g, '').matchAll(/([^{}]+)\{([^{}]*)\}/g)) {
+    if (!/(?:^|;)\s*transform\s*:/.test(m[2])) continue;
+    for (const sel of m[1].split(',')) {
+      const last = sel.trim().split(/[\s>+~]+/).pop() || '';
+      if (!last.includes('::')) for (const c of last.matchAll(/\.([\w-]+)/g)) if (c[1] !== 'flip-rtl') found.add(c[1]);
+    }
   }
   return found;
 };
-check(handFlips('<Icon name="arrow-right" size={12} className="flip-rtl muted" />').length === 1, 'icons: a hand-written flip-rtl on arrow-right is not found');
+const turnFights = (src: string, classes: Set<string>) =>
+  iconTags(src).flatMap((t) => {
+    const name = t.words.find((w) => MIRROR.has(w));
+    const cls = t.words.find((w) => classes.has(w));
+    return name && cls && !/\bmirror=\{false\}/.test(t.tag) ? [{ at: t.at, name, cls }] : [];
+  });
+check(handFlips('<Icon name="arrow-right" size={12} className="flip-rtl muted" />').map((f) => f.mirrored).join() === 'true', 'icons: a hand-written flip-rtl on arrow-right is not found');
 check(handFlips(`<Icon name={open ? 'chevron-down' : 'chevron-right'} className={open ? undefined : 'flip-rtl'} />`).length === 1, 'icons: a hand-written flip-rtl on a chevron chosen in the tag is not found');
-check(handFlips(`<Icon name="play" className="flip-rtl" /><Icon name="arrow-right" /><Icon name="corner-down-right" mirror={false} /><Icon name="log-in" onClick={() => go(a > b)} />`).length === 0, 'icons: a flip-rtl on an icon outside MIRROR, or an icon with no flip-rtl, is flagged');
+check(handFlips('<Icon name="play" className="flip-rtl" />').map((f) => `${f.name} ${f.mirrored}`).join() === 'play false', 'icons: a hand-written flip-rtl on an icon outside MIRROR (play) is not found');
+check(handFlips(`<Icon name="arrow-right" /><Icon name="corner-down-right" mirror={false} /><Icon name="log-in" onClick={() => go(a > b)} /><Icon name="play" className="muted" />`).length === 0, 'icons: an icon with no flip-rtl is flagged');
+const turnSample = transformClasses('.lib-disclose svg.open { transform: rotate(90deg); }\n.x:hover { color: red; }\n.a .b, .c > .d.e:hover { transform: none }\n.f::after { transform: scale(2) }\n/* .g { transform: none } */');
+check([...turnSample].sort().join() === 'b,d,e,open', `icons: the classes given a transform are read wrong (${[...turnSample].sort().join()})`);
+check(turnFights(`<Icon name="chevron-right" size={13} className={open ? 'open' : undefined} />`, turnSample).length === 1, 'icons: a transform class on an icon in MIRROR is not found');
+check(turnFights(`<Icon name={open ? 'chevron-down' : 'chevron-right'} size={13} /><Icon name="chevron-down" className="open" /><Icon name="arrow-right" className="open" mirror={false} />`, turnSample).length === 0, 'icons: an icon outside MIRROR, or one kept as drawn, is flagged for a transform class');
+const TURN_CLASSES = new Set(files.filter((f) => f.endsWith('.css')).flatMap((f) => [...transformClasses(readFileSync(f, 'utf8'))]));
 for (const file of files.filter((f) => f.endsWith('.tsx'))) {
   const rel = relative(root, file);
   const src = readFileSync(file, 'utf8');
-  for (const f of handFlips(src)) check(false, `${rel}:${lineOf(src, f.at)} flip-rtl written by hand on “${f.name}”: Icon turns the icons in MIRROR (web/ui/icon-set.ts) round in right to left by itself, so take the class away (mirror={false} keeps one as drawn, beside text with its own direction)`);
+  for (const f of handFlips(src))
+    check(
+      false,
+      f.mirrored
+        ? `${rel}:${lineOf(src, f.at)} flip-rtl written by hand on “${f.name}”: Icon turns the icons in MIRROR (web/ui/icon-set.ts) round in right to left by itself, so take the class away (mirror={false} keeps one as drawn, beside text with its own direction)`
+        : `${rel}:${lineOf(src, f.at)} flip-rtl written by hand on “${f.name}”, which is not in MIRROR: Icon draws it as it is wherever the class is not written, so the same icon would point two ways in Arabic. Take the class away, or add it to MIRROR in scripts/gen-icons.mts and run that, to turn it everywhere`,
+    );
+  for (const f of turnFights(src, TURN_CLASSES)) check(false, `${rel}:${lineOf(src, f.at)} “${f.name}” is in MIRROR and has the class ${f.cls}, which a style sheet gives a transform: in right to left the turn and that transform fight, so one is lost. Show another icon instead (chevron-down when open), or turn a wrapper`);
 }
 
 // 7: live regions stay calm. A region (role status, alert or log, or aria-live other than off) is read out each

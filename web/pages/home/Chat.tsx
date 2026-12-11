@@ -1453,7 +1453,7 @@ function ContinueAfterLimit({ jobId, onContinue }: { jobId: string; onContinue: 
           }
         }}
       >
-        {busy ? <Spinner /> : <Icon name="play" className="flip-rtl" />}
+        {busy ? <Spinner /> : <Icon name="play" />}
         {t('Continue', 'تابع')}
       </button>
     </div>
