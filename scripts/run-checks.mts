@@ -97,6 +97,7 @@ const STEPS: Step[] = [
   check('notice-check'),
   check('register-check'),
   check('incident-check'),
+  check('processing-check'),
   check('code-check'),
   check('command-check', { mac: true }),
   check('mac-files-check', { mac: true }),

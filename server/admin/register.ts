@@ -80,8 +80,12 @@ export interface Use {
   tools: string[];
   /** Models its work has used. */
   models: string[];
+  /** The same models by alias id, and the outside agents its work handed a task to, for the records of processing (server/admin/processing.ts). */
+  aliasIds: string[];
+  agentIds: string[];
   highestClass: DataClass | null;
   jobs: number;
+  firstUsed: string | null;
   lastUsed: string | null;
   suggested: { tier: Tier; reasons: Bi[] };
   purpose: string;
@@ -109,8 +113,8 @@ export const FLAG_TEXT: Record<Flag, Bi> = {
   review_overdue: { en: 'Review overdue', ar: 'المراجعة متأخرة' },
   tier_below: { en: 'Risk tier below the suggestion', ar: 'مستوى الخطورة أدنى من المقترح' },
 };
-const CLASS_TEXT: Record<DataClass, Bi> = { public: { en: 'Public', ar: 'عام' }, internal: { en: 'Internal', ar: 'داخلي' }, confidential: { en: 'Confidential', ar: 'سري' }, secret: { en: 'Secret', ar: 'سري للغاية' } };
-const KIND_TEXT: Record<UseKind, Bi> = { task: { en: 'Desk task', ar: 'مهمة مكتب' }, routine: { en: 'Workflow', ar: 'مسار عمل' }, agent: { en: 'Outside agent', ar: 'وكيل خارجي' }, goals: { en: 'Standing goals', ar: 'أهداف دائمة' } };
+export const CLASS_TEXT: Record<DataClass, Bi> = { public: { en: 'Public', ar: 'عام' }, internal: { en: 'Internal', ar: 'داخلي' }, confidential: { en: 'Confidential', ar: 'سري' }, secret: { en: 'Secret', ar: 'سري للغاية' } };
+export const KIND_TEXT: Record<UseKind, Bi> = { task: { en: 'Desk task', ar: 'مهمة مكتب' }, routine: { en: 'Workflow', ar: 'مسار عمل' }, agent: { en: 'Outside agent', ar: 'وكيل خارجي' }, goals: { en: 'Standing goals', ar: 'أهداف دائمة' } };
 const AGENT_KIND: Record<string, Bi> = {
   acp: { en: 'Local agent', ar: 'وكيل محلي' },
   a2a: { en: 'A2A agent', ar: 'وكيل A2A' },
@@ -138,7 +142,7 @@ const REASON = {
 
 const RUNG_OVERSIGHT: Record<Rung, Oversight> = { watch: 'person', suggest: 'person', draft: 'approve', act: 'after' };
 const today = () => now().slice(0, 10);
-const isDate = (s: string) => /^\d{4}-\d{2}-\d{2}$/.test(s) && !Number.isNaN(Date.parse(s + 'T00:00:00Z')) && new Date(s + 'T00:00:00Z').toISOString().slice(0, 10) === s;
+export const isDate = (s: string) => /^\d{4}-\d{2}-\d{2}$/.test(s) && !Number.isNaN(Date.parse(s + 'T00:00:00Z')) && new Date(s + 'T00:00:00Z').toISOString().slice(0, 10) === s;
 const higher = (a: DataClass | null, b: DataClass | null) => (!a ? b : !b ? a : classRank(b) > classRank(a) ? b : a);
 const uniq = <T,>(xs: T[], key: (x: T) => string = (x) => String(x)) => {
   const seen = new Set<string>();
@@ -148,29 +152,38 @@ const uniq = <T,>(xs: T[], key: (x: T) => string = (x) => String(x)) => {
 // ---- what the work has done ------------------------------------------------------------------------------
 interface Facts {
   jobs: number;
+  firstUsed: string | null;
   lastUsed: string | null;
   highestClass: DataClass | null;
   models: string[];
+  /** The model names (aliases) its work went to, by id: the records of processing find each one's connection. */
+  aliasIds: string[];
+  /** Outside agents its work handed a task to, from the ledger. */
+  agentIds: string[];
   tools: string[];
 }
-const NO_FACTS: Facts = { jobs: 0, lastUsed: null, highestClass: null, models: [], tools: [] };
+const NO_FACTS: Facts = { jobs: 0, firstUsed: null, lastUsed: null, highestClass: null, models: [], aliasIds: [], agentIds: [], tools: [] };
 
 /** The jobs a use ran (ids from `idsSql`): how often, how lately, the highest data class, the models and the tools. */
 function facts(idsSql: string, ...params: any[]): Facts {
   const rows = all<any>(
-    `SELECT data_class, created_at, json_extract(alias_json, '$.name') AS alias, json_extract(alias_json, '$.model') AS model FROM jobs WHERE id IN (${idsSql})`,
+    `SELECT data_class, created_at, json_extract(alias_json, '$.id') AS alias_id, json_extract(alias_json, '$.name') AS alias, json_extract(alias_json, '$.model') AS model FROM jobs WHERE id IN (${idsSql})`,
     ...params,
   );
   if (!rows.length) return NO_FACTS;
   let highestClass: DataClass | null = null;
+  let firstUsed: string | null = null;
   let lastUsed: string | null = null;
   for (const r of rows) {
     if (DATA_CLASSES.includes(r.data_class)) highestClass = higher(highestClass, r.data_class);
     if (r.created_at && (!lastUsed || r.created_at > lastUsed)) lastUsed = r.created_at;
+    if (r.created_at && (!firstUsed || r.created_at < firstUsed)) firstUsed = r.created_at;
   }
   const models = uniq(rows.filter((r) => r.alias || r.model).map((r) => (r.alias && r.model && r.alias !== r.model ? `${r.alias} (${r.model})` : r.alias || r.model))).sort();
+  const aliasIds = uniq(rows.filter((r) => r.alias_id).map((r) => String(r.alias_id))).sort();
   const tools = all<any>(`SELECT DISTINCT tool FROM job_steps WHERE job_id IN (${idsSql}) AND kind IN ('tool', 'approval') AND tool IS NOT NULL AND tool != '' ORDER BY tool LIMIT 40`, ...params).map((r) => r.tool as string);
-  return { jobs: rows.length, lastUsed, highestClass, models, tools };
+  const agentIds = all<any>(`SELECT DISTINCT subject FROM ledger WHERE action = 'agents.delegated' AND job_id IN (${idsSql}) ORDER BY subject`, ...params).map((r) => r.subject as string);
+  return { jobs: rows.length, firstUsed, lastUsed, highestClass, models, aliasIds, agentIds, tools };
 }
 
 /** A tool its work called that reaches outside the organisation (send a reply, call an outside agent). */
@@ -393,8 +406,11 @@ function toUse(f: Found, e: Entry, people: Map<string, Person>, gone = false): U
     mayUse: f.mayUse,
     tools: f.facts.tools,
     models: f.facts.models,
+    aliasIds: f.facts.aliasIds,
+    agentIds: f.facts.agentIds,
     highestClass: f.facts.highestClass,
     jobs: f.facts.jobs,
+    firstUsed: f.facts.firstUsed,
     lastUsed: f.facts.lastUsed,
     suggested,
     purpose: e.purpose,

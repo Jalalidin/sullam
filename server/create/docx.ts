@@ -21,14 +21,16 @@ const SAFE_LINK = /^(https?:|mailto:)/i;
 /**
  * label: the organisation's line saying the document was prepared with AI help (server/labels.ts). It goes in
  * the page footer and in a document property; without one the document has neither.
+ * rtl: every paragraph and table runs right to left, even one that holds more Latin letters than Arabic (an
+ * Arabic document that names models and systems); without it each paragraph goes by its own text.
  */
-export async function makeDocx(markdown: string, o: { title: string; author?: string; label?: { text: string; lang: 'en' | 'ar' } | null }): Promise<Buffer> {
+export async function makeDocx(markdown: string, o: { title: string; author?: string; label?: { text: string; lang: 'en' | 'ar' } | null; rtl?: boolean }): Promise<Buffer> {
   const links: string[] = [];
   const nums: { ordered: boolean }[] = [];
   const listNum = new Map<string, number>();
   const body: string[] = [];
   const list = blocks(markdown);
-  for (const b of list) body.push(block(b, links, nums, listNum));
+  for (const b of list) body.push(block(b, links, nums, listNum, !!o.rtl));
   if (!list.length || list[list.length - 1].t === 'table') body.push('<w:p/>');
   const label = o.label?.text.trim() ? o.label : null;
 
@@ -80,14 +82,14 @@ export async function makeDocx(markdown: string, o: { title: string; author?: st
   return z.generateAsync({ type: 'nodebuffer', compression: 'DEFLATE' });
 }
 
-function block(b: Block, links: string[], nums: { ordered: boolean }[], listNum: Map<string, number>): string {
+function block(b: Block, links: string[], nums: { ordered: boolean }[], listNum: Map<string, number>, rtl = false): string {
   switch (b.t) {
     case 'h':
-      return para(b.text, links, { style: `Heading${Math.min(4, b.level)}` });
+      return para(b.text, links, { style: `Heading${Math.min(4, b.level)}`, rtl });
     case 'p':
-      return para(b.text, links, {});
+      return para(b.text, links, { rtl });
     case 'quote':
-      return para(b.text, links, { style: 'Quote' });
+      return para(b.text, links, { style: 'Quote', rtl });
     case 'code':
       return para(b.text, links, { style: 'Code', raw: true });
     case 'hr':
@@ -102,19 +104,19 @@ function block(b: Block, links: string[], nums: { ordered: boolean }[], listNum:
         n = nums.length;
         listNum.set(key, n);
       }
-      return para(b.text, links, { style: 'ListParagraph', num: n, level: b.depth });
+      return para(b.text, links, { style: 'ListParagraph', num: n, level: b.depth, rtl });
     }
     case 'table':
-      return table(b.rows, links);
+      return table(b.rows, links, rtl);
   }
 }
 
-function para(text: string, links: string[], o: { style?: string; num?: number; level?: number; raw?: boolean; bold?: boolean }) {
+function para(text: string, links: string[], o: { style?: string; num?: number; level?: number; raw?: boolean; bold?: boolean; rtl?: boolean }) {
   const rtl = isArabicText(text);
   const props = [
     o.style ? `<w:pStyle w:val="${o.style}"/>` : '',
     o.num ? `<w:numPr><w:ilvl w:val="${o.level || 0}"/><w:numId w:val="${o.num}"/></w:numPr>` : '',
-    rtl ? '<w:bidi/>' : '',
+    rtl || o.rtl ? '<w:bidi/>' : '',
   ].join('');
   const rs: Run[] = o.raw ? [{ text }] : runs(text);
   return `<w:p>${props ? `<w:pPr>${props}</w:pPr>` : ''}${rs.map((r) => run(o.bold ? { ...r, b: true } : r, rtl, links)).join('')}</w:p>`;
@@ -132,12 +134,12 @@ function run(r: Run, rtl: boolean, links: string[]): string {
   return `<w:hyperlink r:id="rId${i + 3}">${xml}</w:hyperlink>`;
 }
 
-function table(rows: string[][], links: string[]) {
+function table(rows: string[][], links: string[], forceRtl = false) {
   const cols = Math.max(1, ...rows.map((r) => r.length));
-  const rtl = isArabicText(rows.flat().join(' '));
+  const rtl = forceRtl || isArabicText(rows.flat().join(' '));
   const width = Math.floor(TEXT_WIDTH / cols);
   const cell = (text: string, head: boolean) =>
-    `<w:tc><w:tcPr><w:tcW w:w="${width}" w:type="dxa"/>${head ? '<w:shd w:val="clear" w:color="auto" w:fill="EDEDED"/>' : ''}</w:tcPr>${para(text, links, { style: 'TableText', bold: head })}</w:tc>`;
+    `<w:tc><w:tcPr><w:tcW w:w="${width}" w:type="dxa"/>${head ? '<w:shd w:val="clear" w:color="auto" w:fill="EDEDED"/>' : ''}</w:tcPr>${para(text, links, { style: 'TableText', bold: head, rtl: forceRtl })}</w:tc>`;
   return `<w:tbl><w:tblPr><w:tblStyle w:val="TableGrid"/><w:tblW w:w="5000" w:type="pct"/>${rtl ? '<w:bidiVisual/>' : ''}<w:tblLook w:val="04A0" w:firstRow="1" w:lastRow="0" w:firstColumn="0" w:lastColumn="0" w:noHBand="0" w:noVBand="1"/></w:tblPr><w:tblGrid>${Array.from({ length: cols }, () => `<w:gridCol w:w="${width}"/>`).join('')}</w:tblGrid>${rows
     .map((r, i) => `<w:tr>${i === 0 && rows.length > 1 ? '<w:trPr><w:tblHeader/></w:trPr>' : ''}${Array.from({ length: cols }, (_, c) => cell(r[c] ?? '', i === 0 && rows.length > 1)).join('')}</w:tr>`)
     .join('')}</w:tbl>`;
