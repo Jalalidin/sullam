@@ -183,7 +183,7 @@ path. Every value can also be set with an environment variable:
 | `SULLAM_TENANT_ID`, `SULLAM_TENANT_NAME` | `demo`, `Your organisation` | Organisation identity |
 | `SULLAM_HOST` | `127.0.0.1` | Use `0.0.0.0` inside a container |
 | `PORT` or `SULLAM_PORT` | `4310` | Listening port. `PORT` wins when both are set |
-| `SULLAM_PUBLIC_URL` | `http://localhost:` and the port | The address people type: SSO callbacks, MCP and A2A cards, links in messages. An `https://` address makes the sign-in cookie Secure, so use it only behind a proxy that serves https |
+| `SULLAM_PUBLIC_URL` | `http://localhost:` and the port | The address people type: SSO callbacks, MCP and A2A cards, links in messages. An `https://` address makes the sign-in cookie Secure and turns on HSTS (browsers then insist on https for a year), so use it only behind a proxy that serves https |
 | `SULLAM_DATA_DIR` | `data` | Database, uploads and the secrets key. Back this folder up. |
 | `SULLAM_PACK_DIR` | `packs/starter` | The organisation's pack (`packs/demo-municipal` is the demonstration) |
 | `SULLAM_MODELS_DIR` | `models` | Optional local search models |

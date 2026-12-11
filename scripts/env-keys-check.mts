@@ -118,6 +118,7 @@ function settings(vars: Record<string, string>, file: { text?: string; path?: st
   if (!line) throw new Error(`reading the settings failed: ${(r.stderr || r.stdout || '').slice(-800)}`);
   return JSON.parse(line.slice(7));
 }
+// URL.port is '' for 80 on http and 443 on https, so this holds only for other ports, which are all the cases use.
 const agree = (s: Settings) => Number(new URL(s.server.publicUrl).port) === s.server.port;
 
 const p1 = settings({ SULLAM_PORT: '8080' });
@@ -141,6 +142,11 @@ const w4 = settings({ SULLAM_HOST: '0.0.0.0', SULLAM_PUBLIC_URL: 'https://sullam
 check('an https address on another port (a proxy in front): no warning', w4.warnings.length === 0, w4.warnings);
 const w5 = settings({ SULLAM_HOST: '0.0.0.0', SULLAM_PUBLIC_URL: 'https://sullam.example.lan:4310' });
 check('an https address on the very port Sullam serves plain http on: one warning', w5.warnings.length === 1 && w5.warnings[0].includes('plain http'), w5.warnings);
+const w6 = settings({ SULLAM_HOST: '0.0.0.0', SULLAM_PUBLIC_URL: 'http://0.0.0.0:4310' });
+check('the listening address 0.0.0.0 as the public address: one warning, as it is not one people can open', w6.warnings.length === 1 && w6.warnings[0].includes('not one people can open'), w6.warnings);
+const w7 = settings({ SULLAM_PUBLIC_URL: 'sullam.lan' });
+const w8 = settings({ SULLAM_PUBLIC_URL: 'sullam.lan:4310' });
+check('a public address without http:// is not a web address: one warning that names SULLAM_PUBLIC_URL', [w7, w8].every((w) => w.warnings.length === 1 && /is not a web address/.test(w.warnings[0]) && w.warnings[0].includes('SULLAM_PUBLIC_URL')), [w7.warnings, w8.warnings]);
 
 // sullam.config.example.yaml copied as it is: no https address (whose Secure cookie plain http pages drop) and no
 // sample organisation.

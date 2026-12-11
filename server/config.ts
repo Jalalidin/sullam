@@ -331,20 +331,31 @@ export const isLoopbackName = (host: string) => /^(localhost|127(\.\d{1,3}){3}|\
  * from here.
  */
 export function publicUrlWarnings(server: SullamConfig['server']): string[] {
+  const notWeb = [`The public address "${server.publicUrl}" is not a web address. Set SULLAM_PUBLIC_URL (server.publicUrl in the config file) to the address people type, for example http://sullam.example.lan:${server.port}.`];
   let url: URL;
   try {
     url = new URL(server.publicUrl);
   } catch {
-    return [`The public address "${server.publicUrl}" is not a web address. Set SULLAM_PUBLIC_URL (server.publicUrl in the config file) to the address people type, for example http://sullam.example.lan:${server.port}.`];
+    return notWeb;
   }
+  // "sullam.lan:4310" with no http:// reads as an address whose scheme is "sullam.lan:".
+  if (url.protocol !== 'http:' && url.protocol !== 'https:') return notWeb;
   const out: string[] = [];
-  if (isLoopbackName(url.hostname) && !isLoopbackName(server.host))
+  // 0.0.0.0 and :: mean "every network on this computer": an address to listen on, not one people can open.
+  if (/^(0\.0\.0\.0|\[::\])$/.test(url.hostname))
+    out.push(
+      `The public address is ${server.publicUrl}, but ${url.hostname} is an address to listen on, not one people can open. ` +
+        `Set SULLAM_PUBLIC_URL (server.publicUrl in the config file) to the address people type, for example http://sullam.example.lan:${server.port}. ` +
+        'Single sign-on, connector sign-in and links in messages use it.',
+    );
+  else if (isLoopbackName(url.hostname) && !isLoopbackName(server.host))
     out.push(
       `The public address is ${server.publicUrl}, which only this computer can open, but Sullam is listening for other computers (${server.host}). ` +
         `Set SULLAM_PUBLIC_URL (server.publicUrl in the config file) to the address people type, for example http://sullam.example.lan:${server.port}. ` +
         'Single sign-on, connector sign-in and links in messages use it.',
     );
-  // Sullam itself serves plain http. An https address on the very port it listens on cannot be right.
+  // Sullam itself serves plain http. An https address on the very port it listens on is almost surely wrong (the
+  // rare exception: a proxy on another computer serving https on the same port number).
   if (url.protocol === 'https:' && Number(url.port || 443) === server.port)
     out.push(
       `The public address is ${server.publicUrl}, but Sullam serves plain http on port ${server.port}. ` +

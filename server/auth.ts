@@ -95,9 +95,9 @@ function warnSecureOverHttp(c: Context) {
   if (url.protocol !== 'http:' || proto === 'https' || isLoopbackName(url.hostname)) return;
   warnedSecureOverHttp = true;
   console.warn(
-    `[sullam] warning: someone signed in over plain http (${url.host}), but the public address ${config.server.publicUrl} is https, so the sign-in cookie is marked Secure ` +
-      'and the browser drops it: they land back on the sign-in page. Open Sullam at its https address, or set SULLAM_PUBLIC_URL (server.publicUrl) to the http address people use. ' +
-      'If a proxy in front serves https, have it send x-forwarded-proto: https.',
+    `[sullam] warning: someone signed in over plain http (${url.host}), but the public address ${config.server.publicUrl} is https, so the sign-in cookie is marked Secure. ` +
+      'If people open Sullam over plain http, their browser drops it and they land back on the sign-in page: open Sullam at its https address, or set SULLAM_PUBLIC_URL (server.publicUrl) to the http address people use. ' +
+      'If a proxy in front serves https, all is well; have it send x-forwarded-proto: https and this warning goes away.',
   );
 }
 
