@@ -31,10 +31,11 @@
   --safe-r: env(safe-area-inset-right, 0px);
 }
 :root, .theme-light, .theme-dark {
-  /* Focus: a soft halo for the field being typed in, a crisp double ring for keyboard focus. A
-     selected option is a choice, not focus, so its halo is neutral. */
+  /* Focus: a soft halo for the field being typed in, beside its border turning the accent. It is too
+     faint to be the only sign of focus, so keyboard focus is always the spark outline in base.css
+     (never this halo under :focus-visible; check-style fails on it). A selected option is a choice,
+     not focus, so its halo is neutral. */
   --focus: 0 0 0 3px color-mix(in oklab, var(--spark) 24%, transparent);
-  --focus-ring: 0 0 0 2px var(--surface), 0 0 0 4px var(--spark);
   --select-halo: 0 0 0 3px color-mix(in oklab, var(--ink) 12%, transparent);
 
   /* Sidebar: one quiet neutral, a white pill for the current place. */
