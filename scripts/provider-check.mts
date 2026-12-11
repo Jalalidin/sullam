@@ -486,6 +486,151 @@ await kase(AN2, 'a gateway gets no cache marks unless it asks for them', async (
   check('no marks', !json(seen[0]?.body).includes('cache_control'), seen[0]?.body);
 });
 
+// Claude's refusals: the reason given with one, and the API's own fallback to another model, which an
+// administrator switches on for a Claude API connection (extra.refusalFallback). Streams in the documented
+// shape: a `fallback` block at each switch, and usage.iterations with one entry per attempt.
+const RF = 'Claude refusals';
+const ev = (...data: any[]) => data.map((d) => ({ event: d.type, data: d }));
+const start = (model: string, input = 40) => ({ type: 'message_start', message: { id: 'msg_r', type: 'message', role: 'assistant', model, content: [], stop_reason: null, usage: { input_tokens: input, output_tokens: 1 } } });
+const textBlock = (index: number, text: string) => [
+  { type: 'content_block_start', index, content_block: { type: 'text', text: '' } },
+  { type: 'content_block_delta', index, delta: { type: 'text_delta', text } },
+  { type: 'content_block_stop', index },
+];
+const thinkBlock = (index: number, thinking: string, signature: string) => [
+  { type: 'content_block_start', index, content_block: { type: 'thinking', thinking: '', signature: '' } },
+  { type: 'content_block_delta', index, delta: { type: 'thinking_delta', thinking } },
+  { type: 'content_block_delta', index, delta: { type: 'signature_delta', signature } },
+  { type: 'content_block_stop', index },
+];
+const toolBlock = (index: number, id: string, query: string) => [
+  { type: 'content_block_start', index, content_block: { type: 'tool_use', id, name: 'search_knowledge', input: {} } },
+  { type: 'content_block_delta', index, delta: { type: 'input_json_delta', partial_json: json({ query }) } },
+  { type: 'content_block_stop', index },
+];
+const switchBlock = (index: number, from: string, to: string, category: string | null) => [
+  { type: 'content_block_start', index, content_block: { type: 'fallback', from: { model: from }, to: { model: to }, trigger: { type: 'refusal', category } } },
+  { type: 'content_block_stop', index },
+];
+const attempt = (type: 'message' | 'fallback_message', model: string, input: number, output: number) => ({ type, model, input_tokens: input, output_tokens: output, cache_read_input_tokens: 0, cache_creation_input_tokens: 0 });
+const end = (stop: string, output: number, extra: Record<string, any> = {}, iterations?: any[]) => [
+  { type: 'message_delta', delta: { stop_reason: stop, stop_sequence: null, ...extra }, usage: { output_tokens: output, ...(iterations ? { iterations } : {}) } },
+  { type: 'message_stop' },
+];
+const fallbackOn = (extra: Record<string, any> = {}) => ac({ refusalFallback: 'on', ...extra });
+const ASKED = 'claude-opus-5-5';
+const FELL_TO = 'claude-opus-4-8';
+
+await kase(RF, 'a refusal carries the reason the API gave (stop_details.category)', async (check) => {
+  replies.push({ sse: ev(start(ASKED), ...end('refusal', 0, { stop_details: { type: 'refusal', category: 'cyber', explanation: 'Declined.' } })) });
+  const g = await run(anth, ac(), { model: ASKED, messages: [sys, ask] });
+  const done = g.events.find((e) => e.type === 'done');
+  check('done is refusal', g.done === 'refusal', g.done);
+  check('with its category', done?.refusalCategory === 'cyber', done);
+  replies.push({ sse: ev(start(ASKED), ...end('refusal', 0, { stop_details: null })) });
+  const none = await run(anth, ac(), { model: ASKED, messages: [sys, ask] });
+  check('no category when the API gave none', none.events.find((e) => e.type === 'done')?.refusalCategory === null, none.events.at(-1));
+});
+
+await kase(RF, 'with the setting off (the default), no fallbacks are asked for', async (check) => {
+  for (const c of [ac(), ac({ refusalFallback: 'off' }), fallbackOn()]) {
+    replies.push({ sse: A.text });
+    // The last one is on, but for a model the API's fallback does not serve.
+    await run(anth, c, { model: c.extra.refusalFallback === 'on' ? 'claude-haiku-5-5' : ASKED, messages: [sys, ask] });
+  }
+  replies.push({ sse: A.text });
+  await run(anthropicCompatibleAdapter, conn('anthropic-compatible', { refusalFallback: 'on' }), { model: ASKED, messages: [sys, ask] });
+  check('no fallbacks field', seen.length === 4 && seen.every((s) => !('fallbacks' in (s.body || {}))), seen.map((s) => s.body?.fallbacks));
+  check('no fallback beta header', seen.every((s) => !/server-side-fallback/.test(String(s.headers['anthropic-beta'] || ''))), seen.map((s) => s.headers['anthropic-beta']));
+});
+
+await kase(RF, 'switched on: fallbacks "default" with the beta header, on the Claude API only', async (check) => {
+  replies.push({ sse: A.text });
+  const g = await run(anth, fallbackOn(), { model: ASKED, messages: [sys, ask] });
+  check('answered', g.text === 'Hello' && g.done === 'stop', g);
+  check('fallbacks default', seen[0]?.body.fallbacks === 'default', seen[0]?.body.fallbacks);
+  check('the beta header', /server-side-fallback-2026-07-01/.test(String(seen[0]?.headers['anthropic-beta'])), seen[0]?.headers['anthropic-beta']);
+  check('nothing else changed in the usage', g.usage?.inputTokens === 12 && !g.usage?.model && !g.usage?.parts, g.usage);
+  seen.length = 0;
+  replies.push({ status: 400, json: { type: 'error', error: { type: 'invalid_request_error', message: 'fallbacks: not supported for this request' } } }, { sse: A.text });
+  const again = await run(anth, fallbackOn(), { model: ASKED, messages: [sys, ask] });
+  check('a request that refuses the field is sent again without it', again.text === 'Hello' && seen.length === 2 && !('fallbacks' in seen[1].body), seen.map((s) => s.body?.fallbacks));
+});
+
+await kase(RF, 'a fallback before any output: one answer, both models, usage against the model that answered', async (check) => {
+  replies.push({
+    sse: ev(start(FELL_TO, 412), ...switchBlock(0, ASKED, FELL_TO, 'cyber'), ...textBlock(1, 'Here is how to rotate the keys.'), ...end('end_turn', 264, {}, [attempt('message', ASKED, 535, 0), attempt('fallback_message', FELL_TO, 412, 264)])),
+  });
+  const g = await run(anth, fallbackOn(), { model: ASKED, messages: [sys, ask] });
+  const done = g.events.find((e) => e.type === 'done');
+  check('one answer', g.text === 'Here is how to rotate the keys.' && g.done === 'stop', g.text);
+  check('the switch: both models and the reason', done?.fallback?.from === ASKED && done.fallback.to === FELL_TO && done.fallback.category === 'cyber', done);
+  check('no refusal category on an answer', done?.refusalCategory === undefined, done);
+  check('usage is the answering attempt, named', g.usage?.model === FELL_TO && g.usage?.inputTokens === 412 && g.usage?.outputTokens === 264, g.usage);
+  // A cyber refusal before any output is not billed: only the answering attempt is counted.
+  check('one billed attempt, on the model that answered', g.usage?.parts?.length === 1 && g.usage.parts[0].model === FELL_TO && g.usage.parts[0].outputTokens === 264, g.usage?.parts);
+});
+
+await kase(RF, 'a fallback mid-output: the words stay, the declined model’s thinking and call are dropped', async (check) => {
+  replies.push({
+    sse: ev(
+      start(ASKED),
+      ...thinkBlock(0, 'Declined model thinking.', 'sig-declined'),
+      ...textBlock(1, 'Let me look. '),
+      ...toolBlock(2, 'toolu_declined', 'should not run'),
+      ...switchBlock(3, ASKED, FELL_TO, 'cyber'),
+      ...thinkBlock(4, 'Search the library.', 'sig-fallback'),
+      ...toolBlock(5, 'toolu_fb', 'key rotation'),
+      ...end('tool_use', 30, {}, [attempt('message', ASKED, 40, 18), attempt('fallback_message', FELL_TO, 44, 30)]),
+    ),
+  });
+  const g = await run(anth, fallbackOn(), { model: ASKED, messages: [sys, ask], tools: TOOLS });
+  check('only the answering model’s call', g.calls.length === 1 && g.calls[0].id === 'toolu_fb' && g.calls[0].arguments.query === 'key rotation', g.calls);
+  check('the words before the switch kept', g.text === 'Let me look. ', g.text);
+  const turn = g.calls[0]?.meta?.anthropicTurn || [];
+  check('kept turn: no thinking or call from before the switch', !turn.some((b: any) => b.signature === 'sig-declined' || b.id === 'toolu_declined'), turn);
+  check('kept turn: text, the fallback block in place, then the new thinking and call', turn.map((b: any) => b.type).join() === 'text,fallback,thinking,tool_use' && turn[1].to?.model === FELL_TO && turn[2].signature === 'sig-fallback', turn.map((b: any) => b.type));
+  check('both attempts billed, each on its own model', g.usage?.parts?.map((p: any) => `${p.model}:${p.outputTokens}`).join() === `${ASKED}:18,${FELL_TO}:30`, g.usage?.parts);
+  // The turn goes back as it was kept, fallback block included.
+  replies.push({ sse: A.text });
+  await run(anth, fallbackOn(), { model: ASKED, messages: [sys, ask, { role: 'assistant', content: g.text, toolCalls: g.calls }, { role: 'tool', toolCallId: 'toolu_fb', name: 'search_knowledge', content: 'Found.' }], tools: TOOLS });
+  const sent = seen[1]?.body.messages?.[1]?.content || [];
+  check('sent back with the fallback block where it was', sent.map((b: any) => b.type).join() === 'text,fallback,thinking,tool_use', sent.map((b: any) => b.type));
+  // A later request that does not send fallbacks (the setting switched off, or the work routed to Claude on
+  // Bedrock) gets the same turn without the fallback block, which belongs only with fallbacks.
+  const { bedrockAdapter } = await import('../server/providers/bedrock.ts');
+  const replay = [sys, ask, { role: 'assistant', content: g.text, toolCalls: g.calls }, { role: 'tool', toolCallId: 'toolu_fb', name: 'search_knowledge', content: 'Found.' }] as any[];
+  replies.push({ sse: A.text }, { sse: A.text });
+  await run(anth, ac(), { model: ASKED, messages: replay, tools: TOOLS });
+  await run(bedrockAdapter as any, conn('bedrock', { api: 'anthropic' }, `${base}/anthropic`), { model: 'anthropic.claude-opus-5-5', messages: replay, tools: TOOLS });
+  for (const [label, s] of [['with the setting off', seen[2]], ['on Bedrock', seen[3]]] as const) {
+    const types = (s?.body.messages?.[1]?.content || []).map((b: any) => b.type).join();
+    check(`${label}: sent back without the fallback block, and no fallbacks field`, types === 'text,thinking,tool_use' && !('fallbacks' in (s?.body || {})), types);
+  }
+});
+
+await kase(RF, 'a refusal that stands after the fallback: a refusal, with its reason and the switch', async (check) => {
+  replies.push({
+    sse: ev(start(FELL_TO), ...switchBlock(0, ASKED, FELL_TO, 'bio'), ...end('refusal', 0, { stop_details: { type: 'refusal', category: 'bio', explanation: null } }, [attempt('message', ASKED, 40, 0), attempt('fallback_message', FELL_TO, 40, 0)])),
+  });
+  const g = await run(anth, fallbackOn(), { model: ASKED, messages: [sys, ask] });
+  const done = g.events.find((e) => e.type === 'done');
+  check('done is refusal', g.done === 'refusal', g.done);
+  check('with its category and the switch', done?.refusalCategory === 'bio' && done?.fallback?.to === FELL_TO, done);
+  check('no words', g.text === '', g.text);
+  // A bio refusal before any output is billed, so both attempts are counted.
+  check('both attempts counted', g.usage?.parts?.length === 2, g.usage?.parts);
+});
+
+await kase(RF, 'a refusal that stands in a category not billed before output: no attempt is counted', async (check) => {
+  replies.push({
+    sse: ev(start(FELL_TO), ...switchBlock(0, ASKED, FELL_TO, 'cyber'), ...end('refusal', 0, { stop_details: { type: 'refusal', category: 'cyber', explanation: null } }, [attempt('message', ASKED, 40, 0), attempt('fallback_message', FELL_TO, 40, 0)])),
+  });
+  const g = await run(anth, fallbackOn(), { model: ASKED, messages: [sys, ask] });
+  check('done is refusal', g.done === 'refusal', g.done);
+  check('no billed attempts', Array.isArray(g.usage?.parts) && g.usage.parts.length === 0, g.usage?.parts);
+});
+
 // Half an emoji: a cut that splits a character in two leaves a lone surrogate, and JSON.stringify writes it
 // as an escape like \ud83d that the Anthropic API refuses ("no low surrogate in string"), for this request
 // and every later one in the job, since the cut text stays in the job's messages.

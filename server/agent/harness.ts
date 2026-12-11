@@ -16,7 +16,7 @@ import { contextWindow, factsFor, noteOverflow } from '../providers/facts.ts';
 import { keepsContext, releasePlan } from '../providers/cli.ts';
 import { allBlocked, ownBlocked } from '../usage/store.ts';
 import { getModelsPolicy } from '../providers/service.ts';
-import type { ChatMessage, RouteDecision, StreamEvent, ToolCall, ToolSpec } from '../providers/types.ts';
+import type { ChatMessage, Fallback, RouteDecision, StreamEvent, ToolCall, ToolSpec } from '../providers/types.ts';
 import { getTool, type ToolDef, type ToolContext, type Citation, type ToolResult } from './tools.ts';
 import { decide, rungRank, can, principals, type Risk, type Rung, type User } from '../policy.ts';
 import { classRank, config, type DataClass } from '../config.ts';
@@ -33,7 +33,7 @@ import * as T from './transcript.ts';
 import { codeSummary, compactPrompt, COMPACT_SYSTEM, keepFrom } from './compact.ts';
 import { HELPER_TURNS, HELPER_MINUTES, HELPER_NEVER, lapseClock, unattended, useOf, askedNow, firstStep, type DeskContext, deskCtx, StopError, DeadError, type Runtime, live, alive, BusyError, activeJobsFor, waitFor, takeSlot, pause, jobBrief, emitJob, setJob, syncAwake, addStep, editStep, advancePlan } from './runtime.ts';
 import { prepareMemory, systemPrompt, promptMeasure, requestContext } from './prompt.ts';
-import { verbFor, toolsFor, touch, approverFor, requestApproval, type Ran, runTool, tierSpecs, unwrapCall, toolHelp, TOOL_HELP } from './toolrun.ts';
+import { verbFor, toolsFor, touch, approverFor, requestApproval, type Ran, runTool, tierSpecs, unwrapCall, toolHelp, TOOL_HELP, CALL_TOOL } from './toolrun.ts';
 import { argsObject } from './validate.ts';
 import { halt } from './decisions.ts';
 import { checkDone, repairNote } from './donecheck.ts';
@@ -535,6 +535,7 @@ export interface LoopState {
   lastChars?: number;
   forcedRoom?: boolean; // a "too long" refusal was answered by making room once
   refused?: boolean; // the model declined to answer (its refusal stop)
+  answeredBy?: string; // the model that gave the last turn, when the vendor says it was not the one asked
 }
 
 /** The loop's state as it is stored after each step (job_state). */
@@ -903,11 +904,21 @@ function projected(st: LoopState): number {
 const FLUSH_NOTE = 'The earlier steps of this work are about to be summarised to make room. If there is anything you will need later that is not yet saved (a finding, a decision, a figure), save it now with agent_journal or remember, then carry on.';
 const FULL_EN = 'This work filled what the model can hold, even after summarising its earlier steps. Continue carries it on from a summary of what was done.';
 const FULL_AR = 'ملأ هذا العمل ما يتسع له النموذج حتى بعد تلخيص خطواته السابقة. «تابِع» يكمله من ملخص لما أُنجز.';
-// The model declined (its own refusal stop): said as that, not as a step limit or an empty answer.
-const REFUSED_EN = 'The model declined to answer this request.';
-const REFUSED_AR = 'رفض النموذج الإجابة عن هذا الطلب.';
-const REFUSED_CUT_EN = '_The model stopped here and declined to go on._';
-const REFUSED_CUT_AR = '_توقّف النموذج هنا ورفض المتابعة._';
+// The model declined (its own refusal stop): said as that, not as a step limit or an empty answer, with
+// the reason the vendor gave when it gave one.
+const refusedText = (ar: boolean, why: string) => (ar ? `رفض النموذج الإجابة عن هذا الطلب${why}.` : `The model declined to answer this request${why}.`);
+const refusedCut = (ar: boolean, why: string) => (ar ? `_توقّف النموذج هنا ورفض المتابعة${why}._` : `_The model stopped here and declined to go on${why}._`);
+// Claude's reasons for declining (stop_details.category) in plain words; a reason not listed is shown as given.
+const REFUSAL_WHY: Record<string, { en: string; ar: string }> = {
+  cyber: { en: 'cybersecurity', ar: 'الأمن السيبراني' },
+  bio: { en: 'biology', ar: 'علم الأحياء' },
+  cryptanalysis: { en: 'code-breaking', ar: 'كسر الشيفرات' },
+  frontier_llm: { en: 'building advanced AI models', ar: 'بناء نماذج ذكاء اصطناعي متقدمة' },
+  reasoning_extraction: { en: 'asking for its hidden reasoning', ar: 'طلب تفكيره الداخلي' },
+  general_harms: { en: 'possible harm', ar: 'ضرر محتمل' },
+};
+/** " (cybersecurity)" for a reason the vendor gave, or nothing. */
+const refusalWhy = (category: string | null | undefined, ar: boolean) => (category ? ` (${REFUSAL_WHY[category]?.[ar ? 'ar' : 'en'] ?? category})` : '');
 const EMPTY_EN = 'The model sent back an empty answer. Try again, or choose another model.';
 const EMPTY_AR = 'أعاد النموذج إجابة فارغة. حاول مرة أخرى، أو اختر نموذجًا آخر.';
 
@@ -1175,9 +1186,13 @@ async function runLoop(rt: Runtime, st: LoopState) {
       if (job.thread_id && !st.carry) publish(`thread:${job.thread_id}`, 'message.turn', { jobId: job.id, turn });
       const cacheKey = saver ? `sullam-${job.thread_id || job.id}` : undefined;
       let stop: string | undefined;
+      let refusalCategory: string | null = null;
+      let fell: Fallback | undefined; // another model answered after the one asked declined
       for (let attempt = 0; ; attempt++) {
         let failed = '';
         stop = undefined;
+        refusalCategory = null;
+        fell = undefined;
         let got = false; // anything the person has seen, or a tool call: too late to start over
         const release = await takeSlot(rt.abort.signal);
         mark(rt, 'model');
@@ -1202,8 +1217,11 @@ async function runLoop(rt: Runtime, st: LoopState) {
               }
               calls.push(ev.call);
             } else if (ev.type === 'usage') usage = ev;
-            else if (ev.type === 'done') stop = ev.stopReason;
-            else if (ev.type === 'error') {
+            else if (ev.type === 'done') {
+              stop = ev.stopReason;
+              refusalCategory = ev.refusalCategory ?? null;
+              fell = ev.fallback;
+            } else if (ev.type === 'error') {
               if (rt.abort.signal.aborted) throw new StopError(rt.stoppedBy);
               failed = ev.message || 'The model failed to answer.';
               break;
@@ -1248,6 +1266,19 @@ async function runLoop(rt: Runtime, st: LoopState) {
       st.tin += tIn;
       st.tout += tOut;
       st.tcached += tCached;
+      st.answeredBy = usage?.model;
+      // The model asked declined and another took over (Claude's refusal fallback): said in the steps,
+      // with both models and the reason. When that one declined too, the refusal below says so.
+      if (fell) {
+        const also = stop === 'refusal';
+        addStep(rt, {
+          kind: 'model',
+          verb: 'model',
+          title: `${also ? 'Tried' : 'Answered by'} ${fell.to} after ${fell.from} declined${refusalWhy(fell.category, false)}`,
+          titleAr: `${also ? 'جُرّب' : 'أجاب'} ${fell.to} بعد أن رفض ${fell.from}${refusalWhy(fell.category, true)}`,
+          status: 'done',
+        });
+      }
       st.meter.push({ turn, sent: sentChars, full: sentChars + st.saved, in: tIn, out: tOut, cached: tCached, est, masked: results.filter((r) => r.masked).length });
       setJob(rt, { tokens_in: st.tin, tokens_out: st.tout, tokens_cached: st.tcached, usage: { ...usageOf(st.meter, saver, st.reused, rt.timing), ...(rt.measure ? { prompt: rt.measure } : {}) } });
       st.turn = turn + 1;
@@ -1270,8 +1301,9 @@ async function runLoop(rt: Runtime, st: LoopState) {
       if (stop === 'refusal' && !calls.length) {
         const ar = mostlyArabic(job.prompt);
         const before = (st.carry + text).trim();
-        addStep(rt, { kind: 'note', verb: 'note', title: 'The model declined to answer', titleAr: 'رفض النموذج الإجابة', status: 'done' });
-        final = before ? `${before}\n\n${ar ? REFUSED_CUT_AR : REFUSED_CUT_EN}` : ar ? REFUSED_AR : REFUSED_EN;
+        addStep(rt, { kind: 'note', verb: 'note', title: `The model declined to answer${refusalWhy(refusalCategory, false)}`, titleAr: `رفض النموذج الإجابة${refusalWhy(refusalCategory, true)}`, status: 'done' });
+        const why = refusalWhy(refusalCategory, ar);
+        final = before ? `${before}\n\n${refusedCut(ar, why)}` : refusedText(ar, why);
         st.refused = true;
         if (turnFirst != null) mark(rt, 'answer', turnFirst);
         break;
@@ -1287,7 +1319,8 @@ async function runLoop(rt: Runtime, st: LoopState) {
       }
       if (!calls.length) {
         // Before the work is called done it is checked once with fresh eyes. What the check finds
-        // missing goes back for one more round; what is still missing after that is said plainly.
+        // missing and more work could meet goes back for one more round; what is still missing after
+        // that, or needs the person, or cannot be done here, is said plainly.
         // A part of long work is not the whole work: the run judges its progress instead (server/resident/long.ts).
         const whole = st.carry + text;
         // A helper's findings are checked by the work that asked for them, which reads them all together.
@@ -1303,12 +1336,18 @@ async function runLoop(rt: Runtime, st: LoopState) {
         }
         if (check && !check.met) {
           const missing = check.points.filter((p) => !p.met);
-          if (st.repairs < 1) {
+          // Only what more steps with the tools could meet goes back. A point that needs the person (an
+          // approval, a signature, a sign-in) or cannot be done here is not work for the model: it is said
+          // as it is, without extra turns or a second check, and without inviting another way round.
+          // A point with no `needs` counts as more work, as before the check said what each point needs
+          // (the checker in measure-agent.mts never sets it).
+          const work = missing.filter((p) => !p.needs || p.needs === 'more_work');
+          if (st.repairs < 1 && work.length) {
             st.repairs++;
             rt.partial = '';
             if (job.thread_id) publish(`thread:${job.thread_id}`, 'message.turn', { jobId: job.id, turn, clear: true });
             st.carry = '';
-            append(rt, st, { role: 'assistant', content: text }, { role: 'user', content: repairNote(missing) });
+            append(rt, st, { role: 'assistant', content: text }, { role: 'user', content: repairNote(work, work.length < missing.length) });
             checkpoint(rt, st);
             continue;
           }
@@ -1347,7 +1386,7 @@ async function runLoop(rt: Runtime, st: LoopState) {
       // Files made on the way are shown as cards under the answer.
       const used = shapedBy(rt);
       const meta = { ...(limit ? { limit: true } : {}), ...(used ? { used } : {}) };
-      const msg = S.addMessage({ threadId: job.thread_id, role: 'assistant', content: final, jobId: job.id, citations, attachments: madeBy(job.id), model: st.lastDecision ? modelInfo(st.lastDecision) : null, meta: Object.keys(meta).length ? meta : null });
+      const msg = S.addMessage({ threadId: job.thread_id, role: 'assistant', content: final, jobId: job.id, citations, attachments: madeBy(job.id), model: st.lastDecision ? { ...modelInfo(st.lastDecision), ...(st.answeredBy && st.answeredBy !== st.lastDecision.model ? { model: st.answeredBy, asked: st.lastDecision.model } : {}) } : null, meta: Object.keys(meta).length ? meta : null });
       publish(`thread:${job.thread_id}`, 'message.added', msg);
     }
     rt.limit = limit;
@@ -1367,10 +1406,14 @@ async function answerCalls(rt: Runtime, st: LoopState) {
   const turn = st.turn - 1;
   // A call through call_tool runs as the call to the tool it names (stage 6F); its result keeps the name
   // the model used, which some vendors match on. tool_help is answered here, with no step of its own.
+  // Arguments that were cut off, or that do not fit the tool's form, are answered here with why: no step,
+  // no card. A call picked up after a restart that already has its step carries on as it was.
   const wire = new Map<string, string>();
   const unfit = new Map<string, string>();
+  rt.offered ??= new Set(toolsFor(rt).map((x) => x.name));
+  const started = (c: ToolCall) => st.recover && c.name !== CALL_TOOL && !!S.stepForCall(rt.job.id, `t${turn}:${c.id}`);
   st.pending = st.pending.map((c) => {
-    const u = unwrapCall(c);
+    const u: { call: ToolCall; problem?: string } = started(c) ? { call: c } : unwrapCall(c, rt.offered);
     if (u.call !== c) wire.set(c.id, c.name);
     if (u.problem) unfit.set(c.id, u.problem);
     return u.call;
@@ -1431,9 +1474,11 @@ async function answerCalls(rt: Runtime, st: LoopState) {
   while (st.pending.length) {
     if (rt.abort.signal.aborted) throw new StopError(rt.stoppedBy);
     const call = st.pending[0];
-    // A call through call_tool that cannot run (no name, arguments that do not fit) is answered with why.
+    // A call that cannot run (cut off, no name for call_tool, arguments that do not fit) is answered with why.
+    // It still counts for the loop guard: the same unfit call asked for a third time running is a loop below.
     const problem = unfit.get(call.id);
-    if (problem || (call.name === TOOL_HELP && !wire.has(call.id))) {
+    if ((problem && !looping(call)) || (!problem && call.name === TOOL_HELP && !wire.has(call.id))) {
+      if (problem) noteCall(call);
       const r = problem ? { content: problem, isError: true } : toolHelp(rt, argsObjectOf(call).names);
       append(rt, st, { role: 'tool', toolCallId: call.id, name: wireName(call), content: r.content, ...(r.isError ? { isError: true } : {}) });
       st.results.push({ at: st.messages.length - 1, turn, full: r.content, stub: problem ? 'A call that did not fit its tool.' : 'Tool forms, shown earlier.', masked: false, ...(r.isError ? { error: true } : {}) });

@@ -83,7 +83,7 @@ registerTool({
   name: 'check_fast_read',
   title: { en: 'Quick look-up', ar: 'بحث سريع' },
   description: 'Looks something up quickly (test).',
-  parameters: { type: 'object', properties: { n: { type: 'number' } } },
+  parameters: { type: 'object', properties: { n: { type: 'number' }, exact: { type: 'boolean' } } },
   risk: 'read',
   source: 'core',
   handler: async (a) => ({ content: `fast result ${a?.n}` }),
@@ -101,6 +101,18 @@ registerTool({
     writes[a.label] = (writes[a.label] || 0) + 1;
     return { content: `changed ${a.label}`, summary: `Changed ${a.label}` };
   },
+});
+// A form with fields it needs (a letter: who it is to and what it says), for calls that leave one out.
+let formRuns = 0;
+registerTool({
+  name: 'check_form',
+  title: { en: 'Send a letter', ar: 'إرسال رسالة' },
+  description: 'Sends a letter (test). Needs approval.',
+  parameters: { type: 'object', properties: { to: { type: 'string' }, body: { type: 'string' } }, required: ['to', 'body'] },
+  risk: 'write',
+  source: 'core',
+  preview: (a) => `Send a letter to ${a?.to}`,
+  handler: async () => (formRuns++, { content: 'sent' }),
 });
 const acts: Record<string, number> = {};
 let gate: Promise<void> | null = null;
@@ -226,9 +238,11 @@ registerTool({
 // ---- the scripted model ----------------------------------------------------------------------------
 const real = getAdapter('demo')!;
 const txt = (m: any) => (typeof m?.content === 'string' ? m.content : Array.isArray(m?.content) ? m.content.map((p: any) => p.text || '').join('') : '');
+/** A check's verdict on one point; each round gives one, or a list with one per point. */
+type Verdict = boolean | { met: boolean; needs?: string };
 /** What each scenario's model says, turn by turn. */
 /** 'cut': the check's reply ends at the output limit (a model that thinks spent the room), though it reads as "met". */
-const verdicts: Record<string, (boolean | 'cut' | { met: boolean; needs?: string })[]> = {};
+const verdicts: Record<string, (Verdict | Verdict[] | 'cut')[]> = {};
 const seen: Record<string, any[][]> = {};
 /** The last request each job sent the model, to hold the event log to it (stage 2B). */
 const lastSent = new Map<string, any[]>();
@@ -304,6 +318,26 @@ function script(tag: string, turn: number, req: any): any[] | null {
       if (turn === 0) return [call('check_fast_read', { _invalid_json: '{"n": ' }), { type: 'done', stopReason: 'length' }];
       if (turn === 1) return [call('check_fast_read', { n: 2 })];
       return say('Read it.');
+    case 'cutwire':
+      // As the vendors' adapters report it: the call was parsed from cut JSON, and the stop says tool calls.
+      if (turn === 0) return [call('check_write', { _invalid_json: '{"label": "a long le' }), { type: 'done', stopReason: 'tool_calls' }];
+      if (turn === 1) return [call('check_fast_read', { n: 3 })];
+      return say('Read it.');
+    case 'unfit':
+      if (turn === 0) return [call('check_form', { to: 'the licensing office' })];
+      return say('The letter needs its text first.');
+    case 'emptyok':
+      // An empty text is a value the tool takes (an empty file, a box cleared on a page).
+      if (turn === 0) return [call('check_form', { to: 'the licensing office', body: '' })];
+      return say('Left the letter empty.');
+    case 'astext':
+      // Smaller and local models often send numbers and yes/no as text: the tool reads them, so they run.
+      if (turn === 0) return [call('check_fast_read', { n: 'three' })];
+      if (turn === 1) return [call('check_fast_read', { n: '3', exact: 'true' })];
+      return say('Read it.');
+    case 'unfitloop':
+      if (!req.tools?.length) return say('The letter still needs its text.');
+      return [call('check_form', { to: 'the licensing office' })];
     case 'failed':
       if (turn === 0) return [call('check_fail', {})];
       return say('The record service is down.');
@@ -370,6 +404,13 @@ function script(tag: string, turn: number, req: any): any[] | null {
     case 'needs':
       if (turn === 0) return [call('update_plan', { steps: ['Prepare the form', 'Answer'], done_when: ['The signed form is attached'] })];
       return say('The form is ready; it needs your signature before it can be attached.');
+    case 'needsall':
+      if (turn === 0) return [call('update_plan', { steps: ['Prepare the forms', 'Answer'], done_when: ['The signed form is attached', 'The bank login is approved'] })];
+      return say('Both forms are ready; they need your signature and your bank approval.');
+    case 'needsmix':
+      if (turn === 0) return [call('update_plan', { steps: ['Look up the fee', 'Prepare the form', 'Answer'], done_when: ['The answer names the renewal fee', 'The signed form is attached'] })];
+      if (turn === 1) return say('The form is ready; it needs your signature.');
+      return say('The renewal fee is 500 dirhams. The form is ready; it needs your signature.');
     case 'cont':
     case 'stall': {
       if (!req.tools?.length) return say('Stopped partway; more to read.');
@@ -441,9 +482,12 @@ registerAdapter({
         return;
       }
       if (v !== undefined) {
-        const met = typeof v === 'object' ? v.met : v;
-        const needs = typeof v === 'object' ? v.needs : undefined;
-        yield { type: 'text', delta: JSON.stringify({ points: [{ n: 1, met, why: met ? 'Shown in the answer' : 'Not in the answer yet', ...(needs ? { needs } : {}) }] }) };
+        const points = (Array.isArray(v) ? v : [v]).map((p, i) => {
+          const met = typeof p === 'object' ? p.met : p;
+          const needs = typeof p === 'object' ? p.needs : undefined;
+          return { n: i + 1, met, why: met ? 'Shown in the answer' : 'Not in the answer yet', ...(needs ? { needs } : {}) };
+        });
+        yield { type: 'text', delta: JSON.stringify({ points }) };
         yield { type: 'done', stopReason: 'stop' };
         return;
       }
@@ -734,6 +778,59 @@ async function inflight(tag: 'inflight' | 'again', option: 'done' | 'again') {
   const reads = d.steps.filter((s: any) => s.tool === 'check_fast_read');
   check('a cut-off call is not run, and the one asked for again is', reads.length === 1 && reads[0].args?.n === 2 && d.job.status === 'done', reads.map((s: any) => s.args));
 }
+// The same when the stop says "tool calls", as every vendor's adapter reports a call cut at the limit:
+// nothing runs, no card is made, and the model is told to make the call again.
+{
+  const before = Object.keys(writes).length;
+  const c = await chat('[S:cutwire] Change the record with the long letter.', { rung: 'draft' });
+  const d = await waitEnd(c.jobId);
+  const res = (seen.cutwire || [])[1]?.find((m: any) => m.role === 'tool');
+  check('a call cut off inside its input makes no step and no card, and the tool is not run', d.job.status === 'done' && d.approvals.length === 0 && !d.steps.some((s: any) => s.tool === 'check_write') && Object.keys(writes).length === before, { status: d.job.status, approvals: d.approvals.length, steps: d.steps.map((s: any) => [s.tool, s.status]) });
+  check('the model is told it was cut off and asked to make the call again, marked as a failure', res?.isError === true && /not complete JSON/.test(txt(res)) && /Make the call again/.test(txt(res)), res);
+  check('then the next call runs', d.steps.some((s: any) => s.tool === 'check_fast_read' && s.args?.n === 3 && s.status === 'done'), d.steps.map((s: any) => [s.tool, s.status]));
+}
+// A tool called by its own name (not through call_tool) without a field it needs is answered with its form,
+// as through call_tool: at the Draft rung no approval, no step, nothing run.
+{
+  const before = formRuns;
+  const c = await chat('[S:unfit] Write to the licensing office.', { rung: 'draft' });
+  const d = await waitEnd(c.jobId);
+  const res = (seen.unfit || [])[1]?.find((m: any) => m.role === 'tool');
+  check('a call that leaves out a field it needs makes no approval and no step', d.job.rung === 'draft' && d.job.status === 'done' && d.approvals.length === 0 && !d.steps.some((s: any) => s.tool === 'check_form') && formRuns === before, { rung: d.job.rung, status: d.job.status, approvals: d.approvals.length, steps: d.steps.map((s: any) => [s.tool, s.status]) });
+  check('the model is told which field is missing, with the form', res?.isError === true && /"body" is required/.test(txt(res)) && /Its form \(JSON Schema\)/.test(txt(res)), res);
+}
+// The check of a directly offered tool takes what the tool itself takes. An empty text is given: the step
+// gets its card as before.
+{
+  const before = formRuns;
+  const c = await chat('[S:emptyok] Clear the letter to the licensing office.', { rung: 'draft' });
+  const ap = (await until(c.jobId, (d) => d.approvals.some((a: any) => a.status === 'pending'), 'the approval')).approvals.find((a: any) => a.status === 'pending');
+  check('a required field given as empty text is not refused: the step gets its card', /Send a letter to the licensing office/.test(ap?.preview || '') && formRuns === before, ap);
+  try {
+    await as(ME, 'POST', `/api/approvals/${ap.id}`, { decision: 'reject' });
+  } catch {
+    await as(ADMIN, 'POST', `/api/approvals/${ap.id}`, { decision: 'reject' });
+  }
+  await waitEnd(c.jobId);
+}
+// A number sent as text ("3") and "true" for a yes/no run; text that is not a number is still refused.
+{
+  const c = await chat('[S:astext] Look up number three.');
+  const d = await waitEnd(c.jobId);
+  const res = (seen.astext || [])[1]?.find((m: any) => m.role === 'tool');
+  check('text that is not a number is refused with the form', res?.isError === true && /"n" should be number, not string/.test(txt(res)), res);
+  const reads = d.steps.filter((s: any) => s.tool === 'check_fast_read');
+  check('a number sent as "3" and a yes/no sent as "true" run', d.job.status === 'done' && reads.length === 1 && reads[0].args?.n === '3' && reads[0].status === 'done', reads.map((s: any) => [s.args, s.status]));
+}
+// The same unfit call asked for again and again counts as a loop: stopped twice, then the work answers.
+{
+  const before = formRuns;
+  const c = await chat('[S:unfitloop] Write to the licensing office.', { rung: 'draft' });
+  const d = await waitEnd(c.jobId);
+  const loops = d.steps.filter((s: any) => s.verb === 'loop');
+  const a = await lastAnswer(c.threadId);
+  check('an unfit call repeated again and again is stopped as a loop, and the work answers with what it has', loops.length === 2 && d.approvals.length === 0 && formRuns === before && a?.content === 'The letter still needs its text.', { loops: loops.map((s: any) => s.title), approvals: d.approvals.length, answer: a?.content });
+}
 // A failed tool reaches the model marked as a failure.
 {
   const c = await chat('[S:failed] Look the record up.');
@@ -1011,11 +1108,36 @@ const liveIn = async (threadId: string) => (await as(ME, 'GET', `/api/threads/${
 // 10e. Knowing when it is really done (stage 3B): a point only the person can supply is said under
 // "Needs you"; a task handed over that reaches its step limit carries on by itself, at most three times.
 {
-  verdicts.needs = [{ met: false, needs: 'person' }, { met: false, needs: 'person' }];
+  verdicts.needs = [{ met: false, needs: 'person' }];
   const c = await chat('[S:needs] Get the signed form attached.');
   const d = await waitEnd(c.jobId);
   const a = await lastAnswer(c.threadId);
   check('a point only the person can supply is listed under "Needs you"', /(Needs you|يحتاجك):[\s\S]*signed form/.test(a?.content || '') && !/Not finished yet|لم يكتمل بعد/.test(a?.content || '') && d.job.plan?.check?.points?.[0]?.needs === 'person', { a: a?.content, check: d.job.plan?.check });
+  // It is not sent back "to finish with the tools": one check, no repair round, no extra turns.
+  const sentNeeds = (seen.needs || []).flat().map(txt).join('\n');
+  check('a point that needs the person is not sent back for more work: one check, no repair note', d.steps.filter((s: any) => s.verb === 'check').length === 1 && !/Check by Sullam, not from the person/.test(sentNeeds), d.steps.filter((s: any) => s.verb === 'check').map((s: any) => s.title));
+
+  // Every point needs the person: the same, and each is listed under "Needs you".
+  verdicts.needsall = [[{ met: false, needs: 'person' }, { met: false, needs: 'person' }]];
+  const both = await chat('[S:needsall] Get the signed form attached and the bank login approved.');
+  const dBoth = await waitEnd(both.jobId);
+  const aBoth = (await lastAnswer(both.threadId))?.content || '';
+  const sentBoth = (seen.needsall || []).flat().map(txt).join('\n');
+  check('when every point needs the person, there is one check, no repair round, and both are under "Needs you"', dBoth.steps.filter((s: any) => s.verb === 'check').length === 1 && !/Check by Sullam, not from the person/.test(sentBoth) && /(Needs you|يحتاجك):[\s\S]*signed form[\s\S]*bank login/.test(aBoth) && !/Not finished yet|لم يكتمل بعد/.test(aBoth), { a: aBoth, checks: dBoth.steps.filter((s: any) => s.verb === 'check').map((s: any) => s.title) });
+
+  // Mixed: only the point more work could meet goes back; the one that needs the person is said under "Needs you".
+  verdicts.needsmix = [
+    [{ met: false, needs: 'more_work' }, { met: false, needs: 'person' }],
+    [{ met: true }, { met: false, needs: 'person' }],
+  ];
+  const mix = await chat('[S:needsmix] Tell me the renewal fee and get the signed form attached.');
+  const dMix = await waitEnd(mix.jobId);
+  const aMix = (await lastAnswer(mix.threadId))?.content || '';
+  const note = (seen.needsmix || []).flat().map(txt).find((t: string) => /Check by Sullam, not from the person/.test(t)) || '';
+  check('a mixed verdict sends back only the point more work could meet', /renewal fee/.test(note) && !/signed form/.test(note) && /do not try to reach them another way/.test(note) && dMix.steps.filter((s: any) => s.verb === 'check').length === 2, { note, checks: dMix.steps.filter((s: any) => s.verb === 'check').map((s: any) => s.title) });
+  // Three model turns: the plan, the first answer and the repaired one. The repair round is the only extra turn.
+  check('the repair round is the only extra model turn', (seen.needsmix || []).length === 3, (seen.needsmix || []).length);
+  check('and the point that needs the person is listed under "Needs you"', /500 dirhams/.test(aMix) && /(Needs you|يحتاجك):[\s\S]*signed form/.test(aMix) && !/Not finished yet|لم يكتمل بعد/.test(aMix), aMix);
 
   const t = await as(ME, 'POST', '/api/chat', { prompt: '[S:cont] Read all sixty files.', task: true });
   let th: any;

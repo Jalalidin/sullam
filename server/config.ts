@@ -118,6 +118,10 @@ const count = (v: any, fallback: number) => (v != null && v !== '' && Number.isI
 const flag = (envValue: string | undefined, fileValue: any, fallback: boolean) =>
   envValue != null && envValue !== '' ? !/^(0|false|no|off)$/i.test(envValue) : typeof fileValue === 'boolean' ? fileValue : fallback;
 
+// The port Sullam listens on. PORT wins over SULLAM_PORT (platforms and the desktop app set PORT), and the
+// address built below uses this same value, so the two always agree.
+const port = Number(env.PORT || env.SULLAM_PORT || raw.server?.port || 4310);
+
 export const config: SullamConfig = {
   tenant: {
     id: env.SULLAM_TENANT_ID || raw.tenant?.id || 'demo',
@@ -125,9 +129,9 @@ export const config: SullamConfig = {
     name_ar: raw.tenant?.name_ar || 'مؤسستك',
   },
   server: {
-    port: Number(env.PORT || env.SULLAM_PORT || raw.server?.port || 4310),
+    port,
     host: env.SULLAM_HOST || raw.server?.host || '127.0.0.1',
-    publicUrl: env.SULLAM_PUBLIC_URL || raw.server?.publicUrl || `http://localhost:${env.PORT || raw.server?.port || 4310}`,
+    publicUrl: env.SULLAM_PUBLIC_URL || raw.server?.publicUrl || `http://localhost:${port}`,
   },
   dataDir: path.resolve(ROOT, env.SULLAM_DATA_DIR || raw.dataDir || 'data'),
   packDir: path.resolve(ROOT, env.SULLAM_PACK_DIR || raw.packDir || 'packs/starter'),
@@ -317,33 +321,167 @@ export function thisComputerAgents(): LocalAgentDecl[] {
   return found;
 }
 
+/** True for a name or address that only this computer can open (localhost, 127.x.x.x, ::1). */
+export const isLoopbackName = (host: string) => /^(localhost|127(\.\d{1,3}){3}|\[?::1\]?)$/i.test(host) || /\.localhost$/i.test(host);
+
+/**
+ * What is plainly wrong with the public address, for the start-up log. Single sign-on, connector sign-in,
+ * MCP and A2A cards, links in messages and the session cookie's Secure flag all come from it, and each
+ * fails quietly when it is wrong. Only cases that are certain are reported: a proxy in front cannot be seen
+ * from here.
+ */
+export function publicUrlWarnings(server: SullamConfig['server']): string[] {
+  const notWeb = [`The public address "${server.publicUrl}" is not a web address. Set SULLAM_PUBLIC_URL (server.publicUrl in the config file) to the address people type, for example http://sullam.example.lan:${server.port}.`];
+  let url: URL;
+  try {
+    url = new URL(server.publicUrl);
+  } catch {
+    return notWeb;
+  }
+  // "sullam.lan:4310" with no http:// reads as an address whose scheme is "sullam.lan:".
+  if (url.protocol !== 'http:' && url.protocol !== 'https:') return notWeb;
+  const out: string[] = [];
+  // 0.0.0.0 and :: mean "every network on this computer": an address to listen on, not one people can open.
+  if (/^(0\.0\.0\.0|\[::\])$/.test(url.hostname))
+    out.push(
+      `The public address is ${server.publicUrl}, but ${url.hostname} is an address to listen on, not one people can open. ` +
+        `Set SULLAM_PUBLIC_URL (server.publicUrl in the config file) to the address people type, for example http://sullam.example.lan:${server.port}. ` +
+        'Single sign-on, connector sign-in and links in messages use it.',
+    );
+  else if (isLoopbackName(url.hostname) && !isLoopbackName(server.host))
+    out.push(
+      `The public address is ${server.publicUrl}, which only this computer can open, but Sullam is listening for other computers (${server.host}). ` +
+        `Set SULLAM_PUBLIC_URL (server.publicUrl in the config file) to the address people type, for example http://sullam.example.lan:${server.port}. ` +
+        'Single sign-on, connector sign-in and links in messages use it.',
+    );
+  // Sullam itself serves plain http. An https address on the very port it listens on is almost surely wrong (the
+  // rare exception: a proxy on another computer serving https on the same port number).
+  if (url.protocol === 'https:' && Number(url.port || 443) === server.port)
+    out.push(
+      `The public address is ${server.publicUrl}, but Sullam serves plain http on port ${server.port}. ` +
+        'Put a proxy that serves https in front of it, or use an http:// address. Until then the sign-in cookie is marked Secure and browsers on other computers drop it.',
+    );
+  return out;
+}
+
 fs.mkdirSync(config.dataDir, { recursive: true });
 fs.mkdirSync(path.join(config.dataDir, 'files'), { recursive: true });
 
-// Secrets (API keys, client secrets) are encrypted at rest with a key that stays on the box.
-function loadKey(): Buffer {
-  if (env.SULLAM_SECRET) return crypto.createHash('sha256').update(env.SULLAM_SECRET).digest();
-  const keyFile = path.join(config.dataDir, '.secret.key');
-  if (!fs.existsSync(keyFile)) fs.writeFileSync(keyFile, crypto.randomBytes(32).toString('base64'), { mode: 0o600 });
-  return Buffer.from(fs.readFileSync(keyFile, 'utf8').trim(), 'base64');
+// Secrets (API keys, client secrets) are encrypted at rest with a key that stays on the box. By default it is
+// dataDir/.secret.key: 32 random bytes in base64, used as they are. SULLAM_SECRET replaces the file: a
+// passphrase is turned into a key (SHA-256), as always, and "base64:" followed by the file's content is used
+// as it is, so the file's key can move to a vault without entering every secret again. A value that is
+// exactly the file's content is also tried as the file's key. server/key-check.ts checks at start which of
+// these opens what the data folder keeps, and stops with a plain message when none does.
+interface SecretKey {
+  key: Buffer;
+  /** Where the key came from, for the start-up log and messages; never the key. */
+  source: string;
 }
-const KEY = loadKey();
+const KEY_BYTES = 32;
+const rawKey = (text: string): Buffer | null => {
+  if (!/^[A-Za-z0-9+/_-]+={0,2}$/.test(text)) return null; // base64, or its URL form
+  const b = Buffer.from(text, 'base64');
+  return b.length === KEY_BYTES ? b : null;
+};
+const passphraseKey = (value: string) => crypto.createHash('sha256').update(value).digest();
+export const secretKeyFile = (dataDir: string) => path.join(dataDir, '.secret.key');
 
-export function seal(plain: string | undefined | null): string | null {
-  if (!plain) return null;
+/**
+ * The keys this start may use, best first. Only one of them opens what is stored: server/key-check.ts picks it.
+ * Without SULLAM_SECRET the data folder's own file is made when missing. When SULLAM_SECRET is set, the last
+ * choice is always the passphrase key, the one the code before server/key-check.ts used.
+ */
+function secretKeyChoices(value: string | undefined, dataDir: string): SecretKey[] {
+  const keyFile = secretKeyFile(dataDir);
+  if (!value) {
+    if (!fs.existsSync(keyFile)) fs.writeFileSync(keyFile, crypto.randomBytes(KEY_BYTES).toString('base64'), { mode: 0o600 });
+    const key = rawKey(fs.readFileSync(keyFile, 'utf8').trim());
+    if (!key) throw new Error(`${keyFile} does not hold a secrets key (32 bytes in base64). Put the earlier file back, or set SULLAM_SECRET.`);
+    return [{ key, source: `the file ${keyFile}` }];
+  }
+  const choices: SecretKey[] = [];
+  if (value.startsWith('base64:')) {
+    const key = rawKey(value.slice(7).trim());
+    if (key) choices.push({ key, source: 'SULLAM_SECRET (a key in base64)' });
+  } else if (fs.existsSync(keyFile)) {
+    // The file's content put into SULLAM_SECRET without "base64:" is the same key.
+    const text = fs.readFileSync(keyFile, 'utf8').trim();
+    const key = value.trim() === text ? rawKey(text) : null;
+    if (key) choices.push({ key, source: `SULLAM_SECRET (the key from ${keyFile})` });
+  }
+  // A passphrase, as before; also the fallback for one that happens to start with "base64:".
+  choices.push({ key: passphraseKey(value), source: 'SULLAM_SECRET (a passphrase)' });
+  return choices;
+}
+
+// The keys stay in this module: server/key-check.ts asks about them by number and never holds one.
+const SECRET_KEYS = secretKeyChoices(env.SULLAM_SECRET, config.dataDir);
+/** How SULLAM_SECRET was given, for server/key-check.ts's messages: the desktop app takes it out of the environment once the server has loaded. */
+export const SECRET_SETTING = { set: !!env.SULLAM_SECRET, base64: !!env.SULLAM_SECRET?.startsWith('base64:') };
+let KEY = SECRET_KEYS[0].key;
+
+/** How many keys this start may use (see secretKeyChoices). */
+export const secretKeyCount = () => SECRET_KEYS.length;
+/** Where key i came from; never the key. */
+export const secretKeySource = (i: number) => SECRET_KEYS[i].source;
+/** Seals and opens with key i from now on. Only server/key-check.ts calls this, at start. */
+export function useSecretKey(i: number) {
+  KEY = SECRET_KEYS[i].key;
+}
+
+const opensWith = (key: Buffer, sealed: string, expect?: string) => {
+  try {
+    const plain = unsealWith(key, sealed);
+    return plain !== null && (expect === undefined || plain === expect);
+  } catch {
+    return false;
+  }
+};
+/** True when key i opens the sealed value (and, with expect, it holds that text). */
+export const secretKeyOpens = (i: number, sealed: string, expect?: string) => opensWith(SECRET_KEYS[i].key, sealed, expect);
+/** The same question for the data folder's own .secret.key, used even when SULLAM_SECRET replaces it; false without a valid file. */
+export function fileKeyOpens(sealed: string, expect?: string): boolean {
+  let key: Buffer | null = null;
+  try {
+    key = rawKey(fs.readFileSync(secretKeyFile(config.dataDir), 'utf8').trim());
+  } catch {
+    /* no file */
+  }
+  return !!key && opensWith(key, sealed, expect);
+}
+/** Seals text with key i, whichever key is in use: the check value of server/key-check.ts. */
+export const sealWithKey = (i: number, plain: string) => sealWith(SECRET_KEYS[i].key, plain);
+/**
+ * A short name for key i, to confirm that this key is the one meant (SULLAM_SECRET_ACCEPT) without saying
+ * anything usable about it: 8 hex digits of scrypt, so a weak passphrase is slow to guess from a log line too.
+ */
+export const secretKeyFingerprint = (i: number) => crypto.scryptSync(SECRET_KEYS[i].key, 'sullam-key-fingerprint', 4).toString('hex');
+
+function sealWith(key: Buffer, plain: string): string {
   const iv = crypto.randomBytes(12);
-  const c = crypto.createCipheriv('aes-256-gcm', KEY, iv);
+  const c = crypto.createCipheriv('aes-256-gcm', key, iv);
   const enc = Buffer.concat([c.update(plain, 'utf8'), c.final()]);
   return ['v1', iv.toString('base64'), c.getAuthTag().toString('base64'), enc.toString('base64')].join(':');
 }
 
-export function unseal(sealed: string | undefined | null): string | null {
-  if (!sealed) return null;
+/** Opens a sealed value; throws when the key is not the one it was sealed with. */
+function unsealWith(key: Buffer, sealed: string): string | null {
   const [v, iv, tag, enc] = sealed.split(':');
   if (v !== 'v1') return null;
-  const d = crypto.createDecipheriv('aes-256-gcm', KEY, Buffer.from(iv, 'base64'));
+  const d = crypto.createDecipheriv('aes-256-gcm', key, Buffer.from(iv, 'base64'));
   d.setAuthTag(Buffer.from(tag, 'base64'));
   return Buffer.concat([d.update(Buffer.from(enc, 'base64')), d.final()]).toString('utf8');
+}
+
+export function seal(plain: string | undefined | null): string | null {
+  if (!plain) return null;
+  return sealWith(KEY, plain);
+}
+
+export function unseal(sealed: string | undefined | null): string | null {
+  if (!sealed) return null;
+  return unsealWith(KEY, sealed);
 }
 
 export const mask = (k?: string | null) => (k ? `${k.slice(0, 4)}…${k.slice(-4)}` : '');

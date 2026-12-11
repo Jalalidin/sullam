@@ -89,7 +89,7 @@ setSetting('workspace', { ...(getSetting<any>('workspace', {}) || {}), kind: 'pe
   check('asking for what is already on is answered without a card', dup.approvals.length === 0 && /not one of the tools|already on/.test(dup.outs[0] || ''), dup.outs);
   setBrowserMode('off');
   const odd = await work(ME, [ask('everything')]);
-  check('asking for something that does not exist is refused without a card', odd.approvals.length === 0 && /nothing called "everything"/.test(odd.outs[0] || ''), odd.outs);
+  check('asking for something that does not exist is refused without a card', odd.approvals.length === 0 && /nothing called "everything"|"id" must be one of/.test(odd.outs[0] || ''), odd.outs);
   await as(ME, 'PUT', '/api/act/level', { level: 'draft' });
 }
 

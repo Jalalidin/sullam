@@ -115,10 +115,45 @@ export type StreamEvent =
   | { type: 'text'; delta: string }
   | { type: 'reasoning'; delta: string }
   | { type: 'tool_call'; call: ToolCall }
-  | { type: 'usage'; inputTokens?: number; outputTokens?: number; cachedInputTokens?: number; cacheWriteTokens?: number }
+  | {
+      type: 'usage';
+      inputTokens?: number;
+      outputTokens?: number;
+      cachedInputTokens?: number;
+      cacheWriteTokens?: number;
+      /** The model that answered, when the vendor says it was not the one asked (Claude's refusal fallback). */
+      model?: string;
+      /**
+       * Each billed attempt with its own model, when one request ran on more than one (a model declined
+       * and another answered). The figures above are the answering attempt's alone.
+       */
+      parts?: UsagePart[];
+    }
   // 'refusal': the model declined to answer (Claude's refusal stop, OpenAI's refusal text).
-  | { type: 'done'; stopReason: 'stop' | 'tool_calls' | 'length' | 'refusal' | 'error' }
+  | {
+      type: 'done';
+      stopReason: 'stop' | 'tool_calls' | 'length' | 'refusal' | 'error';
+      /** On a refusal: the vendor's reason for it, e.g. "cyber" (Claude's stop_details.category). Null when it gave none. */
+      refusalCategory?: string | null;
+      /** Another model answered after the one asked declined (Claude's server-side fallback): the last switch. */
+      fallback?: Fallback;
+    }
   | { type: 'error'; message: string };
+
+export interface UsagePart {
+  model: string;
+  inputTokens: number;
+  outputTokens: number;
+  cachedInputTokens: number;
+  cacheWriteTokens: number;
+}
+
+/** One switch of model inside a request: `from` declined (for `category`, null when the vendor gave none) and `to` carried on. */
+export interface Fallback {
+  from: string;
+  to: string;
+  category: string | null;
+}
 
 export interface ProviderAdapter {
   kind: ProviderKind;

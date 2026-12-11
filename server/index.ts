@@ -5,9 +5,10 @@ import { serve } from '@hono/node-server';
 import { serveStatic } from '@hono/node-server/serve-static';
 import { boot, bootTimes } from './boot.ts';
 import { toApp } from './parent.ts';
-import { config, rootDir } from './config.ts';
+import { config, publicUrlWarnings, rootDir } from './config.ts';
 import { db, now } from './db.ts';
 import { RESTART_CODE, onRestart } from './backup.ts';
+import { KEY_MISMATCH_CODE, SecretKeyMismatch } from './key-check.ts';
 import { killAllLocal, runningLocal } from './agents/acpClient.ts';
 import { stopModelHelpers } from './kb/modelHost.ts';
 import { stopEngine as stopRoutines } from './routines/engine.ts';
@@ -34,6 +35,7 @@ async function main() {
   }
   const server = serve({ fetch: app.fetch, port: config.server.port, hostname: config.server.host }, (info) => {
     console.log(`[sullam] ${config.tenant.name} · http://${config.server.host}:${info.port} · ${now()}`);
+    for (const w of publicUrlWarnings(config.server)) console.warn(`[sullam] warning: ${w}`);
     // Inside the desktop app: it opens the window on Sullam at this word, instead of asking until it answers.
     toApp({ t: 'listening', port: info.port, boot: bootTimes() });
   });
@@ -85,6 +87,13 @@ async function main() {
 }
 
 main().catch((e) => {
+  if (e instanceof SecretKeyMismatch) {
+    // A wrong secrets key is a setting to fix, not a crash: its message alone says which, and its own exit code
+    // lets the desktop app say so in its window. The exit waits for the write, which on a pipe (the desktop
+    // app's server.log) may finish later.
+    process.stderr.write(`[sullam] ${e.message}\n`, () => process.exit(KEY_MISMATCH_CODE));
+    return;
+  }
   console.error(e);
   process.exit(1);
 });

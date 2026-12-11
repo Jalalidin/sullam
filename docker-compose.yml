@@ -10,6 +10,10 @@ services:
     ports:
       - "4310:4310"
     environment:
+      # The address people type to open Sullam, e.g. SULLAM_PUBLIC_URL=http://sullam.example.lan:4310 in .env.
+      # Single sign-on, connector sign-in and links in messages use it. The default, localhost, works only on
+      # the computer running Docker, and the start-up log warns about it. Use https:// only behind a proxy
+      # that serves https: an https address makes the sign-in cookie Secure, which plain http pages drop.
       SULLAM_PUBLIC_URL: ${SULLAM_PUBLIC_URL:-http://localhost:4310}
       SULLAM_AUTH_MODE: ${SULLAM_AUTH_MODE:-auto}
       SULLAM_EGRESS: ${SULLAM_EGRESS:-open}
