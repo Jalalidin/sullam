@@ -16,10 +16,12 @@ inbox info key landmark languages layers layout-dashboard leaf library lightbulb
 message-square mic network newspaper notebook package paperclip pen-line phone plane plug receipt recycle refresh-cw route ruler scale
 scan-text school search send server settings shield shield-check shopping-cart siren sparkles stamp star store sun tag target tent ticket timer
 tractor trash-2 tree-pine trending-up triangle-alert truck user user-check user-plus users utensils wallet warehouse waves wifi workflow wrench zap`.split(/\s+/);
-// Icons that point along the line of text (forward and back, signing in and out, sending, a side panel). Icon turns
-// these round in right to left by itself; check-style fails a flip-rtl written by hand on one. Always carried.
-const MIRROR = `arrow-left arrow-right arrow-up-right chevron-left chevron-right corner-down-left corner-down-right forward log-in log-out
-message-square-reply panel-left panel-left-close panel-left-open panel-right panel-right-open reply send`.split(/\s+/);
+// Icons that point along the line of text (forward and back, opening elsewhere, signing in and out, sending, a side
+// panel). Icon turns these round in right to left by itself, and an icon left out of the list is drawn as it is in
+// both directions: check-style fails a flip-rtl written by hand on any icon. Always carried.
+const MIRROR = `arrow-left arrow-right arrow-up-right chevron-left chevron-right corner-down-left corner-down-right external-link forward
+log-in log-out message-square-reply panel-left panel-left-close panel-left-open panel-right panel-right-open reply send
+square-arrow-out-up-right`.split(/\s+/);
 
 const walk = (dir: string, exts: string[]): string[] =>
   fs.existsSync(dir)
