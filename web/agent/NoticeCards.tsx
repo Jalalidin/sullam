@@ -4,6 +4,7 @@ import { useState } from 'react';
 import { api } from '../lib/api.ts';
 import { useI18n } from '../lib/i18n.tsx';
 import { navigate } from '../lib/router.tsx';
+import { instant, localInput } from '../lib/time-input.ts';
 import { cx, Icon, Spinner, toast, toastError } from '../ui/index.tsx';
 import { whenLabel, type When } from '../pages/agent/goals.tsx';
 
@@ -21,17 +22,6 @@ export interface Notice {
   ics: string | null;
 }
 
-/** A local "YYYY-MM-DDTHH:MM" for a date input, from an ISO time. */
-const localInput = (iso: string) => {
-  const d = new Date(iso);
-  const p = (n: number) => String(n).padStart(2, '0');
-  return `${d.getFullYear()}-${p(d.getMonth() + 1)}-${p(d.getDate())}T${p(d.getHours())}:${p(d.getMinutes())}`;
-};
-/** An input's value as one exact moment, so a server on another clock reads the time the person picked. */
-const instant = (v: string) => {
-  const d = new Date(v);
-  return v && !Number.isNaN(d.getTime()) ? d.toISOString() : v;
-};
 /** Saves the calendar file through the browser, which hands it to the calendar app. */
 type Tr = (en: string, ar: string) => string;
 const lengthLabel = (m: number, t: Tr) =>
@@ -178,7 +168,7 @@ function NoticeEdit({ n, onDone, onCancel }: { n: Notice; onDone: () => void; on
   const save = async () => {
     setBusy(true);
     try {
-      const body = n.kind === 'event' ? { title, start: instant(start), minutes } : n.kind === 'reminder' ? { title, due: instant(due) } : { title, brief, when };
+      const body = n.kind === 'event' ? { title, start: instant(start, d.start), minutes } : n.kind === 'reminder' ? { title, due: instant(due, n.reminder?.due_at || d.due) } : { title, brief, when };
       await api(`resident/notices/${n.id}`, { method: 'PATCH', body });
       onDone();
     } catch (e) {

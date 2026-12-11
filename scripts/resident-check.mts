@@ -1025,9 +1025,11 @@ let approveTicket: any;
   const iso = (v: string, tz?: string) => localToDate(v, tz)?.toISOString() ?? null;
   check('a time with Z is that moment, whatever the zone here', iso('2026-11-18T15:00Z', 'Asia/Dubai') === '2026-11-18T15:00:00.000Z', iso('2026-11-18T15:00Z', 'Asia/Dubai'));
   check('a time with an offset is that moment', iso('2026-11-18T15:00+04:00', 'UTC') === '2026-11-18T11:00:00.000Z' && iso('2026-11-18T15:00-05:00', 'Asia/Dubai') === '2026-11-18T20:00:00.000Z' && iso('2026-11-18T15:00+0530', 'UTC') === '2026-11-18T09:30:00.000Z', [iso('2026-11-18T15:00+04:00', 'UTC'), iso('2026-11-18T15:00-05:00', 'Asia/Dubai'), iso('2026-11-18T15:00+0530', 'UTC')]);
+  const loose = [iso('2026-11-18T15:00 +04:00', 'UTC'), iso('2026-11-18T15:00+04', 'UTC'), iso('2026-11-18T15:00 -05', 'Asia/Dubai'), iso('2026-11-18T15:00 Z', 'Asia/Dubai')];
+  check('an offset after a space, or with the hours alone, is that moment too', JSON.stringify(loose) === JSON.stringify(['2026-11-18T11:00:00.000Z', '2026-11-18T11:00:00.000Z', '2026-11-18T20:00:00.000Z', '2026-11-18T15:00:00.000Z']), loose);
   check('what a browser sends back (seconds and parts of a second) reads as the same moment', iso('2026-11-18T11:00:00.000Z', 'Asia/Dubai') === '2026-11-18T11:00:00.000Z' && iso('2026-11-18T15:00:30', 'UTC') === '2026-11-18T15:00:30.000Z');
   check('a time with no zone is still on the given clock', iso('2026-11-18T15:00', 'Asia/Dubai') === '2026-11-18T11:00:00.000Z' && iso('2026-11-18', 'UTC') === '2026-11-18T00:00:00.000Z' && localOf(localToDate('2026-11-18T15:00')!).time === '15:00');
-  const bad = ['2026-02-31T10:00', '2026-02-29', '2026-13-01', '2026-00-10', '2026-11-00', '2026-11-18T25:00', '2026-11-18T24:00', '2026-11-18T10:60', '2026-11-18T15:00+25:00', '2026-11-18T15:00 tomorrow', '2026-11-18T15', ''];
+  const bad = ['2026-02-31T10:00', '2026-02-29', '2026-13-01', '2026-00-10', '2026-11-00', '2026-11-18T25:00', '2026-11-18T24:00', '2026-11-18T10:60', '2026-11-18T15:00+25:00', '2026-11-18T15:00+25', '2026-11-18T15:00+04:', '2026-11-18T15:00+04:00[Asia/Dubai]', '2026-11-18T15:00 tomorrow', '2026-11-18T15', ''];
   check('a day or time that does not exist is refused, not rolled over', bad.every((v) => localToDate(v, 'UTC') === null), bad.filter((v) => localToDate(v, 'UTC') !== null));
   check('29 February in a leap year is a real day', iso('2028-02-29T10:00', 'UTC') === '2028-02-29T10:00:00.000Z');
 

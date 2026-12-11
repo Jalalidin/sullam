@@ -96,12 +96,12 @@ const offsetAt = (ts: number, tz: string) => {
 };
 /**
  * "2026-11-18T15:00" on this computer's clock (or tz) as a moment. With a zone written after it
- * ("…15:00Z", "…15:00+04:00") it is that exact moment, whatever the clock here. Seconds may follow the
- * minutes; parts of a second are dropped. Null when it is not a real day and time: 31 February, month 13,
- * 25:00, or anything written after the time.
+ * ("…15:00Z", "…15:00+04:00", "…15:00+0400", "…15:00 +04") it is that exact moment, whatever the clock
+ * here. Seconds may follow the minutes; parts of a second are dropped. Null when it is not a real day and
+ * time: 31 February, month 13, 25:00, or anything else written after the time.
  */
 export function localToDate(local: string, tz = TIME_ZONE): Date | null {
-  const m = /^(\d{4})-(\d{2})-(\d{2})(?:[T ](\d{2}):(\d{2})(?::(\d{2})(?:\.\d+)?)?(Z|[+-]\d{2}:?\d{2})?)?$/i.exec(local.trim());
+  const m = /^(\d{4})-(\d{2})-(\d{2})(?:[T ](\d{2}):(\d{2})(?::(\d{2})(?:\.\d+)?)?(?:\s?(Z|[+-]\d{2}(?::?\d{2})?))?)?$/i.exec(local.trim());
   if (!m) return null;
   const [y, mo, d, h, mi, s] = [+m[1], +m[2], +m[3], +(m[4] ?? 0), +(m[5] ?? 0), +(m[6] ?? 0)];
   if (mo < 1 || mo > 12 || d < 1 || d > new Date(Date.UTC(y, mo, 0)).getUTCDate() || h > 23 || mi > 59 || s > 59) return null;
@@ -109,7 +109,7 @@ export function localToDate(local: string, tz = TIME_ZONE): Date | null {
   const zone = m[7];
   if (zone) {
     if (/^z$/i.test(zone)) return new Date(guess);
-    const [, sign, oh, om] = /^([+-])(\d{2}):?(\d{2})$/.exec(zone)!;
+    const [, sign, oh, om = '0'] = /^([+-])(\d{2})(?::?(\d{2}))?$/.exec(zone)!;
     if (+oh > 23 || +om > 59) return null;
     return new Date(guess - (sign === '-' ? -1 : 1) * (+oh * 60 + +om) * 60_000);
   }

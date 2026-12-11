@@ -4,6 +4,7 @@ import { useState } from 'react';
 import { api, useApi, useEvents } from '../../lib/api.ts';
 import { useI18n } from '../../lib/i18n.tsx';
 import { useSession } from '../../lib/session.tsx';
+import { instant, localInput } from '../../lib/time-input.ts';
 import { cx, Dropdown, Icon, toastError } from '../../ui/index.tsx';
 
 interface Reminder {
@@ -16,18 +17,7 @@ interface Reminder {
 }
 
 const SHOWN = 5;
-const pad = (n: number) => String(n).padStart(2, '0');
-/** A moment as the value of a datetime-local input, in this browser's time. */
-const localInput = (iso: string) => {
-  const d = new Date(iso);
-  return `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())}T${pad(d.getHours())}:${pad(d.getMinutes())}`;
-};
 const inAnHour = () => localInput(new Date(Date.now() + 3_600_000).toISOString());
-/** The input's value as one exact moment, so a server on another clock reads the time the person picked. */
-const instant = (v: string) => {
-  const d = new Date(v);
-  return v && !Number.isNaN(d.getTime()) ? d.toISOString() : v;
-};
 
 export function RemindersCard() {
   const { t } = useI18n();
@@ -157,7 +147,7 @@ function ReminderForm({ r, onClose, onSaved }: { r?: Reminder; onClose: () => vo
   const save = async () => {
     setBusy(true);
     try {
-      if (r) await api(`resident/reminders/${r.id}`, { method: 'PATCH', body: { text, due: instant(due) } });
+      if (r) await api(`resident/reminders/${r.id}`, { method: 'PATCH', body: { text, due: instant(due, r.due_at) } });
       else await api('resident/reminders', { body: { text, due: instant(due) } });
       onSaved();
     } catch (e) {
