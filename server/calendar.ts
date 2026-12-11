@@ -6,6 +6,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 import YAML from 'yaml';
 import { config } from './config.ts';
+import { workingDays, workingDaysCron, workingWeekText } from './workweek.ts';
 
 const DAY = 86_400_000;
 export const WEEKDAYS = ['sun', 'mon', 'tue', 'wed', 'thu', 'fri', 'sat'];
@@ -61,4 +62,10 @@ export function workingDaysBetween(from: string, to: string) {
   let n = 0;
   for (let t = Math.min(a, b) + DAY; t <= Math.max(a, b); t += DAY) if (working(t, c)) n++;
   return b >= a ? n : -n;
+}
+
+/** The working week from this calendar: "weekdays", "every working day" and the morning briefing all read it. */
+export function workingWeek() {
+  const { weekend } = workCalendar();
+  return { weekend, cron: workingDaysCron(weekend), first: workingDays(weekend)[0], text: { en: workingWeekText('en', weekend), ar: workingWeekText('ar', weekend) } };
 }

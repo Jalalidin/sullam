@@ -270,6 +270,14 @@ and how to grow this into a vector database.
 - **Conversations.** "⋯" renames (or double-click the title), pins, copies as text, opens the desk,
   turns the request into a workflow, or archives it. The work log under each answer shows the skill,
   the steps and the sources, and how long it took.
+- **Deleting a conversation.** "⋯" → Delete removes it for good, with its side chats, the copies kept
+  from before edits, and its notifications. On a personal installation the files attached in it and
+  the work behind its answers go too, except what a branch made from it still shows. Activity keeps a
+  one-line record of each action taken, such as what was sent and what was agreed to or turned down,
+  and those lines cannot be changed afterwards, so they stay. The lines that say a piece of work
+  started or finished name its kind ("a request in a conversation"), not the words of the request;
+  Activity shows the request's title beside them only while the work itself is still there. On a team
+  installation the record of the work stays in Activity and the Ledger for whoever must answer for it.
 - **Work that finishes properly.** For work with a clear finish, the plan states it ("Done when").
   Before the answer is shown, a separate model call checks it against those points; a missing point
   goes back for one more round, and anything still missing is listed under "Not finished yet". Work
