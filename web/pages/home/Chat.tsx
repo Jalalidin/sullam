@@ -12,7 +12,7 @@ import type { AttachmentBrief, Citation } from '../../lib/types.ts';
 import { sourceEntries } from '../../lib/sources.ts';
 import { SelectionAsk, quoted } from '../../agent/SelectionAsk.tsx';
 import { openJob, useOpenJob, openDock, closeDock, useDock, setDockThread, releaseDockThread, setSideOpen, askKey, showAsksInChat } from '../../shell/panel.ts';
-import { useNarrow } from '../../lib/viewport.ts';
+import { scrollBehavior, useNarrow } from '../../lib/viewport.ts';
 import { CallButton } from '../../voice/CallButton.tsx';
 import { cx, Icon, Empty, Loading, Markdown, CopyButton, Badge, Spinner, Elapsed, Dropdown, toast, confirmDialog, type MenuItem, toastError } from '../../ui/index.tsx';
 import { Composer, type ComposerHandle, type QueueItem } from '../../agent/Composer.tsx';
@@ -366,8 +366,7 @@ export function ChatPage({ id, variant = 'page', agent }: { id: string; variant?
     pinned.current = true;
     const el = scroller.current;
     if (!el) return;
-    const calm = window.matchMedia?.('(prefers-reduced-motion: reduce)').matches;
-    el.scrollTo({ top: el.scrollHeight, behavior: smooth && !calm ? 'smooth' : 'instant' });
+    el.scrollTo({ top: el.scrollHeight, behavior: smooth ? scrollBehavior() : 'instant' });
   }, []);
   const ready = !!data;
   // A meeting's conversation opens on the meeting page, beside its transcript.

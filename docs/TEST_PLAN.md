@@ -265,6 +265,9 @@ A test passes when the stated result is seen and the console shows no new error.
 | X5 | Every control against the ten expectation rules | `scripts/trial/controls.js` reports 0 flags in English, Arabic dark (`look.js`) and a 760 x 600 window (`CDP_METRICS`) | P |
 | X6 | Every control takes a click | `scripts/trial/sweep.js` reports no control under the drag area, covered, or dead | P |
 | X7 | A page's code file is gone (an update while the window is open) | One reload by itself; then the message with Retry, no loop | P |
+| X8 | Names and the keyboard at 390 px: Settings → Backups, People and Integrations in English and Arabic; the People list with Tab, Enter and Space | Every button and link has a name in the accessibility tree (Save a copy, Edit, Add in both languages); Tab reaches each person's name, and Enter or Space opens their sheet | B at 390 and at 640, English and Arabic |
+| X9 | Toasts: archive a chat and wait; archive another and switch to another window for a minute; a failure; a plain toast, with a screen reader on | Undo is still there after 10 s, and still there on coming back to the window; each toast is read once, a failure at once | S: `toast-check.mts`; B with VoiceOver |
+| X10 | Reduce motion: jump to an item on Activity, open a run from a link, a workbook's sheet tab, a cited passage, Dry run on a routine | With reduced motion emulated each one is there at once; without it each glides; check-style finds no smooth scroll outside `scrollBehavior()` (part 8) | S: `check-style.mts`; B with reduced motion emulated in the dev tools |
 
 ### Health
 

@@ -220,6 +220,8 @@
 .admin-table .admin-cell-main b { font-weight: 600; }
 .admin-table td.actions { text-align: end; white-space: nowrap; width: 1%; }
 .admin-table tr.off td { color: var(--ink-3); }
+/* A row's name is a plain button, so the row opens from the keyboard too (the row itself is only for the mouse). */
+.admin-person-open { display: flex; min-width: 0; padding: 0; border: 0; background: none; color: inherit; font: inherit; text-align: start; cursor: pointer; border-radius: var(--r-2xs); }
 @media (max-width: 720px) { .admin-hide-sm { display: none; } }
 .admin-show-xs { display: none; }
 @media (max-width: 560px) { .admin-hide-xs { display: none; } .admin-show-xs { display: block; } }

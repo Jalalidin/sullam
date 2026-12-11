@@ -109,7 +109,9 @@ export function People() {
                         <Avatar name={u.name} id={u.id} size="sm" />
                         <div className="min-w0">
                           <div className="row gap-4">
-                            <b className="ellipsis">{personName(lang, u)}</b>
+                            <button type="button" className="admin-person-open" onClick={(e) => (e.stopPropagation(), edit(u))}>
+                              <b className="ellipsis">{personName(lang, u)}</b>
+                            </button>
                             {u.id === d.me && <Badge tone="outline">{t('You', 'أنت')}</Badge>}
                           </div>
                           <div className="tiny muted ellipsis">{(lang === 'ar' ? u.title_ar || u.title : u.title) || u.email}</div>
@@ -148,7 +150,7 @@ export function People() {
                     </td>
                     <td className="admin-hide-sm small muted">{u.last_seen ? <RelTime at={u.last_seen} /> : '—'}</td>
                     <td className="actions admin-hide-xs">
-                      <button className="btn sm ghost" onClick={(e) => (e.stopPropagation(), edit(u))}>
+                      <button className="btn sm ghost" onClick={(e) => (e.stopPropagation(), edit(u))} aria-label={t('Edit', 'تعديل')}>
                         <Icon name="pencil" />
                         <span className="admin-hide-sm">{t('Edit', 'تعديل')}</span>
                       </button>
