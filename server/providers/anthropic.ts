@@ -9,7 +9,14 @@
 // tool-use turn. The harness keeps such conversations append-only (facts.appendOnly). If a request is
 // still refused because a block is "bound to a different conversation", it is sent once more with
 // block_binding drop_block, and so are that conversation's later requests.
-import type { ChatMessage, ChatRequest, Connection, ModelInfo, ProviderAdapter, StreamEvent } from './types.ts';
+//
+// Refusals: Claude's safety classifiers can decline a request (stop_reason "refusal"); the reason they
+// give (stop_details.category, e.g. "cyber") goes with the refusal. On the Claude API, a connection the
+// administrator has switched on (extra.refusalFallback) asks the API to answer such a request with
+// another model (fallbacks "default"). The switch arrives as a `fallback` block: the step says which
+// model answered after which declined, the declined model's thinking and calls before it are not kept,
+// and usage is counted against the model that ran each billed attempt.
+import type { ChatMessage, ChatRequest, Connection, Fallback, ModelInfo, ProviderAdapter, StreamEvent, UsagePart } from './types.ts';
 import { fetchJson, guardStream, joinUrl, newCallId, openStream, parseArgs, readSSE, safeJson, systemText, textOf, trimSlash, imagesOf } from './http.ts';
 import { resolveBaseUrl } from './catalog.ts';
 import { FriendlyError, ProviderHttpError } from './http.ts';
@@ -99,6 +106,35 @@ function stripCache(body: Record<string, any>, errBody: string): boolean {
 /** Conversations where a thinking block was refused as bound to another conversation: later requests drop such blocks. */
 const dropBound = new Set<string>();
 const BINDING_BETA = 'thinking-binding-controls-2026-08-01';
+const FALLBACK_BETA = 'server-side-fallback-2026-07-01';
+const withBeta = (h: Record<string, string>, beta: string) => ({ ...h, 'anthropic-beta': [h['anthropic-beta'], beta].filter(Boolean).join(',') });
+
+/** The models the API's own refusal fallback serves (Claude API only). */
+const FALLBACK_MODELS = /^claude-(fable-5-[12]|mythos-5-[12]|opus-5(-5)?|sonnet-5-5)$/;
+
+/**
+ * Whether a declined request on this connection is answered by another model, server-side. Off unless the
+ * administrator switched it on for the connection: the answer then comes from a model they did not route
+ * to. Only the Claude API itself (not gateways, Bedrock, Google Cloud or Foundry), and only for the models
+ * the API serves it for.
+ */
+export function sendsFallbacks(conn: Pick<Connection, 'kind' | 'extra'>, model: string): boolean {
+  const on = conn.extra?.refusalFallback;
+  return conn.kind === 'anthropic' && (on === 'on' || on === true) && FALLBACK_MODELS.test(model);
+}
+
+/**
+ * Declined attempts billed although they wrote nothing (the API's rule as of September 2026); any attempt
+ * that wrote something is billed. Unbilled attempts are not counted.
+ */
+const BILLED_BEFORE_OUTPUT = new Set(['bio', 'frontier_llm', 'reasoning_extraction']);
+
+/** One attempt of usage.iterations, with the cached share counted in the prompt as top-level usage is. */
+function partOf(it: Record<string, any>, model: string): UsagePart {
+  const read = it.cache_read_input_tokens || 0;
+  const write = it.cache_creation_input_tokens || 0;
+  return { model: String(it.model || model), inputTokens: (it.input_tokens || 0) + read + write, outputTokens: it.output_tokens || 0, cachedInputTokens: read, cacheWriteTokens: write };
+}
 
 export interface MessagesOpts {
   url: string;
@@ -109,6 +145,8 @@ export interface MessagesOpts {
   keepThinking?: boolean;
   /** Claude on Google Cloud: the model is in the URL and the version in the body. */
   wire?: 'vertex';
+  /** Ask the API to answer a declined request with another model (see sendsFallbacks). */
+  fallbacks?: boolean;
 }
 
 export async function* messagesStream(req: ChatRequest, o: MessagesOpts): AsyncGenerator<StreamEvent> {
@@ -134,13 +172,18 @@ export async function* messagesStream(req: ChatRequest, o: MessagesOpts): AsyncG
     if (last?.length) last[last.length - 1].cache_control = EPHEMERAL;
   }
 
+  let base = o.headers;
+  if (o.fallbacks && o.wire !== 'vertex') {
+    body.fallbacks = 'default';
+    base = withBeta(base, FALLBACK_BETA);
+  }
   const conv = req.cacheKey || '';
   const dropping = (b: Record<string, any>, h: Record<string, string>) => {
     b.thinking = { type: 'adaptive', block_binding: { prefix_mismatch_behavior: 'drop_block' } };
-    return { ...h, 'anthropic-beta': [h['anthropic-beta'], BINDING_BETA].filter(Boolean).join(',') };
+    return withBeta(h, BINDING_BETA);
   };
-  const headers = conv && dropBound.has(conv) ? dropping(body, o.headers) : o.headers;
-  const open = (h: Record<string, string>) => openStream(o.url, { headers: h, body, signal: req.signal, label: o.label, droppable: ['temperature', 'output_config', 'tool_choice'], onReject: stripCache });
+  const headers = conv && dropBound.has(conv) ? dropping(body, base) : base;
+  const open = (h: Record<string, string>) => openStream(o.url, { headers: h, body, signal: req.signal, label: o.label, droppable: ['temperature', 'output_config', 'tool_choice', 'fallbacks'], onReject: stripCache });
   let opened: Awaited<ReturnType<typeof openStream>>;
   try {
     opened = await open(headers);
@@ -149,12 +192,15 @@ export async function* messagesStream(req: ChatRequest, o: MessagesOpts): AsyncG
     // recovery is to drop those blocks, for this request and the conversation's later ones.
     if (!(e instanceof ProviderHttpError && e.status === 400 && /bound to a different conversation/i.test(e.body)) || body.thinking) throw e;
     if (conv) dropBound.add(conv);
-    opened = await open(dropping(body, o.headers));
+    opened = await open(dropping(body, base));
   }
   const { res, ctl } = opened;
-  const blocks = new Map<number, { type: string; id?: string; name?: string; json: string; text: string; signature: string; data?: string }>();
-  const calls: { id: string; name: string; arguments: Record<string, any> }[] = [];
+  const blocks = new Map<number, { type: string; id?: string; name?: string; json: string; text: string; signature: string; data?: string; raw?: Block }>();
+  let calls: { id: string; name: string; arguments: Record<string, any> }[] = [];
+  const switches: Fallback[] = [];
   let stop = '';
+  let category: string | null = null;
+  let iterations: Record<string, any>[] = [];
   let ended = false;
   let usage: { inputTokens?: number; outputTokens?: number; cachedInputTokens?: number; cacheWriteTokens?: number } = {};
 
@@ -174,8 +220,14 @@ export async function* messagesStream(req: ChatRequest, o: MessagesOpts): AsyncG
       }
       case 'content_block_start': {
         const b = j.content_block || {};
-        blocks.set(j.index, { type: b.type, id: b.id, name: b.name, json: '', text: b.text || b.thinking || '', signature: b.signature || '', data: b.data });
+        blocks.set(j.index, { type: b.type, id: b.id, name: b.name, json: '', text: b.text || b.thinking || '', signature: b.signature || '', data: b.data, ...(b.type === 'fallback' ? { raw: b } : {}) });
         if (b.type === 'text' && b.text) yield { type: 'text', delta: b.text };
+        if (b.type === 'fallback') {
+          // Another model carries on: what was said before stays, but calls made before the switch were
+          // the declining model's and are never run.
+          switches.push({ from: String(b.from?.model || req.model), to: String(b.to?.model || ''), category: b.trigger?.category ?? null });
+          calls = [];
+        }
         break;
       }
       case 'content_block_delta': {
@@ -200,10 +252,14 @@ export async function* messagesStream(req: ChatRequest, o: MessagesOpts): AsyncG
         if (b?.type === 'tool_use' && b.name) calls.push({ id: b.id || newCallId(), name: b.name, arguments: parseArgs(b.json || '{}') });
         break;
       }
-      case 'message_delta':
+      case 'message_delta': {
         if (j.delta?.stop_reason) stop = j.delta.stop_reason;
+        const details = j.delta?.stop_details ?? j.stop_details;
+        if (details?.category) category = String(details.category);
         if (j.usage?.output_tokens != null) usage.outputTokens = j.usage.output_tokens;
+        if (Array.isArray(j.usage?.iterations)) iterations = j.usage.iterations;
         break;
+      }
       case 'message_stop':
         ended = true;
         break;
@@ -218,8 +274,12 @@ export async function* messagesStream(req: ChatRequest, o: MessagesOpts): AsyncG
     return;
   }
   // The turn as it came, in order, kept with the first call when it thought: it goes back unchanged.
-  const order = [...blocks.entries()].sort((a, b) => a[0] - b[0]).map(([, b]) => b);
-  const thought = order.some((b) => b.type === 'thinking' || b.type === 'redacted_thinking');
+  // After a switch of model, the declining model's thinking and calls before the last switch are left
+  // out, and the fallback block stays where it was (the API checks the thinking around it).
+  const all = [...blocks.entries()].sort((a, b) => a[0] - b[0]).map(([, b]) => b);
+  const cutAt = all.map((b) => b.type).lastIndexOf('fallback');
+  const order = all.filter((b, i) => i >= cutAt || !['thinking', 'redacted_thinking', 'tool_use'].includes(b.type));
+  const thought = order.some((b) => b.type === 'thinking' || b.type === 'redacted_thinking' || b.type === 'fallback');
   const turn: Block[] | null =
     o.keepThinking && calls.length && thought
       ? order
@@ -232,13 +292,30 @@ export async function* messagesStream(req: ChatRequest, o: MessagesOpts): AsyncG
                   ? { type: 'text', text: b.text }
                   : b.type === 'tool_use'
                     ? { type: 'tool_use', id: calls.find((c) => c.id === b.id)?.id || b.id, name: b.name, input: parseArgs(b.json || '{}') }
-                    : null,
+                    : b.type === 'fallback' && b.raw
+                      ? { ...b.raw }
+                      : null,
           )
           .filter((b): b is Block => !!b && !(b.type === 'text' && !b.text))
       : null;
   for (const [i, c] of calls.entries()) yield { type: 'tool_call', call: i === 0 && turn ? { ...c, meta: { anthropicTurn: turn } } : c };
-  if (usage.inputTokens != null || usage.outputTokens != null) yield { type: 'usage', ...usage };
-  yield { type: 'done', stopReason: calls.length ? 'tool_calls' : STOP[stop] || 'stop' };
+  // Served by another model (now, or by the API's sticky routing on a later turn of the conversation):
+  // each billed attempt is counted against the model that ran it, and the answer's own figures are the
+  // answering attempt's.
+  const served = iterations.find((it) => it?.type === 'fallback_message');
+  if (served) {
+    let declined = 0;
+    const parts = iterations.flatMap((it): UsagePart[] => {
+      if (it?.type === 'fallback_message') return [partOf(it, served.model)];
+      const why = switches[declined++]?.category ?? null;
+      return (it?.output_tokens || 0) > 0 || (why && BILLED_BEFORE_OUTPUT.has(why)) ? [partOf(it, req.model)] : [];
+    });
+    const answer = partOf(served, req.model);
+    usage = { inputTokens: answer.inputTokens, outputTokens: answer.outputTokens, cachedInputTokens: answer.cachedInputTokens || undefined, cacheWriteTokens: answer.cacheWriteTokens || undefined };
+    yield { type: 'usage', ...usage, model: answer.model, parts };
+  } else if (usage.inputTokens != null || usage.outputTokens != null) yield { type: 'usage', ...usage };
+  const stopReason = calls.length ? 'tool_calls' : STOP[stop] || 'stop';
+  yield { type: 'done', stopReason, ...(stopReason === 'refusal' ? { refusalCategory: category } : {}), ...(switches.length ? { fallback: switches[switches.length - 1] } : {}) };
 }
 
 /**
@@ -314,7 +391,8 @@ function make(kind: 'anthropic' | 'anthropic-compatible', label: string): Provid
       const name = conn.name || label;
       const root = anthropicRoot(resolveBaseUrl(conn) || '');
       const cache = kind === 'anthropic' ? conn.extra?.promptCache !== false : conn.extra?.promptCache === true;
-      return guardStream(name, req.signal, () => messagesStream(req, { url: joinUrl(root, 'v1/messages'), headers: anthropicHeaders(conn), label: name, cache, keepThinking: keepsThinking(conn) }));
+      const fallbacks = sendsFallbacks(conn, req.model);
+      return guardStream(name, req.signal, () => messagesStream(req, { url: joinUrl(root, 'v1/messages'), headers: anthropicHeaders(conn), label: name, cache, keepThinking: keepsThinking(conn), fallbacks }));
     },
     listModels(conn) {
       return listAnthropicModels(anthropicRoot(resolveBaseUrl(conn) || ''), anthropicHeaders(conn), conn.name || label);

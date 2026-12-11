@@ -202,7 +202,21 @@ export const PROVIDERS: ProviderInfo[] = [
     baseUrl: 'https://api.anthropic.com',
     key: 'required',
     keyLabel: { en: 'API key', ar: 'مفتاح الواجهة' },
-    fields: [],
+    fields: [
+      {
+        id: 'refusalFallback',
+        label: { en: 'When Claude declines a request', ar: 'عندما يرفض Claude طلبًا' },
+        options: [
+          { id: 'off', label: { en: 'Stop and say why', ar: 'التوقف وذكر السبب' } },
+          { id: 'on', label: { en: 'Let Anthropic answer with another Claude model', ar: 'السماح لـ Anthropic بالإجابة بنموذج Claude آخر' } },
+        ],
+        default: 'off',
+        hint: {
+          en: 'With the second choice, the answer can come from a Claude model you did not choose here. Its steps name both models, and its usage is counted against the model that answered. Only for Claude Fable 5.1 and 5.2, Opus 5 and 5.5, and Sonnet 5.5.',
+          ar: 'مع الخيار الثاني قد تأتي الإجابة من نموذج Claude لم تختاروه هنا. تذكر خطواتها النموذجين، ويُحسب استهلاكها على النموذج الذي أجاب. لنماذج Claude Fable 5.1 و5.2 وOpus 5 و5.5 وSonnet 5.5 فقط.',
+        },
+      },
+    ],
     residency: 'global-cloud',
     maxClass: 'internal',
     models: ['claude-sonnet-5-5', 'claude-opus-5-5', 'claude-haiku-5-5', 'claude-fable-5-1'],

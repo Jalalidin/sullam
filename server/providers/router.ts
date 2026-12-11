@@ -152,11 +152,16 @@ async function* counted(inner: AsyncIterable<StreamEvent>, d: RouteDecision, use
     }
   } finally {
     try {
-      const t = { in: usage?.inputTokens ?? Math.round(JSON.stringify(req.messages).length / 4), out: usage?.outputTokens ?? Math.round(out / 4), cached: usage?.cachedInputTokens || 0, cacheWrite: usage?.cacheWriteTokens || 0 };
       // Priced when it is made, at the price known then: a later price change never rewrites history.
-      const f = factsFor(d.connection, d.model);
-      const cost = costMicro(f, t);
-      recordUse(use ?? { userId: null, source: 'own', what: 'other' }, d.connection.id, d.model, { ...t, cost, unpriced: f.billing === 'metered' && cost == null });
+      const record = (model: string, t: { in: number; out: number; cached: number; cacheWrite: number }) => {
+        const f = factsFor(d.connection, model);
+        const cost = costMicro(f, t);
+        recordUse(use ?? { userId: null, source: 'own', what: 'other' }, d.connection.id, model, { ...t, cost, unpriced: f.billing === 'metered' && cost == null });
+      };
+      // Another model answered after the one asked declined (Claude's refusal fallback): each billed attempt
+      // is counted against the model that ran it, so the count says where the work went.
+      if (usage?.parts?.length) for (const p of usage.parts) record(p.model, { in: p.inputTokens, out: p.outputTokens, cached: p.cachedInputTokens, cacheWrite: p.cacheWriteTokens });
+      else record(usage?.model || d.model, { in: usage?.inputTokens ?? Math.round(JSON.stringify(req.messages).length / 4), out: usage?.outputTokens ?? Math.round(out / 4), cached: usage?.cachedInputTokens || 0, cacheWrite: usage?.cacheWriteTokens || 0 });
     } catch (e) {
       console.warn('[models] usage', (e as Error).message);
     }
