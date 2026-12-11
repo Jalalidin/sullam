@@ -6,6 +6,7 @@ import { useApi } from '../lib/api.ts';
 import { canReveal, revealShared } from '../lib/folders.ts';
 import { useI18n } from '../lib/i18n.tsx';
 import { navigate } from '../lib/router.tsx';
+import { scrollBehavior } from '../lib/viewport.ts';
 import type { Citation } from '../lib/types.ts';
 import { cx, Icon, Badge, Cls, Dropdown, ErrorNote, Loading, openSheet, closeSheet, toast, toastError } from '../ui/index.tsx';
 import { AttachmentPreview, openAttachment } from './attachments.tsx';
@@ -188,7 +189,7 @@ function DocSource({ c, docId, chunk, time }: { c: Cite; docId: string; chunk: s
   const scrollTo = (id: string, smooth = true) => {
     const el = find(id);
     if (!el) return;
-    const behavior: ScrollBehavior = smooth && !matchMedia('(prefers-reduced-motion: reduce)').matches ? 'smooth' : 'auto';
+    const behavior: ScrollBehavior = smooth ? scrollBehavior() : 'auto';
     const box = el.closest<HTMLElement>('.sheet-body');
     if (!box) return el.scrollIntoView({ block: 'center', behavior });
     const strip = box.querySelector('.src-strip')?.getBoundingClientRect().height || 0;

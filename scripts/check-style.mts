@@ -14,11 +14,14 @@
 //      side panels) are turned round in right to left by Icon itself, so no page writes flip-rtl on one by hand.
 //   7. A live region (role status, alert or log, or aria-live other than off) holds no clock (Elapsed, Clock) and
 //      not the model's thinking as it streams: a screen reader would read it out over and over (#273).
+//   8. A scripted scroll glides only when the system allows motion: scrollBehavior() in web/lib/viewport.ts gives
+//      'auto' under prefers-reduced-motion and 'smooth' otherwise, and no other file in web/ writes 'smooth'.
 // Run: node --import tsx scripts/check-style.mts (--counts prints the current inline style counts).
 import { readFileSync, readdirSync, statSync } from 'node:fs';
 import { join, relative } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { textLang } from '../web/lib/i18n.tsx';
+import { scrollBehavior } from '../web/lib/viewport.ts';
 
 const root = fileURLToPath(new URL('..', import.meta.url));
 const errors: string[] = [];
@@ -362,6 +365,30 @@ for (const file of files.filter((f) => f.endsWith('.tsx'))) {
   const rel = relative(root, file);
   for (const { line, why } of liveRegions(readFileSync(file, 'utf8')))
     check(!why, `${rel}:${line} a live region holds ${why}; it would be read out over and over. Keep only the state in the region and show the rest beside it, outside it (as CallBar does with its clock)`);
+}
+
+// 8: scripted scrolls follow reduced motion. First the helper and the finder, then every page: a 'smooth' written
+// anywhere but the helper glides even when the system asks for no motion.
+const SCROLL_HELPER = 'web/lib/viewport.ts';
+const smoothScrolls = (src: string) => [...src.matchAll(/(['"`])smooth\1/g)].map((m) => m.index!);
+{
+  const had = Object.getOwnPropertyDescriptor(globalThis, 'window');
+  const askFor = (reduce: boolean) => Object.defineProperty(globalThis, 'window', { configurable: true, value: { matchMedia: (q: string) => ({ matches: reduce && q === '(prefers-reduced-motion: reduce)' }) } });
+  askFor(true);
+  const calm = scrollBehavior();
+  askFor(false);
+  const moving = scrollBehavior();
+  if (had) Object.defineProperty(globalThis, 'window', had);
+  else Reflect.deleteProperty(globalThis, 'window');
+  check(calm === 'auto' && moving === 'smooth', `scrolls: scrollBehavior() gives ${calm} under reduced motion and ${moving} otherwise; it must be auto and smooth`);
+}
+check(smoothScrolls(`el.scrollIntoView({ behavior: 'smooth', block: 'start' }); el.scrollTo({ top: 0, behavior: smooth ? "smooth" : 'auto' })`).length === 2, 'scrolls: a smooth scroll written in a page is not found');
+check(smoothScrolls(`el.scrollIntoView({ behavior: scrollBehavior() }); t('Keep it smooth', 'سلس'); const smooth = true;`).length === 0, 'scrolls: a scroll through scrollBehavior(), or the word smooth in a sentence or a name, is flagged');
+for (const file of files.filter((f) => /\.tsx?$/.test(f))) {
+  const rel = relative(root, file);
+  if (rel === SCROLL_HELPER) continue;
+  const src = readFileSync(file, 'utf8');
+  for (const at of smoothScrolls(src)) check(false, `${rel}:${lineOf(src, at)} a smooth scroll written by hand glides even when the system asks for reduced motion: use behavior: scrollBehavior() (${SCROLL_HELPER})`);
 }
 
 // 3: inline styles in the pages.

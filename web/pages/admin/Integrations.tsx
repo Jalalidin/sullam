@@ -243,7 +243,7 @@ export function Integrations() {
           title={t('Connectors', 'الموصِلات')}
           sub={t('Programs on this computer and servers on the web (MCP) whose tools Sullam can use. What they return is treated as information, never as instructions.', 'برامج على هذا الجهاز وخوادم على الويب (MCP) يستطيع سُلّم استخدام أدواتها. ويُعامل ما تعيده بوصفه معلومات، لا تعليمات.')}
           extra={
-            <button className="btn sm" onClick={() => editServer()}>
+            <button className="btn sm" onClick={() => editServer()} aria-label={t('Add', 'إضافة')}>
               <Icon name="plus" />
               <span className="admin-hide-sm">{t('Add', 'إضافة')}</span>
             </button>
