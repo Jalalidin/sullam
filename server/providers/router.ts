@@ -8,7 +8,7 @@ import { getSetting } from '../db.ts';
 import { listAliases, listPersonalAliases, listConnections, getAlias, getConnection, getAdapter, effectiveClass } from './store.ts';
 import { resolveBaseUrl, CLASS_INFO, RESIDENCY_INFO } from './catalog.ts';
 import { egressCheck } from '../integrations/egress.ts';
-import { fitEffort, type Effort } from './effort.ts';
+import { effortSpec, fitEffort, type Effort } from './effort.ts';
 import { notePlanLimit, recordUse } from '../usage/store.ts';
 import { costMicro, factsFor } from './facts.ts';
 import type { Alias, ChatRequest, RouteDecision, StreamEvent, ToolCall } from './types.ts';
@@ -169,25 +169,49 @@ async function* counted(inner: AsyncIterable<StreamEvent>, d: RouteDecision, use
   }
 }
 
-/** Non-streaming helper: runs a completion and returns the text and any tool calls. */
+export type StopReason = Extract<StreamEvent, { type: 'done' }>['stopReason'];
+
+/**
+ * Non-streaming helper: runs a completion and returns the text, any tool calls and why the reply ended.
+ * A stopReason of 'length' means the reply was cut off at the output limit: the text is not a whole answer.
+ */
 export async function complete(d: RouteDecision, req: Omit<ChatRequest, 'model'>) {
   let text = '';
   const toolCalls: ToolCall[] = [];
   let usage: { inputTokens?: number; outputTokens?: number } = {};
+  let stopReason: StopReason | null = null;
   for await (const ev of chatStream(d, req)) {
     if (ev.type === 'text') text += ev.delta;
     else if (ev.type === 'tool_call') toolCalls.push(ev.call);
     else if (ev.type === 'usage') usage = ev;
+    else if (ev.type === 'done') stopReason = ev.stopReason;
     else if (ev.type === 'error') throw new Error(ev.message);
   }
-  return { text, toolCalls, usage };
+  return { text, toolCalls, usage, stopReason };
 }
 
-/** Route + complete in one call, for features that just need text (titles, manifests, lessons). */
-export async function ask(opts: { purpose: Alias['purpose']; dataClass?: DataClass; aliasId?: string | null; userId?: string | null; system?: string; prompt: string; maxTokens?: number; effort?: Effort; use?: { source: 'you' | 'own'; what: string } }) {
+/** The room a model that thinks is given for a short answer: its thinking is counted in the same limit. */
+export const THINKING_ROOM = 8000;
+/**
+ * The output limit for a short answer (a verdict, a title) on the routed model. Every vendor counts thinking
+ * against the output limit, so a model that thinks gets at least THINKING_ROOM, or all it can write when that
+ * is less; a model that does not think keeps the limit asked for.
+ */
+export function roomFor(d: Pick<RouteDecision, 'connection' | 'model'>, want: number): number {
+  const f = factsFor(d.connection, d.model);
+  if (!f.reasoning && !effortSpec(d.connection.kind, d.model)) return want;
+  return Math.max(want, Math.min(THINKING_ROOM, f.maxOutput));
+}
+
+/**
+ * Route + complete in one call, for features that just need text (titles, manifests, lessons). With
+ * roomToThink, a model that thinks gets room for its thinking as well as the answer (roomFor).
+ */
+export async function ask(opts: { purpose: Alias['purpose']; dataClass?: DataClass; aliasId?: string | null; userId?: string | null; system?: string; prompt: string; maxTokens?: number; roomToThink?: boolean; effort?: Effort; use?: { source: 'you' | 'own'; what: string } }) {
   const d = route({ aliasId: opts.aliasId, purpose: opts.purpose, dataClass: opts.dataClass || 'internal', userId: opts.userId });
   const messages = [...(opts.system ? [{ role: 'system' as const, content: opts.system }] : []), { role: 'user' as const, content: opts.prompt }];
-  const r = await complete(d, { messages, maxTokens: opts.maxTokens || 1500, effort: opts.effort, use: { userId: opts.userId ?? null, source: opts.use?.source ?? 'you', what: opts.use?.what ?? opts.purpose } });
+  const want = opts.maxTokens || 1500;
+  const r = await complete(d, { messages, maxTokens: opts.roomToThink ? roomFor(d, want) : want, effort: opts.effort, use: { userId: opts.userId ?? null, source: opts.use?.source ?? 'you', what: opts.use?.what ?? opts.purpose } });
   return { ...r, decision: d };
 }
 

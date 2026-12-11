@@ -17,6 +17,10 @@ jobs:
       # onnxruntime-node (through @huggingface/transformers) fetches CUDA files on Linux x64 by default; that
       # download answers 404, so npm ci fails before any check runs. The checks never use the GPU.
       ONNXRUNTIME_NODE_INSTALL_CUDA: skip
+      # Each check gets 6 minutes here instead of the local 10 (15 for e2e and soak-check), so a hang is
+      # stopped and named inside the job's 20: npm ci, tsc and the build take a few minutes, and the whole
+      # core run about one. Even a hang in each lane (e2e, then soak-check) ends with the summary printed.
+      SULLAM_CHECK_TIMEOUT_MIN: '6'
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-node@v4
