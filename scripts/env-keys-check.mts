@@ -5,6 +5,8 @@
 // offline model and no admin has chosen one; Confidential work still goes to the offline model.
 // Several starts on one data folder, each in its own process, with made-up keys set on purpose. Nothing is called:
 // a connection is only saved, and a request is only routed.
+// Also the port and the public address (server/config.ts): whichever of PORT, SULLAM_PORT and server.port is used
+// for listening is the port in the address built from it, and the start-up warnings name only what is certain.
 // Usage: node --import tsx scripts/env-keys-check.mts
 import { spawnSync } from 'node:child_process';
 import fs from 'node:fs';
@@ -76,6 +78,13 @@ if (process.argv[2] === '--start') {
         confidential: routed('confidential'),
       }),
   );
+  process.exit(0);
+}
+
+// ---- the settings alone: the port, the public address and the start-up warnings about it -----------------------
+if (process.argv[2] === '--config') {
+  const { config, publicUrlWarnings } = await import('../server/config.ts');
+  console.log('RESULT ' + JSON.stringify({ server: config.server, tenant: config.tenant.id, warnings: publicUrlWarnings(config.server) }));
   process.exit(0);
 }
 
@@ -158,6 +167,57 @@ const mine = fs.mkdtempSync(path.join(os.tmpdir(), 'sullam-env-keys-'));
 start({}, { ENV_KEYS_ADD_OWN: 'xai' }, mine);
 const m2 = start({ XAI_API_KEY: 'xai-made-up-3434', GEMINI_API_KEY: 'gem-made-up-5656' }, {}, mine);
 check('a provider the person already set up (even switched off) gets no second connection from the environment', !m2.ids.includes('conn_env_xai') && m2.ids.includes('conn_env_gemini'), m2);
+
+// ---- the port and the public address ------------------------------------------------------------------------
+type Settings = { server: { port: number; host: string; publicUrl: string }; tenant: string; warnings: string[] };
+/** Reads the settings with exactly these variables (none of the four below from this shell) and this config file. */
+function settings(vars: Record<string, string>, file: { text?: string; path?: string } = {}): Settings {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'sullam-env-config-'));
+  const cfg = file.path || path.join(dir, 'config.yaml');
+  if (!file.path) fs.writeFileSync(cfg, file.text || '');
+  const env: Record<string, string | undefined> = { ...process.env, SULLAM_DATA_DIR: dir, SULLAM_CONFIG: cfg };
+  for (const k of ['PORT', 'SULLAM_PORT', 'SULLAM_HOST', 'SULLAM_PUBLIC_URL', 'SULLAM_TENANT_ID']) delete env[k];
+  Object.assign(env, vars);
+  const r = spawnSync(process.execPath, ['--import', 'tsx', fileURLToPath(import.meta.url), '--config'], { cwd: ROOT, env, encoding: 'utf8', timeout: 60_000 });
+  fs.rmSync(dir, { recursive: true, force: true });
+  const line = (r.stdout || '').split('\n').find((l) => l.startsWith('RESULT '));
+  if (!line) throw new Error(`reading the settings failed: ${(r.stderr || r.stdout || '').slice(-800)}`);
+  return JSON.parse(line.slice(7));
+}
+// URL.port is '' for 80 on http and 443 on https, so this holds only for other ports, which are all the cases use.
+const agree = (s: Settings) => Number(new URL(s.server.publicUrl).port) === s.server.port;
+
+const port1 = settings({ SULLAM_PORT: '8080' });
+check('SULLAM_PORT alone: Sullam listens on it and the public address uses it', port1.server.port === 8080 && port1.server.publicUrl === 'http://localhost:8080', port1.server);
+const port2 = settings({ PORT: '9090', SULLAM_PORT: '8080' });
+check('PORT and SULLAM_PORT both set: PORT wins, and the listening port and the address agree', port2.server.port === 9090 && agree(port2), port2.server);
+const port3 = settings({ PORT: '7070' });
+check('PORT alone: the listening port and the address agree', port3.server.port === 7070 && port3.server.publicUrl === 'http://localhost:7070', port3.server);
+const port4 = settings({}, { text: 'server:\n  port: 5050\n' });
+check('server.port in the config file: the listening port and the address agree', port4.server.port === 5050 && agree(port4), port4.server);
+const port5 = settings({ SULLAM_PORT: '8080', SULLAM_PUBLIC_URL: 'https://sullam.example.lan' });
+check('a public address that is set is kept as it is', port5.server.port === 8080 && port5.server.publicUrl === 'https://sullam.example.lan', port5.server);
+
+const w1 = settings({ SULLAM_HOST: '0.0.0.0' });
+check('listening for other computers with the localhost address: one warning that names SULLAM_PUBLIC_URL', w1.warnings.length === 1 && w1.warnings[0].includes('SULLAM_PUBLIC_URL'), w1.warnings);
+const w2 = settings({});
+check('this computer only (127.0.0.1) with the localhost address: no warning', w2.warnings.length === 0, w2.warnings);
+const w3 = settings({ SULLAM_HOST: '0.0.0.0', SULLAM_PUBLIC_URL: 'http://sullam.example.lan:4310' });
+check('listening for other computers with an address they can open: no warning', w3.warnings.length === 0, w3.warnings);
+const w4 = settings({ SULLAM_HOST: '0.0.0.0', SULLAM_PUBLIC_URL: 'https://sullam.example.lan' });
+check('an https address on another port (a proxy in front): no warning', w4.warnings.length === 0, w4.warnings);
+const w5 = settings({ SULLAM_HOST: '0.0.0.0', SULLAM_PUBLIC_URL: 'https://sullam.example.lan:4310' });
+check('an https address on the very port Sullam serves plain http on: one warning', w5.warnings.length === 1 && w5.warnings[0].includes('plain http'), w5.warnings);
+const w6 = settings({ SULLAM_HOST: '0.0.0.0', SULLAM_PUBLIC_URL: 'http://0.0.0.0:4310' });
+check('the listening address 0.0.0.0 as the public address: one warning, as it is not one people can open', w6.warnings.length === 1 && w6.warnings[0].includes('not one people can open'), w6.warnings);
+const w7 = settings({ SULLAM_PUBLIC_URL: 'sullam.lan' });
+const w8 = settings({ SULLAM_PUBLIC_URL: 'sullam.lan:4310' });
+check('a public address without http:// is not a web address: one warning that names SULLAM_PUBLIC_URL', [w7, w8].every((w) => w.warnings.length === 1 && /is not a web address/.test(w.warnings[0]) && w.warnings[0].includes('SULLAM_PUBLIC_URL')), [w7.warnings, w8.warnings]);
+
+// sullam.config.example.yaml copied as it is: no https address (whose Secure cookie plain http pages drop) and no
+// sample organisation.
+const ex = settings({}, { path: path.join(ROOT, 'sullam.config.example.yaml') });
+check('the example config file copied as it is: a plain http address on its own port, and no sample organisation', ex.server.publicUrl.startsWith('http://') && agree(ex) && ex.tenant === 'demo', ex);
 
 for (const d of [data, fresh, pre, off, old, mine]) fs.rmSync(d, { recursive: true, force: true });
 console.log(failures ? `\n${failures} check(s) failed` : '\nenv-keys-check: all passed');
