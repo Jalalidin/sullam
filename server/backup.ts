@@ -76,10 +76,14 @@ function freeBytes(dir: string) {
   }
 }
 
+/** A copy being made, and the files SQLite keeps beside it while it is open for writing. */
+const PART_ENDS = ['', '-journal', '-wal', '-shm'];
+const PART = /\.db\.part(?:-journal|-wal|-shm)?$/;
+
 function remove(name: string) {
   const base = path.join(backupDir(), name.replace(/\.db$/, ''));
   fs.rmSync(`${base}.db`, { force: true });
-  fs.rmSync(`${base}.db.part`, { force: true });
+  for (const end of PART_ENDS) fs.rmSync(`${base}.db.part${end}`, { force: true });
   fs.rmSync(`${base}.json`, { force: true });
   fs.rmSync(`${base}-files`, { recursive: true, force: true });
 }
@@ -92,7 +96,7 @@ function prune() {
   for (const b of plain.slice(config.backups.keep)) remove(b.name);
   for (const b of undo.slice(2)) remove(b.name);
   // A copy left half-made when Sullam stopped during a backup (one backup runs at a time, so none is under way now).
-  for (const n of fs.readdirSync(backupDir())) if (n.endsWith('.db.part')) remove(n.slice(0, -'.part'.length));
+  for (const n of fs.readdirSync(backupDir())) if (PART.test(n)) remove(n.replace(PART, '.db'));
 }
 
 /** Room for a backup, and the name it gets; or why there is none (said once a day in the record when nobody asked). */
@@ -166,15 +170,27 @@ try {
   try { d?.close(); } catch {}
 }`;
 
+/** Far longer than the check of a 2 GB copy takes; a check still running then has stuck, and the backup fails. */
+const CHECK_LIMIT_MS = 10 * 60_000;
+
 function quickCheck(file: string): Promise<{ ok: true } | { ok: false; why: string }> {
   return new Promise((resolve) => {
     // No start-up options (this runs only where node:sqlite needs no flag), and its stderr is dropped: on
     // Node 22 it would only repeat that node:sqlite is experimental.
     const w = new Worker(QUICK_CHECK, { eval: true, workerData: file, execArgv: [], stderr: true });
     w.stderr.resume();
-    w.once('message', (m: { ok?: boolean; error?: string }) => resolve(m.error ? { ok: false, why: `The copy cannot be opened: ${m.error}` } : m.ok ? { ok: true } : { ok: false, why: 'The copy is damaged.' }));
-    w.once('error', (e) => resolve({ ok: false, why: `The copy cannot be checked: ${e.message}` }));
-    w.once('exit', () => resolve({ ok: false, why: 'The copy cannot be checked.' })); // only counts when no answer came first
+    // Only the first answer counts; a stuck check is stopped, so the next backup is not left waiting for it.
+    const done = (r: { ok: true } | { ok: false; why: string }) => {
+      clearTimeout(limit);
+      resolve(r);
+    };
+    const limit = setTimeout(() => {
+      done({ ok: false, why: 'The check of the copy took too long.' });
+      void w.terminate();
+    }, CHECK_LIMIT_MS);
+    w.once('message', (m: { ok?: boolean; error?: string }) => done(m.error ? { ok: false, why: `The copy cannot be opened: ${m.error}` } : m.ok ? { ok: true } : { ok: false, why: 'The copy is damaged.' }));
+    w.once('error', (e) => done({ ok: false, why: `The copy cannot be checked: ${e.message}` }));
+    w.once('exit', () => done({ ok: false, why: 'The copy cannot be checked.' }));
   });
 }
 
@@ -206,14 +222,17 @@ async function verifyCopy(file: string): Promise<{ ok: true; checked: number } |
   }
 }
 
-/** The copy made while Sullam runs. Its pages are copied as they are, so it can be larger than VACUUM INTO's. */
-async function copyOnline(file: string) {
-  await nodeBackup!(db, file, { rate: RATE });
+/**
+ * The copy made while Sullam runs, after node:sqlite's online backup has written it. Its pages are copied as
+ * they are, so it can be larger than VACUUM INTO's.
+ */
+async function settleOnlineCopy(file: string) {
   // The copy keeps the data file's write-ahead-log mode; as a plain file (like VACUUM INTO's) it opens
   // read-only (the check, Save a copy elsewhere) without leaving -wal and -shm files in the backups folder.
   const c = new DatabaseSync(file);
   try {
-    c.exec('PRAGMA journal_mode = DELETE');
+    const mode = (c.prepare('PRAGMA journal_mode = DELETE').get() as any)?.journal_mode;
+    if (mode !== 'delete') throw new Error('The copy could not be made a plain database file.');
   } finally {
     c.close();
   }
@@ -233,11 +252,14 @@ async function makeOne(reason: 'daily' | 'manual', by: string | null): Promise<B
   // Made under a name the list does not show, and named as a backup only once the files are beside it:
   // a half-made one is never listed, saved elsewhere or restored.
   const file = path.join(p.dir, `${p.base}.db`);
+  const useOnline = online;
   let files = 0;
   try {
-    if (online) await copyOnline(`${file}.part`);
+    if (useOnline) await nodeBackup!(db, `${file}.part`, { rate: RATE });
     else vacuumInto(`${file}.part`);
+    // The files straight after the copy, so they are the ones the copy points to (the check can take seconds).
     files = await linkTreeAsync(path.join(config.dataDir, 'files'), path.join(p.dir, `${p.base}-files`));
+    if (useOnline) await settleOnlineCopy(`${file}.part`);
     fs.renameSync(`${file}.part`, file);
   } catch (e) {
     remove(`${p.base}.db`);
