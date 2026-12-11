@@ -122,7 +122,6 @@ const SPARK_BUDGET: Record<string, number> = {
   'web/pages/desks/desks.css': 1, // the shimmer on the step in progress
   'web/pages/home/briefing.css': 3, // the tracking light and its halo; the ring on an armed approval
   'web/pages/home/home.css': 3, // the live icon on a home pill and on "jump to live"; the ring turning around a working agent on the phone's home
-  'web/pages/routines/routines.css': 1, // a keyboard focus ring drawn inside the row
 };
 const SPARK_USE = /var\(--spark(?:-soft|-line|-text)?\)/g;
 // 6. Every token a rule uses is defined somewhere (a use with a fallback is allowed to be optional).

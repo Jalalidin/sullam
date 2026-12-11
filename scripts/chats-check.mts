@@ -1,6 +1,6 @@
 // Conversations, the everyday things: a title that is written, not cut; archive that can be found
 // again; delete for good; editing a sent message in place with the earlier version kept; thumbs up
-// and down. Only the built-in model is used.
+// and down; a summary written while the conversation changed is not kept. Only the built-in model is used.
 // Usage: SULLAM_DEMO_FAST=1 node --import tsx scripts/chats-check.mts
 import fs from 'node:fs';
 import os from 'node:os';
@@ -313,6 +313,80 @@ check('deleting the branch then removes the work it still showed', !S.getJob(q.j
   check('the start of a word finds it too', (await as(NOURA, 'GET', '/api/threads/search?q=quokkab')).hits.some((h: any) => h.id === c.threadId));
   check("another person's search does not find it", !(await as(ADMIN, 'GET', '/api/threads/search?q=quokkaberry')).hits.some((h: any) => h.id === c.threadId));
   check('one letter searches nothing', (await as(NOURA, 'GET', '/api/threads/search?q=q')).hits.length === 0);
+}
+
+// 10. The summary of a long conversation is written in the background. If the person edits an earlier
+// message meanwhile (which removes it and what follows, and new messages take their numbers), or deletes
+// the conversation, the summary read messages that are gone and is not kept.
+{
+  const { getAdapter, registerAdapter } = await import('../server/providers/store.ts');
+  const { SUMMARY_HEAD } = await import('../server/agent/prompts.ts');
+  const { foldThread, threadHistory } = await import('../server/agent/upkeep.ts');
+  const real = getAdapter('demo')!;
+  // The summarising model waits until it is let go, so the conversation can change while it writes.
+  const gate: { open?: () => void; asked: number } = { asked: 0 };
+  registerAdapter({
+    ...real,
+    async *chat(conn, req) {
+      const head = req.messages[0]?.role === 'system' ? String(req.messages[0].content) : '';
+      if (head.startsWith(SUMMARY_HEAD)) {
+        gate.asked++;
+        await new Promise<void>((r) => (gate.open = r));
+      }
+      yield* real.chat(conn, req);
+    },
+  });
+  const letGo = () => {
+    const open = gate.open;
+    gate.open = undefined;
+    open?.();
+  };
+  const until = async (ok: () => boolean) => {
+    for (let i = 0; i < 300 && !ok(); i++) await sleep(10);
+    return ok();
+  };
+  // 20 messages: the first 12 are folded, the newest 8 stay whole.
+  const long = (title: string) => {
+    const t = S.createThread(NOURA, title);
+    for (let i = 1; i <= 20; i++) S.addMessage({ threadId: t.id, role: i % 2 ? 'user' : 'assistant', content: `Fold check ${i}: ${i % 2 ? 'a question' : 'an answer'} about gate ${i}.` });
+    return t.id;
+  };
+
+  const same = long('Fold check, unchanged');
+  const f1 = foldThread(same, null);
+  await until(() => gate.asked === 1);
+  S.addMessage({ threadId: same, role: 'user', content: 'Fold check: a message after the folded part' });
+  letGo();
+  await f1;
+  check('a summary is kept when the messages it read are still there', S.getThreadSummary(same)?.upto_seq === 12, S.getThreadSummary(same));
+
+  const edited = long('Fold check, edited');
+  const f2 = foldThread(edited, null);
+  const waited = await until(() => gate.asked === 2);
+  // An edit of message 3 ends, through keepVersion, in this same cut: messages 3 and later go.
+  S.cutMessages(edited, 3);
+  S.addMessage({ threadId: edited, role: 'user', content: 'Fold check: the edited question' });
+  S.addMessage({ threadId: edited, role: 'assistant', content: 'Fold check: the answer to the edited question' });
+  letGo();
+  await f2;
+  const sent = threadHistory(edited, '').msgs.map((m) => String(m.content));
+  // The number of an original message, or 0 for the two new ones.
+  const num = (c: string) => Number(/Fold check (\d+):/.exec(c)?.[1] ?? 0);
+  check('a summary of messages that an edit removed is not kept', waited && !S.getThreadSummary(edited), S.getThreadSummary(edited));
+  check(
+    'the next request is shown the messages before the edit, the edited question, and nothing the edit removed',
+    sent.some((c) => num(c) === 1) && sent.some((c) => num(c) === 2) && sent.some((c) => /the edited question/.test(c)) && !sent.some((c) => num(c) >= 3),
+    sent,
+  );
+
+  const gone = long('Fold check, deleted');
+  const f3 = foldThread(gone, null);
+  const waited3 = await until(() => gate.asked === 3);
+  S.deleteThread(gone, false);
+  letGo();
+  await f3;
+  check('a conversation deleted while its summary was written leaves no summary behind', waited3 && !S.getThreadSummary(gone), S.getThreadSummary(gone));
+  registerAdapter(real);
 }
 
 console.log(failures ? `\n${failures} FAILED` : '\nAll conversation checks passed.');
