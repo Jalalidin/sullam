@@ -151,11 +151,18 @@ const firstNow = (await thread(NOURA, a.threadId)).messages[0].id;
 check('nor can a message in it be edited meanwhile', /→ 429/.test(await fails(() => as(NOURA, 'POST', '/api/chat', { prompt: 'x', threadId: a.threadId, editOf: firstNow }))));
 S.updateJob(waiting.id, { status: 'stopped' });
 const otherVersion = S.listVersions(a.threadId)[0].id;
+const { markOutside, outsideInThread } = await import('../server/agent/outside.ts');
+markOutside(S.getJob(a.jobId)!, 'team-kept.example');
 const del = await as(NOURA, 'DELETE', `/api/threads/${a.threadId}`);
 check('deleting removes the conversation and the copies kept from its edits', del.ok === true && !S.getThread(a.threadId) && !S.getThread(otherVersion) && /404/.test(await fails(() => thread(NOURA, a.threadId))), del);
 check('a restored copy is a conversation of its own, so it stays', !!S.getThread(keptId) && (await thread(NOURA, keptId)).messages.length === 4);
 check('nothing of it is left in what was said or in search', S.listMessages(a.threadId).length === 0 && !S.searchMessages(NOURA, 'unpaid leave').some((h: any) => h.thread_id === a.threadId));
 check('on a team installation the record of the work stays, without the conversation', !!S.getJob(a.jobId) && S.getJob(a.jobId)!.thread_id === null && del.work === 0);
+{
+  const { all: rows } = await import('../server/db.ts');
+  const kept = rows<any>('SELECT * FROM outside_marks WHERE job_id = ?', a.jobId);
+  check('and the kept work still knows it read outside text, without the conversation’s id', outsideInThread(null, a.jobId) && kept.length === 1 && kept[0].thread_id === null, kept);
+}
 const led = (await as(ADMIN, 'GET', '/api/ledger?limit=200')).entries || [];
 const entry = led.find((e: any) => e.action === 'thread.deleted');
 check('the Ledger says it happened, not what it was called', !!entry && !/annual leave|Carrying over/i.test(JSON.stringify(entry)), entry);
@@ -188,7 +195,6 @@ check('deleting the branch then removes the work it still showed', !S.getJob(q.j
 {
   const { all: rows } = await import('../server/db.ts');
   const { notify } = await import('../server/notify.ts');
-  const { markOutside, outsideInThread } = await import('../server/agent/outside.ts');
   const { noteAddresses } = await import('../server/agent/addresses.ts');
   const PHRASE = 'zephyrquill lantern';
   const r = await say(NOURA, `Traces check: remind me what the ${PHRASE} is for`);
@@ -197,28 +203,48 @@ check('deleting the branch then removes the work it still showed', !S.getJob(q.j
   notify(`user:${NOURA}`, { kind: 'job.done', title: `${job.title}: finished`, body: `The ${PHRASE} is for…`, href: `#/activity?job=${r.jobId}`, data: { jobId: r.jobId } });
   markOutside(job, 'zephyrquill.example');
   noteAddresses(job, 'See https://zephyrquill.example/lantern for more.', {});
-  const traces = (threadId: string, jobId: string) => ({
-    bell: rows<any>('SELECT * FROM notifications').filter((n) => JSON.stringify(n).includes(PHRASE) || JSON.stringify(n).includes(threadId) || JSON.stringify(n).includes(jobId)).length,
-    marks: rows<any>('SELECT * FROM outside_marks WHERE thread_id = ? OR job_id = ?', threadId, jobId).length,
-    addresses: rows<any>('SELECT * FROM known_addresses WHERE thread_id = ? OR job_id = ?', threadId, jobId).length,
-  });
-  check('before the delete the bell, the marks and the addresses hold it', JSON.stringify(traces(r.threadId, r.jobId)) === JSON.stringify({ bell: 2, marks: 1, addresses: 1 }), traces(r.threadId, r.jobId));
+  // A helper the work asked to read a page: no conversation of its own, its task is the request's words.
+  const helper = S.insertJob({ user_id: NOURA, title: `Read about the ${PHRASE}`, prompt: `Find what the ${PHRASE} is for`, origin: 'helper', rung: job.rung, parent_job_id: r.jobId });
+  S.updateJob(helper.id, { status: 'done' });
+  markOutside(helper, 'zephyrquill.example');
+  noteAddresses(helper, 'Found https://zephyrquill.example/lantern/history too.', {});
+  const traces = (threadId: string, jobId: string) => {
+    const ids = [threadId, jobId, helper.id];
+    const about = (t: string) => rows<any>(`SELECT * FROM ${t} WHERE thread_id = ? OR job_id IN (?, ?)`, threadId, jobId, helper.id).length;
+    return {
+      bell: rows<any>('SELECT * FROM notifications').filter((n) => JSON.stringify(n).includes(PHRASE) || ids.some((x) => JSON.stringify(n).includes(x))).length,
+      marks: about('outside_marks'),
+      addresses: about('known_addresses'),
+      work: rows<any>('SELECT * FROM jobs WHERE id IN (?, ?)', jobId, helper.id).length,
+    };
+  };
+  check('before the delete the bell, the marks and the addresses hold it', JSON.stringify(traces(r.threadId, r.jobId)) === JSON.stringify({ bell: 2, marks: 2, addresses: 2, work: 2 }), traces(r.threadId, r.jobId));
   const lines = (await as(NOURA, 'GET', '/api/ledger?action=job.&limit=500')).entries.filter((e: any) => e.job_id === r.jobId);
   const started = lines.find((e: any) => e.action === 'job.started');
   check("Activity's job lines name the kind of work, not the request's words", lines.length >= 2 && lines.every((e: any) => !/zephyrquill|Traces check/i.test(e.summary) && !e.summary.includes(r.threadId)), lines.map((e: any) => e.summary));
   check('while the work is there, Activity shows its title beside the line', started?.job_title === job.title, started);
   await as(NOURA, 'DELETE', `/api/threads/${r.threadId}`);
-  check('after the delete nothing of it is left in the bell, the marks or the addresses', JSON.stringify(traces(r.threadId, r.jobId)) === JSON.stringify({ bell: 0, marks: 0, addresses: 0 }), traces(r.threadId, r.jobId));
-  check('and the job lines stay, now with no title beside them', (await as(NOURA, 'GET', '/api/ledger?action=job.&limit=500')).entries.filter((e: any) => e.job_id === r.jobId).every((e: any) => !e.job_title && !/zephyrquill/i.test(e.summary)));
+  check('after the delete nothing of it is left in the bell, the marks, the addresses or the helper it asked', JSON.stringify(traces(r.threadId, r.jobId)) === JSON.stringify({ bell: 0, marks: 0, addresses: 0, work: 0 }), traces(r.threadId, r.jobId));
+  const after = (await as(NOURA, 'GET', '/api/ledger?action=job.&limit=500')).entries.filter((e: any) => e.job_id === r.jobId);
+  check('and the job lines stay, now with no title beside them', after.length >= 2 && after.every((e: any) => !e.job_title && !/zephyrquill/i.test(e.summary)), after);
   // A branch made from it still reads its parent's marks (a planted instruction may have come along in the
   // copied answers), so they stay until the branch goes too.
+  // A side chat's marks are never read by the branch, so they go at once.
   const b = await say(NOURA, 'Traces check: read this page for me');
   markOutside(S.getJob(b.jobId)!, 'branch-parent.example');
+  // Other work in the parent that the branch does not show: its mark is under the parent, so it waits too.
+  const other = S.insertJob({ thread_id: b.threadId, user_id: NOURA, title: 'x', prompt: 'x', origin: 'chat', rung: 'draft' });
+  S.updateJob(other.id, { status: 'stopped' });
+  markOutside(other, 'other-work.example');
+  const sb = await say(NOURA, 'Traces check: a side question', { sideOf: b.threadId });
+  markOutside(S.getJob(sb.jobId)!, 'side-chat.example');
+  noteAddresses(S.getJob(sb.jobId)!, 'See https://side-chat.example/page', {});
   const bb = (await as(NOURA, 'POST', `/api/threads/${b.threadId}/branch`, {})).thread;
   await as(NOURA, 'DELETE', `/api/threads/${b.threadId}`);
-  check('a branch still knows its parent read outside text after the parent is deleted', outsideInThread(bb.id) && rows('SELECT 1 FROM outside_marks WHERE thread_id = ?', b.threadId).length === 1);
+  check('a branch still knows its parent read outside text after the parent is deleted', outsideInThread(bb.id) && rows('SELECT 1 FROM outside_marks WHERE thread_id = ?', b.threadId).length === 2);
+  check('but the side chat’s marks and addresses go at once', rows('SELECT 1 FROM outside_marks WHERE thread_id = ? OR job_id = ?', sb.threadId, sb.jobId).length === 0 && rows('SELECT 1 FROM known_addresses WHERE thread_id = ? OR job_id = ?', sb.threadId, sb.jobId).length === 0);
   await as(NOURA, 'DELETE', `/api/threads/${bb.id}`);
-  check('once the branch is deleted too, the marks go', rows('SELECT 1 FROM outside_marks WHERE thread_id = ? OR job_id = ?', b.threadId, b.jobId).length === 0);
+  check('once the branch is deleted too, the marks go, the other work’s too', rows('SELECT 1 FROM outside_marks WHERE thread_id = ? OR job_id IN (?, ?)', b.threadId, b.jobId, other.id).length === 0);
 }
 
 // What the list says about each chat: an answer not yet read, until the chat is opened.

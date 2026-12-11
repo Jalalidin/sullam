@@ -36,6 +36,7 @@ export function workName(job: { title: string; thread_id?: string | null; origin
       return 'an assistant’s task';
     case 'api':
     case 'mcp':
+    case 'a2a':
       return 'a request from another program';
     default:
       return 'a request in a conversation';
