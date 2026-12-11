@@ -52,7 +52,7 @@ examples:         # optional: wording the app shows as examples, so each client 
   reference: TL-2026-0408                              # a record reference used in examples
 demo: { anchor: '2026-11-02' }   # optional: the day the sample data was written for (see "Sample dates")
 calendar:         # optional: working days for every "N working days" rule (default: sat/sun weekend, no holidays)
-  weekend: [sat, sun]
+  weekend: [sat, sun]   # also what "weekdays", "every working day" and the morning briefing mean; [fri, sat] gives Sunday to Thursday
   holidays:
     - { date: '2026-12-02', name: { en: National Day, ar: اليوم الوطني } }   # or just '2026-12-02'
 groups:           # how each group reads in a sentence ("notify the licensing team")

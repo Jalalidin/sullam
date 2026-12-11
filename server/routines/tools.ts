@@ -4,6 +4,7 @@
 // or edited there, runs with that person's access and never does more than suggest: anything that
 // would change a system still waits for their approval.
 import { registerTool } from '../agent/tools.ts';
+import { workingWeek } from '../calendar.ts';
 import { record as ledger } from '../ledger.ts';
 import { publish } from '../events.ts';
 import { normalizeSteps, normalizeTrigger } from './define.ts';
@@ -30,7 +31,7 @@ export function cronFrom(input: string): string | null {
     if (at[3] === 'am' && hour === 12) hour = 0;
   }
   const day = Object.keys(DAYS).find((d) => s.includes(d) || new RegExp(`\\b${d.slice(0, 3)}\\b`).test(s));
-  const dow = day ? String(DAYS[day]) : /\bweekday|working day|work day\b/.test(s) ? '1-5' : /\bweekly|every week\b/.test(s) ? '1' : '*';
+  const dow = day ? String(DAYS[day]) : /\bweekday|working day|work day\b/.test(s) ? workingWeek().cron : /\bweekly|every week\b/.test(s) ? String(workingWeek().first) : '*';
   const dom = /\bmonthly|every month\b/.test(s) ? '1' : '*';
   if (!/\b(every|each|daily|weekly|monthly|morning|evening|night|noon|afternoon|weekday)\b/.test(s) && !day) return null;
   return `${minute} ${hour} ${dom} * ${dom === '1' ? '*' : dow}`;
@@ -66,7 +67,7 @@ export function registerRoutineTools() {
     },
     risk: 'write',
     source: 'core',
-    preview: (a) => `Set up “${String(a?.title || 'a task')}” to run ${describeCron(cronFrom(String(a?.schedule || '')) || '', 'en').replace(/^./, (c) => c.toLowerCase())}: ${String(a?.instructions || '').slice(0, 200)}`,
+    preview: (a) => `Set up “${String(a?.title || 'a task')}” to run ${describeCron(cronFrom(String(a?.schedule || '')) || '', 'en', workingWeek().weekend).replace(/^./, (c) => c.toLowerCase())}: ${String(a?.instructions || '').slice(0, 200)}`,
     handler: async (args, ctx) => {
       const title = String(args?.title || '').trim().slice(0, 80) || 'Scheduled task';
       const instructions = String(args?.instructions || '').trim();
@@ -98,7 +99,7 @@ export function registerRoutineTools() {
       });
       refreshSchedules();
       publish('global', 'routines.changed', { id: d.id });
-      const when = describeCron(cron, 'en');
+      const when = describeCron(cron, 'en', workingWeek().weekend);
       const next = nextRunAt(d.id);
       ledger({ actor: ctx.user.id, actorType: 'agent', action: 'routine.scheduled', subject: d.id, deskId: d.desk_id, jobId: ctx.jobId ?? null, summary: `Sullam set up the background task “${title}” for ${ctx.user.name}: ${when.replace(/^./, (c) => c.toLowerCase())}.`, data: { cron, next } });
       return {

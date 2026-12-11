@@ -1,6 +1,7 @@
 // Plain-language sentences for routines, in English and Arabic: "When an application is added",
 // "Site plan is missing", "Draft “Request for a Missing Site Plan” to the applicant → Wait 5 days".
 // Pure TypeScript with no Node imports: the server and the web editor both use it.
+import { cronDays, DEFAULT_WEEKEND, daysText, workingDaysCron, workingWeekText } from '../workweek.ts';
 import type { Bi, Condition, Step, Trigger } from './types.ts';
 
 export type Lang = 'en' | 'ar';
@@ -26,6 +27,7 @@ export interface DescribeCtx {
   template?(id: string): Bi | undefined;
   system?(connector: string, operation: string): { system: Bi; operation: Bi; mode: 'simulate' | 'live' } | undefined;
   group?(id: string): Bi | undefined; // pack.yaml groups: how a group reads in a sentence
+  weekend?: number[]; // the working calendar's weekend (0 = Sunday), for "every working day"
 }
 
 const L = (b: Bi | string | undefined | null, lang: Lang) => (b == null ? '' : typeof b === 'string' ? b : lang === 'ar' ? b.ar || b.en : b.en);
@@ -95,7 +97,22 @@ export function cronValid(cron: string | undefined) {
   return p.length === 5 && p.every((x) => /^[\d*\/,\-]+$/.test(x));
 }
 
-export function describeCron(cron: string | undefined, lang: Lang): string {
+/** A cron day-of-week field as days 0–6 ("1-5", "0-4", "5,6", "MON-FRI"), or null when it cannot be read. */
+function cronDowDays(dow: string): number[] | null {
+  const names = ['SUN', 'MON', 'TUE', 'WED', 'THU', 'FRI', 'SAT'];
+  const v = dow.toUpperCase().replace(/[A-Z]{3}/g, (n) => String(names.indexOf(n)));
+  if (!/^[0-7](-[0-7])?(,[0-7](-[0-7])?)*$/.test(v)) return null;
+  const out = new Set<number>();
+  for (const part of v.split(',')) {
+    const [a, b = a] = part.split('-').map(Number);
+    if (b < a) return null;
+    for (let d = a; d <= b; d++) out.add(d % 7);
+  }
+  return [...out].sort((x, y) => x - y);
+}
+
+/** A schedule in words. `weekend` is the working calendar's (Saturday and Sunday unless the pack says otherwise). */
+export function describeCron(cron: string | undefined, lang: Lang, weekend: number[] = DEFAULT_WEEKEND): string {
   const raw = String(cron || '').trim();
   const p = raw.split(/\s+/);
   const fallback = lang === 'ar' ? `وفق الجدول «${raw}»` : `On the schedule “${raw}”`;
@@ -111,9 +128,15 @@ export function describeCron(cron: string | undefined, lang: Lang): string {
   if (!num(m) || !num(h) || mon !== '*') return fallback;
   const at = `${pad(h)}:${pad(m)}`;
   if (dom === '*' && dow === '*') return lang === 'ar' ? `كل يوم الساعة ${at}` : `Every day at ${at}`;
-  if (dom === '*' && (dow === '1-5' || dow === 'MON-FRI')) return lang === 'ar' ? `كل يوم عمل (من الاثنين إلى الجمعة) الساعة ${at}` : `Every working day (Monday to Friday) at ${at}`;
-  if (dom === '*' && /^[0-7](,[0-7])*$/.test(dow)) {
-    const days = dow.split(',').map((d) => Number(d) % 7);
+  const days = dom === '*' ? cronDowDays(dow) : null;
+  if (days && cronDays(days) === workingDaysCron(weekend)) {
+    return lang === 'ar' ? `كل يوم عمل (${workingWeekText('ar', weekend)}) الساعة ${at}` : `Every working day (${workingWeekText('en', weekend)}) at ${at}`;
+  }
+  // A run of days that is not the working week, such as Monday to Friday where the weekend is Friday and Saturday.
+  if (days && dow.includes('-') && days.length > 2 && days.every((d, i) => i === 0 || d === days[i - 1] + 1)) {
+    return lang === 'ar' ? `كل يوم ${daysText(days, 'ar')} الساعة ${at}` : `Every ${daysText(days, 'en')} at ${at}`;
+  }
+  if (days) {
     if (lang === 'ar') return `كل ${days.length === 1 ? 'يوم ' : ''}${days.map((d) => DAYS_AR[d]).join(' و')} الساعة ${at}`;
     const names = days.map((d) => DAYS_EN[d]);
     return `Every ${names.length > 1 ? names.slice(0, -1).join(', ') + ' and ' + names[names.length - 1] : names[0]} at ${at}`;
@@ -151,7 +174,7 @@ export function describeTrigger(t: Trigger | undefined, ctx: DescribeCtx, lang: 
   const ar = lang === 'ar';
   switch (t.type) {
     case 'schedule': {
-      const when = describeCron(t.cron, lang);
+      const when = describeCron(t.cron, lang, ctx.weekend);
       if (!t.each) return when;
       const ent = ctx.entity(t.module, t.entity);
       return ar ? `${when}، لكل ${entLabel(ent, lang)} ينطبق عليه الشرط` : `${when}, for each ${entLabel(ent, lang)} that qualifies`;

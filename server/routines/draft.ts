@@ -1,6 +1,7 @@
 // "Describe a routine" → a draft definition a person reviews. A connected model writes JSON; with the
 // built-in demo model (or none) English and Arabic keyword rules find the list, the trigger, the check
 // and the steps, in the order the description mentions them.
+import { workingWeek } from '../calendar.ts';
 import { orgName } from '../modules/contact.ts';
 import { getSetting } from '../db.ts';
 import { complete } from '../providers/router.ts';
@@ -150,7 +151,7 @@ const DOW: [RegExp, number][] = [
   [/saturday|السبت|يوم سبت/, 6],
 ];
 
-function findSchedule(text: string): string | null {
+export function findSchedule(text: string): string | null {
   const recurring = /\bevery\b|\beach (?:day|week|month|morning|monday|sunday)|\bdaily\b|\bweekly\b|\bmonthly\b|كل يوم|كل اسبوع|كل شهر|يوميا|اسبوعيا|شهريا|اسبوعي|يومي|شهري|كل صباح|صباح كل/;
   if (!recurring.test(text)) return null;
   let h = 7;
@@ -162,10 +163,10 @@ function findSchedule(text: string): string | null {
     if ((t[3] === 'pm' || t[3] === 'مساء') && h < 12) h += 12;
   }
   const days = DOW.filter(([re]) => re.test(text)).map(([, d]) => d);
-  if (/working day|weekday|business day|ايام العمل|يوم عمل/.test(text)) return `${m} ${h} * * 1-5`;
+  if (/working day|weekday|business day|ايام العمل|يوم عمل/.test(text)) return `${m} ${h} * * ${workingWeek().cron}`;
   if (days.length) return `${m} ${h} * * ${days.join(',')}`;
   if (/monthly|every month|كل شهر|شهري/.test(text)) return `${m} ${h} 1 * *`;
-  if (/weekly|every week|كل اسبوع|اسبوعي/.test(text)) return `${m} ${h} * * 1`;
+  if (/weekly|every week|كل اسبوع|اسبوعي/.test(text)) return `${m} ${h} * * ${workingWeek().first}`;
   return `${m} ${h} * * *`;
 }
 
@@ -415,7 +416,7 @@ function nameFor(t: Trigger, steps: Step[], focus?: Bi): Bi {
   const cadence = (lang: 'en' | 'ar') => {
     const p = String(t.cron || '').split(/\s+/);
     if (p[2] && p[2] !== '*') return lang === 'ar' ? 'الشهري' : 'Monthly';
-    if (p[4] && p[4] !== '*' && p[4] !== '1-5') return lang === 'ar' ? 'الأسبوعي' : 'Weekly';
+    if (p[4] && p[4] !== '*' && p[4] !== workingWeek().cron) return lang === 'ar' ? 'الأسبوعي' : 'Weekly';
     return lang === 'ar' ? 'اليومي' : 'Daily';
   };
   const pl = plural.ar || plural.en;
