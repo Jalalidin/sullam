@@ -261,8 +261,9 @@ export function listRuns(routineId: string, limit = 30): RunRow[] {
 export function runsForRecord(recordId: string, limit = 20): RunRow[] {
   return all("SELECT * FROM routine_runs WHERE record_id = ? AND mode = 'live' AND NOT (status = 'skipped' AND error IS NULL) ORDER BY started_at DESC LIMIT ?", recordId, limit).map(toRun);
 }
+/** Runs whose wait or deadline has passed, the longest overdue first. */
 export function dueRuns(): RunRow[] {
-  return all("SELECT * FROM routine_runs WHERE status = 'waiting' AND resume_at <= ?", now()).map(toRun);
+  return all("SELECT * FROM routine_runs WHERE status = 'waiting' AND resume_at <= ? ORDER BY resume_at", now()).map(toRun);
 }
 export function waitingRuns(routineId: string): RunRow[] {
   return all("SELECT * FROM routine_runs WHERE routine_id = ? AND status = 'waiting' ORDER BY resume_at", routineId).map(toRun);

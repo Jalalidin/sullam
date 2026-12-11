@@ -79,7 +79,7 @@ export function startEngine() {
   }
   unsub = subscribe(['records'], onRecordEvent);
   refreshSchedules();
-  ticker = setInterval(() => void tick(), TICK_MS);
+  ticker = setInterval(() => void tick().catch((e) => console.warn('[routines] tick', (e as Error).message)), TICK_MS);
   ticker.unref?.();
 }
 
@@ -447,6 +447,7 @@ function waitingSummary(st: ApprovalState): Bi {
 function escalate(r: RunRow) {
   const w = waitingApproval(r)!;
   // Take the deadline first, so a sign-off is escalated once and one a person answered meanwhile is left alone.
+  // At most once: if anything below fails, the deadline is already taken and the timer does not try again.
   if (!claimEscalation(r.id, r.cursor, r.resume_at)) return;
   const st = w.state;
   r.resume_at = null; // escalation happens once; after that only a person's answer continues the run
@@ -502,6 +503,8 @@ function escalate(r: RunRow) {
  * escalated to decides on behalf of those who did not answer.
  */
 export async function decide(runId: string, by: User, decision: 'approve' | 'reject', comment?: string | null): Promise<RunRow> {
+  // No claim is taken here: from getRun to continueRun nothing is awaited, so in one process the timer's
+  // escalate and resume cannot come in between. An await added before continueRun needs a claim like resumeRun's.
   const r = getRun(runId);
   const w = r && waitingApproval(r);
   if (!r || !w) throw new StepError('This sign-off is no longer waiting for an answer.', 'لم يعد هذا الاعتماد بانتظار رد.');

@@ -1068,7 +1068,8 @@ if (ap) {
   const slow = await make('Wait, then five notes', [{ type: 'wait', days: 1 }, note(1), note(2), note(3), note(4), note(5)]);
   const quick = await make('Wait, then one note', [{ type: 'wait', days: 1 }, note(1)]);
   const signoff = await make('Sign-off with a deadline', [{ type: 'approval', approvers: ['u_khalid'], sla_hours: 1, escalate_to: 'u_mariam' }, note(1)]);
-  // Each run waits, and is made due in this order: the slow one first, so the round is busy with it.
+  // Each run waits, and is made due in this order: the slow one first, so the round is busy with it. Its
+  // five steps are quick; the round is "slow" because each step's awaits let the other calls below run first.
   const due = async (routine: string, recordId: string, minutesAgo: number) => {
     const runId = (await as('u_khalid', 'POST', `/api/routines/${routine}/run`, { recordId, dry: false })).run.id as string;
     for (let i = 0; i < 100 && RS.getRun(runId)?.status !== 'waiting'; i++) await new Promise((r) => setTimeout(r, 20));
