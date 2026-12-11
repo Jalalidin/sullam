@@ -1,6 +1,7 @@
 // /api/admin: health overview, people and roles, branding, emergency stop and demo reset.
 // Identity (SSO) settings live in identity.ts and are mounted under /api/admin/identity; the AI-use notice
-// and labels in notice.ts, under /api/admin/notice; the register of AI uses in register.ts, under /api/admin/register.
+// and labels in notice.ts, under /api/admin/notice; the register of AI uses in register.ts, under /api/admin/register;
+// the records of processing and impact assessments in processing.ts, under /api/admin/processing.
 import { plainError } from '../errors.ts';
 import { Hono, type Context } from 'hono';
 import { config, DATA_CLASSES, classRank, APP_VERSION, type DataClass } from '../config.ts';
@@ -18,6 +19,7 @@ import { trimSlash } from '../providers/http.ts';
 import { getOidc, identityAdminRoutes, ssoReady } from './identity.ts';
 import { noticeAdminRoutes } from './notice.ts';
 import { registerRoutes } from './register.ts';
+import { processingRoutes } from './processing.ts';
 
 class BadRequest extends Error {}
 const str = (v: any, max = 200) => (typeof v === 'string' ? v.trim().slice(0, max) : '');
@@ -31,7 +33,7 @@ const count = (sql: string, ...p: any[]) => {
   }
 };
 
-const ADMIN_ACTIONS = ['models.', 'identity.', 'admin.', 'emergency.', 'branding.', 'integrations.', 'tenant.', 'register.'];
+const ADMIN_ACTIONS = ['models.', 'identity.', 'admin.', 'emergency.', 'branding.', 'integrations.', 'tenant.', 'register.', 'processing.'];
 
 function overview() {
   const conns = listConnections(false, null);
@@ -127,6 +129,7 @@ export function adminRoutes() {
   r.route('/identity', identityAdminRoutes());
   r.route('/notice', noticeAdminRoutes());
   r.route('/register', registerRoutes());
+  r.route('/processing', processingRoutes());
 
   r.get('/overview', requirePerm('admin'), (c) => c.json(overview()));
 

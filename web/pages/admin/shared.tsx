@@ -71,13 +71,14 @@ export const SECTIONS: SectionDef[] = [
   { id: 'backups', icon: 'archive', label: { en: 'Backups', ar: 'النسخ الاحتياطية' }, sub: { en: 'Daily copies of the data on this server, and how to put one back.', ar: 'نسخ يومية من البيانات على هذا الخادم، وطريقة استعادة إحداها.' }, perm: 'admin', group: 'workspace', solo: { tier: 'main', sub: { en: 'Copies of your conversations, memory and settings, made every day on this computer.', ar: 'نسخ من محادثاتك وذاكرتك وإعداداتك، تُنشأ كل يوم على هذا الجهاز.' } } },
   { id: 'reset', icon: 'rotate-ccw', label: { en: 'Reset demo', ar: 'إعادة ضبط العرض' }, sub: { en: 'Start the demo again from the original pack.', ar: 'بدء العرض من جديد من الحزمة الأصلية.' }, perm: 'admin', group: 'workspace', solo: { tier: 'advanced', sub: { en: 'Start the demo again from the beginning.', ar: 'ابدأ العرض التجريبي من جديد.' } } },
   { id: 'register', icon: 'clipboard-list', label: { en: 'AI uses', ar: 'استخدامات الذكاء الاصطناعي' }, sub: { en: 'Every place Sullam does work: who owns it, what it is for, how risky it is and how closely a person checks it.', ar: 'كل موضع يعمل فيه سُلّم: من يملكه، وما غرضه، وما مدى خطورته، وإلى أي حد يتحقق منه شخص.' }, perm: 'ledger.read', group: 'governance', solo: { tier: 'team' } },
+  { id: 'privacy', icon: 'file-lock-2', label: { en: 'Privacy records', ar: 'سجلات الخصوصية' }, sub: { en: 'Records of processing and impact-assessment drafts for each AI use, for the DPO to check and sign off.', ar: 'سجلات المعالجة ومسودات تقييم الأثر لكل استخدام للذكاء الاصطناعي، يراجعها مسؤول حماية البيانات ويعتمدها.' }, perm: 'ledger.read', group: 'governance', solo: { tier: 'team' } },
 ];
 
 /** Where a section opens: its own page under /settings, or the page it points at. */
 export const sectionHref = (s: SectionDef) => s.href || `/settings/${s.id}`;
 
 /** Settings that are changed on the Mac itself, so a paired phone does not list them. */
-const MAC_SETTINGS = new Set(['me', 'models', 'reading', 'tools', 'parameters', 'integrations', 'systems', 'agents', 'tokens', 'users', 'identity', 'branding', 'notice', 'register', 'reset']);
+const MAC_SETTINGS = new Set(['me', 'models', 'reading', 'tools', 'parameters', 'integrations', 'systems', 'agents', 'tokens', 'users', 'identity', 'branding', 'notice', 'register', 'privacy', 'reset']);
 
 // Sections that exist only on a demonstration installation (me.demo).
 const DEMO_ONLY = new Set(['reset']);
