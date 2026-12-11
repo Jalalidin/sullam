@@ -33,6 +33,19 @@ function caption(s: CallState, t: (en: string, ar: string) => string): { text: s
   return { text: t('Listening', 'يستمع'), who: 'state' };
 }
 
+/** The moment in a word or two, for the screen reader's live region. It changes only when the call's state does:
+ *  the clock and the words said and heard change all the time, and read out they would talk over the call's own
+ *  voice, so they show on screen outside the region. */
+function moment(s: CallState, t: (en: string, ar: string) => string): string {
+  if (s.status === 'connecting') return s.asking ? t('Allow the microphone', 'اسمح بالميكروفون') : t('Connecting…', 'جارٍ الاتصال…');
+  if (s.paused) return t('Paused', 'متوقّف مؤقتًا');
+  if (s.waiting) return t('Needs you', 'بانتظارك');
+  if (s.status === 'speaking') return t('Speaking', 'يتحدّث');
+  if (s.muted) return t('Muted', 'مكتوم');
+  if (s.status === 'thinking') return t('Thinking…', 'يفكّر…');
+  return t('Listening', 'يستمع');
+}
+
 /** A vertical swipe on the call: down from the top of the full screen makes it smaller; on the phone's
  *  strip under the top bar, up tucks it into the bar and down opens it full screen. */
 function useSwipe(onDown: () => void, onUp?: () => void) {
@@ -151,7 +164,10 @@ export function CallScreen({ view }: { view: Exclude<CallView, 'bar'> }) {
     return (
       <div className="call-beside" role="group" aria-label={t(`Call with ${s.name}`, `مكالمة مع ${s.name}`)} {...(narrow ? stripDrag : drag)}>
         {presence}
-        <div className="call-beside-text" role="status" aria-live="polite">
+        <div className="call-beside-text">
+          <span className="sr-only" role="status">
+            {moment(s, t)}
+          </span>
           <span className="call-who">
             {s.name}
             <span className="call-engine">
@@ -212,7 +228,10 @@ export function CallScreen({ view }: { view: Exclude<CallView, 'bar'> }) {
 
       <div className="call-stage">{presence}</div>
 
-      <div className={cx('call-caption', cap.who)} role="status" aria-live="polite" dir="auto">
+      <span className="sr-only" role="status">
+        {moment(s, t)}
+      </span>
+      <div className={cx('call-caption', cap.who)} dir="auto">
         {cap.text}
       </div>
       {free && <div className="call-note">{t('Google may review this call (free Gemini key).', 'قد تراجع Google هذه المكالمة (مفتاح Gemini مجاني).')}</div>}

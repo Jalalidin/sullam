@@ -1770,15 +1770,20 @@ function WorkTrace({ job, approvals, questions, onChange, panelOpen, live: liveT
   useEffect(() => (askKeys ? showAsksInChat(job.id, askKeys) : undefined), [askKeys, job.id]);
   if (!label && !asks && !past && !outcomes) return null;
   const canOpen = count > 0;
+  // With no steps yet the line is a live region. A screen reader hears only the state there, said once: the
+  // clock and the model's thinking change all the time, so they show on screen beside it, hidden from it.
+  const region = active && !canOpen;
+  const thinking = label === thought && !!thought;
+  const said = thinking ? t('Thinking…', 'يفكّر…') : label;
   const line = (
     <>
       {job.status === 'waiting' && <Icon name="hourglass" size={13} />}
-      <span className={cx('chat-work-label ellipsis', label === thought && !!thought && 'thought')} dir="auto">
+      <span className={cx('chat-work-label ellipsis', thinking && 'thought')} dir="auto" aria-hidden={region || undefined}>
         {label}
       </span>
       {active
         ? job.started_at && (
-            <span className="chat-work-more">
+            <span className="chat-work-more" aria-hidden={region || undefined}>
               · <Elapsed from={job.started_at} />
             </span>
           )
@@ -1796,7 +1801,12 @@ function WorkTrace({ job, approvals, questions, onChange, panelOpen, live: liveT
               <Icon name="chevron-down" size={13} className={cx('chat-work-chev', open && 'open')} />
             </button>
           ) : (
-            <span className="chat-work-line" role={active ? 'status' : undefined}>
+            <span className="chat-work-line">
+              {region && (
+                <span className="sr-only" role="status">
+                  {said}
+                </span>
+              )}
               {line}
             </span>
           )}

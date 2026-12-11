@@ -10,6 +10,8 @@
 //      draw its outline in a line colour (var(--accent-line), var(--line…)): those reach only about 2:1 too.
 //   5. Text that may be in the other language gets lang beside dir (WCAG 3.1.2), so a screen reader reads it
 //      in the right voice: textLang() gives both, and no page works out dir from isArabic() alone.
+//   6. A live region (role status, alert or log, or aria-live other than off) holds no clock (Elapsed, Clock) and
+//      not the model's thinking as it streams: a screen reader would read it out over and over (#273).
 // Run: node --import tsx scripts/check-style.mts (--counts prints the current inline style counts).
 import { readFileSync, readdirSync, statSync } from 'node:fs';
 import { join, relative } from 'node:path';
@@ -84,6 +86,109 @@ for (const file of files.filter((f) => f.endsWith('.tsx'))) {
     const expr = src.slice(m.index! + m[0].length, i - 1);
     check(!/\bisArabic\(/.test(expr), `${rel}:${lineOf(src, m.index!)} dir is worked out from isArabic() with no lang beside it, so a screen reader reads it in the page's voice: use {...textLang(text)} (web/lib/i18n.tsx)`);
   }
+}
+
+// 6: live regions stay calm. A region (role status, alert or log, or aria-live other than off) is read out each
+// time its text changes, so a clock or the model's thinking as it streams inside one talks over the person
+// without end. Each region's markup is searched, with the JSX it pulls in from the same file: a const it
+// shows ({line}) and a component defined there (<WorkChip />), a few levels deep.
+const TICKING = /<(?:Elapsed|Clock)\b/;
+const LIVE_ATTR = /\b(?:role=(?:"(?:status|alert|log)"|\{[^}]*'(?:status|alert|log)'[^}]*\})|aria-live=(?:"(?:polite|assertive)"|\{))/;
+/** From an opening quote, brace or bracket at i, the index just past what it closes (strings are skipped). */
+const skip = (src: string, i: number): number => {
+  const q = src[i];
+  if (q === '"' || q === "'" || q === '`') {
+    for (let j = i + 1; j < src.length; j++) {
+      if (src[j] === '\\') j++;
+      else if (src[j] === q) return j + 1;
+    }
+    return src.length;
+  }
+  const close = ({ '(': ')', '{': '}', '[': ']' } as Record<string, string>)[q];
+  let j = i + 1;
+  while (j < src.length && src[j] !== close) j = '"\'`({['.includes(src[j]) ? skip(src, j) : j + 1;
+  return j + 1;
+};
+/** The opening tag that starts at i (at "<"): where it ends and whether it closes itself. */
+const tagAt = (src: string, i: number) => {
+  let j = i + 1;
+  while (j < src.length && src[j] !== '>') j = '"\'{'.includes(src[j]) ? skip(src, j) : j + 1;
+  return { end: j + 1, self: src[j - 1] === '/' };
+};
+/** The whole element that opens at i, up to its closing tag. */
+const elementAt = (src: string, i: number, name: string) => {
+  const open = tagAt(src, i);
+  if (open.self) return src.slice(i, open.end);
+  let depth = 1;
+  const re = new RegExp(`<(/?)${name.replace('.', '\\.')}(?![\\w.])`, 'g');
+  re.lastIndex = open.end;
+  for (let m: RegExpExecArray | null; (m = re.exec(src)); ) {
+    if (m[1]) depth--;
+    else if (!tagAt(src, m.index).self) depth++;
+    if (!depth) return src.slice(i, src.indexOf('>', m.index) + 1);
+    re.lastIndex = m[1] ? m.index + 2 : tagAt(src, m.index).end;
+  }
+  return src.slice(i);
+};
+/** The text of a const or component of this name defined in the file, if any. */
+const defined = (src: string, name: string) => {
+  const m = new RegExp(`(?:const|let)\\s+${name}\\s*(?::[^=;\\n]+)?=\\s*|function\\s+${name}\\s*(?=\\()`).exec(src);
+  if (!m) return '';
+  let j = m.index + m[0].length;
+  if (src.startsWith('function', m.index)) {
+    j = skip(src, j); // the parameters
+    while (j < src.length && src[j] !== '{') j = src[j] === '(' ? skip(src, j) : j + 1; // a return type
+    return src.slice(j, skip(src, j));
+  }
+  const start = j;
+  while (j < src.length && src[j] !== ';' && src[j] !== '\n') j = '"\'`({['.includes(src[j]) ? skip(src, j) : j + 1;
+  return src.slice(start, j);
+};
+/** The region's markup with what it pulls in from the same file, searched for a clock or the live thought. */
+const restless = (src: string, region: string, thoughts: string[], depth = 0, seen = new Set<string>()): string => {
+  if (TICKING.test(region)) return 'a clock (Elapsed or Clock)';
+  for (const name of thoughts) if (new RegExp(`\\{\\s*${name}\\s*\\}`).test(region)) return `the model's thinking as it streams ({${name}})`;
+  if (depth >= 3) return '';
+  const names = new Set([...region.matchAll(/\{\s*([a-z]\w*)\s*\}/g)].map((m) => m[1]).concat([...region.matchAll(/<([A-Z]\w*)\b/g)].map((m) => m[1])));
+  for (const name of names) {
+    if (seen.has(name)) continue;
+    seen.add(name);
+    const why = restless(src, defined(src, name), thoughts, depth + 1, seen);
+    if (why) return why;
+  }
+  return '';
+};
+/** Every live region in a file: its line, and what restless thing it holds ('' for none). */
+const liveRegions = (src: string) => {
+  const thoughts = [...src.matchAll(/(?:const|let)\s+(\w+)\s*=\s*useLiveThought\(/g)].map((m) => m[1]);
+  const found: { line: number; why: string }[] = [];
+  for (const m of src.matchAll(/<([A-Za-z][\w.]*)(?=[\s>/])/g)) {
+    const tag = src.slice(m.index!, tagAt(src, m.index!).end);
+    if (!LIVE_ATTR.test(tag) || /aria-live="off"/.test(tag)) continue;
+    found.push({ line: lineOf(src, m.index!), why: restless(src, elementAt(src, m.index!, m[1]), thoughts) });
+  }
+  return found;
+};
+const restlessRegions = (src: string) => liveRegions(src).filter((r) => r.why);
+// First the search itself, on the shapes it must catch and the ones it must let be.
+const before = `const thought = useLiveThought(liveText, id);
+  const line = (
+    <>
+      <span className="chat-work-label">{label}</span>
+      {active && <span className="chat-work-more">· <Elapsed from={job.started_at} /></span>}
+    </>
+  );
+  return <span className="chat-work-line" role={active ? 'status' : undefined}>{line}</span>;`;
+check(restlessRegions(before).length === 1, 'live regions: a clock reached through {line} inside a role={… \'status\' …} region is not found');
+check(restlessRegions('const thought = useLiveThought(l, id);\nreturn <p aria-live="polite">{thought}</p>;').length === 1, 'live regions: the live thought shown in an aria-live region is not found');
+check(restlessRegions('function Tick() {\n  return <b><Clock from={1} /></b>;\n}\nreturn <div role="status" aria-live="polite"><Tick /></div>;').length === 1, 'live regions: a clock inside a component of the same file is not found');
+check(restlessRegions('return <span className="w"><span role="status">{said}</span> · <Elapsed from={a} /></span>;').length === 0, 'live regions: a clock beside a region, outside it, is taken for one inside');
+check(restlessRegions('return <div aria-live="off"><Clock from={a} /></div>;').length === 0, 'live regions: aria-live="off" is taken for a live region');
+check(restlessRegions('return <div role="status"><div role="status">x</div></div>;\nconst y = <Elapsed from={a} />;').length === 0, 'live regions: a region nested in one of the same tag runs past its own end');
+for (const file of files.filter((f) => f.endsWith('.tsx'))) {
+  const rel = relative(root, file);
+  for (const { line, why } of liveRegions(readFileSync(file, 'utf8')))
+    check(!why, `${rel}:${line} a live region holds ${why}; it would be read out over and over. Keep only the state in the region and show the rest beside it, outside it (as CallBar does with its clock)`);
 }
 
 // 3: inline styles in the pages.

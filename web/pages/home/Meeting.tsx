@@ -452,20 +452,27 @@ function MeetingRoom({ id }: { id: string }) {
             keepTitle.current = false;
           }}
         />
-        <span className="mt-when muted small" role="status">
-          {live ? (
-            hear === 'on' ? (
-              <>
-                {t('Listening', 'يستمع')} · <Elapsed from={m.startedAt} />
-              </>
-            ) : hear === 'starting' ? (
-              t('Getting ready…', 'جارٍ التجهيز…')
+        {/* The live region holds the state word only; the clock beside it would be read out every second. */}
+        <span className="mt-when muted small">
+          <span role="status">
+            {live ? (
+              hear === 'on' ? (
+                t('Listening', 'يستمع')
+              ) : hear === 'starting' ? (
+                t('Getting ready…', 'جارٍ التجهيز…')
+              ) : (
+                t('Not listening', 'لا يستمع')
+              )
             ) : (
-              t('Not listening', 'لا يستمع')
-            )
-          ) : (
+              <>
+                {t('Ended', 'انتهى')} · {duration(Date.parse(m.endedAt || m.startedAt) - Date.parse(m.startedAt))}
+              </>
+            )}
+          </span>
+          {live && hear === 'on' && (
             <>
-              {t('Ended', 'انتهى')} · {duration(Date.parse(m.endedAt || m.startedAt) - Date.parse(m.startedAt))}
+              {' · '}
+              <Elapsed from={m.startedAt} />
             </>
           )}
         </span>
