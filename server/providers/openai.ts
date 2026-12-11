@@ -11,6 +11,8 @@ export interface WireOpts {
   url: string;
   headers: Record<string, string>;
   label: string;
+  /** The connection's id: what a refused setting is remembered by (never the URL or the name, which other accounts share). */
+  connId: string;
   /** 'openai' sends max_completion_tokens; others send max_tokens. */
   flavor?: 'openai' | 'compat';
   streamUsage?: boolean;
@@ -209,6 +211,9 @@ function respInput(msgs: ChatMessage[]) {
   return input;
 }
 
+/** Each connection (by id) and model that refused reasoning.summary: later requests are sent without it (until a restart). */
+const noSummary = new Set<string>();
+
 export async function* responsesStream(req: ChatRequest, o: WireOpts): AsyncGenerator<StreamEvent> {
   const body: Record<string, any> = { model: o.model || req.model, input: respInput(req.messages), stream: true, store: o.store ?? false };
   const instructions = systemText(req.messages);
@@ -217,18 +222,26 @@ export async function* responsesStream(req: ChatRequest, o: WireOpts): AsyncGene
   if (fns.length) body.tools = o.plan ? [{ type: 'namespace', name: 'sullam', description: 'Sullam workspace: library, records, desks and drafts.', tools: fns }] : fns;
   if (req.temperature != null && !o.plan) body.temperature = req.temperature;
   if (req.maxTokens && !o.plan) body.max_output_tokens = req.maxTokens;
-  if (req.effort) body.reasoning = { effort: req.effort };
+  // OpenAI sends a summary of the reasoning only when asked (reasoning.summary); it is what moves the line
+  // under the question while the model thinks. Some organisations and gateways refuse it: it is then dropped
+  // on its own, the thinking level stays, and the connection is not asked again. Other vendors on this wire
+  // (xAI) are not asked.
+  const summaryKey = `${o.connId}|${body.model}`;
+  const summary = !!req.thinkingSummary && o.flavor === 'openai' && req.effort !== 'none' && !noSummary.has(summaryKey);
+  if (req.effort) body.reasoning = { effort: req.effort, ...(summary ? { summary: 'auto' } : {}) };
   if (o.keepReasoning) body.include = ['reasoning.encrypted_content'];
   if (o.cacheKey && req.cacheKey) body.prompt_cache_key = req.cacheKey;
 
   let toolTries = 0;
+  const dropped: string[] = [];
   const { res, ctl } = await openStream(o.url, {
     headers: o.headers,
     body,
     signal: req.signal,
     label: o.label,
+    dropped,
     // A ChatGPT plan must keep store:false, so it is never dropped there.
-    ...(o.plan ? { droppable: ['reasoning', 'include', 'prompt_cache_key'] } : {}),
+    ...(o.plan ? { droppable: ['reasoning.summary', 'reasoning', 'include', 'prompt_cache_key'] } : {}),
     // The plan route's tool rules are still in preview: if it refuses the namespace, send the tools
     // ungrouped; if it refuses those too, answer without tools rather than not at all.
     onReject: o.plan
@@ -241,6 +254,7 @@ export async function* responsesStream(req: ChatRequest, o: WireOpts): AsyncGene
         }
       : undefined,
   });
+  if (dropped.includes('reasoning.summary')) noSummary.add(summaryKey);
   const byItem = new Map<string, PendingCall>();
   const order: PendingCall[] = [];
   const reasoningItems: any[] = [];
@@ -275,6 +289,10 @@ export async function* responsesStream(req: ChatRequest, o: WireOpts): AsyncGene
       case 'response.reasoning_summary_text.delta':
       case 'response.reasoning_text.delta':
         if (j.delta) yield { type: 'reasoning', delta: j.delta };
+        break;
+      case 'response.reasoning_summary_part.added':
+        // A summary comes in parts, each a short paragraph: keep them apart.
+        if (j.summary_index > 0) yield { type: 'reasoning', delta: '\n\n' };
         break;
       case 'response.output_item.added':
         if (j.item?.type === 'function_call') slotFor(j.item.id || j.item.call_id, j.item);
@@ -432,6 +450,7 @@ function family(kind: 'openai' | 'xai' | 'openai-compatible', label: string, def
         url: joinUrl(base, api === 'chat' ? 'chat/completions' : 'responses'),
         headers,
         label: conn.name || label,
+        connId: conn.id,
         flavor: kind === 'openai' ? 'openai' : 'compat',
         streamUsage: conn.extra?.streamUsage !== false,
         keepReasoning: kind === 'openai' && conn.extra?.keepReasoning !== false,

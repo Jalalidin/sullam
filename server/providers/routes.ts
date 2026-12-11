@@ -162,8 +162,9 @@ export function modelRoutes() {
     if (typeof body.userPicker === 'boolean') next.userPicker = body.userPicker;
     if (typeof body.personalKeys === 'boolean') next.personalKeys = body.personalKeys;
     if (typeof body.planSignIn === 'boolean') next.planSignIn = body.planSignIn;
+    if (typeof body.showThinking === 'boolean') next.showThinking = body.showThinking;
     setSetting('models_policy', next);
-    changed(c.get('user').id, 'models.policy.changed', 'models_policy', `Model choices: picker ${next.userPicker ? 'on' : 'off'}, personal accounts ${next.personalKeys ? 'allowed' : 'off'}, own subscriptions ${next.planSignIn ? 'allowed' : 'off'}.`, next);
+    changed(c.get('user').id, 'models.policy.changed', 'models_policy', `Model choices: picker ${next.userPicker ? 'on' : 'off'}, personal accounts ${next.personalKeys ? 'allowed' : 'off'}, own subscriptions ${next.planSignIn ? 'allowed' : 'off'}, thinking ${next.showThinking ? 'shown' : 'not shown'}.`, next);
     return c.json({ policy: next });
   });
 

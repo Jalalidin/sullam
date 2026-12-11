@@ -23,8 +23,11 @@ export interface ModelsPolicy {
   // runs on the person's own computer; SULLAM_PLAN_SIGNIN=1 turns it on for a server one person runs locally.
   // It must stay off on a shared server: the tools there would be signed in as one person and used by all.
   planSignIn: boolean;
+  // Models are asked for a summary of their thinking, shown under the question while they work (router.ts,
+  // showsThinking). On by default; Gemini bills its thought summaries as output.
+  showThinking: boolean;
 }
-export const getModelsPolicy = (): ModelsPolicy => ({ userPicker: false, personalKeys: true, planSignIn: config.desktop || process.env.SULLAM_PLAN_SIGNIN === '1', ...getSetting<Partial<ModelsPolicy>>('models_policy', {}) });
+export const getModelsPolicy = (): ModelsPolicy => ({ userPicker: false, personalKeys: true, planSignIn: config.desktop || process.env.SULLAM_PLAN_SIGNIN === '1', showThinking: true, ...getSetting<Partial<ModelsPolicy>>('models_policy', {}) });
 
 export type SafeConnection = ReturnType<typeof safeConnection>;
 

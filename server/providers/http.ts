@@ -174,6 +174,33 @@ export interface RequestInit2 {
   signal?: AbortSignal;
   label: string;
   timeoutMs?: number;
+  /** openStream adds each setting it dropped because the vendor refused it, so the caller can stop sending it. */
+  dropped?: string[];
+}
+
+/**
+ * The settings a model may refuse, each dropped on its own when the refusal names it. A name with a dot
+ * is a field inside another ('reasoning.summary'): it comes before its parent, so a refused summary is
+ * dropped and the thinking level stays. openStream drops at most three per request, so on a strict gateway a
+ * refused summary uses one of them; the adapter remembers it (init.dropped) and does not send it again.
+ */
+export const DROPPABLE = ['temperature', 'reasoning.summary', 'reasoning', 'reasoning_effort', 'stream_options', 'include', 'max_completion_tokens', 'store', 'prompt_cache_key'];
+
+/** Whether the body has the field `key` names ('a' or 'a.b'). */
+function hasField(body: Record<string, any>, key: string): boolean {
+  const [top, sub] = key.split('.');
+  if (!(top in body)) return false;
+  return !sub || (!!body[top] && typeof body[top] === 'object' && sub in body[top]);
+}
+
+/** Takes that field out, without changing the object the caller built. */
+function dropField(body: Record<string, any>, key: string) {
+  const [top, sub] = key.split('.');
+  if (!sub) delete body[top];
+  else {
+    const { [sub]: _drop, ...rest } = body[top];
+    body[top] = rest;
+  }
 }
 
 /** Opens a streaming POST. Retries once per parameter the model refuses (temperature, reasoning ...). */
@@ -183,7 +210,7 @@ export async function openStream(
 ): Promise<{ res: Response; ctl: CallCtl }> {
   assertEgress(url);
   const body = { ...init.body };
-  const droppable = init.droppable ?? ['temperature', 'reasoning', 'reasoning_effort', 'stream_options', 'include', 'max_completion_tokens', 'store', 'prompt_cache_key'];
+  const droppable = init.droppable ?? DROPPABLE;
   for (let attempt = 0; ; attempt++) {
     const ctl = startCall(init.signal);
     let res: Response;
@@ -204,13 +231,14 @@ export async function openStream(
     ctl.end();
     const err = await httpError(res, init.label);
     const refused = attempt < 3 && (res.status === 400 || res.status === 422);
-    const bad = refused ? droppable.find((k) => k in body && err.body.includes(k)) : undefined;
+    const bad = refused ? droppable.find((k) => hasField(body, k) && err.body.includes(k)) : undefined;
     if (!bad) {
       if (refused && init.onReject?.(body, err.body)) continue;
       throw err;
     }
     if (bad === 'max_completion_tokens') body.max_tokens = body.max_completion_tokens;
-    delete body[bad];
+    init.dropped?.push(bad);
+    dropField(body, bad);
   }
 }
 

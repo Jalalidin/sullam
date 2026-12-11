@@ -1197,7 +1197,7 @@ async function runLoop(rt: Runtime, st: LoopState) {
         const release = await takeSlot(rt.abort.signal);
         mark(rt, 'model');
         try {
-          for await (const ev of chatStream(d, { messages, tools: lastTurn && !appendOnly ? undefined : specs, ...(rt.deferred?.length ? { alsoKnown: rt.deferred } : {}), ...(lastTurn && appendOnly ? { toolChoice: 'none' as const } : {}), maxTokens: outputCap(d), signal: rt.abort.signal, cacheKey, cache: saver, cacheAt: st.userAt - 1, effort, session: helper && d.connection.kind === 'cli-plan' ? undefined : `job:${job.id}`, ...(planThread(rt) ? { thread: planThread(rt)! } : {}), use: useOf(rt, job.origin === 'chat' ? 'chat' : job.origin) })) {
+          for await (const ev of chatStream(d, { messages, tools: lastTurn && !appendOnly ? undefined : specs, ...(rt.deferred?.length ? { alsoKnown: rt.deferred } : {}), ...(lastTurn && appendOnly ? { toolChoice: 'none' as const } : {}), maxTokens: outputCap(d), signal: rt.abort.signal, cacheKey, cache: saver, cacheAt: st.userAt - 1, effort, thinkingSummary: true, session: helper && d.connection.kind === 'cli-plan' ? undefined : `job:${job.id}`, ...(planThread(rt) ? { thread: planThread(rt)! } : {}), use: useOf(rt, job.origin === 'chat' ? 'chat' : job.origin) })) {
             if (ev.type === 'reasoning') {
               // Thinking the model shows is passed on as it comes, so the line under the question is not still.
               if (ev.delta && !text) {

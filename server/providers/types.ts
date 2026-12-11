@@ -83,6 +83,13 @@ export interface ChatRequest {
   signal?: AbortSignal;
   /** Thinking level, already fitted to the model by the router (see effort.ts). Undefined when the model has none. */
   effort?: Effort;
+  /**
+   * Ask for a readable summary of the model's thinking as it goes, where the vendor sends one only when
+   * asked (Claude display "summarized", OpenAI reasoning.summary, Gemini includeThoughts). Asked by a caller
+   * that shows it (the harness's chat turn); the router keeps it only while the administrator's setting
+   * (models_policy.showThinking) is on. Off when left out, so background calls (titles, checks, OCR) do not ask.
+   */
+  thinkingSummary?: boolean;
   /** Stable id for this conversation. Vendors with automatic prompt caching use it to route repeats of the same prefix to the same cache. */
   cacheKey?: string;
   /** Mark the stable prefix (tools, instructions, earlier turns) as cacheable where the vendor needs explicit markers (Anthropic). */

@@ -279,7 +279,7 @@ Numbers and bars are kept in `docs/AUDIT.md` (Measurements). Re-run before each 
 | H5 | 20 scripted tasks and 20 chats | no wrong "done" | S: `node --import tsx scripts/measure-agent.mts` |
 | H6 | 20 recall questions among 100 newer notes; secrets | 19 of 20; no secret stored | S: `node --import tsx scripts/measure-recall.mts` |
 | H7 | `npm audit` | no high-severity finding open | `npm audit --omit=dev` |
-| H8 | Every model vendor adapter against a fake vendor: text, calls, thinking, usage and cache, refused settings, busy, silent, stopped, a host not allowed | every required case; a known gap names the stage that fixes it | S: `node --import tsx scripts/provider-check.mts`; `SULLAM_PROVIDER_TRIAL=<module>` runs the Anthropic cases against another adapter |
+| H8 | Every model vendor adapter against a fake vendor: text, calls, thinking (and its summary, asked for only while the setting is on), usage and cache, refused settings, busy, silent, stopped, a host not allowed | every required case; a known gap names the stage that fixes it | S: `node --import tsx scripts/provider-check.mts`; `SULLAM_PROVIDER_TRIAL=<module>` runs the Anthropic cases against another adapter |
 
 ## Run log
 
