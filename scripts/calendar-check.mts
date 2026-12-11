@@ -35,6 +35,7 @@ check('Saturday–Sunday: "every working day (Monday to Friday)", as before', d(
 check('Friday–Saturday: "every working day (Sunday to Thursday)" in both languages', d('30 7 * * 0-4', 'en', FRI_SAT) === 'Every working day (Sunday to Thursday) at 07:30' && d('30 7 * * 0-4', 'ar', FRI_SAT) === 'كل يوم عمل (من الأحد إلى الخميس) الساعة 07:30', [d('30 7 * * 0-4', 'en', FRI_SAT), d('30 7 * * 0-4', 'ar', FRI_SAT)]);
 check('Monday to Friday where the weekend is Friday–Saturday is not called working days', d('30 7 * * 1-5', 'en', FRI_SAT) === 'Every Monday to Friday at 07:30' && d('30 7 * * 1-5', 'ar', FRI_SAT) === 'كل يوم من الاثنين إلى الجمعة الساعة 07:30', [d('30 7 * * 1-5', 'en', FRI_SAT), d('30 7 * * 1-5', 'ar', FRI_SAT)]);
 check('Sunday to Thursday where the weekend is Saturday–Sunday reads by its days', d('30 7 * * 0-4', 'en') === 'Every Sunday to Thursday at 07:30', d('30 7 * * 0-4', 'en'));
+check('all seven days read as every day', d('30 7 * * 0-6', 'en') === 'Every day at 07:30' && d('30 7 * * 0-6', 'ar') === 'كل يوم الساعة 07:30', [d('30 7 * * 0-6', 'en'), d('30 7 * * 0-6', 'ar')]);
 check('a list of days still reads as before', d('0 9 * * 1,3', 'en') === 'Every Monday and Wednesday at 09:00' && d('0 9 * * 0', 'ar') === 'كل يوم أحد الساعة 09:00', [d('0 9 * * 1,3', 'en'), d('0 9 * * 0', 'ar')]);
 
 // ---- 2. a pack whose weekend is Friday and Saturday -----------------------------------------------------
@@ -81,7 +82,7 @@ for (let i = 0; i < 7; i++) {
 }
 check('the briefing never runs on Friday or Saturday', same(days, [4, 0, 1, 2, 3, 4, 0]), days);
 // No schedule builder keeps its own Monday to Friday.
-const hardcoded = ['server/resident/when.ts', 'server/routines/draft.ts', 'server/routines/tools.ts', 'server/proactive/engine.ts', 'server/routines/describe.ts'].filter((f) => /\* \* 1-5|'1-5'/.test(fs.readFileSync(path.join(ROOT, f), 'utf8')));
+const hardcoded = ['server/resident/when.ts', 'server/routines/draft.ts', 'server/routines/tools.ts', 'server/proactive/engine.ts', 'server/routines/describe.ts', 'web/pages/routines/Editor.tsx'].filter((f) => /\* \* 1-5|'1-5'/.test(fs.readFileSync(path.join(ROOT, f), 'utf8')));
 check('no schedule builder hard-codes Monday to Friday', !hardcoded.length, hardcoded);
 
 console.log(failures ? `\n${failures} calendar check(s) failed` : '\nAll calendar checks passed');

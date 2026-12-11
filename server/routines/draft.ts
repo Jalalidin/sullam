@@ -445,6 +445,7 @@ function schemaPrompt() {
   const tpls = listTemplates()
     .map((t) => `${t.id} (${t.title.en})`)
     .join(', ');
+  const week = workingWeek();
   return `You turn a description of a workplace automation into JSON for ${orgName('en')}. Return one JSON object only:
 {"name":{"en":"","ar":""},"trigger":{"type":"event|schedule|webhook|manual","module":"","entity":"","on":"created|updated|status_changed","to":"<status id>","cron":"m h dom mon dow"},
 "check":[{"field":"","op":"eq|neq|empty|not_empty|gt|lt|contains|in|within_days|older_than_days","value":""}],
@@ -453,7 +454,7 @@ Any step except check may carry "when":[<conditions>] to run only for some recor
 Lists and fields:
 ${lists}
 Message templates: ${tpls}
-Use only these ids. Schedules are in Asia/Dubai time. Arabic must be natural Modern Standard Arabic.`;
+Use only these ids. Schedules are in Asia/Dubai time. Working days are ${week.text.en}: "every working day" or "weekdays" is day-of-week ${week.cron}, and "every week" is day ${week.first}. Arabic must be natural Modern Standard Arabic.`;
 }
 
 function firstJson(text: string) {

@@ -129,6 +129,7 @@ export function describeCron(cron: string | undefined, lang: Lang, weekend: numb
   const at = `${pad(h)}:${pad(m)}`;
   if (dom === '*' && dow === '*') return lang === 'ar' ? `كل يوم الساعة ${at}` : `Every day at ${at}`;
   const days = dom === '*' ? cronDowDays(dow) : null;
+  if (days?.length === 7) return lang === 'ar' ? `كل يوم الساعة ${at}` : `Every day at ${at}`;
   if (days && cronDays(days) === workingDaysCron(weekend)) {
     return lang === 'ar' ? `كل يوم عمل (${workingWeekText('ar', weekend)}) الساعة ${at}` : `Every working day (${workingWeekText('en', weekend)}) at ${at}`;
   }

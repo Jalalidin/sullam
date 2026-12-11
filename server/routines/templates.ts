@@ -56,7 +56,7 @@ export const getTemplate = (id: string) => listTemplates().find((t) => t.id === 
 /** Working days an applicant has to reply to a request for information; the desks' letters use the same. */
 export const RESPOND_WORKING_DAYS = 15;
 
-/** Adds n working days (Monday to Friday). */
+/** Adds n working days, skipping the working calendar's weekend and holidays. */
 export function addWorkingDays(from: Date, n: number) {
   const day = new Intl.DateTimeFormat('en-CA', { timeZone: 'Asia/Dubai', year: 'numeric', month: '2-digit', day: '2-digit' }).format(from);
   // Noon in Dubai, so the long date never slips a day whatever the server's time zone.
