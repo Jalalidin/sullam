@@ -55,7 +55,8 @@ export function ShortcutsHost() {
       ],
     },
     {
-      title: t('On an approval card', 'في بطاقة موافقة'),
+      // Only the Activity page's cards take ⌘↵; the approval cards in a chat or a job do not, so the place is named.
+      title: t('On the Activity page, in a card that needs your OK', 'في صفحة النشاط، في بطاقة تحتاج موافقتك'),
       rows: [[[MOD, 'Enter'], t('Approve the card you are on; move to it with Tab first', 'الموافقة على البطاقة التي أنت فيها؛ انتقل إليها بمفتاح Tab أولًا')]],
     },
     {

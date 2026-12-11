@@ -252,9 +252,14 @@ export function Briefing({ compact }: { compact?: boolean } = {}) {
     const text = lang === 'ar' ? `لاحظ سُلّم: ${tx(f.title)}. ${tx(f.why)}${ev ? ` (${ev})` : ''}. ما الذي تقترحه؟` : `Sullam noticed: ${tx(f.title)}. ${tx(f.why)}${ev ? ` (${ev})` : ''}. What do you suggest?`;
     navigate(`/?prompt=${encodeURIComponent(text)}&send=1`);
   };
+  // Takes the person to a card and moves the focus into it (to its Approve button, when that can be pressed),
+  // so the card that looks selected is the one ⌘↵ acts on. Focus already inside the card (a letter being
+  // edited) stays where it is.
   const jump = (id: string) => {
-    setArmed(id);
-    document.getElementById(`ap-${id}`)?.scrollIntoView({ behavior: 'smooth', block: 'center' });
+    const card = document.getElementById(`ap-${id}`);
+    if (!card) return;
+    card.scrollIntoView({ behavior: 'smooth', block: 'center' });
+    if (!card.contains(document.activeElement)) card.querySelector<HTMLButtonElement>('.ap-btns .btn.primary:not(:disabled)')?.focus({ preventScroll: true });
   };
 
   const orb: OrbState = s.stop ? 'stopped' : approvals.length ? 'waiting' : 'watching';
@@ -590,7 +595,7 @@ function ApprovalCard({ f, busy, armed, onArm, onDisarm, onAct, onDiscuss, onEdi
   return (
     <article
       id={`ap-${f.id}`}
-      data-approval={f.id /* APPROVAL_ATTR: the ⌘↵ shortcut approves the card that holds focus */}
+      {...{ [APPROVAL_ATTR]: f.id } /* the ⌘↵ shortcut finds the card that holds focus by this attribute */}
       className={cx('ap', `sev-${f.severity}`, drafted && 'drafted', armed && 'armed', isBusy && 'busy', edit.editing && 'editing')}
       onFocusCapture={() => {
         setWithin(true);
