@@ -11,7 +11,7 @@ import * as R from './store.ts';
 import { pause, runNow, submit } from './router.ts';
 import { syncSchedules } from './schedule.ts';
 import { check, readWatch, sources } from './watchers.ts';
-import { localOf, localToDate, readWhen } from './when.ts';
+import { dayBounds, localOf, localToDate, readWhen } from './when.ts';
 import { goalView, stateOf, ticketView, agentNeeds } from './status.ts';
 import { connectTelegram, disconnectTelegram, newPairCode, reachView, ReachError, setForward } from './telegram.ts';
 import { TEMPLATES } from './templates.ts';
@@ -87,9 +87,10 @@ residentRouter.get('/sources', (c) => c.json(sources(c.get('user').id)));
 residentRouter.get('/today', (c) => {
   const u = c.get('user');
   const now = new Date();
-  const start = localToDate(`${localOf(now).date}T00:00`)!;
-  const dayStart = start.toISOString();
-  const dayEnd = new Date(start.getTime() + 86_400_000).toISOString();
+  // From this midnight to the next, by the clock on the wall: a day when the clocks change is 23 or 25 hours.
+  const bounds = dayBounds(localOf(now).date);
+  const dayStart = bounds.start.toISOString();
+  const dayEnd = bounds.end.toISOString();
   const events = recentNotices(u.id, new Date(now.getTime() - 30 * 86_400_000).toISOString())
     .filter((n) => n.kind === 'event' && n.status === 'added' && n.detail.start >= dayStart && n.detail.start < dayEnd)
     .sort((a, b) => a.detail.start.localeCompare(b.detail.start))

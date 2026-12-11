@@ -76,11 +76,11 @@ const { BUILTIN_CONNECTION } = await import('../server/providers/service.ts');
 const AG = await import('../server/resident/agents.ts');
 const N = await import('../server/resident/notices.ts');
 const NT = await import('../server/resident/notice.ts');
-const { localOf, localToDate } = await import('../server/resident/when.ts');
+const { addDays, dayBounds, localOf, localToDate, TIME_ZONE } = await import('../server/resident/when.ts');
 const RM = await import('../server/resident/remind.ts');
 const L = await import('../server/resident/long-store.ts');
 const { subscribe } = await import('../server/events.ts');
-const day = (n: number) => localOf(new Date(Date.now() + n * 86_400_000)).date;
+const day = (n: number) => addDays(localOf(new Date()).date, n);
 
 let failures = 0;
 function check(label: string, ok: boolean, extra?: any) {
@@ -867,6 +867,45 @@ let approveTicket: any;
   check('Undo on the phone cancels it', undoAnswer?.text === 'تم التراجع', undoAnswer);
   await raw(ME, 'POST', '/api/resident/reach/telegram/off');
   delete process.env.SULLAM_OSASCRIPT;
+}
+
+// Days by the calendar, in any time zone (npm run test:core runs this file again under TZ=Asia/Dubai and
+// TZ=America/New_York): a day when the clocks change is 23 or 25 hours long, and "tomorrow" is the next date.
+{
+  // A zone Node does not know runs on UTC without a word; this says so. Names are compared as Node spells them (Asia/Kolkata is Asia/Calcutta).
+  const named = (zone: string) => {
+    try {
+      return new Intl.DateTimeFormat('en', { timeZone: zone }).resolvedOptions().timeZone;
+    } catch {
+      return null;
+    }
+  };
+  const given = /^[A-Za-z_]+(\/[\w+-]+)*$/.test(process.env.TZ || '') ? process.env.TZ! : null;
+  check('this run is in the time zone it was given', !given || named(given) === TIME_ZONE, { TZ: process.env.TZ, TIME_ZONE });
+  const hours = (date: string, tz = TIME_ZONE) => {
+    const b = dayBounds(date, tz);
+    return (b.end.getTime() - b.start.getTime()) / 3_600_000;
+  };
+  check('a day steps by date: over a month, a year and a leap day, and back', addDays('2026-01-31', 1) === '2026-02-01' && addDays('2026-12-31', 1) === '2027-01-01' && addDays('2028-02-28', 1) === '2028-02-29' && addDays('2026-03-01', -1) === '2026-02-28' && addDays('2026-11-01', 7) === '2026-11-08');
+  const ny = dayBounds('2026-03-08', 'America/New_York');
+  check('in New York 8 March 2026 runs from local midnight to the next, 23 hours; 1 November is 25; Dubai keeps 24', ny.start.toISOString() === '2026-03-08T05:00:00.000Z' && ny.end.toISOString() === '2026-03-09T04:00:00.000Z' && hours('2026-11-01', 'America/New_York') === 25 && hours('2026-03-09', 'America/New_York') === 24 && hours('2026-03-08', 'Asia/Dubai') === 24, [ny, hours('2026-11-01', 'America/New_York')]);
+
+  // This run's own zone: its short and long day this year if it has them (any day where it has none).
+  const year = Array.from({ length: 365 }, (_, i) => addDays('2026-01-01', i)).map((d) => ({ d, h: hours(d) }));
+  const short = year.find((x) => x.h < 24)?.d ?? '2026-03-08';
+  const long = year.find((x) => x.h > 24)?.d ?? '2026-11-01';
+  const at = (local: string) => localToDate(local)!;
+  const s1 = RM.snoozeUntil('tomorrow', at(`${long}T00:30`));
+  const s2 = RM.snoozeUntil('tomorrow', at(`${addDays(short, -1)}T23:30`));
+  check(`"Tomorrow" is the next date at nine, also next to a clock change (${TIME_ZONE}: ${short}, ${long})`, localOf(s1).date === addDays(long, 1) && localOf(s1).time === '09:00' && localOf(s2).date === short && localOf(s2).time === '09:00', [s1, s2]);
+  const event = (title: string, local: string) => N.insertNotice({ userId: ME, threadId: null, jobId: null, kind: 'event', title, detail: { start: at(local).toISOString(), end: new Date(at(local).getTime() + 1_800_000).toISOString(), minutes: 30 }, source: 'chat', status: 'added' });
+  const late = event('Zone: late on the long day', `${long}T23:30`);
+  const lateShort = event('Zone: late on the short day', `${short}T23:30`);
+  const next = event('Zone: just after the short day', `${addDays(short, 1)}T00:30`);
+  const onLong = RM.briefItems(ME, at(`${long}T12:00`)).map((x) => x.text);
+  const onShort = RM.briefItems(ME, at(`${short}T12:00`)).map((x) => x.text);
+  check("the brief's day is midnight to midnight, also when the clocks change", onLong.includes(late.title) && onShort.includes(lateShort.title) && !onShort.includes(next.title), { onLong, onShort });
+  for (const n of [late, lateShort, next]) N.setNotice(n.id, { status: 'undone' });
 }
 
 // 13. Reminding: due reminders reach the screen and the phone, quiet hours hold them, a cap bounds pushes,

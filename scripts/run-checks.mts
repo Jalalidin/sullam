@@ -2,7 +2,8 @@
 // afterwards so a busy machine cannot make them fail, and lists every failure at the end instead of
 // stopping at the first. Each check script keeps its own throwaway data folder; here they all land in one
 // scratch folder that is removed when the run ends, so nothing piles up in the system's temporary folder.
-// Usage: node --import tsx scripts/run-checks.mts [--full] [--jobs N] [--only name,name] [--verbose] [--keep]
+// Usage: node --import tsx scripts/run-checks.mts [--full] [--jobs N] [--only name,name] [--tz Zone] [--verbose] [--keep]
+//   --tz Europe/London   runs the picked checks on that time zone's clock (the steps that name a zone keep theirs)
 //   npm run test:core   the core checks
 //   npm test            the core checks, plus the ladder and any organisation's own pack in packs/ (git-ignored)
 import { spawn } from 'node:child_process';
@@ -27,11 +28,15 @@ interface Step {
    * refuse /var, where macOS keeps temporary folders). Left out on any other system, and the run says so.
    */
   mac?: boolean;
+  /** Runs on this time zone's clock (TZ), not the computer's, so "today", quiet hours and reminders are checked off UTC too. */
+  tz?: string;
 }
 
 const FAST = { SULLAM_DEMO_FAST: '1' };
 const tsx = (file: string, ...rest: string[]) => ['--import', 'tsx', file, ...rest];
 const check = (name: string, o: Partial<Step> = {}): Step => ({ name, args: tsx(`scripts/${name}.mts`), env: FAST, ...o });
+// The same check again on another clock: one zone with no daylight saving, one with it.
+const inZone = (name: string, tz: string): Step => ({ ...check(name), name: `${name}@${tz.split('/').pop()}`, tz });
 
 // A pack made for one organisation: any folder in packs/ other than the two samples. Such packs are
 // git-ignored and stay on the computer that builds for that organisation; --full walks each one found.
@@ -54,6 +59,8 @@ const STEPS: Step[] = [
   check('mission-check'),
   check('ready-check'),
   check('resident-check'),
+  inZone('resident-check', 'Asia/Dubai'),
+  inZone('resident-check', 'America/New_York'),
   check('agent-chat-check'),
   check('mcp-local-check'),
   check('browser-check'),
@@ -124,6 +131,20 @@ process.on('exit', () => {
 });
 for (const sig of ['SIGINT', 'SIGTERM'] as const) process.on(sig, () => process.exit(130));
 const only = opt('--only')?.split(',').map((s) => s.trim());
+const tz = opt('--tz');
+// A zone Node does not know would quietly run on UTC instead, so it is refused here.
+const knownZone = (zone: string) => {
+  try {
+    new Intl.DateTimeFormat('en', { timeZone: zone });
+    return true;
+  } catch {
+    return false;
+  }
+};
+if (tz !== undefined && !knownZone(tz)) {
+  console.error(`Unknown time zone: ${tz}. Give one like Asia/Dubai or Europe/London.`);
+  process.exit(2);
+}
 const jobs = Math.max(1, Number(opt('--jobs')) || Math.min(6, Math.max(2, os.cpus().length - 2)));
 const picked = STEPS.filter((s) => (only ? only.includes(s.name) : full || !s.full));
 if (only && picked.length !== only.length) {
@@ -149,7 +170,8 @@ function run(step: Step): Promise<Result> {
   return new Promise((resolve) => {
     // No check ever fetches the real voice models by itself (voice-ready-check uses a stand-in and its own switch),
     // and none sees the provider keys in this shell: each runs as on a computer with no AI key (see kit.mts).
-    const env = { SULLAM_VOICE_AUTO_FETCH: '0', ...dropProviderKeys({ ...process.env }), TMPDIR: scratch, TMP: scratch, TEMP: scratch, ...step.env };
+    const zone = step.tz || tz;
+    const env = { SULLAM_VOICE_AUTO_FETCH: '0', ...dropProviderKeys({ ...process.env }), TMPDIR: scratch, TMP: scratch, TEMP: scratch, ...step.env, ...(zone ? { TZ: zone } : {}) };
     const child = spawn(process.execPath, step.args, { cwd: ROOT, env, stdio: ['ignore', 'pipe', 'pipe'] });
     let out = '';
     child.stdout.on('data', (d) => (out += d));

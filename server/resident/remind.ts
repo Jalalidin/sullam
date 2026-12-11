@@ -10,7 +10,7 @@ import * as N from './notices.ts';
 import { getPrefs } from './prefs.ts';
 import { registerPhoneAction } from './telegram.ts';
 import { inQuiet } from './reach.ts';
-import { localOf, localToDate } from './when.ts';
+import { addDays, dayBounds, localOf, localToDate } from './when.ts';
 
 export { inQuiet, pushesToday, takePush } from './reach.ts';
 
@@ -49,7 +49,7 @@ export function cancelReminder(userId: string, id: string) {
 /** The next sensible "later": an hour from now, or tomorrow at nine. */
 export function snoozeUntil(choice: 'hour' | 'tomorrow', from = new Date()) {
   if (choice === 'hour') return new Date(from.getTime() + 3_600_000);
-  return localToDate(`${localOf(new Date(from.getTime() + 86_400_000)).date}T09:00`)!;
+  return localToDate(`${addDays(localOf(from).date, 1)}T09:00`)!;
 }
 export function snoozeReminder(userId: string, id: string, until: Date) {
   const r = mine(userId, id);
@@ -83,9 +83,9 @@ interface BriefItem {
 }
 /** Today's meetings and reminders in time order, then replies still owed, then what waits for an OK. */
 export function briefItems(userId: string, at = new Date()): BriefItem[] {
-  const today = localOf(at).date;
-  const dayStart = localToDate(`${today}T00:00`)!.toISOString();
-  const dayEnd = new Date(localToDate(`${today}T00:00`)!.getTime() + 86_400_000).toISOString();
+  const bounds = dayBounds(localOf(at).date);
+  const dayStart = bounds.start.toISOString();
+  const dayEnd = bounds.end.toISOString();
   const timed: BriefItem[] = [];
   for (const n of N.recentNotices(userId, new Date(at.getTime() - 30 * 86_400_000).toISOString())) {
     if (n.kind === 'event' && n.status === 'added' && n.detail.start >= dayStart && n.detail.start < dayEnd) timed.push({ at: n.detail.start, text: n.title });
@@ -112,9 +112,8 @@ export const setBriefSource = (fn: BriefSource) => (briefSource = fn);
 export async function briefItemsFull(userId: string, at = new Date()): Promise<BriefItem[]> {
   const base = briefItems(userId, at);
   if (!briefSource) return base;
-  const today = localOf(at).date;
-  const start = localToDate(`${today}T00:00`)!;
-  const more = await Promise.race([briefSource(userId, start.toISOString(), new Date(start.getTime() + 86_400_000).toISOString()).catch(() => []), new Promise<BriefItem[]>((r) => setTimeout(() => r([]), 5000))]);
+  const { start, end } = dayBounds(localOf(at).date);
+  const more = await Promise.race([briefSource(userId, start.toISOString(), end.toISOString()).catch(() => []), new Promise<BriefItem[]>((r) => setTimeout(() => r([]), 5000))]);
   if (!more.length) return base;
   // An event Sullam itself added to Apple Calendar is shown once.
   const seen = new Set(base.map((x) => `${x.text.toLowerCase()}|${x.at?.slice(0, 16) || ''}`));

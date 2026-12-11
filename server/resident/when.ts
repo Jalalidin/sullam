@@ -105,6 +105,18 @@ export function localToDate(local: string, tz = TIME_ZONE): Date | null {
   const d = new Date(ts);
   return Number.isNaN(d.getTime()) ? null : d;
 }
+/**
+ * The calendar date n days after a "2026-11-18" date (n may be negative). It steps by date, not by 24 hours,
+ * so a day when the clocks change (23 or 25 hours long) still counts as one day.
+ */
+export function addDays(date: string, n: number): string {
+  const [y, m, d] = date.split('-').map(Number);
+  return new Date(Date.UTC(y, m - 1, d + n)).toISOString().slice(0, 10);
+}
+/** The local midnight that starts a date and the one that starts the next: 23, 24 or 25 hours apart. */
+export function dayBounds(date: string, tz = TIME_ZONE) {
+  return { start: localToDate(`${date}T00:00`, tz)!, end: localToDate(`${addDays(date, 1)}T00:00`, tz)! };
+}
 /** A moment as this computer's wall clock: date, time and weekday. */
 export function localOf(at: Date | string | number, tz = TIME_ZONE) {
   const q = parts(new Date(at).getTime(), tz);
