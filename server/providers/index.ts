@@ -2,14 +2,16 @@
 // offline model. With bootstrapModels on, keys found in the environment become connections on
 // first start; a Grok or Gemini key that turns up later is connected on the start that first sees
 // it, so a voice call works without anyone pasting the key. Each key is taken once: a connection
-// removed afterwards stays removed. Nothing here touches the network at boot; "Test connection" is
-// the first call.
+// removed afterwards stays removed. While the organisation default is still the built-in offline model
+// and no admin has chosen one, the first model connected from a key becomes the default ("Auto" then
+// uses it; the offline model stays its fallback). Nothing here touches the network at boot; "Test
+// connection" is the first call.
 import { isDemo } from '../demoFlag.ts';
 import type { Feature } from '../feature.ts';
 import { config } from '../config.ts';
-import { get, getSetting, setSetting } from '../db.ts';
+import { all, get, getSetting, setSetting } from '../db.ts';
 import { record } from '../ledger.ts';
-import { registerAdapter, saveAlias, saveConnection, getConnection, scrubStoredUserinfo } from './store.ts';
+import { registerAdapter, saveAlias, saveConnection, getConnection, getAlias, listAliases, scrubStoredUserinfo } from './store.ts';
 import { demoAdapter } from './demo.ts';
 import { openaiAdapter, xaiAdapter, compatibleAdapter } from './openai.ts';
 import { azureAdapter } from './azure.ts';
@@ -64,6 +66,42 @@ function connectEnvKeys(first: boolean) {
     record({ actor: 'system', actorType: 'system', action: 'models.bootstrapped', subject: 'models', summary: `Connected from environment keys: ${added.join(', ')}. Cloud models are limited to internal data.` });
 }
 
+/** An admin made a model the organisation default themselves (Settings → AI models writes each change to the record). */
+function defaultChosenBefore() {
+  const rows = all<{ data_json: string | null }>("SELECT data_json FROM ledger WHERE action IN ('models.alias.added', 'models.alias.updated') AND actor_type = 'user'");
+  return rows.some((r) => {
+    try {
+      return JSON.parse(r.data_json || '{}')?.isDefault === true;
+    } catch {
+      return false;
+    }
+  });
+}
+
+/**
+ * Makes the first model connected from an environment key the organisation default for chat, so "Auto" answers
+ * with it rather than the offline model. Only while the default is still the built-in offline model (or there is
+ * none) and no admin has ever chosen a default: an admin's choice is kept on every start. The key must still be in
+ * the environment and its connection switched on. The alias keeps the offline model as its fallback, and stays
+ * limited to Internal data, so Confidential and Secret work still goes to the offline model, never the cloud.
+ */
+function preferEnvModel() {
+  if (!config.bootstrapModels) return;
+  const current = listAliases().find((a) => a.purpose === 'agent' && a.isDefault);
+  if (current && getConnection(current.connectionId)?.kind !== 'demo') return;
+  if (defaultChosenBefore()) return;
+  for (const b of ENV_KEYS) {
+    if (!process.env[b.env]?.trim()) continue;
+    const alias = getAlias(`al_env_${b.kind}`);
+    if (!alias || alias.owner || alias.purpose !== 'agent' || alias.connectionId !== b.id || !getConnection(b.id)?.enabled) continue;
+    saveAlias({ ...alias, isDefault: true });
+    const summary = `${b.name} (${alias.model}), connected from ${b.env}, is now the default model. The built-in offline model stays its fallback and still answers for Confidential and Secret data.`;
+    record({ actor: 'system', actorType: 'system', action: 'models.default.fromEnv', subject: alias.id, summary });
+    console.log(`[sullam] connected ${b.name} (${alias.model}) from ${b.env}; it is the default model`);
+    return;
+  }
+}
+
 function seedModels() {
   saveConnection({
     id: BUILTIN_CONNECTION,
@@ -92,5 +130,6 @@ export const feature: Feature = {
     scrubStoredUserinfo();
     // A data folder that already exists: a Grok or Gemini key this start is the first to see.
     connectEnvKeys(false);
+    preferEnvModel();
   },
 };
