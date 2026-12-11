@@ -161,7 +161,9 @@ check('on a team installation the record of the work stays, without the conversa
 {
   const { all: rows } = await import('../server/db.ts');
   const kept = rows<any>('SELECT * FROM outside_marks WHERE job_id = ?', a.jobId);
-  check('and the kept work still knows it read outside text, without the conversation’s id', outsideInThread(null, a.jobId) && kept.length === 1 && kept[0].thread_id === null, kept);
+  // The restored copy is a branch of the deleted conversation (it was kept from an edit), so it still reads
+  // the conversation's marks: the id stays on them until that copy goes too.
+  check('and the kept work still knows it read outside text, and so does the restored copy that branched from it', outsideInThread(null, a.jobId) && outsideInThread(keptId, null) && kept.length === 1 && kept[0].thread_id === a.threadId, kept);
 }
 const led = (await as(ADMIN, 'GET', '/api/ledger?limit=200')).entries || [];
 const entry = led.find((e: any) => e.action === 'thread.deleted');
