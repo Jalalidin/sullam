@@ -11,7 +11,7 @@ import { useNarrow } from '../lib/viewport.ts';
 import { cx, Icon, Modal } from '../ui/index.tsx';
 import { call, useCall, type CallState } from './call.ts';
 import { CallAsk } from './CallAsk.tsx';
-import { Clock, tail } from './CallBar.tsx';
+import { callMoment, Clock, tail } from './CallBar.tsx';
 import { useLook } from './look.ts';
 import { askingText } from './mic-help.ts';
 import { LookPicker } from './LookPicker.tsx';
@@ -31,19 +31,6 @@ function caption(s: CallState, t: (en: string, ar: string) => string): { text: s
   if (s.muted) return { text: t('Muted. Sullam cannot hear you.', 'مكتوم. لا يسمعك سُلّم.'), who: 'state' };
   if (s.status === 'thinking') return { text: t('Thinking…', 'يفكّر…'), who: 'state' };
   return { text: t('Listening', 'يستمع'), who: 'state' };
-}
-
-/** The moment in a word or two, for the screen reader's live region. It changes only when the call's state does:
- *  the clock and the words said and heard change all the time, and read out they would talk over the call's own
- *  voice, so they show on screen outside the region. */
-function moment(s: CallState, t: (en: string, ar: string) => string): string {
-  if (s.status === 'connecting') return s.asking ? t('Allow the microphone', 'اسمح بالميكروفون') : t('Connecting…', 'جارٍ الاتصال…');
-  if (s.paused) return t('Paused', 'متوقّف مؤقتًا');
-  if (s.waiting) return t('Needs you', 'بانتظارك');
-  if (s.status === 'speaking') return t('Speaking', 'يتحدّث');
-  if (s.muted) return t('Muted', 'مكتوم');
-  if (s.status === 'thinking') return t('Thinking…', 'يفكّر…');
-  return t('Listening', 'يستمع');
 }
 
 /** A vertical swipe on the call: down from the top of the full screen makes it smaller; on the phone's
@@ -166,7 +153,7 @@ export function CallScreen({ view }: { view: Exclude<CallView, 'bar'> }) {
         {presence}
         <div className="call-beside-text">
           <span className="sr-only" role="status">
-            {moment(s, t)}
+            {callMoment(s, t)}
           </span>
           <span className="call-who">
             {s.name}
@@ -175,7 +162,7 @@ export function CallScreen({ view }: { view: Exclude<CallView, 'bar'> }) {
               <Clock from={s.startedAt} />
             </span>
           </span>
-          <span className={cx('call-beside-line', cap.who)} dir="auto">
+          <span className={cx('call-beside-line', cap.who)} role="region" aria-label={t('Captions', 'الترجمة النصية')} dir="auto">
             {cap.text}
           </span>
           {(s.waiting || s.jobId) && <WorkChip s={s} onAsk={() => setAsking(true)} />}
@@ -229,9 +216,9 @@ export function CallScreen({ view }: { view: Exclude<CallView, 'bar'> }) {
       <div className="call-stage">{presence}</div>
 
       <span className="sr-only" role="status">
-        {moment(s, t)}
+        {callMoment(s, t)}
       </span>
-      <div className={cx('call-caption', cap.who)} dir="auto">
+      <div className={cx('call-caption', cap.who)} role="region" aria-label={t('Captions', 'الترجمة النصية')} dir="auto">
         {cap.text}
       </div>
       {free && <div className="call-note">{t('Google may review this call (free Gemini key).', 'قد تراجع Google هذه المكالمة (مفتاح Gemini مجاني).')}</div>}

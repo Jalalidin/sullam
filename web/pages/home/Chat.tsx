@@ -1757,7 +1757,11 @@ function WorkTrace({ job, approvals, questions, onChange, panelOpen, live: liveT
   let label: string | null;
   // Waiting on the person reading this says so; waiting on someone else says that.
   const onMe = pendingA.some((a) => a.canDecide) || pendingQ.some((q) => q.canAnswer);
-  if (active) label = job.status === 'waiting' ? (onMe ? t('Waiting for you', 'بانتظارك') : t('Waiting for a person', 'بانتظار شخص')) : job.status === 'queued' ? t('Starting…', 'جارٍ البدء…') : writing ? t('Writing the answer', 'يكتب الإجابة') : now ? text(now).title : thought || t('Thinking…', 'يفكّر…');
+  // The state of a running turn in words, never the model's thought: the live region below says this.
+  const state = active ? (job.status === 'waiting' ? (onMe ? t('Waiting for you', 'بانتظارك') : t('Waiting for a person', 'بانتظار شخص')) : job.status === 'queued' ? t('Starting…', 'جارٍ البدء…') : writing ? t('Writing the answer', 'يكتب الإجابة') : now ? text(now).title : t('Thinking…', 'يفكّر…')) : null;
+  // On screen, the model's latest thought stands in for "Thinking…".
+  const thinking = active && job.status === 'running' && !writing && !now && !!thought;
+  if (active) label = thinking ? thought : state;
   else if (job.status === 'done') label = count > 0 ? (ms < 1000 ? t('Worked for under a second', 'عمل أقل من ثانية') : t(`Worked for ${duration(ms)}`, `عمل لمدة ${duration(ms)}`)) : ms >= 3000 ? t(`Thought for ${duration(ms)}`, `فكّر لمدة ${duration(ms)}`) : null;
   // A failed turn says what went wrong in its own card; the line stays only when there are steps to open.
   else label = count > 0 || job.status !== 'failed' ? jobStatusLabel(job.status, t) : null;
@@ -1770,20 +1774,20 @@ function WorkTrace({ job, approvals, questions, onChange, panelOpen, live: liveT
   useEffect(() => (askKeys ? showAsksInChat(job.id, askKeys) : undefined), [askKeys, job.id]);
   if (!label && !asks && !past && !outcomes) return null;
   const canOpen = count > 0;
-  // With no steps yet the line is a live region. A screen reader hears only the state there, said once: the
-  // clock and the model's thinking change all the time, so they show on screen beside it, hidden from it.
+  // With no steps yet the line has a live region beside it. It holds only the state, so it is said once when
+  // the state changes: the clock and the model's thinking change all the time and stay outside it, where a
+  // screen reader still reaches them on demand. The visible label is hidden only when it is the same words as
+  // the region, so nothing is read twice.
   const region = active && !canOpen;
-  const thinking = label === thought && !!thought;
-  const said = thinking ? t('Thinking…', 'يفكّر…') : label;
   const line = (
     <>
       {job.status === 'waiting' && <Icon name="hourglass" size={13} />}
-      <span className={cx('chat-work-label ellipsis', thinking && 'thought')} dir="auto" aria-hidden={region || undefined}>
+      <span className={cx('chat-work-label ellipsis', thinking && 'thought')} dir="auto" aria-hidden={(region && !thinking) || undefined}>
         {label}
       </span>
       {active
         ? job.started_at && (
-            <span className="chat-work-more" aria-hidden={region || undefined}>
+            <span className="chat-work-more">
               · <Elapsed from={job.started_at} />
             </span>
           )
@@ -1804,7 +1808,7 @@ function WorkTrace({ job, approvals, questions, onChange, panelOpen, live: liveT
             <span className="chat-work-line">
               {region && (
                 <span className="sr-only" role="status">
-                  {said}
+                  {state}
                 </span>
               )}
               {line}
