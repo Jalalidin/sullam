@@ -90,6 +90,20 @@ check('briefing: Sullam drafted the 0425 and 0415 letters on its own, not sent',
 check('briefing: the 0425 draft is filled in both languages', /TL-2026-0425/.test(f425?.draft?.subject || '') && !/\{\{/.test((f425?.draft?.body || '') + (f425?.draft?.body_ar || '')) && /[\u0600-\u06FF]/.test(f425?.draft?.body_ar || ''), f425?.draft?.subject);
 const f413 = card(nb.notify, 'app_0413', 'lease-expiring');
 check('briefing: 0413 lease is for information only', !!f413 && !f413.canApprove, nb.notify.map((f: any) => [f.checkId, f.recordId]));
+{
+  // The ⌘↵ / Ctrl+↵ shortcut on the Activity page approves only the approval card that holds the keyboard focus:
+  // never the first card by default, never the one under the pointer, nothing with focus elsewhere.
+  const { shortcutCard, isApproveChord } = await import('../web/pages/home/approve-shortcut.ts');
+  const cards = [...nb.ask, ...nb.done.filter((f: any) => f.status === 'open' && f.stage === 'drafted')];
+  const none = new Set<string>();
+  check('shortcut: focus outside every card approves nothing (no first-card default)', cards[0]?.canApprove && shortcutCard(cards, null, none) === null && shortcutCard(cards, undefined, none) === null, cards.map((f: any) => f.id));
+  const later = cards.find((f: any, i: number) => i > 0 && f.canApprove);
+  check('shortcut: approves the focused card, not the first one', !!later && shortcutCard(cards, later.id, none)?.id === later.id && shortcutCard(cards, f425?.id, none)?.id === f425?.id, cards.map((f: any) => f.id));
+  check('shortcut: a card that cannot be approved, or is not an approval, is never approved', shortcutCard(cards, f413?.id, none) === null && shortcutCard(cards.map((f: any) => (f.id === f425?.id ? { ...f, canApprove: false } : f)), f425?.id, none) === null);
+  check('shortcut: nothing is approved while a letter is open for editing', shortcutCard(cards, f425?.id, new Set([f415?.id])) === null && shortcutCard(cards, f415?.id, new Set([f415?.id])) === null);
+  const key = (o: object) => ({ key: 'Enter', metaKey: false, ctrlKey: false, ...o });
+  check('shortcut: only ⌘↵ or Ctrl+↵, pressed once', isApproveChord(key({ ctrlKey: true })) && isApproveChord(key({ metaKey: true })) && !isApproveChord(key({})) && !isApproveChord(key({ ctrlKey: true, repeat: true })) && !isApproveChord(key({ ctrlKey: true, shiftKey: true })) && !isApproveChord(key({ key: 'a', ctrlKey: true })));
+}
 check('heartbeat says what it looked at and kept quiet', nb.heartbeat.looked > 0 && nb.heartbeat.quiet > 0 && nb.heartbeat.quietReasons.length > 0 && nb.heartbeat.worth === nb.ask.length + nb.done.length + nb.notify.length, nb.heartbeat);
 const ns = await as('u_noura', 'GET', '/api/activity/summary');
 check('drafts and proposals show in Needs you', ns.needsYou.some((i: any) => i.kind === 'proactive' && i.id === `fnd-${f425?.id}`), ns.counts);

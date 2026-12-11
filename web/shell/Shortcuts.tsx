@@ -55,6 +55,10 @@ export function ShortcutsHost() {
       ],
     },
     {
+      title: t('On an approval card', 'في بطاقة موافقة'),
+      rows: [[[MOD, 'Enter'], t('Approve the card you are on; move to it with Tab first', 'الموافقة على البطاقة التي أنت فيها؛ انتقل إليها بمفتاح Tab أولًا')]],
+    },
+    {
       title: t('In a voice call', 'في مكالمة صوتية'),
       rows: [[['Esc'], t('Make the call small and keep talking', 'تصغير المكالمة ومتابعة الحديث')]],
     },
