@@ -4,7 +4,7 @@ import { compress } from 'hono/compress';
 import { getCookie, setCookie } from 'hono/cookie';
 import { streamSSE } from 'hono/streaming';
 import { bodyLimit } from 'hono/body-limit';
-import { loadUser, requireUser, destroySession, getUserById, type AppEnv } from './auth.ts';
+import { loadUser, requireUser, destroySession, getUserById, sameOriginWrites, type AppEnv } from './auth.ts';
 import { registerSignIn, signInInfo, signInWays, workspaceKind } from './signin.ts';
 import { examples } from './workspace.ts';
 import { subscribe, topicAllowed, registerTopicGuard } from './events.ts';
@@ -118,6 +118,8 @@ api.onError((err, c) => {
 api.use('*', loadUser);
 // On the phone door: an unpaired phone can only pair, and a paired one cannot widen what Sullam may do.
 api.use('*', phoneGate);
+// A change signed by the session cookie must come from Sullam's own pages (server/auth.ts).
+api.use('*', sameOriginWrites);
 // JSON answers (library passages, ledger pages) shrink 5–10× on the wire; streams and files are left alone.
 api.use('*', compress({ contentTypeFilter: /^application\/json/ }));
 

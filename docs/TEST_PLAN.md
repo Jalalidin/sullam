@@ -220,6 +220,7 @@ A test passes when the stated result is seen and the console shows no new error.
 |---|---|---|---|
 | E1 | Sample packs: every scripted line | All pass | S |
 | E2 | Desks, approvals by another person, the embedded panel | Unchanged behaviour | B |
+| E3 | On an https address: a change with the sign-in cookie from another site, a neighbouring site, a listed embedding system, Sullam's own page, a program and an API token; a plain-text body; signing in from another site; single sign-on finished in another browser; a session from before the `__Host-` name | Refused, refused, accepted, accepted, accepted, accepted; 415; refused; refused with no session; carried over once | S: `scripts/origin-check.mts` |
 
 ### On a phone
 
