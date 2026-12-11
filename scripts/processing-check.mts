@@ -116,7 +116,14 @@ const FLOW = `routine:${flowId}`;
   const farR = task.recipients.find((r: any) => r.key === `conn:${far.id}`);
   const nearR = task.recipients.find((r: any) => r.key === `conn:${near.id}`);
   check('where each model runs comes from its connection', farR.abroad === 'yes' && /Cloud outside/.test(farR.where.en) && nearR.abroad === 'no' && /Cloud in/.test(nearR.where.en), [farR, nearR]);
-  check("a person's own AI account is named by its kind, never by the name its owner gave it", task.recipients.some((r: any) => r.key === `conn:${own.id}` && /A person's own AI account/.test(r.name) && !r.name.includes(staffName)), task.recipients.find((r: any) => r.key === `conn:${own.id}`));
+  check(
+    "a person's own AI account is named by its kind, in English and Arabic, never by the name its owner gave it",
+    task.recipients.some((r: any) => r.key === `conn:${own.id}` && r.name.en === "A person's own AI account (openai)" && r.name.ar === 'حساب ذكاء اصطناعي خاص بشخص (openai)' && !r.name.en.includes(staffName) && !r.name.ar.includes(staffName)),
+    task.recipients.find((r: any) => r.key === `conn:${own.id}`),
+  );
+  check('every recipient has its name in both languages', drafts.records.every((r: any) => r.recipients.every((x: any) => typeof x.name?.en === 'string' && !!x.name.en && typeof x.name.ar === 'string' && !!x.name.ar)), task.recipients.map((r: any) => r.name));
+  const recAr = task.fields.find((f: any) => f.id === 'recipients').lines.map((l: any) => l.ar).join(' | ');
+  check("in Arabic, the recipients line names a person's own AI account in Arabic", recAr.includes('حساب ذكاء اصطناعي خاص بشخص (openai)') && !recAr.includes("A person's own AI account"), recAr);
   check('the kinds of data follow the highest data class its work handled', /data class Confidential/.test(en(field(task, 'categories'))) && /\[Check whether special categories/.test(en(field(task, 'categories'))), en(field(task, 'categories')));
   check('the outside agent in the cloud is a recipient whose place is not recorded', ag.recipients.some((r: any) => r.key === AGENT && r.abroad === 'unknown'), ag.recipients);
   check('the new workflow is not used yet and acts with no sign-off step', /Not used yet/.test(en(field(flow, 'period'))) && /Sullam acts/.test(en(field(flow, 'oversight'))), [en(field(flow, 'period')), en(field(flow, 'oversight'))]);
@@ -193,9 +200,20 @@ let v1 = 0;
   check('a named administrator signs it off, and that is a ledger line', signed.status === 200 && sl?.actor === ADMIN && sl.version === 1 && /Aisha.* signed off version 1 /.test(sl.summary) && signed.body.versions[0].signedBy.id === ADMIN, sl);
   const again = await raw(ADMIN, 'POST', `/api/admin/processing/versions/${v1}/signoff`, {});
   check('a version is signed off once', again.status === 409 && lines('processing.signed').length === 1, again.status);
+  // Two sign-offs at once. The handler reads signed_at, then awaits the request body, so both requests pass that
+  // read before either writes; only the guarded update inside the transaction lets exactly one of them sign.
+  const v2 = (await raw(ADMIN, 'POST', '/api/admin/processing/versions', { note: 'For two sign-offs at once' })).body?.version;
+  const signedBefore = lines('processing.signed').length;
+  const both = await Promise.all([raw(ADMIN, 'POST', `/api/admin/processing/versions/${v2}/signoff`, {}), raw(ADMIN, 'POST', `/api/admin/processing/versions/${v2}/signoff`, { note: 'second' })]);
+  const late = both.find((x) => x.status === 409);
+  check(
+    'two sign-offs at once: one is signed, the other gets 409 in both languages and writes no line',
+    !!v2 && both.map((x) => x.status).sort().join() === '200,409' && !!late?.body?.error_ar && lines('processing.signed').length === signedBefore + 1 && lines('processing.signed', `version:${v2}`).length === 1,
+    both.map((x) => x.status),
+  );
   const none = await raw(ADMIN, 'POST', '/api/admin/processing/versions/99/signoff', {});
   const del = await raw(ADMIN, 'DELETE', `/api/admin/processing/versions/${v1}`);
-  check('there is no version 99, and no way to delete a version', none.status === 404 && del.status === 404 && all<any>('SELECT version FROM processing_versions').length === 1, [none.status, del.status]);
+  check('there is no version 99, and no way to delete a version', none.status === 404 && del.status === 404 && all<any>('SELECT version FROM processing_versions').length === 2, [none.status, del.status]);
 }
 
 // ---- 6. Five years after the processing ends --------------------------------------------------------------------
@@ -255,8 +273,26 @@ let v1 = 0;
   check('in Arabic, names, dates and numbers are kept in their own order', ar.includes(`⁨${day}⁩`) && ar.includes('⁨Faraway Cloud⁩') && /الإصدار ⁨1⁩/.test(ar), ar.slice(ar.indexOf('الإصدار'), ar.indexOf('الإصدار') + 120));
   // A `)` closing an Arabic bracket must stay outside the isolate, or Word draws two `)` and no `(`.
   const difc = ar.indexOf('مركز دبي المالي العالمي');
-  check('in Arabic, the laws that apply keep their brackets: the closing one is outside the isolate', difc > 0 && ar.includes('⁨10⁩)') && !/\)⁩/.test(ar.replace(/⁨[^⁩]*\([^⁩]*\)⁩/g, '')), ar.slice(difc, difc + 160));
-  check('a host in Arabic brackets is isolated inside them; balanced brackets stay inside', Pr.mdt('الجهة (login.example.ae)', 'ar') === 'الجهة \\(⁨login\\.example\\.ae⁩\\)' && Pr.mdt('المادة 25(2)', 'ar') === 'المادة ⁨25\\(2\\)⁩', [Pr.mdt('الجهة (login.example.ae)', 'ar'), Pr.mdt('المادة 25(2)', 'ar')]);
+  check('in Arabic, the laws that apply keep their brackets: the closing one is outside the isolate', difc > 0 && ar.includes('⁨10⁩)'), ar.slice(difc, difc + 160));
+  // A bracket inside a left-to-right isolate is not mirrored, so an isolate holding one bracket of a pair shows it the
+  // wrong way round. Every isolate in the Arabic Word file holds both brackets of a pair or neither.
+  const balanced = (x: string) => (x.match(/\(/g) || []).length === (x.match(/\)/g) || []).length;
+  const isolates = [...ar.matchAll(/⁨([^⁩]*)⁩/g)].map((m) => m[1]);
+  check('every isolate in the Arabic Word file has balanced brackets', isolates.length > 20 && isolates.every(balanced), isolates.filter((x) => !balanced(x)));
+  const arFiles = ['docx-ar', 'csv-ar', 'json-ar'].map((x) => got[x].text);
+  check("every Arabic file names a person's own AI account in Arabic, among the recipients too", arFiles.every((x) => x.includes('حساب ذكاء اصطناعي خاص بشخص') && !x.includes('own AI account')) && got['csv-ar'].text.includes('نموذج ذكاء اصطناعي: حساب ذكاء اصطناعي خاص بشخص (openai)'), ar.slice(ar.indexOf('خاص بشخص') - 80, ar.indexOf('خاص بشخص') + 120));
+  const cases: [string, string][] = [
+    ['الجهة (login.example.ae)', 'الجهة \\(⁨login\\.example\\.ae⁩\\)'],
+    ['المادة 25(2)', 'المادة ⁨25\\(2\\)⁩'],
+    ['حساب ذكاء اصطناعي خاص بشخص (openai) · mine-1', 'حساب ذكاء اصطناعي خاص بشخص \\(⁨openai⁩\\)⁨ · mine\\-1⁩'],
+    ['عربي (ABC) DEF', 'عربي \\(⁨ABC⁩\\)⁨ DEF⁩'],
+    ['نموذج: Faraway model (far-1)', 'نموذج: ⁨Faraway model \\(far\\-1\\)⁩'],
+  ];
+  check(
+    'a bracket whose partner is outside a Latin run stays outside its isolate; a pair inside one stays inside',
+    cases.every(([x, want]) => Pr.mdt(x, 'ar') === want),
+    cases.map(([x]) => Pr.mdt(x, 'ar')),
+  );
   const enAll = ['docx-en', 'csv-en', 'json-en'].map((x) => got[x].text).join('\n');
   const arAll = ['docx-ar', 'csv-ar', 'json-ar'].map((x) => got[x].text).join('\n');
   check('no file says the organisation complies', !/\bcompl(y|ies|iant|iance)\b/i.test(enAll) && !/ممتثل|امتثال/.test(arAll), (enAll.match(/.{60}\bcompl\w*.{60}/i) || [])[0]);

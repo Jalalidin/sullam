@@ -135,7 +135,8 @@ export interface Recipient {
   /** conn:<id>, agent:<id>, mcp:<id>, system:<id>: what a recorded ground is kept against. */
   key: string;
   what: Bi;
-  name: string;
+  /** In both languages: a name an administrator gave is the same in each. */
+  name: Bi;
   where: Bi;
   abroad: Abroad;
   ground: Bi | null;
@@ -154,6 +155,8 @@ const WHAT: Record<'model' | 'agent' | 'mcp' | 'system', Bi> = {
   mcp: { en: 'Connector', ar: 'موصل' },
   system: { en: 'Connected system', ar: 'نظام مرتبط' },
 };
+/** A name an administrator gave, or a host: the same in both languages. */
+const same = (s: string): Bi => ({ en: s, ar: s });
 const hostOf = (u?: string | null) => {
   try {
     return u ? new URL(u).host : '';
@@ -170,7 +173,7 @@ export function recipientsOf(u: Use, home: Bi, grounds: Map<string, Bi | null>):
     const conn = alias ? getConnection(alias.connectionId) : undefined;
     if (!conn) continue;
     // A person's own AI account is named by its kind, never by the name its owner gave it.
-    const name = conn.owner ? `A person's own AI account (${conn.kind})` : conn.name;
+    const name: Bi = conn.owner ? { en: `A person's own AI account (${conn.kind})`, ar: `حساب ذكاء اصطناعي خاص بشخص (${conn.kind})` } : same(conn.name);
     out.set(`conn:${conn.id}`, { key: `conn:${conn.id}`, what: WHAT.model, name, where: PLACE[conn.residency](home), abroad: conn.residency === 'global-cloud' ? 'yes' : 'no' });
   }
   const agentIds = new Set<string>(u.agentIds);
@@ -184,7 +187,8 @@ export function recipientsOf(u: Use, home: Bi, grounds: Map<string, Bi | null>):
       const s = getServer(mod.slice('mcp:'.length));
       if (!s) continue;
       const local = s.transport === 'stdio';
-      out.set(`mcp:${s.id}`, { key: `mcp:${s.id}`, what: WHAT.mcp, name: local ? s.name : `${s.name} (${hostOf(s.url) || 'outside'})`, where: local ? { en: 'On this computer', ar: 'على هذا الحاسوب' } : NOT_RECORDED(home), abroad: local ? 'no' : 'unknown' });
+      const host = hostOf(s.url);
+      out.set(`mcp:${s.id}`, { key: `mcp:${s.id}`, what: WHAT.mcp, name: local ? same(s.name) : { en: `${s.name} (${host || 'outside'})`, ar: `${s.name} (${host || 'خارجي'})` }, where: local ? { en: 'On this computer', ar: 'على هذا الحاسوب' } : NOT_RECORDED(home), abroad: local ? 'no' : 'unknown' });
     } else if (def?.source === 'system') {
       const c = [...connectors.values()].find((x) => t.startsWith(`system_${x.id}_`));
       if (!c) continue;
@@ -192,7 +196,8 @@ export function recipientsOf(u: Use, home: Bi, grounds: Map<string, Bi | null>):
       out.set(`system:${c.id}`, {
         key: `system:${c.id}`,
         what: WHAT.system,
-        name: c.name.en,
+        // A connector's Arabic name is optional; without one, its English name stands in both.
+        name: { en: c.name.en, ar: c.name.ar || c.name.en },
         where: simulated ? { en: 'Simulated in Sullam; nothing leaves this server', ar: 'محاكاة داخل سُلّم؛ لا يغادر شيء هذا الخادم' } : NOT_RECORDED(home),
         abroad: simulated ? 'no' : 'unknown',
       });
@@ -202,28 +207,29 @@ export function recipientsOf(u: Use, home: Bi, grounds: Map<string, Bi | null>):
     const a = getAgent(id);
     if (!a) continue;
     const inside = a.kind === 'acp' ? { en: 'On this server', ar: 'على هذا الخادم' } : a.residency === 'on-premises' ? { en: 'Inside your network', ar: 'داخل شبكتكم' } : null;
-    out.set(`agent:${a.id}`, { key: `agent:${a.id}`, what: WHAT.agent, name: a.kind === 'acp' ? a.name : `${a.name}${hostOf(a.url) ? ` (${hostOf(a.url)})` : ''}`, where: inside || NOT_RECORDED(home), abroad: inside ? 'no' : 'unknown' });
+    out.set(`agent:${a.id}`, { key: `agent:${a.id}`, what: WHAT.agent, name: same(a.kind === 'acp' ? a.name : `${a.name}${hostOf(a.url) ? ` (${hostOf(a.url)})` : ''}`), where: inside || NOT_RECORDED(home), abroad: inside ? 'no' : 'unknown' });
   }
   return [...out.values()].map((r) => ({ ...r, ground: grounds.get(r.key) || null }));
 }
 
 const NO_GROUND: Bi = { en: 'no ground recorded', ar: 'لم يُسجَّل سند' };
-/** One transfer in words: "Model X (Cloud outside the UAE): ground …" or "…: no ground recorded". */
 /** One model a use's work called, by its alias. A person's own AI account is named by its kind and model, never by the name its owner gave it. */
 const modelText = (id: string): Bi => {
   const alias = getAlias(id);
   if (!alias) return { en: 'A model since removed', ar: 'نموذج أُزيل لاحقًا' };
   const conn = getConnection(alias.connectionId);
   if (alias.owner || conn?.owner) {
-    const kind = conn?.kind || 'unknown';
-    return { en: `A person's own AI account (${kind}) · ${alias.model}`, ar: `حساب ذكاء اصطناعي خاص بشخص (${kind}) · ${alias.model}` };
+    // Its connection may have been deleted since, and its kind with it.
+    const kind: Bi = conn?.kind ? same(conn.kind) : { en: 'unknown kind', ar: 'نوع غير معروف' };
+    return { en: `A person's own AI account (${kind.en}) · ${alias.model}`, ar: `حساب ذكاء اصطناعي خاص بشخص (${kind.ar}) · ${alias.model}` };
   }
   return { en: `${alias.name} (${alias.model})`, ar: `${alias.name} (${alias.model})` };
 };
 
+/** One transfer in words: "Model X (Cloud outside the UAE): ground …" or "…: no ground recorded". */
 export const transferText = (r: Recipient): Bi => {
   const g = r.ground || NO_GROUND;
-  return { en: `${r.name} (${r.where.en}): ${r.abroad === 'unknown' ? 'check where it runs; ' : ''}${g.en}`, ar: `${r.name} (${r.where.ar}): ${r.abroad === 'unknown' ? 'تحقّقوا من مكان عمله؛ ' : ''}${g.ar}` };
+  return { en: `${r.name.en} (${r.where.en}): ${r.abroad === 'unknown' ? 'check where it runs; ' : ''}${g.en}`, ar: `${r.name.ar} (${r.where.ar}): ${r.abroad === 'unknown' ? 'تحقّقوا من مكان عمله؛ ' : ''}${g.ar}` };
 };
 
 // ---- when an impact assessment is indicated -------------------------------------------------------------------
@@ -405,7 +411,7 @@ function recordOf(u: Use, f: Fields, home: Bi, grounds: Map<string, Bi | null>, 
   const assessmentLine: Bi = triggers.length
     ? { en: `Indicated: ${triggers.map((t) => TRIGGER_TEXT[t].en).join('; ')}`, ar: `مطلوب: ${triggers.map((t) => TRIGGER_TEXT[t].ar).join('؛ ')}` }
     : { en: 'Not indicated by the facts Sullam holds', ar: 'غير مطلوب بحسب الوقائع المتوفرة لدى سُلّم' };
-  const recipientLines = recipients.map((r) => ({ en: `${r.what.en}: ${r.name} (${r.where.en})`, ar: `${r.what.ar}: ${r.name} (${r.where.ar})` }));
+  const recipientLines = recipients.map((r) => ({ en: `${r.what.en}: ${r.name.en} (${r.where.en})`, ar: `${r.what.ar}: ${r.name.ar} (${r.where.ar})` }));
   const fields: Field[] = [
     { id: 'use', lines: [useLine], todo: false, from: 'sullam' },
     { id: 'purposes', lines: purpose ? [purpose] : [], todo: !purpose, from: 'person' },
@@ -595,19 +601,33 @@ export function exportJson(d: Drafts, m: VersionMeta, lang: Lang, exportedOn: st
 
 /** Markdown with its marks taken as text, and, in Arabic, names, dates and numbers kept in their own order. */
 const md = (s: string) => s.replace(/\r?\n/g, ' ').replace(/([\\`*_{}[\]()#+\-.!|>~])/g, '\\$1');
-// A span may end on a `)` whose `(` is outside it, as in «(المرسوم ... لسنة 2021)». That `)` stays outside the isolate,
-// with its escape, or Word draws it unmirrored inside the left-to-right run and shows two `)` and no `(`.
-const iso = (s: string, lang: Lang) =>
-  lang !== 'ar' || !/[A-Za-z0-9]/.test(s)
-    ? s
-    : s.replace(/([A-Za-z0-9][^؀-ۿ«»،؛]*[A-Za-z0-9)]|[A-Za-z0-9])/g, (m) => {
-        let tail = '';
-        while (m.endsWith('\\)') && (m.match(/\(/g) || []).length < (m.match(/\)/g) || []).length) {
-          tail = '\\)' + tail;
-          m = m.slice(0, -2);
-        }
-        return `⁨${m}⁩${tail}`;
-      });
+// In Arabic, each run of Latin letters and digits goes in a left-to-right isolate. A bracket inside an isolate is
+// drawn left to right and not mirrored, so an isolate must hold both brackets of a pair or neither: a run is cut at
+// every escaped bracket whose partner lies outside it, as in «(المرسوم ... لسنة 2021)» or «خاص بشخص (openai) · mine-1»,
+// and that bracket stays outside the isolates, with its escape, where the right-to-left text mirrors it.
+const ISO = (m: string) => (/[A-Za-z0-9]/.test(m) ? `⁨${m}⁩` : m);
+const cut = (m: string) => {
+  const opens: number[] = [];
+  const lone: number[] = [];
+  for (let i = 0; i < m.length; i++) {
+    if (m[i] !== '\\') continue;
+    const ch = m[++i];
+    if (ch === '(') opens.push(i - 1);
+    else if (ch === ')') {
+      if (opens.length) opens.pop();
+      else lone.push(i - 1);
+    }
+  }
+  const at = [...lone, ...opens].sort((a, b) => a - b);
+  let out = '';
+  let from = 0;
+  for (const p of at) {
+    out += ISO(m.slice(from, p)) + m.slice(p, p + 2);
+    from = p + 2;
+  }
+  return out + ISO(m.slice(from));
+};
+const iso = (s: string, lang: Lang) => (lang !== 'ar' || !/[A-Za-z0-9]/.test(s) ? s : s.replace(/([A-Za-z0-9][^؀-ۿ«»،؛]*[A-Za-z0-9)]|[A-Za-z0-9])/g, cut));
 /** Plain text as Markdown for the Word file, isolated in Arabic. Exported for scripts/processing-check.mts. */
 export const mdt = (s: string, lang: Lang) => iso(md(s), lang);
 

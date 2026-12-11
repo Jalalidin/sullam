@@ -40,7 +40,7 @@ interface Field {
 interface Recipient {
   key: string;
   what: Bi2;
-  name: string;
+  name: Bi2;
   where: Bi2;
   abroad: 'no' | 'yes' | 'unknown';
   ground: Bi2 | null;
@@ -237,7 +237,7 @@ export function Privacy() {
                               <span className="col gap-4">
                                 {out.map((x) => (
                                   <span key={x.key}>
-                                    <bdi>{x.name}</bdi>
+                                    <bdi {...textLang(tx(x.name))}>{tx(x.name)}</bdi>
                                     {x.ground ? '' : ` · ${t('no ground recorded', 'لم يُسجَّل سند')}`}
                                   </span>
                                 ))}
@@ -425,7 +425,7 @@ function GroundRow({ r, edit, onSaved }: { r: Recipient; edit: boolean; onSaved:
     <div className="col gap-8">
       <span className="row wrap gap-8">
         <b>
-          <bdi>{r.name}</bdi>
+          <bdi {...textLang(tx(r.name))}>{tx(r.name)}</bdi>
         </b>
         <span className="small muted">
           {tx(r.what)} · {tx(r.where)}
