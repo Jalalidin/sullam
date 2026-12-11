@@ -9,6 +9,7 @@ import { execFile, spawn, spawnSync } from 'node:child_process';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
+import { StringDecoder } from 'node:string_decoder';
 import { config, scriptNode } from '../config.ts';
 
 export type Lang = 'javascript' | 'python';
@@ -274,12 +275,17 @@ export async function runLimited(o: { bin: string; args: string[]; cwd: string; 
       child.kill('SIGKILL');
     }
   };
+  // One decoder per stream: a letter split between two reads of the pipe (an Arabic letter is two bytes)
+  // is held until its last byte comes, instead of becoming replacement characters.
+  const decoders = { out: new StringDecoder('utf8'), err: new StringDecoder('utf8') };
+  const add = (to: 'out' | 'err', s: string) => {
+    if (to === 'out' && stdout.length < OUT_MAX) stdout += s.slice(0, OUT_MAX - stdout.length);
+    if (to === 'err' && stderr.length < OUT_MAX) stderr += s.slice(0, OUT_MAX - stderr.length);
+  };
   const take = (to: 'out' | 'err') => (b: Buffer) => {
     total += b.length;
     if (total > OUT_STOP) kill('output');
-    const s = b.toString('utf8');
-    if (to === 'out' && stdout.length < OUT_MAX) stdout += s.slice(0, OUT_MAX - stdout.length);
-    if (to === 'err' && stderr.length < OUT_MAX) stderr += s.slice(0, OUT_MAX - stderr.length);
+    add(to, decoders[to].write(b));
   };
   child.stdout!.on('data', take('out'));
   child.stderr!.on('data', take('err'));
@@ -308,6 +314,8 @@ export async function runLimited(o: { bin: string; args: string[]; cwd: string; 
     child.on('close', (code) => resolve(code));
   });
   ended = true;
+  add('out', decoders.out.end());
+  add('err', decoders.err.end());
   clearTimeout(timer);
   clearInterval(watch);
   o.signal?.removeEventListener('abort', onAbort);

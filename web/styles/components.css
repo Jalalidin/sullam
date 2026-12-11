@@ -236,7 +236,6 @@ table.table { width: 100%; border-collapse: separate; border-spacing: 0; font-si
 .md blockquote { margin: 0; padding-inline-start: 12px; border-inline-start: 3px solid var(--line-2); color: var(--ink-2); }
 .md a.cite { display: inline-flex; align-items: center; justify-content: center; min-width: 18px; height: 18px; padding: 0 4px; margin: 0 1px; border-radius: var(--r-xs); background: var(--sullam-soft); color: var(--sullam-text); font-size: var(--fs-micro); font-weight: 700; vertical-align: 2px; text-decoration: none; font-family: var(--mono); }
 .md a.cite:hover { background: var(--sullam); color: var(--sullam-ink); }
-.md a.cite:focus-visible { outline: none; box-shadow: var(--focus); }
 /* Where a numbered citation comes from (ui/cite-peek.tsx). */
 .cite-peek { position: fixed; z-index: 70; display: flex; flex-direction: column; gap: 6px; width: min(340px, calc(100vw - 16px)); padding: 12px 14px; border: 1px solid var(--line); border-radius: var(--r-s); background: var(--paper); color: var(--ink); box-shadow: var(--shadow-3); font-size: var(--fs-small); animation: rise 140ms var(--ease) both; }
 .cite-peek-head { display: flex; align-items: center; gap: 8px; color: var(--ink-3); }
@@ -298,4 +297,6 @@ kbd { display: inline-grid; place-items: center; min-width: 24px; height: 24px; 
 /* Over words selected in an answer (agent/SelectionAsk.tsx). */
 .sel-ask { position: fixed; z-index: 70; transform: translateX(-50%); display: flex; gap: 2px; padding: 3px; border-radius: var(--r-pill); background: var(--ink); color: var(--paper); box-shadow: var(--shadow-3); animation: rise 120ms var(--ease) both; }
 .sel-ask button { display: inline-flex; align-items: center; gap: 6px; height: 30px; padding: 0 12px; border: 0; border-radius: var(--r-pill); background: transparent; color: inherit; font: inherit; font-size: var(--fs-small); font-weight: 550; cursor: pointer; }
-.sel-ask button:hover, .sel-ask button:focus-visible { background: color-mix(in oklab, currentColor 16%, transparent); outline: none; }
+.sel-ask button:hover, .sel-ask button:focus-visible { background: color-mix(in oklab, currentColor 16%, transparent); }
+/* The pill is ink, so its focus ring is the pill's own text colour, drawn just inside each button. */
+.sel-ask button:focus-visible { outline-color: currentColor; outline-offset: -2px; }
