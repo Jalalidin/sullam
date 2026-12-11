@@ -371,8 +371,8 @@ function SystemCard({ s, reload }: { s: System; reload: () => void }) {
             <div className="col gap-4 admin-mt4">
               <span className="tiny muted">
                 {t(
-                  'Add this line to the system’s pages. An “Ask Sullam” button appears there and opens a side panel that knows what the person has on screen. The server only allows the addresses listed in SULLAM_EMBED_ORIGINS.',
-                  'أضف هذا السطر إلى صفحات النظام، فيظهر زر «اسأل سُلّم» ويفتح لوحة جانبية تعرف ما يراه الشخص على الشاشة. لا يسمح الخادم إلا بالعناوين المذكورة في SULLAM_EMBED_ORIGINS.',
+                  'Add this line to the system’s pages. An “Ask Sullam” button appears there and opens a side panel that knows what the person has on screen. The server only allows the addresses listed in SULLAM_EMBED_ORIGINS, or in embedOrigins in sullam.config.yaml.',
+                  'أضف هذا السطر إلى صفحات النظام، فيظهر زر «اسأل سُلّم» ويفتح لوحة جانبية تعرف ما يراه الشخص على الشاشة. لا يسمح الخادم إلا بالعناوين المذكورة في SULLAM_EMBED_ORIGINS أو في embedOrigins في sullam.config.yaml.',
                 )}
               </span>
               <CodeLine text={`<script src="${location.origin}/embed.js" data-system="${tx(s.name).replace(/"/g, '')}" defer></script>`} />

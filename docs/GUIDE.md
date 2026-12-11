@@ -337,7 +337,8 @@ filling the box.
   own servers) looks at photos directly. The offline demo model says that it cannot.
 - **Links.** Sullam fetches the page or file itself. Addresses inside the organisation's network
   (this machine, private ranges, cloud metadata) are refused unless an administrator lists the host
-  in `SULLAM_LINK_ALLOW`. Every redirect is checked again, and fetches have size and time limits.
+  in `SULLAM_LINK_ALLOW` (`linkAllow` in the config file). Every redirect is checked again, and
+  fetches have size and time limits.
 - **Privacy.** Only the person who added an attachment can open it. Each attachment carries a
   classification (people cannot mark above their own clearance), and a confidential attachment
   moves the whole job to the models allowed for confidential data. Adding, reclassifying and
@@ -372,9 +373,9 @@ is the first of the two ways in; the second, building a new system on Sullam as 
    <script src="https://<this server>/embed.js" data-system="Leasing System" defer></script>
    ```
 
-   Only the origins named in `SULLAM_EMBED_ORIGINS` may show the panel. On a different site in
-   production the panel needs single sign-on and a session cookie the browser will send across
-   sites (`SameSite=None; Secure`, https on both sides).
+   Only the origins named in `SULLAM_EMBED_ORIGINS` (`embedOrigins` in the config file) may show
+   the panel. On a different site in production the panel needs single sign-on and a session cookie
+   the browser will send across sites (`SameSite=None; Secure`, https on both sides).
 
 6. **Share with other AI tools.** Every operation switched on is also an MCP tool at
    `https://<this server>/mcp` (the address is shown on the Connected systems page). An assistant
@@ -412,7 +413,7 @@ whole path (connect, ask, act with approval, schedule, embed, disconnect) agains
     and roles that may use it, a risk level and an optional "ask first". A conversation that has
     handled confidential information is never handed to an agent cleared only for Internal.
 - **MCP server and client.** Sullam can call tools on outside MCP servers and, in the desktop app
-  (or with `SULLAM_MCP_LOCAL=1`), on connectors that run on the same computer. It also exposes its
+  (or with `SULLAM_MCP_LOCAL=1` or `mcp.local: true`), on connectors that run on the same computer. It also exposes its
   own tools to other agents (Bearer token).
 - **A2A server.** Sullam publishes an agent card so other agent systems can hand it work. That work
   runs as a job for the token's owner, and is never passed on to another outside agent.

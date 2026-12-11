@@ -88,7 +88,8 @@ Code: `reading.ts` (settings and what is installed), `ocr.ts`, `transcribe.ts`, 
 - **Settings.** `GET/PUT /api/library/reading` and Admin → Reading files: engine per job (built in,
   a model or off), OCR languages in order, the model alias, page and minute limits. `POST
   /api/library/reading/try` reads a sample file without saving it. Changes and tries are ledgered
-  (`library.reading.*`). `SULLAM_OCR=off` or `SULLAM_SPEECH=off` switch an engine off regardless.
+  (`library.reading.*`). `SULLAM_OCR=off` or `SULLAM_SPEECH=off` (`reading.ocr: off`,
+  `reading.speech: off` in the config file) switch an engine off regardless.
 - **Limits.** Office files are refused before unpacking if they declare or turn out to hold more
   than 10,000 parts or 300 MB. PDF images above 40 megapixels are skipped. Big PDFs are read one
   page at a time.
@@ -102,7 +103,7 @@ Put a Transformers.js (ONNX) model folder under `config.modelsDir/<Hugging Face 
   done.
 - If no folder is found, or loading fails, the built-in embedding is used and nothing else
   happens.
-- To pin one model, set `SULLAM_EMBED_MODEL=<repo id>`.
+- To pin one model, set `SULLAM_EMBED_MODEL=<repo id>` (`embedModel: <repo id>` in the config file).
 
 | Use | Folder (`modelsDir/…`) | Notes |
 | --- | --- | --- |
