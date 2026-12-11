@@ -272,7 +272,9 @@ and how to grow this into a vector database.
   the steps and the sources, and how long it took.
 - **Work that finishes properly.** For work with a clear finish, the plan states it ("Done when").
   Before the answer is shown, a separate model call checks it against those points; a missing point
-  goes back for one more round, and anything still missing is listed under "Not finished yet". Work
+  that more work could meet goes back for one more round, and anything still missing is listed under
+  "Not finished yet". A point only you can supply (a signature, an approval, a sign-in) is not sent
+  back: it is listed under "Needs you" straight away. Work
   that reaches the step limit offers **Continue**, which carries on with the same plan. Work cut off
   by a restart carries on when Sullam starts again: nothing is approved or done twice, and an action
   that may already have happened is asked about.

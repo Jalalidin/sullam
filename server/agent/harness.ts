@@ -1287,7 +1287,8 @@ async function runLoop(rt: Runtime, st: LoopState) {
       }
       if (!calls.length) {
         // Before the work is called done it is checked once with fresh eyes. What the check finds
-        // missing goes back for one more round; what is still missing after that is said plainly.
+        // missing and more work could meet goes back for one more round; what is still missing after
+        // that, or needs the person, or cannot be done here, is said plainly.
         // A part of long work is not the whole work: the run judges its progress instead (server/resident/long.ts).
         const whole = st.carry + text;
         // A helper's findings are checked by the work that asked for them, which reads them all together.
@@ -1303,12 +1304,16 @@ async function runLoop(rt: Runtime, st: LoopState) {
         }
         if (check && !check.met) {
           const missing = check.points.filter((p) => !p.met);
-          if (st.repairs < 1) {
+          // Only what more steps with the tools could meet goes back. A point that needs the person (an
+          // approval, a signature, a sign-in) or cannot be done here is not work for the model: it is said
+          // as it is, without extra turns or a second check, and without inviting another way round.
+          const work = missing.filter((p) => !p.needs || p.needs === 'more_work');
+          if (st.repairs < 1 && work.length) {
             st.repairs++;
             rt.partial = '';
             if (job.thread_id) publish(`thread:${job.thread_id}`, 'message.turn', { jobId: job.id, turn, clear: true });
             st.carry = '';
-            append(rt, st, { role: 'assistant', content: text }, { role: 'user', content: repairNote(missing) });
+            append(rt, st, { role: 'assistant', content: text }, { role: 'user', content: repairNote(work, work.length < missing.length) });
             checkpoint(rt, st);
             continue;
           }
