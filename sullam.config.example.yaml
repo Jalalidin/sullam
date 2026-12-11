@@ -56,8 +56,8 @@ bootstrapModels: true
 # local-only: only loopback and private addresses (air-gapped installs). Names ending in .internal,
 #   .lan, .local or .localhost count as private already.
 egress: open                            # SULLAM_EGRESS
-# Hosts allowed even with local-only, as a list (*.suffix allows every name under it). Also the only
-# way to allow a cloud metadata address. In the environment: comma-separated.
+# Hosts allowed even with local-only, as a list ("*.suffix", in quotes, allows every name under it).
+# Also the only way to allow a cloud metadata address. In the environment: comma-separated.
 # egressAllow:                          # SULLAM_EGRESS_ALLOW
 #   - llm.gateway.example.gov
 #   - "*.example.gov"
@@ -133,13 +133,14 @@ agents:
 # Sites allowed to show Sullam in a panel inside their own pages (Admin → Systems gives the line to add).
 # embedOrigins: ["https://leasing.example.com"]     # SULLAM_EMBED_ORIGINS
 
-# Largest file upload accepted, in MB. A value that is not a whole number is ignored with a warning.
+# Largest file upload accepted, in MB: any number 0 or more, fractions too (0.5). Anything else is
+# ignored with a warning and 200 is used.
 # maxUploadMb: 200                      # SULLAM_MAX_UPLOAD_MB
 
 # Connectors that run a command on this computer. Left out: allowed in the desktop app only.
 # true allows them on this server too (an admin could then run any command here); false turns them off.
 # mcp:
-#   local: false                        # SULLAM_MCP_LOCAL (1 or 0)
+#   local: false                        # SULLAM_MCP_LOCAL (1 or 0; once set, it alone decides)
 
 # Reading scans and recordings is set in Admin → Reading files. off switches an engine off
 # regardless of Admin.

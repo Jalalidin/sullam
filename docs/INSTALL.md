@@ -244,10 +244,14 @@ Without the models folder, search uses a built-in keyword-and-hash method and st
 
 Copy `sullam.config.example.yaml` to `sullam.config.yaml`, or point `SULLAM_CONFIG` at another
 path. Every value in the file can also be set with an environment variable, which wins when both are
-set. Lists (`egressAllow`, `personalHosts`, `linkAllow`,
-`embedOrigins`) are YAML lists in the file and comma-separated in the environment. A few settings are
-read from the environment only: secrets and the setup code are kept out of a file that is often under
-change control, and the rest are for one computer or for tests.
+set. A variable set to nothing (`SULLAM_EGRESS_ALLOW=`) counts as not set, so the file's value is used;
+to empty a list that the file sets, set the variable to a lone comma (`SULLAM_EGRESS_ALLOW=,`). Lists
+(`egressAllow`, `personalHosts`, `linkAllow`, `embedOrigins`) are YAML lists in the file and
+comma-separated in the environment. In a YAML list, put quotes round an item that starts with `*.`
+(`linkAllow: [intranet.example, "*.wiki.example"]`): without them YAML takes the `*` as a reference to
+another part of the file, and Sullam does not start. A few settings are read from the environment only: secrets and the setup code
+are kept out of a file that is often under change control, and the rest are for one computer or for
+tests.
 
 | Variable | Config file | Default | Meaning |
 |---|---|---|---|
@@ -262,9 +266,9 @@ change control, and the rest are for one computer or for tests.
 | `SULLAM_AUTH_MODE` | `auth.mode` | `auto` | `auto`, `password`, `oidc`, `demo` or `both` |
 | `SULLAM_PLAN_SIGNIN` | environment only | on in the desktop app | `1` lets each person use their own Claude, ChatGPT or Grok plan through that vendor's tool on this computer |
 | `SULLAM_SETUP_CODE` | environment only | generated | Code asked for on first run when the server is reachable from other computers |
-| `SULLAM_MCP_LOCAL` | `mcp.local` (`true` or `false`) | on in the desktop app | `1` (`true`) allows connectors that run a command on this computer; `0` (`false`) switches them off |
+| `SULLAM_MCP_LOCAL` | `mcp.local` (`true` or `false`) | on in the desktop app | Connectors that run a command on this computer: `1` or `0` in the environment, `true` or `false` in the file. `1` allows them and `0` switches them off. Once the variable is set, it alone decides: any other value (`false`, `off`) leaves them to the desktop app only, whatever the file says |
 | `SULLAM_MCP_IDLE_S` | environment only | `600` | Seconds a connector on this computer may sit unused before it is stopped |
-| `SULLAM_MAX_UPLOAD_MB` | `maxUploadMb` | `200` | Largest file upload accepted, in MB. A value that is not a whole number (`200MB`) logs a warning and `200` is used |
+| `SULLAM_MAX_UPLOAD_MB` | `maxUploadMb` | `200` | Largest file upload accepted, in MB: any number 0 or more, fractions too (`0.5`). Anything else (`200MB`, `-5`) logs a warning and `200` is used |
 | `SULLAM_EGRESS` | `egress` | `open` | `open` or `local-only` |
 | `SULLAM_SECRET` | environment only | generated | Key that encrypts stored API keys and client secrets, in place of `dataDir/.secret.key`. `base64:<content of .secret.key>` moves the file's key here unchanged; any other value is a passphrase. A key that cannot open what the data folder keeps stops the start with a message naming the setting |
 | `SULLAM_SECRET_ACCEPT` | environment only | | When the earlier key is lost: the fingerprint that the wrong-key message gives for the new key. The start then uses that key, which opens none of the stored secrets, so they must be entered again. It accepts only the key it names, and is ignored once that key is in use: remove it then |

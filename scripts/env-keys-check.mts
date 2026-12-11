@@ -9,7 +9,7 @@
 // for listening is the port in the address built from it, and the start-up warnings name only what is certain.
 // And the settings that were once read from the environment only (allow lists, embed origins, local connectors,
 // the upload limit, the embedding model, the reading switches): the config file sets them too, the environment
-// wins, and an upload limit that is not a whole number is 200 with one warning.
+// wins, and an upload limit that is not a number of 0 or more is 200 with one warning.
 // Usage: node --import tsx scripts/env-keys-check.mts
 import { spawnSync } from 'node:child_process';
 import fs from 'node:fs';
@@ -203,7 +203,7 @@ type More = {
 type Settings = { server: { port: number; host: string; publicUrl: string }; tenant: string; warnings: string[]; more: More; stderr: string };
 // The settings once read from the environment only; none of them comes from this shell.
 const FILE_TOO = ['SULLAM_EGRESS', 'SULLAM_EGRESS_ALLOW', 'SULLAM_PERSONAL_HOSTS', 'SULLAM_LINK_ALLOW', 'SULLAM_EMBED_ORIGINS', 'SULLAM_EMBED_MODEL', 'SULLAM_MCP_LOCAL', 'SULLAM_MAX_UPLOAD_MB', 'SULLAM_OCR', 'SULLAM_SPEECH'];
-/** Reads the settings with exactly these variables (none of the four below from this shell) and this config file. */
+/** Reads the settings with exactly these variables (none of those removed below comes from this shell) and this config file. */
 function settings(vars: Record<string, string>, file: { text?: string; path?: string } = {}): Settings {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'sullam-env-config-'));
   const cfg = file.path || path.join(dir, 'config.yaml');
@@ -256,8 +256,15 @@ check('the example config file copied as it is: a plain http address on its own 
 const uploadWarnings = (s: Settings) => s.stderr.split('\n').filter((l) => /SULLAM_MAX_UPLOAD_MB|maxUploadMb/.test(l));
 const up1 = settings({ SULLAM_MAX_UPLOAD_MB: 'abc' });
 const up2 = settings({ SULLAM_MAX_UPLOAD_MB: '200MB' });
-check('an upload limit that is not a whole number ("abc", "200MB") is 200 MB', up1.more.maxUploadMb === 200 && up2.more.maxUploadMb === 200, [up1.more.maxUploadMb, up2.more.maxUploadMb]);
-check('…with one warning that names SULLAM_MAX_UPLOAD_MB and the value', [up1, up2].every((s) => uploadWarnings(s).length === 1 && uploadWarnings(s)[0].includes('SULLAM_MAX_UPLOAD_MB')) && uploadWarnings(up2)[0].includes('"200MB"'), [uploadWarnings(up1), uploadWarnings(up2)]);
+const up6 = settings({ SULLAM_MAX_UPLOAD_MB: '-5' });
+check('an upload limit that is not a number of 0 or more ("abc", "200MB", "-5") is 200 MB', [up1, up2, up6].every((s) => s.more.maxUploadMb === 200), [up1, up2, up6].map((s) => s.more.maxUploadMb));
+check('…with one warning that names SULLAM_MAX_UPLOAD_MB and the value', [up1, up2, up6].every((s) => uploadWarnings(s).length === 1 && uploadWarnings(s)[0].includes('SULLAM_MAX_UPLOAD_MB')) && uploadWarnings(up2)[0].includes('"200MB"'), [up1, up2, up6].map(uploadWarnings));
+const up7 = settings({ SULLAM_MAX_UPLOAD_MB: '0.5' });
+const up8 = settings({}, { text: 'maxUploadMb: 12.5\n' });
+check('a fractional upload limit is kept as it is, as before ("0.5" in the environment, 12.5 in the file), with no warning', up7.more.maxUploadMb === 0.5 && up8.more.maxUploadMb === 12.5 && !uploadWarnings(up7).length && !uploadWarnings(up8).length, [up7.more.maxUploadMb, up8.more.maxUploadMb]);
+const up9 = settings({}, { text: 'maxUploadMb: true\n' });
+const up10 = settings({}, { text: 'maxUploadMb: [500]\n' });
+check('maxUploadMb: true or [500] in the file is not read as a number: 200 with a warning', [up9, up10].every((s) => s.more.maxUploadMb === 200 && uploadWarnings(s).length === 1), [up9, up10].map((s) => [s.more.maxUploadMb, uploadWarnings(s)]));
 const up3 = settings({}, { text: 'maxUploadMb: 500\n' });
 const up4 = settings({ SULLAM_MAX_UPLOAD_MB: '300' }, { text: 'maxUploadMb: 500\n' });
 const up5 = settings({}, { text: 'maxUploadMb: 1GB\n' });
@@ -276,6 +283,8 @@ const eg3 = settings({}, { text: LOCAL_ONLY + 'egressAllow: "llm.gateway.example
 check('egressAllow as one comma-separated line reads the same as a list', eg3.more.egressAllow.join() === 'llm.gateway.example.gov,*.partner.example' && eg3.more.reach['llm.gateway.example.gov'] === true, eg3.more.egressAllow);
 const eg4 = settings({}, { text: LOCAL_ONLY + 'egressAllow: 12\npersonalHosts: { a: b }\n' });
 check('an allow list in the file that is not a list reads as empty: nothing more is allowed', eg4.more.egressAllow.length === 0 && eg4.more.personalHosts.length === 0 && eg4.more.reach['llm.gateway.example.gov'] === false, eg4.more);
+const eg5 = settings({}, { text: LOCAL_ONLY + 'egressAllow: ["llm.gateway.example.gov, other.example.gov"]\n' });
+check('an item of a YAML list is split on commas, as one line is', eg5.more.egressAllow.join() === 'llm.gateway.example.gov,other.example.gov' && eg5.more.reach['other.example.gov'] === true, eg5.more.egressAllow);
 
 const FILE = [
   'personalHosts: [models.partner.example]',
@@ -319,6 +328,11 @@ check(
 );
 const fi3 = settings({ SULLAM_MCP_LOCAL: 'yes' }, { text: 'mcp:\n  local: "yes"\n' });
 check('only "1" and "0" in the environment, and true or false in the file, decide local connectors', fi3.more.mcpLocal === null, fi3.more.mcpLocal);
+const fi4 = settings({ SULLAM_MCP_LOCAL: 'false' }, { text: 'mcp:\n  local: true\n' });
+const fi5 = settings({ SULLAM_MCP_LOCAL: 'off' }, { text: 'mcp:\n  local: true\n' });
+check('SULLAM_MCP_LOCAL set to anything but 1 or 0 ("false", "off") wins over mcp.local: true in the file: left to the desktop app, as before', fi4.more.mcpLocal === null && fi5.more.mcpLocal === null, [fi4.more.mcpLocal, fi5.more.mcpLocal]);
+const fi6 = settings({}, { text: 'reading:\n  ocr: false\n' });
+check('reading.ocr: false (a YAML true or false, not the word off) switches text recognition off too, and only that', fi6.more.ocrOff && !fi6.more.speechOff, fi6.more);
 
 for (const d of [data, fresh, pre, off, old, mine]) fs.rmSync(d, { recursive: true, force: true });
 console.log(failures ? `\n${failures} check(s) failed` : '\nenv-keys-check: all passed');
