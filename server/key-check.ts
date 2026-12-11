@@ -6,7 +6,7 @@
 // one it stops and says which setting to fix.
 import path from 'node:path';
 import { all, get, getSetting, setSetting } from './db.ts';
-import { makeBackup } from './backup.ts';
+import { makeBackupAtStart } from './backup.ts';
 import {
   SECRET_SETTING,
   config,
@@ -171,7 +171,7 @@ export function checkSecretKey(): { source: string; warnings: string[]; record: 
     record: () => {
       if (stored && accepted && config.backups.on) {
         try {
-          makeBackup('manual');
+          makeBackupAtStart('manual');
         } catch (e) {
           console.error('[sullam] the backup before accepting a new secrets key failed:', (e as Error).message);
         }

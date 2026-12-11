@@ -33,6 +33,7 @@ show the size of each change, not a capacity promise. Each fix has an end-to-end
 | PDF read one page at a time, with clean-up between pages | 1,500 pages: longest pause 1,562 ms, 350 MB | 99 ms, 288 MB |
 | Speech-to-text moved to a helper process | Longest pause 578 ms, main process 1.1 GB | 21 ms, main process 62 MB |
 | Web app: icon set trimmed, admin screens loaded on demand, files pre-compressed | Main script 1,459 KB (427 KB gzip) | 914 KB (281 KB gzip, 229 KB brotli) |
+| Daily backup and "Back up now" copy the database with node:sqlite's online backup, 100 pages a step, check the copy on a thread of their own and link the stored files a few hundred at a time (Node 22.16 and later; measured in December on Node 22.23, a 55 MB database with 450 stored files) | Longest pause 87 ms (`VACUUM INTO`, still used on an older Node) | 12 ms |
 
 "Longest pause" is the longest time the server could not answer anyone else (event-loop delay)
 while the work ran.
@@ -73,6 +74,9 @@ sent, what it would have sent without the saver, and what the vendor reported as
 - **ffmpeg.** Built-in speech-to-text needs ffmpeg (`SULLAM_FFMPEG` if it is not on the path). The
   Docker image includes it.
 - **Back-ups.** Back up `SULLAM_DATA_DIR`: the database, uploaded files and `.secret.key`.
+  Sullam's own backups (Settings → Backups) made while it runs copy the database's pages as they are,
+  space left by deleted data included, so a copy can be larger than the database's contents (and than
+  a backup made on a Node older than 22.16, or before an update at start, which uses `VACUUM INTO`).
 - **Secrets key.** To keep the key in a vault instead of `.secret.key`, set
   `SULLAM_SECRET=base64:<content of .secret.key>`: the same key, so nothing needs entering again. Each
   start checks that the key opens what is stored and stops with a plain message if it does not.

@@ -32,6 +32,43 @@ export function linkTree(from: string, to: string): number {
   return n;
 }
 
+const PAUSE_EVERY = 200;
+const pause = () => new Promise<void>((r) => setImmediate(r));
+
+/**
+ * linkTree for a running server (the daily backup and "Back up now"): the same copy, but other work goes on
+ * every few hundred files instead of waiting for the whole folder. A file removed while the folder is walked
+ * is left out, not a failure.
+ */
+export async function linkTreeAsync(from: string, to: string, left = { n: PAUSE_EVERY }): Promise<number> {
+  if (!fs.existsSync(from)) return 0;
+  let n = 0;
+  for (const e of fs.readdirSync(from, { withFileTypes: true })) {
+    const a = path.join(from, e.name);
+    const b = path.join(to, e.name);
+    if (e.isDirectory()) n += await linkTreeAsync(a, b, left);
+    else if (e.isFile()) {
+      fs.mkdirSync(to, { recursive: true });
+      try {
+        fs.linkSync(a, b);
+        n++;
+      } catch {
+        try {
+          fs.copyFileSync(a, b);
+          n++;
+        } catch (err) {
+          if ((err as NodeJS.ErrnoException).code !== 'ENOENT') throw err;
+        }
+      }
+      if (--left.n <= 0) {
+        left.n = PAUSE_EVERY;
+        await pause();
+      }
+    }
+  }
+  return n;
+}
+
 export function applyPendingRestore(dataDir: string) {
   const marker = path.join(dataDir, MARKER);
   if (!fs.existsSync(marker)) return;
