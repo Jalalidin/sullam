@@ -55,7 +55,9 @@ What this area owns, how to call it, and how to add a model provider. Code: `ser
   `reasoning.summary: 'auto'` beside the level, Gemini 2.5 and later `thinkingConfig.includeThoughts`.
   A connection that refuses it is asked again without it, and its later requests for that model leave it
   out (until the server restarts). The summary streams to the line under the
-  question (`message.thinking`) and never into the answer. Gemini bills thought summaries as output.
+  question (`message.thinking`) and never into the answer. Gemini bills all the thought tokens a model
+  produces whether or not the summary is returned, so asking for it adds no charge
+  ([thinking](https://ai.google.dev/gemini-api/docs/thinking)).
 - **Where personal accounts may point** (`personalUrlProblem` in `server/integrations/egress.ts`):
   https only, and a public address after DNS lookup. Private, loopback and link-local addresses
   are for IT connections. Cloud metadata addresses (169.254.x, `metadata.google.internal`,

@@ -111,7 +111,8 @@ async function* generateStream(req: ChatRequest, o: { url: string; headers: Reco
     if (req.temperature != null) gc.temperature = req.temperature;
     if (req.maxTokens) gc.maxOutputTokens = req.maxTokens;
     if (req.effort) gc.thinkingConfig = { thinkingLevel: req.effort };
-    // Gemini sends its thoughts (a summary) only with includeThoughts; they count as output tokens.
+    // Gemini sends its thoughts (a summary) only with includeThoughts. Its thought tokens are billed whether
+    // or not the summary is sent, so asking for it adds no charge.
     if (summaries) gc.thinkingConfig = { ...(gc.thinkingConfig || {}), includeThoughts: true };
     if (Object.keys(gc).length) body.generationConfig = gc;
     return body;
