@@ -789,7 +789,9 @@ roles: [treasury]                     # optional; default anyone who may add lin
   near misses, for example `suggest: { investor_name: "{{sender}}" }` when a transfer's amount does
   not match. Suggestions show which fields agree and which are close (a name that contains the
   other, or an amount within 10%), and the person picks one.
-- Numbers may carry AED or درهم, brackets or a trailing DR for an amount out, and Arabic-Indic digits.
+- Numbers may carry AED or درهم, brackets or a trailing DR for an amount out, a trailing CR for an
+  amount in, and Arabic-Indic digits. A cell with brackets or a minus and also CR or DR (`(500.00) CR`)
+  refuses the file as unclear and names the row, rather than one sign being picked.
   A cell written with the other decimal sign (`1.234,50` when `decimal` is `"."`, or `1,5`) refuses the
   file and names the row, rather than being guessed. Any other currency sign (`SAR`, `د.إ`, `$`) refuses
   the file too, and the message names it. A workbook (.xlsx) keeps numbers as numbers, so `decimal` only

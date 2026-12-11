@@ -14,7 +14,7 @@ const h = (fn: Handler) => async (c: Context<AppEnv>) => {
   try {
     return c.json(await fn(c));
   } catch (e) {
-    if (e instanceof ImportError) return c.json({ error: e.message, details: e.details }, e.status as any);
+    if (e instanceof ImportError) return c.json({ error: e.message, error_ar: e.ar, details: e.details, details_ar: e.detailsAr }, e.status as any);
     if (e instanceof ValidationError) return c.json({ error: e.message, errors: e.errors }, 400);
     throw e;
   }
@@ -43,7 +43,7 @@ importsRouter.get('/:id/sample', async (c) => {
   const def = getImport(P(c, 'id'));
   const mine = def ? importsForUser(c.get('user'), def.module, def.entity).find((d) => d.id === def.id) : undefined;
   const f = mine && (await packSample(mine.sample));
-  if (!f) return c.json({ error: 'This import has no sample file.' }, 404);
+  if (!f) return c.json({ error: 'This import has no sample file.', error_ar: 'لا يوجد ملف تجريبي لهذا الاستيراد.' }, 404);
   return new Response(new Uint8Array(f.buf), { headers: { 'content-type': f.type, 'content-disposition': `attachment; filename="${f.name}"`, 'cache-control': 'no-store' } });
 });
 
@@ -52,9 +52,9 @@ importsRouter.post(
   h(async (c) => {
     const body = await c.req.parseBody().catch(() => null);
     const f = body?.file;
-    if (!f || typeof f === 'string') throw new ImportError('Choose a file to read.');
-    if (f.size > MAX_IMPORT_BYTES) throw new ImportError(`The file is larger than ${MAX_IMPORT_BYTES / 1024 / 1024} MB.`, 413);
-    if (!getImport(P(c, 'id'))) throw new ImportError('This import does not exist.', 404);
+    if (!f || typeof f === 'string') throw new ImportError('Choose a file to read.', 'اختر ملفًا لقراءته.');
+    if (f.size > MAX_IMPORT_BYTES) throw new ImportError(`The file is larger than ${MAX_IMPORT_BYTES / 1024 / 1024} MB.`, `الملف أكبر من ${MAX_IMPORT_BYTES / 1024 / 1024} ميغابايت.`, 413);
+    if (!getImport(P(c, 'id'))) throw new ImportError('This import does not exist.', 'هذا الاستيراد غير موجود.', 404);
     return preview(c.get('user'), P(c, 'id'), { name: f.name || 'import.csv', type: f.type, buf: Buffer.from(await f.arrayBuffer()) });
   }),
 );
@@ -73,7 +73,7 @@ importsRouter.post(
   '/lines/:id/match',
   h(async (c) => {
     const b = (await c.req.json().catch(() => ({}))) as any;
-    if (!b.targetId) throw new ImportError('Pick the record this line belongs to.');
+    if (!b.targetId) throw new ImportError('Pick the record this line belongs to.', 'اختر السجل الذي ينتمي إليه هذا البند.');
     return matchByHand(c.get('user'), P(c, 'id'), { targetId: String(b.targetId), rule: b.rule ? String(b.rule) : null });
   }),
 );
