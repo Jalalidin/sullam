@@ -186,7 +186,7 @@ export function Overview() {
                 extra={
                   <Link to="/settings/models" className="btn sm ghost">
                     {t('Models', 'النماذج')}
-                    <Icon name="arrow-right" className="flip-rtl" />
+                    <Icon name="arrow-right" />
                   </Link>
                 }
               />
@@ -220,7 +220,7 @@ export function Overview() {
                   extra={
                     <Link to="/ledger" className="btn sm ghost">
                       {team ? t('Ledger', 'السجل') : t('Open', 'فتح')}
-                      <Icon name="arrow-right" className="flip-rtl" />
+                      <Icon name="arrow-right" />
                     </Link>
                   }
                 />
@@ -242,7 +242,7 @@ export function Overview() {
                   extra={
                     <Link to="/settings/integrations" className="btn sm ghost">
                       {t('Integrations', 'التكاملات')}
-                      <Icon name="arrow-right" className="flip-rtl" />
+                      <Icon name="arrow-right" />
                     </Link>
                   }
                 />

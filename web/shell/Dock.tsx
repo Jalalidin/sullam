@@ -106,13 +106,13 @@ function SideChats({ threadId, sideId }: { threadId: string; sideId: string | nu
       <div className="dock-side">
         <div className="dock-sub">
           <button className="btn icon sm ghost" onClick={() => openDock('side', { sideId: null })} title={t('Side chats', 'المحادثات الجانبية')} aria-label={t('Back to the side chats', 'العودة إلى المحادثات الجانبية')}>
-            <Icon name="arrow-left" className="flip-rtl" />
+            <Icon name="arrow-left" />
           </button>
           <b className="grow ellipsis" dir="auto">
             {open?.title || t('Side chat', 'محادثة جانبية')}
           </b>
           <button className="btn icon sm ghost" onClick={keep} title={t('Keep as a chat of its own', 'الاحتفاظ بها كمحادثة مستقلة')} aria-label={t('Keep as a chat of its own', 'الاحتفاظ بها كمحادثة مستقلة')}>
-            <Icon name="arrow-up-right" className="flip-rtl" />
+            <Icon name="arrow-up-right" />
           </button>
         </div>
         <ChatPage key={sideId} id={sideId} variant="side" />

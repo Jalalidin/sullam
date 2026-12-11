@@ -886,7 +886,7 @@ function AgentForm({ data, existing, start, onSaved }: { data: ListData; existin
       <div className="row wrap sheet-foot">
         {!existing && (
           <button className="btn ghost" onClick={() => setD(null)}>
-            <Icon name="arrow-left" className="flip-rtl" />
+            <Icon name="arrow-left" />
             {t('Back', 'رجوع')}
           </button>
         )}
@@ -1091,7 +1091,7 @@ function ItInstructions({ p, onBack }: { p: AgentPreset; onBack: () => void }) {
       </div>
       <div className="row">
         <button className="btn ghost" onClick={onBack}>
-          <Icon name="arrow-left" className="flip-rtl" />
+          <Icon name="arrow-left" />
           {t('Back', 'رجوع')}
         </button>
       </div>

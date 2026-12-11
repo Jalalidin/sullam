@@ -74,7 +74,7 @@ export function Sidebar({ route, area, counts, bell, onBell, hidden, fallback }:
       <div className="side-top">
         <PresenceButton />
         <button className="side-toggle" onClick={toggleSide} title={t('Hide sidebar (⌘\\)', 'إخفاء الشريط الجانبي (⌘\\)')} aria-label={t('Hide sidebar', 'إخفاء الشريط الجانبي')}>
-          <Icon name="panel-left-close" className="flip-rtl" />
+          <Icon name="panel-left-close" />
         </button>
       </div>
 
@@ -83,7 +83,7 @@ export function Sidebar({ route, area, counts, bell, onBell, hidden, fallback }:
       {settings ? (
         <nav className="side-nav" aria-label={t('Settings', 'الإعدادات')}>
           <Link to={lastPlace} className="side-item side-back">
-            <Icon name="arrow-left" className="flip-rtl" />
+            <Icon name="arrow-left" />
             <span className="label">{t('Back', 'رجوع')}</span>
           </Link>
         </nav>
@@ -161,7 +161,7 @@ function MeMenu() {
         onClick: () => switchUser(p.id),
       });
   }
-  items.push({ divider: true }, { label: leaving.label, icon: <Icon name="log-out" className="flip-rtl" />, onClick: leaving.leave });
+  items.push({ divider: true }, { label: leaving.label, icon: <Icon name="log-out" />, onClick: leaving.leave });
   const second = [title, org].filter(Boolean).join(' · ');
   return (
     <Dropdown

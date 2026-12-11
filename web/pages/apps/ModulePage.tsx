@@ -397,7 +397,7 @@ export function ModulePage({ moduleId, entityId, route }: { moduleId: string; en
             <Link to="/apps" className="apps-crumb">
               {t('Apps', 'التطبيقات')}
             </Link>
-            <Icon name="chevron-right" size={12} className="flip-rtl" />
+            <Icon name="chevron-right" size={12} />
             <span>{tx(m.name)}</span>
           </span>
         }

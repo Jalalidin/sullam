@@ -851,7 +851,7 @@ export function QuestionCard({ q, onDone }: { q: Question; onDone?: () => void }
         <div className="small">
           {q.status === 'answered' ? (
             <>
-              <Icon name="corner-down-right" size={13} className="flip-rtl" /> <span dir="auto">{q.answer}</span>
+              <Icon name="corner-down-right" size={13} /> <span dir="auto">{q.answer}</span>
             </>
           ) : q.status === 'assumed' ? (
             <AssumedAnswer q={q} onDone={onDone} />

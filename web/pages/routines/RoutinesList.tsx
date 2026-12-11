@@ -227,7 +227,7 @@ function Describer({ canCreate, have, onOpen }: { canCreate: boolean | null; hav
                   void run(v);
                 }}
               >
-                {adding === x.en ? <Spinner /> : <Icon name={icon} size={13} className={ready ? undefined : 'flip-rtl'} />}
+                {adding === x.en ? <Spinner /> : <Icon name={icon} size={13} />}
                 {tx(x.short)}
               </button>
             ))}

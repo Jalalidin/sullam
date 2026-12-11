@@ -93,7 +93,7 @@ export function DocumentPage({ id, doc }: { id: string; doc: string }) {
     <div className="page wide doc-page">
       <div className="doc-bar">
         <Link to={`/record/${id}`} className="btn ghost sm">
-          <Icon name="arrow-left" className="flip-rtl" />
+          <Icon name="arrow-left" />
           <bdi>{d.record.title}</bdi>
         </Link>
         <div className="grow doc-bar-title">

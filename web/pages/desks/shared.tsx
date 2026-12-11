@@ -534,7 +534,7 @@ export function StarterButton({ s, deskId, className }: { s: Starter; deskId: st
         setBusy(false);
       }}
     >
-      <span className="desk-starter-ico">{busy ? <Spinner /> : <Icon name={icon} size={14} className={icon === 'arrow-right' ? 'flip-rtl' : undefined} />}</span>
+      <span className="desk-starter-ico">{busy ? <Spinner /> : <Icon name={icon} size={14} />}</span>
       <span className="grow" dir="auto">
         {i18n.tx(s.text)}
       </span>

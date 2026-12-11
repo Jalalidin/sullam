@@ -416,7 +416,7 @@ export function ModelPicker({ aliases, picker, personal, current, effort, quick,
                 <span>{tx(WORD[family])}</span>
                 <span className="grow" />
                 <span className="mp-eff-val">{effortLabel(effort, lang, family)}</span>
-                <Icon name="chevron-right" size={14} className="flip-rtl" />
+                <Icon name="chevron-right" size={14} />
               </button>
             </>
           )}
@@ -437,7 +437,7 @@ export function ModelPicker({ aliases, picker, personal, current, effort, quick,
       {open && view === 'effort' && spec && (
         <div className={cx('mp-pop', 'mp-pop-eff', up ? 'up' : 'down')} role="menu" aria-label={tx(WORD[family])}>
           <button type="button" className="mp-back" onClick={() => setView('models')}>
-            <Icon name="chevron-left" size={14} className="flip-rtl" />
+            <Icon name="chevron-left" size={14} />
             {tx(WORD[family])}
             <span className="grow" />
             <span className="mp-back-model">{aliasName(current, lang)}</span>
@@ -540,12 +540,12 @@ export function PlusMenu({
       <button type="button" role="menuitem" aria-haspopup="menu" aria-expanded={sub === id} className={cx('pm-row', sub === id && 'on')} onClick={() => setSub(sub === id ? null : id)}>
         <Icon name={icon} size={16} />
         <span className="pm-label">{label}</span>
-        <Icon name="chevron-right" size={14} className="pm-chev flip-rtl" />
+        <Icon name="chevron-right" size={14} className="pm-chev" />
       </button>
       {sub === id && (
         <div className={cx('pm-sub', up && 'up')} role="menu" aria-label={label}>
           <button type="button" className="pm-back" onClick={() => setSub(null)}>
-            <Icon name="chevron-left" size={14} className="flip-rtl" />
+            <Icon name="chevron-left" size={14} />
             {label}
           </button>
           {children}

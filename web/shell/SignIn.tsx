@@ -294,7 +294,7 @@ function PasswordForm({ primary, onSignedIn, onBack }: { primary: boolean; onSig
       <div className="signin-actions">
         {onBack ? (
           <button type="button" className="btn ghost" onClick={onBack}>
-            <Icon name="arrow-left" className="flip-rtl" />
+            <Icon name="arrow-left" />
             {t('Back', 'رجوع')}
           </button>
         ) : (
@@ -420,7 +420,7 @@ function OtherAccount({ people, demo, password, sso, org, busy, onPick, onSigned
           <div className="signin-actions">
             {onBack ? (
               <button type="button" className="btn ghost" onClick={onBack}>
-                <Icon name="arrow-left" className="flip-rtl" />
+                <Icon name="arrow-left" />
                 {t('Back', 'رجوع')}
               </button>
             ) : (

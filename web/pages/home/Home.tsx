@@ -135,13 +135,13 @@ export function HomePage({ route }: { route: Route }) {
           <Link to="/activity?tab=needs" className="home-status attn">
             <span className="dot accent" />
             {t(`${num(needCount)} ${needCount === 1 ? 'thing needs' : 'things need'} you`, `${num(needCount)} ${needCount === 1 ? 'أمر ينتظرك' : 'أمور تنتظرك'}`)}
-            <Icon name="arrow-right" size={13} className="flip-rtl" />
+            <Icon name="arrow-right" size={13} />
           </Link>
         ) : runCount > 0 ? (
           <Link to="/activity" className="home-status">
             <span className="dot live" />
             {t(`Working on ${num(runCount)} ${runCount === 1 ? 'task' : 'tasks'}`, `يعمل على ${num(runCount)} ${runCount === 1 ? 'مهمة' : 'مهام'}`)}
-            <Icon name="arrow-right" size={13} className="flip-rtl" />
+            <Icon name="arrow-right" size={13} />
           </Link>
         ) : null}
         <Composer
@@ -321,7 +321,7 @@ function ModelSetup({ onConnected }: { onConnected: () => void }) {
           )}
           <Link to={settings} className="home-connect-more">
             {t('Other ways', 'طرق أخرى')}
-            <Icon name="arrow-right" size={13} className="flip-rtl" />
+            <Icon name="arrow-right" size={13} />
           </Link>
         </div>
       </div>
@@ -332,7 +332,7 @@ function ModelSetup({ onConnected }: { onConnected: () => void }) {
       <span>{t('No model is connected yet, so answers are passages from your documents.', 'لم يُربط نموذج بعد، لذلك تأتي الإجابات مقاطع من مستنداتك.')}</span>
       <Link to={can('admin') ? '/settings/models' : '/settings/me'}>
         {t('Connect a model', 'اربط نموذجًا')}
-        <Icon name="arrow-right" size={13} className="flip-rtl" />
+        <Icon name="arrow-right" size={13} />
       </Link>
     </p>
   );

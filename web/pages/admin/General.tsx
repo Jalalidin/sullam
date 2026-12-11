@@ -111,7 +111,7 @@ export function General() {
               </span>
             </div>
             <button className="btn" onClick={leaving.leave}>
-              <Icon name="log-out" className="flip-rtl" />
+              <Icon name="log-out" />
               {leaving.label}
             </button>
           </div>

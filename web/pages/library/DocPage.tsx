@@ -196,7 +196,7 @@ export function DocPage({ id, route }: { id: string; route: Route }) {
             action={
               <div className="row wrap" style={{ justifyContent: 'center' }}>
                 <Link to="/library" className="btn primary sm">
-                  <Icon name="arrow-left" className="flip-rtl" />
+                  <Icon name="arrow-left" />
                   {t('Back to the library', 'العودة إلى المكتبة')}
                 </Link>
                 {/* Retrying cannot help when the answer was "not found or not yours" (our own 404). */}
@@ -258,7 +258,7 @@ function DocView({ data, chunk, canUpload, meta }: { data: DocResponse; chunk: s
     <div className="page lib-docpage">
       <nav className="lib-crumbs small" aria-label={t('Breadcrumb', 'مسار التنقل')}>
         <Link to="/library">{t('Library', 'المكتبة')}</Link>
-        <Icon name="chevron-right" size={13} className="flip-rtl" />
+        <Icon name="chevron-right" size={13} />
         <Link to={`/library?c=${encodeURIComponent(d.collection)}`}>{collectionName(d.collection)}</Link>
       </nav>
 
@@ -328,7 +328,7 @@ function DocView({ data, chunk, canUpload, meta }: { data: DocResponse; chunk: s
           {data.supersededBy && (
             <Link to={`/library/doc/${data.supersededBy.id}`} className="btn sm primary">
               {t(`Open ${versionLabel(data.supersededBy.version) || 'the current version'}`, `فتح ${versionLabel(data.supersededBy.version) || 'الإصدار الساري'}`)}
-              <Icon name="arrow-right" className="flip-rtl" />
+              <Icon name="arrow-right" />
             </Link>
           )}
         </div>
@@ -923,7 +923,7 @@ function WhoCanSee({ access }: { access: Access }) {
         {access.blocked.length > 0 && (
           <div className="lib-people blocked">
             <button type="button" className="lib-disclose caps" onClick={() => setShowBlocked((v) => !v)} aria-expanded={showBlocked}>
-              <Icon name="chevron-right" size={13} className={cx('flip-rtl', showBlocked && 'open')} />
+              <Icon name="chevron-right" size={13} className={showBlocked ? 'open' : undefined} />
               {t(`Cannot open it · ${access.blocked.length}`, `لا يمكنهم فتحه · ${num(access.blocked.length)}`)}
             </button>
             {showBlocked &&

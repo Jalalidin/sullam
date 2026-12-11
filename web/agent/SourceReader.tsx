@@ -118,10 +118,10 @@ function SourceReader({ citations, focus }: { citations: Cite[]; focus?: number 
           <span className="grow" />
           <span className="tiny muted src-count">{t(`${num(i + 1)} of ${num(citations.length)}`, `${num(i + 1)} من ${num(citations.length)}`)}</span>
           <button className="btn icon sm ghost" disabled={i <= 0} onClick={() => go(citations[i - 1].n)} aria-label={t('Previous source', 'المصدر السابق')}>
-            <Icon name="chevron-left" className="flip-rtl" />
+            <Icon name="chevron-left" />
           </button>
           <button className="btn icon sm ghost" disabled={i >= citations.length - 1} onClick={() => go(citations[i + 1].n)} aria-label={t('Next source', 'المصدر التالي')}>
-            <Icon name="chevron-right" className="flip-rtl" />
+            <Icon name="chevron-right" />
           </button>
         </nav>
       )}
@@ -352,7 +352,7 @@ function RecordSource({ c, id }: { c: Cite; id: string }) {
             navigate(`/record/${encodeURIComponent(r.id)}`);
           }}
         >
-          <Icon name="arrow-up-right" className="flip-rtl" />
+          <Icon name="arrow-up-right" />
           {t('Open record', 'فتح السجل')}
         </button>
       </header>
