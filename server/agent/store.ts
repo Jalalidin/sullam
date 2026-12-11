@@ -122,6 +122,22 @@ registerMigration('100_thread_project', 'ALTER TABLE threads ADD COLUMN project_
 registerMigration('141_thread_seen', 'ALTER TABLE threads ADD COLUMN seen_at TEXT; UPDATE threads SET seen_at = updated_at;');
 registerMigration('138_lapses', 'ALTER TABLE approvals ADD COLUMN lapses_at TEXT; ALTER TABLE questions ADD COLUMN lapses_at TEXT;');
 registerMigration('136_thread_titles', 'ALTER TABLE threads ADD COLUMN title_auto INTEGER DEFAULT 0; ALTER TABLE threads ADD COLUMN version_of TEXT; CREATE INDEX threads_version ON threads(version_of);');
+// Conversations brought in from another assistant's export (server/agent/chat-import.ts). import_id: the
+// import that wrote it, so the whole import can be removed; import_key: where it came from and its id there,
+// so the same file brought in again adds nothing twice; imported_from: chatgpt, claude or sullam, also on a
+// branch or side chat made from it (their text came from there too); data_class: the class the person gave
+// the import, read with its work's classes (threadDataClasses), so whatever reads it is raised to it.
+registerMigration(
+  '240_chat_imports',
+  `CREATE TABLE chat_imports (id TEXT PRIMARY KEY, user_id TEXT NOT NULL, source TEXT NOT NULL, data_class TEXT NOT NULL, conversations INTEGER NOT NULL DEFAULT 0, messages INTEGER NOT NULL DEFAULT 0, skipped INTEGER NOT NULL DEFAULT 0, created_at TEXT NOT NULL);
+CREATE INDEX chat_imports_user ON chat_imports(user_id, created_at);
+ALTER TABLE threads ADD COLUMN import_id TEXT;
+ALTER TABLE threads ADD COLUMN import_key TEXT;
+ALTER TABLE threads ADD COLUMN imported_from TEXT;
+ALTER TABLE threads ADD COLUMN data_class TEXT;
+CREATE INDEX threads_import ON threads(import_id);
+CREATE INDEX threads_import_key ON threads(user_id, import_key);`,
+);
 
 export type JobStatus = 'queued' | 'running' | 'waiting' | 'done' | 'failed' | 'stopped';
 export type StepKind = 'plan' | 'tool' | 'model' | 'class' | 'approval' | 'question' | 'answer' | 'note' | 'error';
@@ -142,12 +158,26 @@ export interface ThreadRow {
   title_auto: number;
   /** Set on a copy kept from before an edit: the conversation it is an earlier version of. */
   version_of: string | null;
+  /** Brought in from another assistant (server/agent/chat-import.ts): the import that wrote it, and its id there. */
+  import_id?: string | null;
+  import_key?: string | null;
+  /** chatgpt, claude or sullam: where its text was written. Branches and side chats of it carry it too. */
+  imported_from?: ImportSource | null;
+  /** The class its imported text was given; read with its work's classes by threadDataClasses. */
+  data_class?: string | null;
   created_at: string;
   updated_at: string;
 }
 /** agent: one piece of work the resident agent did on its own (server/resident), in a conversation of its own. */
 /** agent_chat: one of the person's agents' own conversation (server/resident/agent-chat.ts), listed under Agents. */
 export type ThreadKind = 'chat' | 'branch' | 'side' | 'task' | 'meeting' | 'agent' | 'agent_chat';
+/** Where an imported conversation was written: another assistant's export, or Sullam's own (GET /me/export/chats). */
+export type ImportSource = 'chatgpt' | 'claude' | 'sullam';
+export const IMPORT_SOURCES: ImportSource[] = ['chatgpt', 'claude', 'sullam'];
+const IMPORT_NAMES: Record<ImportSource, string> = { chatgpt: 'ChatGPT', claude: 'Claude', sullam: 'Sullam' };
+/** The assistant an imported message, or an imported conversation's source, was written with, by name. */
+export const importedFrom = (m: { meta?: { imported?: string } | null } | string | null | undefined) =>
+  IMPORT_NAMES[(typeof m === 'string' ? m : m?.meta?.imported) as ImportSource] || 'another assistant';
 export type ThreadListRow = ThreadRow & { last_status: string | null; last_job: string | null; /** Answers that came after the person last had it open. */ unread: number };
 
 export interface MessageRow {
@@ -160,7 +190,7 @@ export interface MessageRow {
   citations: (Citation & { n: number })[] | null;
   model: { alias: string; model: string; kind: string } | null;
   attachments: any[] | null; // briefs of what the person attached (attachments/service.ts)
-  meta: { skills?: { id: string; slug: string; name: { en: string; ar: string }; icon: string }[]; effort?: string; /** Said out loud in a call. */ voice?: boolean; /** The work stopped at its step limit: the person can ask to continue. */ limit?: boolean; /** Thumbs up or down from the person, with what they said was wrong. */ rating?: { v: 'up' | 'down'; note?: string; at: string }; /** This message replaced an earlier one: the copy that keeps the conversation as it was. */ edited?: { earlier: string }; /** Sent while Sullam was working, and added to that work at its next step. */ steer?: boolean; /** Questions the person might ask next (stage 7C); empty when none came. */ next?: string[]; /** What shaped the answer (stage 7D). */ used?: Shaped; /** A user-side message the person did not write: who sent it (a routine, one of their agents, another program, a desk task, or Sullam carrying on alone). Memory never learns from it as the person's words. */ from?: 'routine' | 'agent' | 'api' | 'mcp' | 'a2a' | 'desk' | 'sullam' } | null;
+  meta: { skills?: { id: string; slug: string; name: { en: string; ar: string }; icon: string }[]; effort?: string; /** Said out loud in a call. */ voice?: boolean; /** The work stopped at its step limit: the person can ask to continue. */ limit?: boolean; /** Thumbs up or down from the person, with what they said was wrong. */ rating?: { v: 'up' | 'down'; note?: string; at: string }; /** This message replaced an earlier one: the copy that keeps the conversation as it was. */ edited?: { earlier: string }; /** Sent while Sullam was working, and added to that work at its next step. */ steer?: boolean; /** Questions the person might ask next (stage 7C); empty when none came. */ next?: string[]; /** What shaped the answer (stage 7D). */ used?: Shaped; /** A user-side message the person did not write: who sent it (a routine, one of their agents, another program, a desk task, or Sullam carrying on alone). Memory never learns from it as the person's words. */ from?: 'routine' | 'agent' | 'api' | 'mcp' | 'a2a' | 'desk' | 'sullam'; /** Brought in from another assistant's export: text written elsewhere, never a request to Sullam. Memory does not learn from it. */ imported?: ImportSource } | null;
   created_at: string;
 }
 
@@ -330,8 +360,11 @@ export function createThread(userId: string, title: string, deskId?: string | nu
   const t = { id: uid('th_'), user_id: userId, title, desk_id: deskId ?? null, created_at: now(), updated_at: now() };
   // A branch or side chat stays in the project of the conversation it came from.
   const projectId = extra.projectId !== undefined ? extra.projectId : extra.parentId ? (getThread(extra.parentId)?.project_id ?? null) : null;
+  // A branch, side chat or kept copy of an imported conversation holds or reads its text: it keeps the
+  // import's class and where it came from (not the import itself, so removing the import leaves it).
+  const from = extra.parentId ? getThread(extra.parentId) : extra.versionOf ? getThread(extra.versionOf) : undefined;
   run(
-    'INSERT INTO threads (id, user_id, title, desk_id, kind, parent_id, branch_seq, project_id, title_auto, version_of, archived, created_at, updated_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)',
+    'INSERT INTO threads (id, user_id, title, desk_id, kind, parent_id, branch_seq, project_id, title_auto, version_of, archived, imported_from, data_class, created_at, updated_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)',
     t.id,
     t.user_id,
     t.title,
@@ -344,6 +377,8 @@ export function createThread(userId: string, title: string, deskId?: string | nu
     extra.versionOf ?? null,
     // An earlier version is kept out of the list from the start.
     extra.versionOf ? 1 : 0,
+    from?.imported_from ?? null,
+    from?.data_class ?? null,
     t.created_at,
     t.updated_at,
   );
@@ -368,7 +403,7 @@ export function markSeen(id: string) {
 export function threadRow(id: string) {
   const t = get<ThreadListRow>(`${THREAD_LIST} WHERE t.id = ?`, id);
   if (!t) return null;
-  return { id: t.id, title: t.title, kind: t.kind, pinned: t.pinned, archived: t.archived, project_id: t.project_id, parent_id: t.parent_id, desk_id: t.desk_id, updated_at: t.updated_at, last_status: t.last_status, unread: t.unread };
+  return { id: t.id, title: t.title, kind: t.kind, pinned: t.pinned, archived: t.archived, project_id: t.project_id, parent_id: t.parent_id, desk_id: t.desk_id, updated_at: t.updated_at, last_status: t.last_status, unread: t.unread, imported_from: t.imported_from ?? null };
 }
 export type ThreadRowView = NonNullable<ReturnType<typeof threadRow>>;
 
@@ -693,8 +728,12 @@ export function saveFold(threadId: string, fromSeq: number, last: { id: string; 
     return true;
   });
 }
-/** The most sensitive information any request in this conversation touched. */
-export const threadDataClasses = (threadId: string) => all<{ data_class: string }>('SELECT DISTINCT data_class FROM jobs WHERE thread_id = ?', threadId).map((r) => r.data_class);
+/**
+ * The most sensitive information any request in this conversation touched, and the class its imported
+ * text was given (a conversation brought in from another assistant has no work of its own to say it).
+ */
+export const threadDataClasses = (threadId: string) =>
+  all<{ data_class: string }>('SELECT DISTINCT data_class FROM jobs WHERE thread_id = ? UNION SELECT data_class FROM threads WHERE id = ? AND data_class IS NOT NULL', threadId, threadId).map((r) => r.data_class);
 
 // ---- finding earlier conversations by what was said -----------------------------------------
 export interface ChatHit {
@@ -702,6 +741,8 @@ export interface ChatHit {
   title: string;
   kind: ThreadKind;
   updated_at: string;
+  /** Brought in from another assistant's export: where it was written. */
+  imported_from: ImportSource | null;
   /** The passages that matched, best first. */
   snippets: { role: 'user' | 'assistant'; text: string; at: string }[];
 }
@@ -721,7 +762,7 @@ export function searchMessages(userId: string, query: string, opts: { limit?: nu
   const find = (match: string) => {
     try {
       return all<any>(
-        `SELECT messages_fts.thread_id AS thread_id, m.role AS role, m.created_at AS at, t.title AS title, t.kind AS kind, t.updated_at AS updated_at,
+        `SELECT messages_fts.thread_id AS thread_id, m.role AS role, m.created_at AS at, t.title AS title, t.kind AS kind, t.updated_at AS updated_at, t.imported_from AS imported_from,
                 snippet(messages_fts, 0, '', '', ' … ', 28) AS snip
          FROM messages_fts
          JOIN messages m ON m.id = messages_fts.message_id
@@ -743,7 +784,7 @@ export function searchMessages(userId: string, query: string, opts: { limit?: nu
     let hit = byThread.get(r.thread_id);
     if (!hit) {
       if (byThread.size >= (opts.limit ?? 6)) continue;
-      hit = { thread_id: r.thread_id, title: r.title, kind: r.kind, updated_at: r.updated_at, snippets: [] };
+      hit = { thread_id: r.thread_id, title: r.title, kind: r.kind, updated_at: r.updated_at, imported_from: r.imported_from ?? null, snippets: [] };
       byThread.set(r.thread_id, hit);
     }
     if (hit.snippets.length < 2) hit.snippets.push({ role: r.role, text: String(r.snip || '').replace(/\s+/g, ' ').trim(), at: r.at });
@@ -1021,5 +1062,5 @@ export function expireInterrupted(keep: string[] = []) {
 }
 
 export function clearAgentTables() {
-  for (const t of ['job_citations', 'questions', 'approvals', 'action_reviews', 'job_steps', 'job_state', 'job_events', 'jobs', 'messages_fts', 'thread_summaries', 'thread_queue', 'messages', 'threads']) run(`DELETE FROM ${t}`);
+  for (const t of ['job_citations', 'questions', 'approvals', 'action_reviews', 'job_steps', 'job_state', 'job_events', 'jobs', 'messages_fts', 'thread_summaries', 'thread_queue', 'messages', 'threads', 'chat_imports']) run(`DELETE FROM ${t}`);
 }

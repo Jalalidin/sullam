@@ -1,5 +1,6 @@
-// Settings → General: the things one person sets for themself. Language, light or dark, and their
-// account (password, signing out). On the desktop app, the quick-ask window is switched here too.
+// Settings → General: the things one person sets for themself. Language, light or dark, their chats from
+// another assistant (ChatImport.tsx), and their account (password, signing out). On the desktop app, the
+// quick-ask window is switched here too.
 import { useEffect, useState } from 'react';
 import { useI18n } from '../../lib/i18n.tsx';
 import { useSession } from '../../lib/session.tsx';
@@ -10,6 +11,7 @@ import { Head } from './shared.tsx';
 import { useLeave } from '../../shell/leave.ts';
 import { openCapabilities } from '../../shell/Capabilities.tsx';
 import { openShortcuts } from '../../shell/Shortcuts.tsx';
+import { BringChatsCard } from './ChatImport.tsx';
 
 interface QuickAsk {
   enabled: boolean;
@@ -75,6 +77,8 @@ export function General() {
         </section>
 
         <PlaceCard />
+
+        <BringChatsCard />
 
         <section className="card set-card">
           <div className="set-row">

@@ -6,6 +6,7 @@ import { getUserById } from '../auth.ts';
 import { can } from '../policy.ts';
 import { all } from '../db.ts';
 import { router } from './routes.ts';
+import { chatImportRouter } from './chat-import.ts';
 import { registerCoreTools } from './core-tools.ts';
 import { registerHelperTool } from './helpers.ts';
 import { registerReadyTool } from './ready.ts';
@@ -65,6 +66,8 @@ export const feature: Feature = {
     registerHelperTool();
     registerReadyTool();
     api.route('/', router);
+    // Bring your chats (#275): a person's conversations from ChatGPT or Claude, and all of theirs as one file.
+    api.route('/me', chatImportRouter);
   },
   start() {
     // Interrupted work that can carry on is kept; the rest is stopped so nobody waits on it.

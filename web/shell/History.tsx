@@ -9,7 +9,7 @@ import { useSession } from '../lib/session.tsx';
 import { api } from '../lib/api.ts';
 import { navigate } from '../lib/router.tsx';
 import { cx, Dropdown, Icon, LoadError, type MenuItem, toastError } from '../ui/index.tsx';
-import { ArchivedChats, archiveChat, chatsChanged, deleteChat, useLongPress } from './chats.tsx';
+import { ArchivedChats, archiveChat, chatsChanged, deleteChat, importedLabel, useLongPress } from './chats.tsx';
 import { MoveToProject, NameField, ProjectsGroup, projectsChanged } from './Projects.tsx';
 import { HISTORY, TASK_LIST, dropRow, keepLists, patchRows, readLists, type RowLike } from '../lib/thread-rows.ts';
 import { AgentsGroup } from './Agents.tsx';
@@ -26,6 +26,8 @@ interface ThreadItem {
   unread?: number;
   /** branch: a copy of another conversation that continues on its own. */
   kind?: 'chat' | 'branch' | 'side' | 'task' | 'meeting' | 'agent';
+  /** Brought in from another assistant's export (Settings → General → Bring your chats). */
+  imported_from?: 'chatgpt' | 'claude' | 'sullam' | null;
 }
 // How many tasks the sidebar lists before "All", which opens the rest (up to 40) in place.
 const TASKS = 5;
@@ -70,7 +72,7 @@ export function History({ route }: { route: Route }) {
   const personal = me?.workspace?.kind === 'personal';
   // The filter also finds what was said (stage 7E): conversations whose messages mention the words, with the
   // passage that matched; titles are matched here as before.
-  const [said, setSaid] = useState<{ q: string; hits: (Pick<ThreadItem, 'id' | 'title' | 'kind' | 'updated_at'> & { snippet: string })[] } | null>(null);
+  const [said, setSaid] = useState<{ q: string; hits: (Pick<ThreadItem, 'id' | 'title' | 'kind' | 'updated_at' | 'imported_from'> & { snippet: string })[] } | null>(null);
   useEffect(() => {
     const term = q.trim();
     if (term.length < 2) return void setSaid(null);
@@ -222,7 +224,7 @@ export function History({ route }: { route: Route }) {
       {groups.map((g) => (
         <div key={g.id} className="side-group">
           <div className="caps">{g.label}</div>
-          {g.items.map((th) => row(th, th.pinned ? <Icon name="pin" /> : th.kind === 'branch' ? <Icon name="git-branch" /> : th.kind === 'meeting' ? <Icon name="users" /> : null))}
+          {g.items.map((th) => row(th, th.pinned ? <Icon name="pin" /> : th.kind === 'branch' ? <Icon name="git-branch" /> : th.kind === 'meeting' ? <Icon name="users" /> : th.imported_from ? <Icon name="import" /> : null))}
         </div>
       ))}
       {error && !data && <LoadError compact error={error} onRetry={reload} />}
@@ -263,12 +265,14 @@ function stateOf(th: ThreadItem): 'needs' | 'working' | 'unread' | null {
 function ChatRow({ th, on, icon, status, items, snippet }: { th: ThreadItem; on: boolean; icon: React.ReactNode; status: React.ReactNode; items: MenuItem[]; snippet?: string }) {
   const { t } = useI18n();
   const hold = useLongPress((el) => el.parentElement?.querySelector<HTMLButtonElement>('.side-proj-btn')?.click());
+  const from = th.imported_from ? importedLabel(th.imported_from, t) : '';
   return (
     <div className="side-proj side-row">
-      <Link to={th.kind === 'meeting' ? `/meeting/${th.id}` : `/chat/${th.id}`} className={cx('side-item side-chat', on && 'on')} aria-current={on ? 'page' : undefined} {...hold}>
+      <Link to={th.kind === 'meeting' ? `/meeting/${th.id}` : `/chat/${th.id}`} className={cx('side-item side-chat', on && 'on')} aria-current={on ? 'page' : undefined} title={from || undefined} {...hold}>
         {icon}
         <span className="label" dir="auto">
           {th.title}
+          {from && <span className="sr-only"> ({from})</span>}
           {snippet && (
             <small className="side-snip" dir="auto">
               {snippet}
