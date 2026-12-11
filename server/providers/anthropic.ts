@@ -101,13 +101,27 @@ function stripCache(body: Record<string, any>, errBody: string): boolean {
   return true;
 }
 
+/** How a gateway says that it does not know a field of the request. */
+const UNKNOWN_FIELD = /extra inputs are not permitted|unknown (field|parameter|argument|key)|unrecogni[sz]ed|unexpected (field|key|property|parameter|argument)|additional propert|not supported|does not support/i;
+/** Each connection and model whose missing thinking was already logged. */
+const thinkingDropped = new Set<string>();
+
 /**
- * A gateway that does not know the thinking field gets the same request without it (the model then answers
- * without thinking, as before). Never for a refused binding, which has its own recovery below.
+ * A gateway ('anthropic-compatible') that does not know the thinking field gets the same request without
+ * it (the model then answers without thinking, as before), and the log says so once. Only when the error
+ * says the field is unknown: Anthropic's own errors about thinking (a thinking block changed or missing in
+ * the history) are real and are reported, never hidden by turning thinking off. Never for a refused
+ * binding, which has its own recovery below.
  */
-function noThinking(body: Record<string, any>, errBody: string): boolean {
-  if (!body.thinking || body.thinking.block_binding || !/thinking/i.test(errBody) || /bound to a different conversation/i.test(errBody)) return false;
+function noThinking(body: Record<string, any>, errBody: string, o: MessagesOpts): boolean {
+  if (!o.gateway || !body.thinking || body.thinking.block_binding) return false;
+  if (!/\bthinking\b/i.test(errBody) || !UNKNOWN_FIELD.test(errBody) || /bound to a different conversation/i.test(errBody)) return false;
   delete body.thinking;
+  const key = `${o.label}|${body.model ?? ''}`;
+  if (!thinkingDropped.has(key)) {
+    thinkingDropped.add(key);
+    console.warn(`[models] ${o.label} does not know the thinking field; ${body.model ?? 'the model'} is sent requests without it and answers without thinking`);
+  }
   return true;
 }
 
@@ -124,6 +138,8 @@ export interface MessagesOpts {
   keepThinking?: boolean;
   /** Claude on Google Cloud: the model is in the URL and the version in the body. */
   wire?: 'vertex';
+  /** An Anthropic-compatible gateway, which may not know newer fields such as thinking. */
+  gateway?: boolean;
 }
 
 export async function* messagesStream(req: ChatRequest, o: MessagesOpts): AsyncGenerator<StreamEvent> {
@@ -160,7 +176,7 @@ export async function* messagesStream(req: ChatRequest, o: MessagesOpts): AsyncG
     return { ...h, 'anthropic-beta': [h['anthropic-beta'], BINDING_BETA].filter(Boolean).join(',') };
   };
   const headers = binds && conv && dropBound.has(conv) ? dropping(body, o.headers) : o.headers;
-  const open = (h: Record<string, string>) => openStream(o.url, { headers: h, body, signal: req.signal, label: o.label, droppable: ['temperature', 'output_config', 'tool_choice'], onReject: (b, e) => stripCache(b, e) || noThinking(b, e) });
+  const open = (h: Record<string, string>) => openStream(o.url, { headers: h, body, signal: req.signal, label: o.label, droppable: ['temperature', 'output_config', 'tool_choice'], onReject: (b, e) => stripCache(b, e) || noThinking(b, e, o) });
   let opened: Awaited<ReturnType<typeof openStream>>;
   try {
     opened = await open(headers);
@@ -334,7 +350,7 @@ function make(kind: 'anthropic' | 'anthropic-compatible', label: string): Provid
       const name = conn.name || label;
       const root = anthropicRoot(resolveBaseUrl(conn) || '');
       const cache = kind === 'anthropic' ? conn.extra?.promptCache !== false : conn.extra?.promptCache === true;
-      return guardStream(name, req.signal, () => messagesStream(req, { url: joinUrl(root, 'v1/messages'), headers: anthropicHeaders(conn), label: name, cache, keepThinking: keepsThinking(conn) }));
+      return guardStream(name, req.signal, () => messagesStream(req, { url: joinUrl(root, 'v1/messages'), headers: anthropicHeaders(conn), label: name, cache, keepThinking: keepsThinking(conn), gateway: kind === 'anthropic-compatible' }));
     },
     listModels(conn) {
       return listAnthropicModels(anthropicRoot(resolveBaseUrl(conn) || ''), anthropicHeaders(conn), conn.name || label);

@@ -382,6 +382,20 @@ await kase(AN2, 'a gateway that does not know the thinking field gets the reques
   check('answered', g.text === 'Hello' && !g.error, g.error);
   check('first with thinking, then without', seen[0]?.body.thinking?.type === 'adaptive' && seen.length === 2 && !('thinking' in (seen[1]?.body || {})), seen.map((x) => x.body.thinking));
 });
+// Anthropic's own errors about thinking are real (a thinking block changed or missing in the history):
+// they are reported, never hidden by sending the request again with thinking off.
+await kase(AN2, "Anthropic's own error about thinking is reported, not resent without thinking", async (check) => {
+  const modified = 'messages.1.content.0: `thinking` or `redacted_thinking` blocks in the latest assistant message cannot be modified. These blocks must remain as they were in the original response.';
+  replies.push({ status: 400, json: { type: 'error', error: { type: 'invalid_request_error', message: modified } } });
+  const g = await run(anth, ac(), { model: 'claude-opus-4-8', messages: [sys, ask] });
+  check('reported after one request', !!g.error && seen.length === 1, { error: g.error, tries: seen.length });
+  check('that request asked for thinking', seen[0]?.body.thinking?.type === 'adaptive', seen[0]?.body.thinking);
+  // The same words through a gateway are not "unknown field" either.
+  replies.push({ status: 400, json: { type: 'error', error: { type: 'invalid_request_error', message: modified } } });
+  seen.length = 0;
+  const gw = await run(anthropicCompatibleAdapter, conn('anthropic-compatible'), { model: 'claude-sonnet-4-6', messages: [sys, ask] });
+  check('through a gateway too', !!gw.error && seen.length === 1, { error: gw.error, tries: seen.length });
+});
 await kase('Effort levels', "Claude's levels and defaults, model by model", async (check) => {
   const { effortSpec, fitEffort, claudeThinking } = await import('../server/providers/effort.ts');
   const table: [string, string[] | null, string | null, string | null][] = [
@@ -400,6 +414,7 @@ await kase('Effort levels', "Claude's levels and defaults, model by model", asyn
     ['claude-haiku-4-5', null, null, 'off'],
     ['claude-opus-4-1@20250805', null, null, 'off'],
     ['claude-sonnet-4-20250514', null, null, 'off'],
+    ['claude-opus-4-20250514', null, null, 'off'],
     ['glm-4.6', null, null, null],
   ];
   for (const [model, levels, def, thinks] of table) {

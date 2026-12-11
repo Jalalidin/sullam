@@ -21,9 +21,12 @@ export const AUTO_EFFORT: EffortSpec = { family: 'generic', levels: ['low', 'med
 
 const num = (s: string | undefined) => (s ? Number(s.replace('-', '.')) : 0);
 
-/** A Claude model's line and version from its id, however a vendor spells it ("anthropic.claude-opus-4-8", "claude-sonnet-4-6@default"). */
+/**
+ * A Claude model's line and version from its id, however a vendor spells it ("anthropic.claude-opus-4-8",
+ * "claude-sonnet-4-6@default"). A date after the version is not part of it: "claude-sonnet-4-20250514" is 4.
+ */
 function claudeOf(model: string | null | undefined): { line: string; v: number } | null {
-  const c = (model || '').toLowerCase().match(/claude-(opus|sonnet|haiku|fable)-(\d+(?:[-.]\d+)?)/);
+  const c = (model || '').toLowerCase().match(/claude-(opus|sonnet|haiku|fable)-(\d+(?:[-.]\d{1,2})?)(?!\d)/);
   return c ? { line: c[1], v: num(c[2]) } : null;
 }
 
