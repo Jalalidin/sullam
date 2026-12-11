@@ -4,7 +4,9 @@
 // overdue; a changed awareness time needs a reason and shows in the timeline; a supplier's notice opens one; the
 // scoping helper lists people and conversations for one connection and date range without any message text;
 // closing needs the documentation step; the evidence file checks against the ledger head it names, and a changed
-// line or head does not.
+// line or head does not, nor a file whose timeline, times or list of lines were changed after export. Reminders and
+// the "opened" notice carry the reference and the clock, never the title, and the second person must be able to
+// read incidents.
 // Usage: SULLAM_DEMO_FAST=1 node --import tsx scripts/incident-check.mts
 import { readFileSync } from 'node:fs';
 import { bootKit } from './kit.mts';
@@ -20,8 +22,9 @@ const { verifyChain } = await import('../server/ledger.ts');
 const { upsertUser } = await import('../server/auth.ts');
 
 const ADMIN = 'u_aisha'; // administrator and security administrator
-const SECOND = 'u_khalid'; // section head: the second person, told but not able to act
-const AUDITOR = 'u_omar';
+const AUDITOR = 'u_omar'; // auditor: reads incidents, cannot act on them
+const SECOND = AUDITOR; // the second person: told and able to read the incident, not to act on it
+const HEAD = 'u_khalid'; // section head and desk owner: no incident permission, so cannot be the second person
 const OFFICER = 'u_noura';
 const SECURITY = upsertUser({ email: 'security-check@example.test', name: 'Security Check', roles: ['security_admin'] }).id;
 const MARK = 'pangolin-teacup';
@@ -51,6 +54,9 @@ const first = { title: 'Export sent to the wrong address', kind: 'personal_data'
   const same = await open(ADMIN, { ...first, second: ADMIN });
   const noSecond = await open(ADMIN, { ...first, second: '' });
   check('a second person is needed, and not the owner', same.status === 400 && noSecond.status === 400, [same.body, noSecond.body]);
+  const cannotRead = await open(ADMIN, { ...first, title: `Told to someone who cannot read it ${MARK}`, second: HEAD });
+  const headTold = all<any>("SELECT title, body FROM notifications WHERE user_id = ? AND href LIKE '#/settings/incidents%'", HEAD);
+  check('the second person must be able to read incidents, in both languages, and nobody is told otherwise', cannotRead.status === 400 && /read incidents/.test(cannotRead.body.error) && /الاطلاع/.test(cannotRead.body.error_ar) && headTold.length === 0, [cannotRead.body, headTold]);
   const future = await open(ADMIN, { ...first, awareAt: new Date(Date.now() + 2 * HOUR).toISOString() });
   const uaeNoHours = await open(ADMIN, { ...first, regime: { id: 'uae_federal' } });
   check('the time of awareness cannot be in the future, and a rule with no set period asks for one', future.status === 400 && uaeNoHours.status === 400 && !!uaeNoHours.body.error_ar, [future.body, uaeNoHours.body]);
@@ -64,8 +70,10 @@ const id: string = inc.id;
   check('an administrator opens a 72-hour Saudi PDPL incident; the deadline is 72 hours after awareness', opened.status === 201 && inc.regime.hours === 72 && Date.parse(inc.deadlineAt) - Date.parse(inc.awareAt) === 72 * HOUR && inc.clock.state === 'running' && !inc.clock.overdue, inc);
   const planned = inc.reminders.map((r: any) => `${r.userId}:${r.pct}`).sort();
   check('the owner and the second person each get reminders at 50, 80 and 100 percent', JSON.stringify(planned) === JSON.stringify([`${ADMIN}:100`, `${ADMIN}:50`, `${ADMIN}:80`, `${SECOND}:100`, `${SECOND}:50`, `${SECOND}:80`]), planned);
-  const told = all<any>("SELECT user_id, href FROM notifications WHERE kind = 'info' AND href = ?", `#/settings/incidents?id=${id}`).map((r) => r.user_id).sort();
+  const toldRows = all<any>("SELECT user_id, title, body FROM notifications WHERE kind = 'info' AND href = ?", `#/settings/incidents?id=${id}`);
+  const told = toldRows.map((r) => r.user_id).sort();
   check('both are told it was opened, with a link to it', told.includes(ADMIN) && told.includes(SECOND), told);
+  check('the notice that it was opened names the reference, never the title', toldRows.length >= 2 && toldRows.every((r) => `${r.title} ${r.body}`.includes(inc.ref) && !`${r.title} ${r.body}`.includes(first.title)), toldRows);
   check('opening it is a line in the ledger', lines(id, 'incident.opened').length === 1);
 
   const aware = Date.parse(inc.awareAt);
@@ -78,6 +86,9 @@ const id: string = inc.id;
   await RM.tick(at(50));
   check('at 50 percent both people are reminded', status(50).every((s) => s === 'sent') && status(80).every((s) => s === 'pending'), status(50));
   check('the reminder names the incident and how much of the clock has passed', bell(ADMIN, inc.ref).some((b) => /50%/.test(b)) && bell(SECOND, inc.ref).length >= 1, [bell(ADMIN, inc.ref), bell(SECOND, inc.ref)]);
+  // Reminders reach pushes, the morning brief and the person's assistant (my_agenda): the title stays out of them.
+  const texts = [...inc.reminders.map((r: any) => N.getReminder(r.id)!.text), ...bell(ADMIN, inc.ref), ...bell(SECOND, inc.ref)];
+  check('no reminder carries the incident’s title', texts.length >= 8 && texts.every((x) => !x.includes(first.title)), texts);
   check('the clock reads half gone', I.clockOf(row, at(50)).state === 'half' && I.clockOf(row, at(50)).pct === 50, I.clockOf(row, at(50)));
   await RM.tick(at(80));
   check('at 80 percent both are reminded again, and the clock reads late', status(80).every((s) => s === 'sent') && status(100).every((s) => s === 'pending') && I.clockOf(row, at(80)).state === 'late', status(80));
@@ -105,7 +116,6 @@ const id: string = inc.id;
 // ---- 3. Changing the time of awareness --------------------------------------------------------------------
 {
   const before = I.getIncident(id)!;
-  const pendingBefore = (before.reminders || []).filter((r) => N.getReminder(r.id)!.status === 'pending');
   const newAware = awareAgo(2);
   const noReason = await raw(ADMIN, 'POST', `${base}/${id}/aware`, { awareAt: newAware });
   const blank = await raw(ADMIN, 'POST', `${base}/${id}/aware`, { awareAt: newAware, reason: '   ' });
@@ -119,7 +129,18 @@ const id: string = inc.id;
   check('with a reason it changes, and the deadline moves with it', ok.status === 200 && moved.awareAt === newAware && Date.parse(moved.deadlineAt) === Date.parse(newAware) + 72 * HOUR, moved);
   const line = ok.body.timeline.find((l: any) => l.action === 'incident.aware_changed');
   check('the change, both times and the reason are in the timeline', !!line && line.data.reason === 'The mail log shows the export left an hour earlier' && line.data.before.awareAt === before.aware_at && line.data.after.awareAt === newAware, line);
-  check('the reminders are set again from the new clock', pendingBefore.every((r) => N.getReminder(r.id)!.status === 'cancelled') && moved.reminders.some((r: any) => r.status === 'pending' && r.pct === 50), moved.reminders);
+  check('the reminders are set again from the new clock', moved.reminders.some((r: any) => r.status === 'pending' && r.pct === 50), moved.reminders);
+  // The reminders still to come are cancelled and set again. Section 2 already sent every reminder of the first
+  // incident, so this is checked on one whose reminders are all still to come.
+  const fresh = (await open(ADMIN, { ...first, title: 'Badge log copied', awareAt: awareAgo(1) })).body.incident;
+  const pendingBefore = fresh.reminders.filter((r: any) => N.getReminder(r.id)!.status === 'pending');
+  const again = await as(ADMIN, 'POST', `${base}/${fresh.id}/aware`, { awareAt: awareAgo(2), reason: 'The door log shows it an hour earlier' });
+  const ids = new Set(pendingBefore.map((r: any) => r.id));
+  check(
+    'moving the time cancels the reminders still to come and sets new ones',
+    pendingBefore.length === 6 && pendingBefore.every((r: any) => N.getReminder(r.id)!.status === 'cancelled') && again.incident.reminders.filter((r: any) => r.status === 'pending' && !ids.has(r.id)).length === 6,
+    [pendingBefore, again.incident.reminders],
+  );
 }
 
 // ---- 4. A supplier's notice -------------------------------------------------------------------------------
@@ -131,6 +152,14 @@ const id: string = inc.id;
   const s = r.body.incident;
   check('recording a supplier’s notice opens an incident whose clock starts when it arrived', r.status === 201 && s.kind === 'supplier' && s.awareAt === when && s.supplier.who === 'Hosting provider' && s.regime.hours === 24 && /Hosting provider/.test(s.title), s);
   check('the notice template names the supplier, in both languages', r.body.template.en.includes('Hosting provider') && r.body.template.ar.includes('Hosting provider'), r.body.template);
+  // The organisation knew at the latest when it was told: an awareness time after the notice is refused.
+  const notice = { who: 'Mail provider', when, what: 'An archive was shared by mistake.' };
+  const later = await open(ADMIN, { kind: 'supplier', awareAt: new Date().toISOString(), regime: { id: 'sa_pdpl' }, owner: ADMIN, second: SECOND, supplier: notice });
+  check('a supplier incident whose awareness time is after the supplier’s notice is refused, in both languages', later.status === 400 && /supplier/.test(later.body.error) && /المورّد/.test(later.body.error_ar), later.body);
+  const earlier = await open(ADMIN, { kind: 'supplier', awareAt: awareAgo(5), regime: { id: 'sa_pdpl' }, owner: ADMIN, second: SECOND, supplier: notice });
+  check('an awareness time before the supplier’s notice is kept', earlier.status === 201 && Date.parse(earlier.body.incident.awareAt) < Date.parse(when), earlier.body?.incident);
+  const moveLater = await raw(ADMIN, 'POST', `${base}/${s.id}/aware`, { awareAt: awareAgo(1), reason: 'Checked again' });
+  check('nor can it be moved after the supplier’s notice later', moveLater.status === 400 && !!moveLater.body.error_ar, moveLater.body);
 }
 
 // ---- 5. The notice template -------------------------------------------------------------------------------
@@ -207,6 +236,19 @@ const id: string = inc.id;
   rehashed.ledger.lines[0].hash = 'f'.repeat(64);
   const t2 = await as(AUDITOR, 'POST', `${base}/verify`, rehashed);
   check('a line whose fingerprint was swapped does not check', t2.ok === false, t2);
+  // The whole file is checked against the fingerprint kept when it was exported, not only its ledger lines.
+  const editedTimeline = structuredClone(file);
+  editedTimeline.timeline[0].summary += ' (edited)';
+  const t4 = await as(AUDITOR, 'POST', `${base}/verify`, editedTimeline);
+  check('a file whose timeline was changed does not check', t4.ok === false && t4.problems.some((p: any) => /changed after export/.test(p.en) && !!p.ar), t4);
+  const editedAware = structuredClone(file);
+  editedAware.incident.awareAt = new Date(Date.parse(file.incident.awareAt) + HOUR).toISOString();
+  const t5 = await as(AUDITOR, 'POST', `${base}/verify`, editedAware);
+  check('a file whose awareness time was changed does not check', t5.ok === false, t5);
+  const dropped = structuredClone(file);
+  dropped.ledger.lines = dropped.ledger.lines.filter((l: any) => l.action !== 'incident.aware_changed');
+  const t6 = await as(AUDITOR, 'POST', `${base}/verify`, dropped);
+  check('a file with a ledger line left out does not check', dropped.ledger.lines.length < file.ledger.lines.length && t6.ok === false && t6.problems.some((p: any) => /changed after export/.test(p.en)), t6);
   const otherHead = structuredClone(file);
   otherHead.ledger.head.hash = '0'.repeat(64);
   const t3 = await as(AUDITOR, 'POST', `${base}/verify`, otherHead);

@@ -1,6 +1,6 @@
 // Settings → Incidents (issue 287): when personal data may have leaked, or something else went wrong that a regulator
 // or the organisation must hear about. An incident holds the time the organisation became aware, the rule its
-// notice is made under and the deadline that follows, an owner and a second person (both reminded at 50, 80 and
+// notice is made under and the deadline that follows, an owner and a second person who may read incidents (both reminded at 50, 80 and
 // 100 percent of the clock), SDAIA's three stages as a checklist, the facts for the notice and a template filled
 // from them in both languages, a scoping helper (counts and ids, never what anyone wrote), and the evidence file.
 // Every step is kept in the activity record; this page shows those lines as the incident's timeline.
@@ -80,7 +80,7 @@ interface Meta {
   closeNeeds: string;
   noticeFields: { id: string; label: Bi }[];
   remindAt: number[];
-  people: { id: string; name: string; name_ar: string | null; canOwn: boolean }[];
+  people: { id: string; name: string; name_ar: string | null; canOwn: boolean; canRead: boolean }[];
   connections: { id: string; name: string; kind: string; personal: boolean; enabled: boolean }[];
   connectors: { id: string; name: Bi }[];
   canManage: boolean;
@@ -276,7 +276,16 @@ function OpenForm({ meta, onCancel }: { meta: Meta; onCancel: () => void }) {
           </label>
           <label className="field">
             <span className="label">{t('Kind', 'النوع')}</span>
-            <select className="select" value={form.kind} onChange={(e) => set({ kind: e.target.value })}>
+            <select
+              className="select"
+              value={form.kind}
+              onChange={(e) => {
+                const v = e.target.value;
+                // A supplier's notice starts the clock when it arrived, so the awareness time starts empty; any other
+                // kind needs one, so it comes back as now if it was emptied.
+                set({ kind: v, ...(v === 'supplier' ? { awareAt: '' } : form.awareAt ? {} : { awareAt: toLocal(new Date().toISOString()) }) });
+              }}
+            >
               {Object.entries(meta.kinds).map(([id, k]) => (
                 <option key={id} value={id}>
                   {tx(k)}
@@ -341,7 +350,7 @@ function OpenForm({ meta, onCancel }: { meta: Meta; onCancel: () => void }) {
             <select className="select" value={form.second} onChange={(e) => set({ second: e.target.value })}>
               <option value="">{t('Choose someone', 'اختاروا شخصًا')}</option>
               {meta.people
-                .filter((p) => p.id !== form.owner)
+                .filter((p) => p.id !== form.owner && p.canRead)
                 .map((p) => (
                   <option key={p.id} value={p.id}>
                     {personName(lang, p as any)}
@@ -350,8 +359,8 @@ function OpenForm({ meta, onCancel }: { meta: Meta; onCancel: () => void }) {
             </select>
             <span className="hint">
               {t(
-                `Both are reminded at ${meta.remindAt.join(', ')} percent of the clock.`,
-                `يُذكَّر كلاهما عند ${meta.remindAt.map((n) => num(n)).join('، ')} بالمئة من المهلة.`,
+                `Someone who may read incidents. Both are reminded at ${meta.remindAt.join(', ')} percent of the clock.`,
+                `شخص يجوز له الاطلاع على الحوادث. يُذكَّر كلاهما عند ${meta.remindAt.map((n) => num(n)).join('، ')} بالمئة من المهلة.`,
               )}
             </span>
           </label>
@@ -619,7 +628,7 @@ function DetailsForm({ d, onDone, send }: { d: Detail; onDone: () => void; send:
         <span className="label">{t('Second person', 'الشخص الثاني')}</span>
         <select className="select" value={form.second} onChange={(e) => set({ second: e.target.value })}>
           {d.meta.people
-            .filter((p) => p.id !== form.owner)
+            .filter((p) => p.id !== form.owner && (p.canRead || p.id === inc.second?.id))
             .map((p) => (
               <option key={p.id} value={p.id}>
                 {personName(lang, p as any)}

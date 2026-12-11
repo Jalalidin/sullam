@@ -4,16 +4,18 @@
 //   - the rule the notice is made under, with a starting deadline the administrator can change (Saudi PDPL 72 hours;
 //     UAE federal and DIFC ask for the period, which the regulations or the organisation set). These are starting
 //     points to confirm with counsel, and the page says so;
-//   - an owner and a second person, both reminded at 50, 80 and 100 percent of the clock through the reminders the
-//     assistant already keeps (server/resident/remind.ts delivers them, under the person's own reach rule): no timer
-//     of its own. The incident reads as overdue once the clock has run out;
+//   - an owner and a second person (someone who may read incidents), both reminded at 50, 80 and 100 percent of the
+//     clock through the reminders the assistant already keeps (server/resident/remind.ts delivers them, under the
+//     person's own reach rule): no timer of its own. Reminders carry the reference and the clock, never the title.
+//     The incident reads as overdue once the clock has run out;
 //   - SDAIA's three stages as a checklist (notice, containment, documentation); closing needs the documentation step;
 //   - a notice template in English and Arabic, filled from what the incident holds;
 //   - a scoping helper that lists, as counts and ids, the people, conversations, data classes and models involved,
 //     from jobs, messages, the ledger and the day-level usage counts. It never reads what a message says.
 // Every step is a line in the ledger with the incident's id as its subject; that is the incident's timeline. The
 // evidence file carries the timeline, the scoping results and an extract of the ledger, and names the ledger's head
-// when it was made, so it can be checked against the ledger later (verifyEvidence, reusing server/ledger.ts).
+// when it was made, so it can be checked against the ledger later (verifyEvidence, reusing server/ledger.ts); the
+// export keeps the whole file's fingerprint in the ledger, so a file changed after export does not check.
 // Sullam files nothing with a regulator.
 // Mounted at /api/admin/incidents. Administrators and security administrators act; auditors read.
 import crypto from 'node:crypto';
@@ -235,10 +237,21 @@ function readRegime(v: any, prev?: Regime): Regime {
   return out;
 }
 
+/** Being told is being aware: the organisation knew at the latest when the supplier's notice arrived. */
+function notAfterSupplier(supplier: Supplier | null | undefined, awareAt: string) {
+  if (supplier?.when && Date.parse(awareAt) > Date.parse(supplier.when))
+    throw new IncidentError(
+      'The organisation became aware no later than when the supplier told you. Leave the time you became aware empty, or set it at or before the supplier’s notice.',
+      'علمت الجهة في موعد لا يتجاوز وقت إبلاغ المورّد. اتركوا وقت العلم فارغًا، أو اجعلوه عند وقت إشعار المورّد أو قبله.',
+    );
+}
+
 const deadlineOf = (awareAt: string, hours: number) => new Date(Date.parse(awareAt) + hours * HOUR).toISOString();
 
 /** Who may own an incident: someone who may act on it here. */
 const mayManage = (u: User | undefined) => !!u && can(u, 'incident.manage');
+/** Who may be the second person: someone who may at least read incidents. */
+const mayRead = (u: User | undefined) => !!u && can(u, 'incident.read');
 function readPeople(body: any, prev?: IncidentRow) {
   const ownerId = str(body.owner ?? prev?.owner_id, 80);
   const secondId = str(body.second ?? prev?.second_id ?? '', 80);
@@ -248,6 +261,9 @@ function readPeople(body: any, prev?: IncidentRow) {
   const second = secondId ? getUserById(secondId) : undefined;
   if (!second || second.roles.includes('service'))
     throw new IncidentError('Choose a second person who is told about the deadline.', 'اختاروا شخصًا ثانيًا يُبلَّغ بالمهلة.');
+  // The second person is reminded and sent a link to the incident, so they must be able to open it.
+  if (!mayRead(second))
+    throw new IncidentError('Choose a second person who may read incidents: an administrator, a security administrator or an auditor.', 'اختاروا شخصًا ثانيًا يجوز له الاطلاع على الحوادث: مسؤول منصة أو مسؤول أمن أو مدقق.');
   if (second.id === owner.id) throw new IncidentError('The second person must be someone other than the owner.', 'يجب أن يكون الشخص الثاني غير المسؤول عن الحادثة.');
   return { owner, second };
 }
@@ -283,19 +299,22 @@ const when = (iso: string, ar: boolean) =>
   `${new Intl.DateTimeFormat(ar ? 'ar-AE-u-nu-latn' : 'en-GB', { dateStyle: 'medium', timeStyle: 'short', timeZone: TIME_ZONE }).format(new Date(iso))} (${TIME_ZONE})`;
 const hoursText = (h: number) => String(Math.round(h * 100) / 100);
 
-/** The reminder's words, in the language of the person it goes to. */
-export function reminderText(inc: Pick<IncidentRow, 'ref' | 'title' | 'aware_at' | 'deadline_at'>, pct: number, userId: string) {
+/**
+ * The reminder's words, in the language of the person it goes to: the reference and the clock only, never the title.
+ * Reminders reach the morning brief, phone pushes and the person's assistant (my_agenda), and a title describes the
+ * breach (for a supplier's notice it is the supplier's own words by default).
+ */
+export function reminderText(inc: Pick<IncidentRow, 'ref' | 'aware_at' | 'deadline_at'>, pct: number, userId: string) {
   const ar = getUserById(userId)?.locale === 'ar';
   const h = hoursText((Date.parse(inc.deadline_at) - Date.parse(inc.aware_at)) / HOUR);
-  const title = inc.title.slice(0, 80);
   const due = when(inc.deadline_at, ar);
   if (pct >= 100)
     return ar
-      ? `الحادثة ${inc.ref} «${title}» متأخرة: انتهت مهلة ${h} ساعة في ${due}. الإعدادات ← الحوادث.`
-      : `Incident ${inc.ref} "${title}" is overdue: the ${h}-hour clock ran out at ${due}. Settings → Incidents.`;
+      ? `الحادثة ${inc.ref} متأخرة: انتهت مهلة ${h} ساعة في ${due}. الإعدادات ← الحوادث.`
+      : `Incident ${inc.ref} is overdue: the ${h}-hour clock ran out at ${due}. Settings → Incidents.`;
   return ar
-    ? `الحادثة ${inc.ref} «${title}»: مضى ${pct}٪ من مهلة ${h} ساعة. الموعد ${due}. الإعدادات ← الحوادث.`
-    : `Incident ${inc.ref} "${title}": ${pct}% of the ${h}-hour clock has passed. Due ${due}. Settings → Incidents.`;
+    ? `الحادثة ${inc.ref}: مضى ${pct}٪ من مهلة ${h} ساعة. الموعد ${due}. الإعدادات ← الحوادث.`
+    : `Incident ${inc.ref}: ${pct}% of the ${h}-hour clock has passed. Due ${due}. Settings → Incidents.`;
 }
 
 /**
@@ -402,6 +421,7 @@ export function openIncident(me: User, body: any, at = new Date()) {
   if (!title) throw new IncidentError('Give the incident a short title.', 'اكتبوا عنوانًا قصيرًا للحادثة.');
   // The clock starts when the organisation became aware: for a supplier's notice, when it arrived, unless told otherwise.
   const awareAt = readTime(body.awareAt || supplier?.when, AWARE, at);
+  notAfterSupplier(supplier, awareAt);
   const regime = readRegime(body.regime);
   const { owner, second } = readPeople(body);
   const n = (get<{ n: number }>('SELECT COUNT(*) AS n FROM incidents')?.n || 0) + 1;
@@ -446,7 +466,8 @@ export function openIncident(me: User, body: any, at = new Date()) {
     const ar = u.locale === 'ar';
     notify(u.id, {
       kind: 'info',
-      title: (ar ? `الحادثة ${inc.ref}: ${title}` : `Incident ${inc.ref}: ${title}`).slice(0, 200),
+      // The reference only: like the reminders, this reaches pushes and the morning brief.
+      title: ar ? `فُتحت الحادثة ${inc.ref}` : `Incident ${inc.ref} opened`,
       body: ar
         ? `فتحها ${me.name_ar || me.name}. ستُذكَّرون عند 50 و80 و100 بالمئة من مهلة ${hoursText(regime.hours)} ساعة، وموعدها ${when(inc.deadline_at, true)}.`
         : `${me.name} opened it. You will be reminded at 50, 80 and 100 percent of the ${hoursText(regime.hours)}-hour clock, due ${when(inc.deadline_at, false)}.`,
@@ -508,9 +529,9 @@ export function changeIncident(me: User, inc: IncidentRow, body: any, at = new D
     after: { title: next.title, owner: next.owner_id, second: next.second_id, regime: next.regime, deadlineAt: next.deadline_at },
     notice: noticeChanged.length ? Object.fromEntries(noticeChanged.map((k) => [k, next.notice![k]])) : undefined,
   });
-  // The people and the clock decide the reminders; the title is in their words.
+  // The people and the clock decide the reminders. The title is not in their words.
   const fresh = getIncident(inc.id)!;
-  if (next.owner_id !== inc.owner_id || next.second_id !== inc.second_id || next.deadline_at !== inc.deadline_at || next.title !== inc.title) planReminders(fresh, at);
+  if (next.owner_id !== inc.owner_id || next.second_id !== inc.second_id || next.deadline_at !== inc.deadline_at) planReminders(fresh, at);
   publish('global', 'incidents.changed', { id: inc.id });
   return getIncident(inc.id)!;
 }
@@ -521,6 +542,7 @@ export function changeAwareness(me: User, inc: IncidentRow, body: any, at = new 
   const reason = str(body.reason, 500);
   const awareAt = readTime(body.awareAt, AWARE, at);
   if (awareAt === inc.aware_at) return inc;
+  notAfterSupplier(inc.supplier, awareAt);
   if (!reason) throw new IncidentError('Say why the time you became aware changes. It moves the deadline, so the reason is kept with the incident.', 'اذكروا سبب تغيير وقت العلم. فهو يغيّر المهلة، لذلك يُحفظ السبب مع الحادثة.');
   const deadline = deadlineOf(awareAt, inc.regime.hours);
   run('UPDATE incidents SET aware_at = ?, deadline_at = ?, updated_at = ? WHERE id = ?', awareAt, deadline, at.toISOString(), inc.id);
@@ -927,8 +949,9 @@ export interface EvidenceCheck {
 }
 /**
  * Checks an evidence file against this ledger: the head it names is still there with the same hash, the chain up to
- * it holds, and every line in the file is the line the ledger holds at that place, unchanged (each line's own hash
- * is checked from the hash before it, with server/ledger.ts verifyRows).
+ * it holds, every line in the file is the line the ledger holds at that place, unchanged (each line's own hash
+ * is checked from the hash before it, with server/ledger.ts verifyRows), and the whole file is one this incident
+ * exported (its sha256 matches an incident.exported line written after that head).
  */
 export function verifyEvidence(file: any): EvidenceCheck {
   const problems: Bi[] = [];
@@ -961,6 +984,14 @@ export function verifyEvidence(file: any): EvidenceCheck {
     const held = get<{ hash: string }>('SELECT hash FROM ledger WHERE seq = ?', seq);
     if (!held || held.hash !== l.hash) problems.push({ en: `Line ${seq} is not the entry the activity record holds at that place.`, ar: `السطر ${seq} ليس القيد الذي يحتفظ به سجل النشاط في ذلك الموضع.` });
   }
+  // The whole file, not only its ledger lines: the timeline, the times, the checklist, the scoping, the template and
+  // the list of lines are what a reader relies on. Exporting kept the file's fingerprint in the ledger; a file that
+  // was changed or had lines dropped after export has another one.
+  const sha256 = crypto.createHash('sha256').update(JSON.stringify(file)).digest('hex');
+  const made = incident
+    ? get<{ seq: number }>("SELECT seq FROM ledger WHERE subject = ? AND action = 'incident.exported' AND json_extract(data_json, '$.sha256') = ? AND seq > ?", incident, sha256, Number.isFinite(head.seq) ? head.seq : 0)
+    : undefined;
+  if (!made) problems.push({ en: 'This is not a file Sullam exported for this incident: its contents were changed after export.', ar: 'هذا ليس ملفًا صدّره سُلّم لهذه الحادثة: تغيّر محتواه بعد التصدير.' });
   return out(incident, head, lines.length);
 }
 
@@ -975,7 +1006,7 @@ function fail(c: Context, e: unknown) {
 function meta(me: User) {
   const people = listPeople().map((u: any) => {
     const user = getUserById(u.id);
-    return { id: u.id, name: u.name, name_ar: u.name_ar || null, canOwn: mayManage(user) };
+    return { id: u.id, name: u.name, name_ar: u.name_ar || null, canOwn: mayManage(user), canRead: mayRead(user) };
   });
   return {
     kinds: KINDS,

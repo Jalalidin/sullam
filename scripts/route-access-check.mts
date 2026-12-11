@@ -148,7 +148,8 @@ a.gap = String(addGap({ question: `Where is the policy on ${MARK}?`, userId: A, 
 a.routine = Rt.insertRoutine({ id: uid('rt_'), name: { en: `Workflow ${MARK}`, ar: MARK }, desk_id: null, owner: A, status: 'draft', trigger: { type: 'manual' }, check: [], steps: [], faces: [], source: 'user', published_by: null, published_at: null } as any).id;
 a.run = Rt.createRun({ routine: Rt.getRoutine(a.routine)!, trigger: { type: 'manual' }, recordId: null, mode: 'dry', depth: 0, actor: A }).id;
 // An incident that names A's words (#287): only administrators and security administrators handle one, auditors read it.
-a.incident = openIncident(getUserById('u_aisha')!, { title: `Leak about ${MARK}`, kind: 'personal_data', awareAt: new Date().toISOString(), regime: { id: 'sa_pdpl' }, owner: 'u_aisha', second: 'u_khalid' }).id;
+// The second person must be able to read incidents: u_omar is the sample pack's auditor.
+a.incident = openIncident(getUserById('u_aisha')!, { title: `Leak about ${MARK}`, kind: 'personal_data', awareAt: new Date().toISOString(), regime: { id: 'sa_pdpl' }, owner: 'u_aisha', second: 'u_omar' }).id;
 a.importRun = insertRun({ import_id: listImports()[0]?.id || 'none', file_name: `${MARK}.csv`, file_id: null, by: A, lines: [], counts: {} });
 // Chats A brought in from another assistant's export (Settings → General → Bring your chats).
 a.chatImport = (await importChats(userA, parseExport([{ uuid: 'route-access-check', name: `Chat ${MARK}`, chat_messages: [{ sender: 'human', text: MARK }] }]), 'internal')).import?.id || 'no-chat-import';
