@@ -7,6 +7,21 @@ Every finished update gets a version number, an entry here, a `vX.Y.Z` git tag a
 
 ## [Unreleased]
 
+## [0.11.0] - 2026-12-12 (pre-release)
+
+Sullam has two modes: **Chat**, for answers and small things, and **Work**, for using your files, apps and commands.
+
+### Added
+- A Chat | Work switch above the message box on Home. New conversations start in Chat, from Home, the quick-ask window, a project or a page.
+- **Chat** answers, looks things up (the web, your Library, memory, earlier chats, and your mail, calendar, reminders, notes and contacts when they are switched on), makes files, drafts emails, and adds to or changes your calendar, reminders and notes, each with its card as before. It does not use your files and folders, apps, the screen, browsers or commands, and sends or deletes nothing. This is enforced: Chat's work is not given those tools, and a call to one is refused.
+- When a request in Chat needs Work, the answer ends with **Continue in Work**. One click switches the conversation and carries on.
+- **Work** is what every conversation did before: everything Sullam may do, each change still asked first. On a wide window the work opens in the side panel beside the conversation.
+- The mode belongs to the conversation. Switch it in the conversation's bar, or on a phone from its menu, where Work also shows a small mark in the bar. The next message uses the new mode; work already running finishes as it started, and a message that switches waits for it. Under the box, Chat says what it does and links to Work.
+
+### Changed
+- Chat sends Sullam smaller requests: fewer tools and shorter instructions, about 12% less with nothing switched on and more with your Mac's apps, commands and browser on.
+- Conversations from before 0.11.0 stay in Work. A task always works; a side chat is always Chat; a branch keeps its conversation's mode. Desk starters and calls start in Work as before.
+
 ## [0.10.1] - 2026-12-03 (pre-release)
 
 Sullam can start a command that keeps running, like a local web server, read what it says later, and stop it.

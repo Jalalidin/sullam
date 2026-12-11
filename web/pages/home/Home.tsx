@@ -11,8 +11,8 @@ import { useNarrow } from '../../lib/viewport.ts';
 import { HomePhone, hadGlance } from './HomePhone.tsx';
 import { GetStartedMine } from './GetStarted.tsx';
 import { openJob } from '../../shell/panel.ts';
-import { cx, Icon, Spinner, toast, toastError } from '../../ui/index.tsx';
-import { Composer, PICK_FILES_EVENT } from '../../agent/Composer.tsx';
+import { cx, Icon, Seg, Spinner, toast, toastError } from '../../ui/index.tsx';
+import { Composer, PICK_FILES_EVENT, type ThreadMode } from '../../agent/Composer.tsx';
 import { TALK_EVENT } from '../../voice/call.ts';
 import { talk as startTalk } from '../../voice/start.ts';
 import { Orb } from '../../shell/Presence.tsx';
@@ -65,6 +65,8 @@ export function HomePage({ route }: { route: Route }) {
   const autoSend = route.query.get('send') === '1';
   // Counts up when a model is connected from this page, so the box below starts again with it chosen.
   const [modelRound, setModelRound] = useState(0);
+  // Chat or Work for the conversation started here: Chat unless the link asks for Work (round 18).
+  const [mode, setMode] = useState<ThreadMode>(() => (route.query.get('mode') === 'work' ? 'work' : 'chat'));
 
   // With a keyboard, the cursor is in the box as soon as Home opens. A touch screen waits for a tap,
   // so the on-screen keyboard does not cover the page.
@@ -101,7 +103,8 @@ export function HomePage({ route }: { route: Route }) {
     }
     const text = tx(s.prompt || s.text);
     try {
-      const r = await api<{ threadId: string }>('chat', { body: { prompt: text, deskId: s.desk?.id || null } });
+      // A desk's starter is the desk's work; any other starts in the mode chosen above the box.
+      const r = await api<{ threadId: string }>('chat', { body: { prompt: text, deskId: s.desk?.id || null, ...(s.desk ? {} : { mode }) } });
       navigate(`/chat/${r.threadId}`);
     } catch (e) {
       toastError(e);
@@ -141,8 +144,20 @@ export function HomePage({ route }: { route: Route }) {
             <Icon name="arrow-right" size={13} className="flip-rtl" />
           </Link>
         ) : null}
+        {/* Chat or Work (round 18): Chat answers and does small things; Work uses files, apps and commands. */}
+        <Seg
+          className="home-mode"
+          options={[
+            { id: 'chat', label: t('Chat', 'دردشة'), icon: 'message-circle' },
+            { id: 'work', label: t('Work', 'عمل'), icon: 'list-checks' },
+          ]}
+          value={mode}
+          onChange={setMode}
+        />
         <Composer
           key={`${prompt || 'home'}:${modelRound}`}
+          mode={mode}
+          placeholder={mode === 'work' ? t('What should Sullam do? It can use your files, apps and commands, and asks before changing anything.', 'ماذا تريد من سُلّم أن يفعل؟ يمكنه استخدام ملفاتك وتطبيقاتك والأوامر، ويستأذنك قبل أي تغيير.') : undefined}
           autoFocus={!!prompt}
           initial={prompt || undefined}
           initialSkill={route.query.get('skill')}

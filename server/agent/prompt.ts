@@ -92,6 +92,12 @@ function memoryOf(rt: Runtime): { data: string; rules: string } | null {
 }
 
 /** The instructions as labelled blocks, in order. Joined, they are the system prompt. */
+/** Chat mode (round 18): what Sullam does and does not do in a conversation set to Chat. */
+const CHAT_MODE = [
+  '- This conversation is in Chat mode. Answer, look things up (the web, the library, memory, earlier chats, and the person’s mail, calendar, reminders, notes and contacts when they are switched on), make files, draft emails, and add to or change their calendar, reminders and notes.',
+  '- Chat mode has no access to the person’s files and folders, apps, the screen, browsers or commands, and sends or deletes nothing. When a request needs any of that, do not try another way round: call offer_work once and say in one sentence what you would do in Work mode.',
+];
+
 export function promptParts(rt: Runtime): PromptPart[] {
   const branding = getSetting<any>('branding', {});
   const org = branding.orgName || config.tenant.name;
@@ -139,11 +145,15 @@ export function promptParts(rt: Runtime): PromptPart[] {
     ...part('catalogue', catalogueLines(tierSpecs(rt).deferred)),
     ...part('rules', [
     '- Answer in the language of the question (Arabic or English). Fit the length to the question: lead with the answer; a fact, a yes or no or a quick how-to takes one to three sentences; a comparison, a plan or steps take a short list; go longer only when the question needs it or the person asks. No preamble, no restating the question, no closing offers.',
-    '- For work that needs tools over several steps, call update_plan first (with done_when when the request has a clear finish). When you can write the answer directly (a list, a plan, a checklist, a short text), do not call update_plan; just answer.',
+    ...(tools.some((t) => t.name === 'update_plan')
+      ? ['- For work that needs tools over several steps, call update_plan first (with done_when when the request has a clear finish). When you can write the answer directly (a list, a plan, a checklist, a short text), do not call update_plan; just answer.']
+      : []),
     '- When a choice is the person\'s to make, call ask_person.',
     '- Actions that change records or reach outside the organisation are checked by policy and may wait for a person to approve. Never say something was done unless the tool result says so.',
     ]),
     ...part('authority', [`- Your authority for this job is "${RUNG_LABEL[rt.rung].en}": ${rungHelp[rt.rung]}.`]),
+    // The same for the whole conversation unless the person switches, so the instructions stay cacheable.
+    ...part('mode', rt.job.origin === 'chat' && rt.job.mandate?.chat ? CHAT_MODE : []),
     ...part(
       'attachments',
       rt.attachments.length || rt.earlier.length

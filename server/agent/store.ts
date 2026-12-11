@@ -123,6 +123,9 @@ registerMigration('138_lapses', 'ALTER TABLE approvals ADD COLUMN lapses_at TEXT
 // reason_ar: set when the reason is the tool's own (ToolDef.asks with both languages), so a personal
 // workspace's card shows it instead of its plain general line (stage 16).
 registerMigration('151_approval_reason_ar', 'ALTER TABLE approvals ADD COLUMN reason_ar TEXT;');
+// mode: how Sullam works in the conversation (round 18). chat: answers, looking things up and small things in
+// the person's calendar, reminders and notes; work: everything Sullam may do. Conversations from before stay work.
+registerMigration('152_thread_mode', "ALTER TABLE threads ADD COLUMN mode TEXT DEFAULT 'work';");
 registerMigration('136_thread_titles', 'ALTER TABLE threads ADD COLUMN title_auto INTEGER DEFAULT 0; ALTER TABLE threads ADD COLUMN version_of TEXT; CREATE INDEX threads_version ON threads(version_of);');
 
 export type JobStatus = 'queued' | 'running' | 'waiting' | 'done' | 'failed' | 'stopped';
@@ -144,11 +147,18 @@ export interface ThreadRow {
   title_auto: number;
   /** Set on a copy kept from before an edit: the conversation it is an earlier version of. */
   version_of: string | null;
+  /** Chat or Work (round 18); see ThreadMode. */
+  mode: ThreadMode;
   created_at: string;
   updated_at: string;
 }
 /** agent: one piece of work the resident agent did on its own (server/resident), in a conversation of its own. */
 export type ThreadKind = 'chat' | 'branch' | 'side' | 'task' | 'meeting' | 'agent';
+/** chat: answers, looking things up and small things in the person's own apps; work: everything Sullam may do (round 18). */
+export type ThreadMode = 'chat' | 'work';
+export const isThreadMode = (m: unknown): m is ThreadMode => m === 'chat' || m === 'work';
+/** Kinds whose mode the person chooses. A task and the agent's work are always work; a side chat is always chat. */
+export const modeChoosable = (kind: ThreadKind) => kind === 'chat' || kind === 'branch';
 export type ThreadListRow = ThreadRow & { last_status: string | null; last_job: string | null; /** Answers that came after the person last had it open. */ unread: number };
 
 export interface MessageRow {
@@ -328,17 +338,21 @@ export interface QuestionRow {
 }
 
 // ---- threads -----------------------------------------------------------------------------
-export function createThread(userId: string, title: string, deskId?: string | null, extra: { kind?: ThreadKind; parentId?: string | null; branchSeq?: number | null; projectId?: string | null; titleAuto?: boolean; versionOf?: string | null } = {}): ThreadRow {
+export function createThread(userId: string, title: string, deskId?: string | null, extra: { kind?: ThreadKind; parentId?: string | null; branchSeq?: number | null; projectId?: string | null; titleAuto?: boolean; versionOf?: string | null; mode?: ThreadMode } = {}): ThreadRow {
   const t = { id: uid('th_'), user_id: userId, title, desk_id: deskId ?? null, created_at: now(), updated_at: now() };
   // A branch or side chat stays in the project of the conversation it came from.
-  const projectId = extra.projectId !== undefined ? extra.projectId : extra.parentId ? (getThread(extra.parentId)?.project_id ?? null) : null;
+  const parent = extra.parentId ? getThread(extra.parentId) : undefined;
+  const projectId = extra.projectId !== undefined ? extra.projectId : (parent?.project_id ?? null);
+  // A side chat only talks; a task always works; a branch, or a copy kept before an edit, keeps its parent's mode.
+  const kind = extra.kind || 'chat';
+  const mode: ThreadMode = kind === 'side' ? 'chat' : kind === 'task' || kind === 'agent' ? 'work' : extra.mode || parent?.mode || 'work';
   run(
-    'INSERT INTO threads (id, user_id, title, desk_id, kind, parent_id, branch_seq, project_id, title_auto, version_of, archived, created_at, updated_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)',
+    'INSERT INTO threads (id, user_id, title, desk_id, kind, parent_id, branch_seq, project_id, title_auto, version_of, archived, mode, created_at, updated_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)',
     t.id,
     t.user_id,
     t.title,
     t.desk_id,
-    extra.kind || 'chat',
+    kind,
     extra.parentId ?? null,
     extra.branchSeq ?? null,
     projectId,
@@ -346,6 +360,7 @@ export function createThread(userId: string, title: string, deskId?: string | nu
     extra.versionOf ?? null,
     // An earlier version is kept out of the list from the start.
     extra.versionOf ? 1 : 0,
+    mode,
     t.created_at,
     t.updated_at,
   );
@@ -371,6 +386,10 @@ export function listThreads(userId: string, limit = 50, kinds: ThreadKind[] = ['
 /** The side chats of one conversation, newest first. */
 export function listSideThreads(parentId: string) {
   return all<ThreadListRow>(`${THREAD_LIST} WHERE t.parent_id = ? AND t.kind = 'side' AND t.archived = 0 ORDER BY t.updated_at DESC LIMIT 30`, parentId);
+}
+/** Switches a conversation between Chat and Work. Its next piece of work uses the new mode. */
+export function setThreadMode(id: string, mode: ThreadMode) {
+  run('UPDATE threads SET mode = ? WHERE id = ?', mode, id);
 }
 export function touchThread(id: string, patch: Partial<Pick<ThreadRow, 'title' | 'pinned' | 'archived' | 'kind'>> = {}) {
   const t = getThread(id);

@@ -71,6 +71,7 @@ const STEPS: Step[] = [
   check('script-check'),
   check('screen-check'),
   check('secret-check'),
+  check('mode-check'),
   check('meeting-check'),
   check('project-check'),
   check('backup-check'),

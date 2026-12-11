@@ -21,6 +21,8 @@
 .home-status:hover { background: var(--side-hover); color: var(--ink); text-decoration: none; }
 .home-status.attn { color: var(--accent-text); }
 .home-status svg { color: currentColor; opacity: 0.7; }
+/* Chat or Work (round 18): a small switch above the box, centred like the greeting. */
+.home-mode { align-self: center; margin: -6px 0 -2px; }
 /* z-index: the entrance animation makes the composer its own layer; keep it (and its menus) above what follows. */
 .home-hero .ag-composer { animation: none; z-index: 3; border-radius: var(--r-l); padding: 14px 14px 10px; }
 /* The box is drawn again once a model is connected; it stays where it is instead of rising a second time. */
@@ -191,6 +193,11 @@ button.chat-work-line:focus-visible { outline: none; box-shadow: var(--focus); }
 
 /* conversation options and what shaped a message */
 .chat-top h1 { display: flex; align-items: center; gap: 6px; cursor: default; }
+/* Chat or Work in the conversation's bar (round 18): the switch, a size smaller than on Home. */
+.chat-top .chat-mode { flex: none; padding: 2px; }
+.chat-top .chat-mode button { height: 26px; padding: 0 10px; font-size: var(--fs-small); }
+.chat-note .link-btn { padding: 2px 4px; }
+.chat-top .chat-mode-mark { flex: none; cursor: pointer; }
 .chat-kind { flex: none; color: var(--ink-3); }
 .chat-about { min-width: 0; max-width: 220px; }
 .chat-side-btn { position: relative; }
@@ -283,6 +290,7 @@ button.chat-work-line:focus-visible { outline: none; box-shadow: var(--focus); }
 /* Home on a phone: a smaller greeting, so the box and the lists come into view. */
 @media (max-width: 720px) {
   .home-hello { justify-content: flex-start; gap: 12px; margin: 6px 4px 6px; font-size: var(--fs-title); }
+  .home-mode { align-self: flex-start; margin: -4px 4px 0; }
   :root[lang="ar"] .home-hello { font-size: var(--fs-title); }
   .home-orb { zoom: 0.8; }
 }

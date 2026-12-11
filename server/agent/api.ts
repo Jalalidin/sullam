@@ -2,6 +2,7 @@
 // importing the harness. The harness calls setJobStarter() when it loads.
 import type { Rung } from '../policy.ts';
 import type { Effort } from '../providers/effort.ts';
+import type { ThreadMode } from './store.ts';
 
 export interface StartJobInput {
   title: string;
@@ -17,7 +18,7 @@ export interface StartJobInput {
    * time budget, how hard the model should think, and the skills (saved instructions) the person chose.
    * Kept on the job, so the ledger shows exactly which instructions a job ran under.
    */
-  mandate?: { rung?: Rung; tools?: string[]; maxMinutes?: number; note?: string; effort?: Effort; skills?: SkillBrief[]; /** Work handed over to finish alone: a longer turn budget and a closing report. */ autonomous?: boolean; /** Asked out loud in a call: the answer will be heard, so it is short and plain. */ spoken?: boolean; /** The original request, when this job carries on earlier work. */ goal?: string; /** One of the person's agents (server/resident/agents.ts): its name, standing instructions and journal. */ agent?: AgentBrief; /** One part of long work: it saves a progress note and stops when its time is up. */ long?: { id: string; part: number; endsAt: string }; /** The person switched on "Web": the web is searched before the model starts. */ web?: boolean; /** Asked in the Sullam window on this Mac, not from the phone (stage 14): screen control may start. */ atMac?: boolean; /** A task that carried on by itself after its step limit: how many times, and its plan steps done before. */ cont?: number; contDone?: number; contStall?: number };
+  mandate?: { rung?: Rung; tools?: string[]; maxMinutes?: number; note?: string; effort?: Effort; skills?: SkillBrief[]; /** Work handed over to finish alone: a longer turn budget and a closing report. */ autonomous?: boolean; /** Asked out loud in a call: the answer will be heard, so it is short and plain. */ spoken?: boolean; /** The original request, when this job carries on earlier work. */ goal?: string; /** One of the person's agents (server/resident/agents.ts): its name, standing instructions and journal. */ agent?: AgentBrief; /** One part of long work: it saves a progress note and stops when its time is up. */ long?: { id: string; part: number; endsAt: string }; /** The person switched on "Web": the web is searched before the model starts. */ web?: boolean; /** Asked in the Sullam window on this Mac, not from the phone (stage 14): screen control may start. */ atMac?: boolean; /** The conversation is in Chat mode (round 18): looking up and small things only (toolrun.ts chatTool). */ chat?: boolean; /** A task that carried on by itself after its step limit: how many times, and its plan steps done before. */ cont?: number; contDone?: number; contStall?: number };
   /** Carry on the job that stopped at its step limit: same mandate, plan and finish line. */
   continueOf?: string | null;
   /** What the person typed, when the prompt was built from a skill's template. Shown as their message. */
@@ -30,6 +31,8 @@ export interface StartJobInput {
   sideOf?: string | null;
   /** Start a task: a conversation of its own, listed under Agent, that works in the background until it is done. */
   task?: boolean;
+  /** A new conversation starts in this mode (round 18); left out, Work. An existing one keeps its own. */
+  mode?: ThreadMode;
   /** A new conversation goes into this project of the person's (checked by the caller). */
   projectId?: string | null;
   /**

@@ -28,6 +28,8 @@ import { CallBar } from '../voice/CallBar.tsx';
 import { captureScreen, filterSkills, MentionMenu, ModelPicker, PlusMenu, RecordingBar, SkillMenu, TaskDialog, triggerAt, useMentionHits, useVoiceNote, type AliasOpt, type Effort, type SkillView } from './composer-menus.tsx';
 
 export type Mode = 'ask' | 'work';
+/** How Sullam works in a conversation (round 18): Chat answers and does small things; Work has everything. */
+export type ThreadMode = 'chat' | 'work';
 const KEY = 'sullam.composer';
 const MAX_SKILLS = 3;
 
@@ -115,6 +117,8 @@ export interface SendOpts {
   retry?: boolean;
   /** With retry: the kept message itself, so a second failure puts it back where it was. */
   heldOf?: Held;
+  /** Switches the conversation to this mode with the message ("Continue in Work", round 18). */
+  mode?: ThreadMode;
 }
 export interface ComposerHandle {
   /** Sends `prompt` as a new turn with the mode and model chosen in the box. What is typed there stays.
@@ -158,6 +162,7 @@ export function Composer({
   talk,
   queue,
   waitsOnYou,
+  mode: newMode,
 }: {
   threadId?: string;
   /** A first message sent from here starts a side chat about this conversation. */
@@ -187,6 +192,8 @@ export function Composer({
   queue?: QueueItem[];
   /** The work in this conversation is waiting for the person's answer (an approval or a question). */
   waitsOnYou?: boolean;
+  /** The mode a conversation started here begins in (round 18); Chat unless chosen. */
+  mode?: ThreadMode;
 }) {
   const { t, tx, lang } = useI18n();
   const [prefs, setPrefs] = useState<Prefs>(load);
@@ -443,6 +450,8 @@ export function Composer({
           threadId: threadId || null,
           sideOf: (!threadId && sideOf) || undefined,
           task: (!threadId && (task || (canBg && bg))) || undefined,
+          // Chat or Work: a new conversation starts in the mode chosen; "Continue in Work" switches with its message.
+          mode: threadId ? opts?.mode : newMode || 'chat',
           projectId: (!threadId && projectId) || undefined,
           deskId: deskId || null,
           aliasId: opts?.secondOpinion?.aliasId || (useAlias && !useAlias.isDefault ? useAlias.id : null),

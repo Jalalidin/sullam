@@ -30,7 +30,7 @@ import * as T from './transcript.ts';
 import { codeSummary, compactPrompt, COMPACT_SYSTEM, keepFrom } from './compact.ts';
 import { HELPER_TURNS, HELPER_MINUTES, HELPER_NEVER, lapseClock, unattended, useOf, askedNow, firstStep, type DeskContext, deskCtx, StopError, DeadError, type Runtime, live, alive, BusyError, activeJobsFor, waitFor, takeSlot, pause, jobBrief, emitJob, setJob, addStep, editStep, advancePlan } from './runtime.ts';
 import { prepareMemory, systemPrompt, promptMeasure, requestContext } from './prompt.ts';
-import { verbFor, toolsFor, touch, approverFor, requestApproval, type Ran, runTool, tierSpecs, unwrapCall, toolHelp, TOOL_HELP } from './toolrun.ts';
+import { verbFor, toolsFor, touch, approverFor, requestApproval, type Ran, runTool, tierSpecs, unwrapCall, toolHelp, TOOL_HELP, OFFER_WORK } from './toolrun.ts';
 import { argsObject } from './validate.ts';
 import { halt } from './decisions.ts';
 import { checkDone, repairNote } from './donecheck.ts';
@@ -1246,7 +1246,9 @@ async function runLoop(rt: Runtime, st: LoopState) {
     if (job.thread_id) {
       // Files made on the way are shown as cards under the answer.
       const used = shapedBy(rt);
-      const meta = { ...(limit ? { limit: true } : {}), ...(used ? { used } : {}) };
+      // In Chat, a request that needs Work shows a button that continues there (round 18).
+      const offerWork = !!job.mandate?.chat && S.listSteps(job.id).some((x) => x.tool === OFFER_WORK && x.status === 'done');
+      const meta = { ...(limit ? { limit: true } : {}), ...(used ? { used } : {}), ...(offerWork ? { offerWork: true } : {}) };
       const msg = S.addMessage({ threadId: job.thread_id, role: 'assistant', content: final, jobId: job.id, citations, attachments: madeBy(job.id), model: st.lastDecision ? modelInfo(st.lastDecision) : null, meta: Object.keys(meta).length ? meta : null });
       publish(`thread:${job.thread_id}`, 'message.added', msg);
     }
@@ -1573,7 +1575,7 @@ export async function startChatJob(input: StartJobInput): Promise<StartedJob> {
     if (!thread || !edited || edited.thread_id !== thread.id || edited.role !== 'user' || !['chat', 'branch', 'side'].includes(thread.kind)) throw new Error(ar ? 'لا يمكن تعديل هذه الرسالة.' : 'That message cannot be edited.');
     if (S.threadBusy(thread.id)) throw new BusyError(ar ? 'ما زال Sullam يعمل في هذه المحادثة. انتظر انتهاءه أو أوقفه ثم عدّل.' : 'Sullam is still working in this conversation. Wait for it to finish or stop it, then edit.');
   }
-  if (!thread) thread = S.createThread(user.id, clip(input.title || asked, 70), input.deskId ?? sideOf?.desk_id, { ...(sideOf ? { kind: 'side' as const, parentId: sideOf.id } : input.task ? { kind: input.origin === 'agent' ? ('agent' as const) : ('task' as const) } : { projectId: input.projectId ?? null }), titleAuto });
+  if (!thread) thread = S.createThread(user.id, clip(input.title || asked, 70), input.deskId ?? sideOf?.desk_id, { ...(sideOf ? { kind: 'side' as const, parentId: sideOf.id } : input.task ? { kind: input.origin === 'agent' ? ('agent' as const) : ('task' as const) } : { projectId: input.projectId ?? null, mode: input.mode }), titleAuto });
 
   // Everything asked in a task's conversation is worked on alone, in the background.
   const task = thread.kind === 'task' || thread.kind === 'agent';
@@ -1585,7 +1587,13 @@ export async function startChatJob(input: StartJobInput): Promise<StartedJob> {
   const base: StartJobInput['mandate'] = carry ? { ...carried, ...(input.mandate || {}), goal: carry.mandate?.goal || carry.prompt } : input.mandate;
   // A task works as one of the person's agents: the one named, else their default (its instructions and journal).
   const asAgent = task && !base?.agent ? defaultAgentBrief(user.id) : null;
-  const mandate = task ? { ...(base || {}), autonomous: true, ...(asAgent ? { agent: asAgent } : {}) } : (base ?? null);
+  let mandate = task ? { ...(base || {}), autonomous: true, ...(asAgent ? { agent: asAgent } : {}) } : (base ?? null);
+  // Chat or Work (round 18) is the conversation's, read for every piece of work: never what earlier work carried.
+  if (mandate?.chat) {
+    const { chat: _was, ...rest } = mandate;
+    mandate = Object.keys(rest).length ? rest : null;
+  }
+  if (chatMode(input, thread)) mandate = { ...(mandate || {}), chat: true };
   // A conversation that hangs off another without a copy of its messages reads the other as background.
   const about = thread.parent_id && thread.branch_seq == null ? S.getThread(thread.parent_id) : undefined;
   const mine = new Set(attached.map((a) => a.id));
@@ -1662,6 +1670,9 @@ function busyDefault(origin: StartJobInput['origin']): NonNullable<StartJobInput
   return 'after';
 }
 
+/** Whether what the person asks in this conversation is worked on in Chat mode (round 18). */
+const chatMode = (input: StartJobInput, thread: S.ThreadRow) => (input.origin || 'chat') === 'chat' && thread.mode === 'chat' && thread.kind !== 'task' && thread.kind !== 'agent';
+
 async function whileBusy(input: StartJobInput, user: User, thread: S.ThreadRow, busy: Runtime): Promise<StartedJob> {
   const ar = user.locale === 'ar';
   const still = ar ? 'ما زال Sullam يعمل في هذه المحادثة. انتظر انتهاءه أو أوقفه ثم عدّل.' : 'Sullam is still working in this conversation. Wait for it to finish or stop it, then edit.';
@@ -1677,6 +1688,7 @@ async function whileBusy(input: StartJobInput, user: User, thread: S.ThreadRow, 
       !!input.mandate?.spoken ||
       !!input.mandate?.web ||
       (input.mandate?.rung ?? null) !== (busy.job.mandate?.rung ?? null) ||
+      chatMode(input, thread) !== !!busy.job.mandate?.chat ||
       (input.mandate?.effort ?? null) !== (busy.job.mandate?.effort ?? null) ||
       (pickedAlias(input.aliasId, user.id) ?? null) !== (busy.picked ?? null))
   )

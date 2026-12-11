@@ -14,8 +14,8 @@ import { SelectionAsk, quoted } from '../../agent/SelectionAsk.tsx';
 import { openJob, useOpenJob, openDock, closeDock, useDock, setDockThread, releaseDockThread, setSideOpen } from '../../shell/panel.ts';
 import { useNarrow } from '../../lib/viewport.ts';
 import { CallButton } from '../../voice/CallButton.tsx';
-import { cx, Icon, Empty, Loading, Markdown, CopyButton, ShareButton, Badge, Spinner, Elapsed, Dropdown, toast, confirmDialog, type MenuItem, toastError } from '../../ui/index.tsx';
-import { Composer, type ComposerHandle, type QueueItem } from '../../agent/Composer.tsx';
+import { cx, Icon, Empty, Loading, Markdown, CopyButton, ShareButton, Badge, Spinner, Elapsed, Dropdown, Seg, toast, confirmDialog, type MenuItem, toastError } from '../../ui/index.tsx';
+import { Composer, type ComposerHandle, type QueueItem, type ThreadMode } from '../../agent/Composer.tsx';
 import { effortLabel, type AliasOpt, type Effort } from '../../agent/composer-menus.tsx';
 import { useJob, isActive, stopJob, type Approval, type JobBrief, type Question } from '../../agent/useJob.ts';
 import { ApprovalCard, PlanList, QuestionCard, StepLog, openCitations, useStepText, jobStatusLabel } from '../../agent/parts.tsx';
@@ -40,6 +40,8 @@ interface Message {
     effort?: string;
     /** The work stopped at its step limit. */
     limit?: boolean;
+    /** In Chat, the request needs Work: the answer offers to continue there (round 18). */
+    offerWork?: boolean;
     /** Thumbs up or down from the person, with what they said should be different. */
     rating?: { v: 'up' | 'down'; note?: string };
     /** This message replaced an earlier one: the archived copy that keeps the conversation as it was. */
@@ -61,7 +63,7 @@ type Job = JobBrief & { steps: number; live: boolean; /** Answer text written so
 /** chat: an ordinary conversation. branch: a copy that continues on its own. side: a chat about another conversation. task: handed to the agent. */
 type ThreadKind = 'chat' | 'branch' | 'side' | 'task' | 'meeting' | 'agent';
 interface ThreadData {
-  thread: { id: string; title: string; desk_id: string | null; pinned: number; user_id: string; kind: ThreadKind; parent_id: string | null; branch_seq: number | null; /** Set on a copy kept from before an edit. */ version_of?: string | null; /** The project it sits in (server/projects). */ project_id: string | null };
+  thread: { id: string; title: string; desk_id: string | null; pinned: number; user_id: string; kind: ThreadKind; parent_id: string | null; branch_seq: number | null; /** Set on a copy kept from before an edit. */ version_of?: string | null; /** The project it sits in (server/projects). */ project_id: string | null; /** Chat or Work (round 18); Work for conversations from before. */ mode?: ThreadMode };
   /** The conversation this one was branched from, or is a side chat of. */
   parent?: { id: string; title: string; kind: ThreadKind } | null;
   sides?: { id: string }[];
@@ -637,6 +639,26 @@ export function ChatPage({ id, variant = 'page' }: { id: string; variant?: 'page
 
   // The sidebar's history shows names and pins: tell it when one changes here.
   const listChanged = () => window.dispatchEvent(new Event('sullam:threads'));
+  // Chat or Work (round 18): what Sullam may do here from the next message on; work in hand ends as it began.
+  const mode: ThreadMode = data.thread.mode === 'chat' ? 'chat' : 'work';
+  const choosable = mine && (kind === 'chat' || kind === 'branch');
+  const switchMode = async (next: ThreadMode) => {
+    if (next === mode) return;
+    try {
+      await api(`threads/${id}`, { method: 'PATCH', body: { mode: next } });
+      toast(next === 'work' ? t('Work: Sullam can use your files, apps and commands here.', 'العمل: يستطيع سُلّم هنا استخدام ملفاتك وتطبيقاتك والأوامر.') : t('Chat: answers, look-ups and small things like reminders.', 'الدردشة: إجابات وبحث وأمور صغيرة مثل التذكيرات.'));
+      refresh();
+      listChanged();
+    } catch (e) {
+      toastError(e);
+    }
+  };
+  // Not a hook: this runs only once the conversation has loaded.
+  const goWork = async (arabic: boolean) => {
+    toBottom(true);
+    // The words follow the conversation's language, not the app's.
+    await composer.current?.resend(arabic ? 'تابع في وضع العمل.' : 'Go ahead in Work mode.', undefined, { mode: 'work' });
+  };
   const togglePin = async () => {
     await api(`threads/${id}`, { method: 'PATCH', body: { pinned: !data.thread.pinned } });
     toast(data.thread.pinned ? t('Unpinned', 'أُلغي التثبيت') : t('Pinned to the top of your list', 'ثُبّتت في أعلى قائمتك'));
@@ -801,6 +823,23 @@ export function ChatPage({ id, variant = 'page' }: { id: string; variant?: 'page
             {!!data.sides?.length && <span className="pip">{data.sides.length}</span>}
           </button>
         )}
+        {choosable && !narrow && (
+          <Seg
+            className="chat-mode"
+            options={[
+              { id: 'chat', label: t('Chat', 'دردشة'), icon: 'message-circle' },
+              { id: 'work', label: t('Work', 'عمل'), icon: 'list-checks' },
+            ]}
+            value={mode}
+            onChange={(m) => void switchMode(m)}
+          />
+        )}
+        {/* On a phone Chat, the usual mode, shows nothing; Work shows a mark that opens the menu to switch. */}
+        {choosable && narrow && mode === 'work' && (
+          <button type="button" className="badge outline chat-mode-mark" onClick={() => moreBtn.current?.click()} aria-label={t('Work: Sullam can use your files, apps and commands here', 'العمل: يستطيع سُلّم هنا استخدام ملفاتك وتطبيقاتك والأوامر')}>
+            <Icon name="list-checks" size={15} />
+          </button>
+        )}
         {!side && <CallButton className="sm" />}
         {!narrow && (
           <button className={cx('btn icon sm ghost', dock.open && !sideOn && 'on')} onClick={togglePanel} title={t('Side panel: work, side chats and files', 'اللوحة الجانبية: العمل والمحادثات الجانبية والملفات')} aria-label={t('Side panel', 'اللوحة الجانبية')} aria-pressed={dock.open}>
@@ -817,6 +856,13 @@ export function ChatPage({ id, variant = 'page' }: { id: string; variant?: 'page
           items={[
             ...(narrow
               ? [
+                  ...(choosable
+                    ? [
+                        mode === 'chat'
+                          ? { icon: <Icon name="list-checks" />, label: t('Switch to Work', 'التبديل إلى العمل'), onClick: () => void switchMode('work') }
+                          : { icon: <Icon name="message-circle" />, label: t('Switch to Chat', 'التبديل إلى الدردشة'), onClick: () => void switchMode('chat') },
+                      ]
+                    : []),
                   { icon: <Icon name="panel-right" className="flip-rtl" />, label: t('Work, side chats and files', 'العمل والمحادثات الجانبية والملفات'), onClick: togglePanel },
                   { divider: true },
                 ]
@@ -903,6 +949,7 @@ export function ChatPage({ id, variant = 'page' }: { id: string; variant?: 'page
           {mine && !running && (kind === 'chat' || kind === 'branch' || kind === 'side') && blocks[last]?.answer && !blocks[last].answer!.meta?.limit && blocks[last].answer!.model?.kind !== 'demo' && (
             <FollowUps m={blocks[last].answer!} onAsk={(q) => (toBottom(true), void composer.current?.resend(q))} />
           )}
+          {choosable && mode === 'chat' && !running && blocks[last]?.answer?.meta?.offerWork && <ContinueInWork onGo={() => goWork(isArabic(blocks[last].answer!.content))} />}
           {mine && !side && !running && blocks[last]?.answer?.model?.kind === 'demo' && <ConnectAfterDemo onAgain={blocks[last].user ? () => void retry(blocks[last].user!) : undefined} />}
         </div>
       </div>
@@ -945,8 +992,9 @@ export function ChatPage({ id, variant = 'page' }: { id: string; variant?: 'page
                 refresh();
                 // Its own copy normally arrives with the live updates; if they are slow, the reload brings it.
                 setTimeout(() => setSending(null), 4000);
-                // The work opens beside a wide window, unless the panel is busy with a side chat or the files.
-                if (!side && window.innerWidth >= 1280 && !(dock.open && dock.tab !== 'work')) openJob(r.jobId);
+                // In Work the work opens beside a wide window, unless the panel is busy with a side chat or the
+                // files; in Chat it stays in the conversation (round 18).
+                if (!side && mode === 'work' && window.innerWidth >= 1280 && !(dock.open && dock.tab !== 'work')) openJob(r.jobId);
               }}
             />
           ) : (
@@ -962,6 +1010,13 @@ export function ChatPage({ id, variant = 'page' }: { id: string; variant?: 'page
                   {personal
                     ? t('Sullam works on this on its own and tells you when it is done or needs you. Anything it sends or changes still waits for you.', 'يعمل سُلّم على هذه المهمة بمفرده ويخبرك عند انتهائها أو حين يحتاج إليك. وكل ما يرسله أو يعدّله ينتظر موافقتك.')
                     : t('Sullam works on this on its own and tells you when it is done or needs you. Anything it sends or changes still waits for approval.', 'يعمل سُلّم على هذه المهمة بمفرده ويخبرك عند انتهائها أو حين يحتاج إليك. وكل ما يرسله أو يعدّله ينتظر الموافقة.')}
+                </>
+              ) : choosable && mode === 'chat' ? (
+                <>
+                  <Icon name="message-circle" size={12} /> {t('Chat: answers, look-ups and small things like reminders.', 'الدردشة: إجابات وبحث وأمور صغيرة مثل التذكيرات.')}{' '}
+                  <button type="button" className="link-btn" onClick={() => void switchMode('work')}>
+                    {t('Switch to Work for files, apps and commands', 'التبديل إلى العمل للملفات والتطبيقات والأوامر')}
+                  </button>
                 </>
               ) : (
                 <>
@@ -1407,6 +1462,34 @@ const Turn = memo(
 );
 
 /** Shown under an answer that stopped at the step limit: one click carries the same work on. */
+/** In Chat, a request that needs Work (round 18): one click switches the conversation and carries on. */
+function ContinueInWork({ onGo }: { onGo: () => Promise<void> | void }) {
+  const { t } = useI18n();
+  const [busy, setBusy] = useState(false);
+  return (
+    <div className="chat-continue" role="group" aria-label={t('This needs Work', 'يحتاج هذا إلى وضع العمل')}>
+      <Icon name="list-checks" size={14} />
+      <span className="grow">{t('This needs Work, where Sullam can use your files, apps and commands.', 'يحتاج هذا إلى وضع العمل، حيث يستطيع سُلّم استخدام ملفاتك وتطبيقاتك والأوامر.')}</span>
+      <button
+        type="button"
+        className="btn sm primary"
+        disabled={busy}
+        onClick={async () => {
+          setBusy(true);
+          try {
+            await onGo();
+          } finally {
+            setBusy(false);
+          }
+        }}
+      >
+        {busy ? <Spinner /> : <Icon name="arrow-right" className="flip-rtl" />}
+        {t('Continue in Work', 'تابع في وضع العمل')}
+      </button>
+    </div>
+  );
+}
+
 function ContinueAfterLimit({ jobId, onContinue }: { jobId: string; onContinue: (jobId: string) => Promise<void> | void }) {
   const { t } = useI18n();
   const [busy, setBusy] = useState(false);

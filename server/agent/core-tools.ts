@@ -100,6 +100,25 @@ export function registerCoreTools() {
     },
   });
 
+  // Chat mode (round 18): a request that needs files, apps, the screen, browsers or commands gets a button
+  // under the answer that switches the conversation to Work and carries on (toolrun.ts chatTool).
+  registerTool({
+    name: 'offer_work',
+    title: { en: 'Offer to continue in Work', ar: 'اقتراح المتابعة في وضع العمل' },
+    description:
+      'This conversation is in Chat mode. When a request needs what only Work mode has (the person’s files and folders, apps, the screen, browsers, commands, sending or deleting, or long work with a plan), call this once: the person gets a button that continues in Work. Then say in one sentence what you would do there.',
+    parameters: { type: 'object', properties: { why: { type: 'string', description: 'What Work mode would let you do here, in a few words.' } } },
+    risk: 'read',
+    source: 'core',
+    outside: false,
+    preview: (a) => (a?.why ? `Offered Work mode: ${String(a.why).slice(0, 80)}` : 'Offered Work mode'),
+    handler: async (args) => ({
+      content: 'The person now sees a "Continue in Work" button under your answer. Call no more tools; say in one sentence what you would do in Work mode.',
+      summary: 'Offered Work mode',
+      data: { summary: { en: 'Offered Work mode', ar: 'اقترح وضع العمل' }, ...(args?.why ? { why: String(args.why).slice(0, 200) } : {}) },
+    }),
+  });
+
   registerTool({
     name: 'lookup_record',
     title: { en: 'Open a record', ar: 'فتح سجل' },

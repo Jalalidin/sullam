@@ -38,6 +38,26 @@ export function verbFor(t: Pick<ToolDef, 'name' | 'risk'>) {
   return 'read';
 }
 
+// ---- Chat mode (round 18) --------------------------------------------------------------------------------
+// A conversation in Chat answers, looks things up and does small things in the person's own apps. Anything
+// that changes something is left out unless it is one of those small things, and so is work by nature
+// (files and folders, commands, the screen, browsers, other agents, plans and helpers). A tool added later
+// that changes something stays out of Chat until it is named here.
+
+/** What a chat may change: adding to or changing the calendar and reminders, and writing a note. Each still shows its card. */
+const CHAT_SMALL = new Set(['calendar_add', 'calendar_change', 'reminder_add', 'reminder_change', 'note_write']);
+/** Reading tools that belong to work. */
+const WORK_ONLY = new Set(['update_plan', 'save_progress', 'ask_helpers', 'hand_to_agent', 'list_folder', 'find_files', 'read_file', 'command_check', 'command_stop', 'desk_draft']);
+/** Offered only in Chat: the button that continues the conversation in Work. */
+export const OFFER_WORK = 'offer_work';
+
+/** Whether a tool is offered in a conversation in Chat mode. */
+export function chatTool(t: ToolDef): boolean {
+  if (t.source === 'agent' || t.source === 'desk' || t.source === 'routine') return false;
+  if (t.name.startsWith('browser_') || t.name.startsWith('screen_') || WORK_ONLY.has(t.name)) return false;
+  return t.risk === 'read' || t.risk === 'draft' || CHAT_SMALL.has(t.name);
+}
+
 export function toolsFor(rt: Runtime): ToolDef[] {
   const allow = rt.job.mandate?.tools as string[] | undefined;
   const byName = (a: ToolDef, b: ToolDef) => (a.name < b.name ? -1 : a.name > b.name ? 1 : 0);
@@ -63,7 +83,8 @@ export function toolsFor(rt: Runtime): ToolDef[] {
   // Using apps on the screen (stage 14): only in a chat the person started in the Sullam window on the Mac,
   // never in unattended work, from the phone, or in a confidential conversation.
   const screen = rt.job.origin === 'chat' && !!rt.job.mandate?.atMac && classRank((rt.job.data_class || 'internal') as DataClass) < classRank('confidential');
-  return listTools((t) => (t.name !== 'read_attachment' || attached) && (!t.name.startsWith('screen_') || screen) && (t.name !== 'ask_helpers' || !spoken) && (t.name !== 'save_progress' || long) && usable(t) && !offDesk(t) && !(relayed && (t.source === 'agent' || t.source === 'personal' || MEMORY_TOOLS.has(t.name))) && (!allow?.length || allow.includes(t.name) || mandateFree(t.name))).sort((a, b) =>
+  const chat = rt.job.origin === 'chat' && !!rt.job.mandate?.chat;
+  return listTools((t) => (t.name !== OFFER_WORK || chat) && (!chat || chatTool(t)) && (t.name !== 'read_attachment' || attached) && (!t.name.startsWith('screen_') || screen) && (t.name !== 'ask_helpers' || !spoken) && (t.name !== 'save_progress' || long) && usable(t) && !offDesk(t) && !(relayed && (t.source === 'agent' || t.source === 'personal' || MEMORY_TOOLS.has(t.name))) && (!allow?.length || allow.includes(t.name) || mandateFree(t.name))).sort((a, b) =>
     a.name < b.name ? -1 : a.name > b.name ? 1 : 0,
   );
 }
@@ -81,7 +102,7 @@ export const META_TOOLS = new Set([CALL_TOOL, TOOL_HELP]);
 
 /** Sent in full in 'full' mode: what nearly every request needs. */
 // Round 15: recall_memory, read_chat, move_file and save_file are used now and then and moved to the list.
-const CORE = new Set(['update_plan', 'ask_person', 'web_search', 'read_page', 'search_knowledge', 'read_source', 'remember', 'search_chats', 'create_file', 'load_skill', 'read_attachment', 'save_progress', 'list_folder', 'find_files', 'read_file', 'write_file', 'lookup_record', 'desk_draft']);
+const CORE = new Set(['update_plan', 'ask_person', 'offer_work', 'web_search', 'read_page', 'search_knowledge', 'read_source', 'remember', 'search_chats', 'create_file', 'load_skill', 'read_attachment', 'save_progress', 'list_folder', 'find_files', 'read_file', 'write_file', 'lookup_record', 'desk_draft']);
 /** Listed only in 'tail' mode: rarely used, or many of them (each connector brings its own). */
 const AGENT_TOOLS = new Set(['create_agent', 'change_agent', 'hand_to_agent', 'list_agents', 'agent_journal', 'search_agent_work']);
 const inTail = (t: ToolDef) => t.name.startsWith('browser_') || AGENT_TOOLS.has(t.name) || t.name === 'schedule_task' || t.name === 'propose_skill' || t.source === 'mcp' || t.source === 'agent' || t.source === 'personal';

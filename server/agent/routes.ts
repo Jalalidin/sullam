@@ -184,6 +184,12 @@ router.patch('/threads/:id', async (c) => {
   const t = S.getThread(c.req.param('id'));
   if (!t || t.user_id !== u.id) return c.json({ error: 'Conversation not found' }, 404);
   const b = await c.req.json().catch(() => ({}));
+  // Chat or Work (round 18): only a chat or a branch is switched; a task always works and a side chat only talks.
+  if (b.mode !== undefined) {
+    if (!S.isThreadMode(b.mode)) return c.json({ error: 'The mode is chat or work.' }, 400);
+    if (!S.modeChoosable(t.kind)) return c.json({ error: u.locale === 'ar' ? 'لا يمكن تغيير وضع هذه المحادثة.' : 'This conversation’s mode cannot be changed.' }, 400);
+    if (b.mode !== t.mode) S.setThreadMode(t.id, b.mode);
+  }
   S.touchThread(t.id, {
     title: b.title ? String(b.title).slice(0, 120) : undefined,
     pinned: b.pinned === undefined ? undefined : b.pinned ? 1 : 0,
@@ -382,6 +388,16 @@ router.post('/chat', async (c) => {
   if (b.projectId && !b.threadId && !project) return c.json({ error: 'Project not found' }, 404);
   // Typed in the Sullam window on this Mac (not through the phone door): screen control may start (stage 14).
   const atMac = macActOn() && !onPhone(c);
+  // Chat or Work (round 18). A new conversation starts in the mode sent (Work when none is); "Continue in
+  // Work" switches an existing one and carries on in the same request.
+  const mode = S.isThreadMode(b.mode) ? b.mode : undefined;
+  if (mode && b.threadId) {
+    const t = S.getThread(String(b.threadId));
+    if (t && t.user_id === u.id && S.modeChoosable(t.kind) && t.mode !== mode) {
+      S.setThreadMode(t.id, mode);
+      publish(`user:${u.id}`, 'thread.changed', { id: t.id });
+    }
+  }
   try {
     const started = await startJob({
       projectId: project?.id ?? null,
@@ -392,6 +408,7 @@ router.post('/chat', async (c) => {
       threadId: b.threadId || null,
       sideOf: b.sideOf ? String(b.sideOf) : null,
       task: !!b.task,
+      mode: b.threadId ? undefined : mode,
       deskId: b.deskId || null,
       aliasId: b.aliasId || null,
       origin: 'chat',

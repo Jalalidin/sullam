@@ -219,7 +219,8 @@ The desktop app reuses every page; `web/styles/desktop.css` only changes the fra
   spark, top left. It is mixed from the palette, so a client's brand colour changes it too, and the
   dark theme uses a quieter mix. Content cards stay opaque on top.
 - **Home layout.** Home is the new-chat screen and nothing else: the greeting with the Sullam orb,
-  one quiet line when something needs the person or is running (it links to Activity), then the
+  one quiet line when something needs the person or is running (it links to Activity), a small
+  Chat | Work switch (Chat by default; Work changes the box's hint to what Work can do), then the
   chat box at the centre. Under it: up to four chips (one suggestion from the work waiting, then
   skills). With no model connected, one line under the box says so and links to Settings. The
   briefing and the Needs you / Running / Recent lists live on the Activity page. On a phone the
@@ -445,7 +446,9 @@ app (the screen's own edges). How the phone reaches Sullam at all is in `docs/PH
 - **A conversation's bar floats.** Round buttons in the corners (the menu, the call, ⋯) and the
   title in a pill, all on frosted glass (`--glass-bar`); the conversation scrolls under them behind a
   fade from the page. A tap on the title opens the conversation's options. On a phone the steps of an
-  answer open in place; the work panel is in that menu.
+  answer open in place; the work panel is in that menu. On a wide screen the bar has a small Chat |
+  Work switch; on a phone the switch is the menu's first row, and Work alone shows a round mark in the
+  bar (Chat, the usual mode, shows nothing).
 - **The reply box rests as one pill**: +, the field, the microphone and Talk or Send. Tapping into
   the field opens the full box with the model chip; anything chosen for the message (a file, a skill,
   Web, Answer only) keeps it open.
