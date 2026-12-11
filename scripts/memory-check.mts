@@ -332,7 +332,7 @@ check('“forget …” removes the matching note for good', /Removed from memor
   // The built-in model cannot tell a change from a second fact: it keeps the new note beside a related one
   // and says so, in English and Arabic, instead of asking a question it could not act on.
   const n7 = count();
-  const demoEn = await ask(NOURA, 'Remember that I work from the Harbour View office on Thursdays.');
+  const demoEn = await ask(NOURA, 'Remember that I park at the Harbour View office on Thursdays.');
   check('the built-in model saves a note beside a related one and names it', count() === n7 + 1 && /I'll remember that/.test(demoEn.answer) && /related note: “(Works from the Harbour View office|Parks at the Harbour View office on Tuesdays)\.”/.test(demoEn.answer) && /Memory/.test(demoEn.answer), demoEn.answer);
   const demoAr = await ask(NOURA, 'تذكر أن أسكن في جدة الآن.');
   check('in Arabic too', count() === n7 + 2 && /سأتذكّر ذلك/.test(demoAr.answer) && /ملاحظة قريبة: «(أسكن في دبي|Moved to Riyadh last month)\.»/.test(demoAr.answer), demoAr.answer);
