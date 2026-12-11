@@ -1,6 +1,7 @@
 // /api/admin: health overview, people and roles, branding, emergency stop and demo reset.
 // Identity (SSO) settings live in identity.ts and are mounted under /api/admin/identity; the AI-use notice
 // and labels in notice.ts, under /api/admin/notice; the register of AI uses in register.ts, under /api/admin/register;
+// incidents and their deadlines in incidents.ts, under /api/admin/incidents (#287);
 // the records of processing and impact assessments in processing.ts, under /api/admin/processing.
 import { plainError } from '../errors.ts';
 import { Hono, type Context } from 'hono';
@@ -19,6 +20,7 @@ import { trimSlash } from '../providers/http.ts';
 import { getOidc, identityAdminRoutes, ssoReady } from './identity.ts';
 import { noticeAdminRoutes } from './notice.ts';
 import { registerRoutes } from './register.ts';
+import { incidentRoutes } from './incidents.ts';
 import { processingRoutes } from './processing.ts';
 
 class BadRequest extends Error {}
@@ -129,6 +131,7 @@ export function adminRoutes() {
   r.route('/identity', identityAdminRoutes());
   r.route('/notice', noticeAdminRoutes());
   r.route('/register', registerRoutes());
+  r.route('/incidents', incidentRoutes());
   r.route('/processing', processingRoutes());
 
   r.get('/overview', requirePerm('admin'), (c) => c.json(overview()));

@@ -32,12 +32,12 @@ export interface User {
 
 export const ROLE_INFO: Record<string, { en: string; ar: string; can: string[] }> = {
   admin: { en: 'Platform admin', ar: 'مسؤول المنصة', can: ['admin', 'models', 'identity', 'modules.install', 'branding', 'emergency'] },
-  security_admin: { en: 'Security admin', ar: 'مسؤول الأمن', can: ['identity', 'emergency', 'ledger.export'] },
+  security_admin: { en: 'Security admin', ar: 'مسؤول الأمن', can: ['identity', 'emergency', 'ledger.export', 'incident.read', 'incident.manage'] },
   desk_owner: { en: 'Desk owner', ar: 'مالك المكتب', can: ['desk.configure', 'lesson.approve', 'rung.approve', 'routine.publish'] },
   section_head: { en: 'Section head', ar: 'رئيس القسم', can: ['approval.decide', 'lesson.approve'] },
   director: { en: 'Director', ar: 'مدير إدارة', can: ['approval.decide'] },
   officer: { en: 'Officer', ar: 'موظف', can: ['approval.decide.low'] },
-  auditor: { en: 'Auditor', ar: 'مدقق', can: ['ledger.read', 'ledger.export'] },
+  auditor: { en: 'Auditor', ar: 'مدقق', can: ['ledger.read', 'ledger.export', 'incident.read'] },
   staff: { en: 'Staff', ar: 'موظف عام', can: [] },
   // Outside systems push messages in as this account (a connector's run_as); nobody signs in as it.
   service: { en: 'Integration account', ar: 'حساب تكامل', can: [] },

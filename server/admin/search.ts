@@ -1,11 +1,13 @@
 // ⌘K entries for admin actions. Admins also see failing model connections and an active
-// emergency stop under "Needs attention". "My AI accounts" is offered to everyone.
+// emergency stop under "Needs attention", and whoever may read incidents sees overdue ones there.
+// "My AI accounts" is offered to everyone.
 import { getSetting } from '../db.ts';
 import { isDemo } from '../demoFlag.ts';
 import { can, type User } from '../policy.ts';
 import type { SearchHit } from '../search.ts';
 import { listConnections } from '../providers/store.ts';
 import { getModelsPolicy } from '../providers/service.ts';
+import { overdueCount } from './incidents.ts';
 
 interface Entry {
   id: string;
@@ -21,6 +23,7 @@ interface Entry {
 const ENTRIES: Entry[] = [
   { id: 'connect-model', perm: 'models', en: 'Connect a model', ar: 'ربط نموذج', sub: { en: 'Settings · Models', ar: 'الإعدادات · النماذج' }, href: '#/settings/models?add=1', icon: 'plug', words: 'model provider llm openai anthropic gemini grok ollama vllm azure bedrock key نموذج مزود مفتاح' },
   { id: 'models', perm: 'models', en: 'Models and routing', ar: 'النماذج والتوجيه', sub: { en: 'Settings · Models', ar: 'الإعدادات · النماذج' }, href: '#/settings/models', icon: 'cpu', words: 'models routing residency data class alias توجيه إقامة البيانات تصنيف' },
+  { id: 'incidents', perm: 'incident.read', en: 'Incidents', ar: 'الحوادث', sub: { en: 'Settings · Deadlines for a data breach or other incident', ar: 'الإعدادات · مهل تسرب البيانات وغيره من الحوادث' }, href: '#/settings/incidents', icon: 'siren', words: 'incident breach leak notify regulator sdaia pdpl 72 hours deadline حادثة تسرب اختراق إبلاغ سدايا مهلة' },
   { id: 'emergency', perm: 'emergency', en: 'Emergency stop', ar: 'الإيقاف الطارئ', sub: { en: 'Stop all agent actions at once', ar: 'إيقاف جميع إجراءات الوكلاء فورًا' }, href: '#/settings/emergency', icon: 'octagon-x', words: 'stop halt kill pause إيقاف طوارئ' },
   { id: 'users', perm: 'identity', en: 'People and roles', ar: 'الأشخاص والأدوار', sub: { en: 'Settings · Roles and clearance', ar: 'الإعدادات · الأدوار ومستوى الاطلاع' }, href: '#/settings/users', icon: 'users', words: 'users people roles clearance permissions مستخدمين أدوار صلاحيات' },
   { id: 'identity', perm: 'identity', en: 'Single sign-on', ar: 'تسجيل الدخول الموحّد', sub: { en: 'Settings · Identity (OIDC)', ar: 'الإعدادات · الهوية (OIDC)' }, href: '#/settings/identity', icon: 'key-round', words: 'sso oidc login identity provider groups هوية دخول' },
@@ -47,6 +50,11 @@ export function adminSearch(user: User, q: string, limit: number): SearchHit[] {
     const stop = getSetting<any>('emergency_stop', { active: false });
     if (stop?.active && can(user, 'emergency'))
       out.push({ kind: 'action', id: 'admin:emergency-active', title: ar ? 'الإيقاف الطارئ مفعّل' : 'Emergency stop is on', subtitle: stop.reason || '', href: '#/settings/emergency', icon: 'octagon-x', attention: true });
+    if (can(user, 'incident.read')) {
+      const late = overdueCount();
+      if (late)
+        out.push({ kind: 'action', id: 'admin:incidents-overdue', title: ar ? `حوادث متأخرة: ${late}` : `Incidents overdue: ${late}`, subtitle: ar ? 'انتهت مهلة الإشعار' : 'The notice deadline has passed', href: '#/settings/incidents', icon: 'siren', attention: true });
+    }
     if (can(user, 'models'))
       for (const c of listConnections(false, null) as any[])
         if (c.enabled && c.status?.ok === false)
