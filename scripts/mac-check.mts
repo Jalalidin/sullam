@@ -196,6 +196,8 @@ else for (let i = 0; i < all.length; i += 4097) {
 fs.chmodSync(pieces, 0o755);
 const whole = (s: unknown) => typeof s === 'string' && !s.includes('\uFFFD') && [...s.trim()].length === LETTERS && /^م+$/.test(s.trim());
 const { mac, osa, MacError } = await import('../server/mac/helper.ts');
+const { blockedText } = await import('../server/mac/access.ts');
+const { mk } = await import('../server/mac/tools.ts');
 const keepHelper = process.env.SULLAM_MAC_HELPER;
 const keepOsa = process.env.SULLAM_OSASCRIPT;
 process.env.SULLAM_MAC_HELPER = pieces;
@@ -208,6 +210,12 @@ const huge = await mac('notes.big').catch((e) => e);
 check('an answer past the limit says it was too large, not that the helper gave no answer', huge instanceof MacError && /too large/.test(huge.message) && !/gave no answer/.test(huge.message), huge?.message);
 const hugeOsa = await osa('-- sullam:notes.read', ['big'], 'notes').catch((e) => e);
 check('…and so does a script’s', hugeOsa instanceof MacError && /too large/.test(hugeOsa.message), hugeOsa?.message);
+check('both carry their own code, too_large, not internal', huge?.code === 'too_large' && hugeOsa?.code === 'too_large', [huge?.code, hugeOsa?.code]);
+const tooLargeText = blockedText(huge, 'notes');
+check('the model is told it was too large, not that the app did not answer', /too large/.test(tooLargeText) && !/did not answer/.test(tooLargeText), tooLargeText);
+const bigTool = mk('notes', { name: 'too_large_probe', description: '', parameters: { type: 'object', properties: {} }, risk: 'read', gate: () => true, run: () => Promise.reject(huge) } as any);
+const bigRes = await bigTool.handler({}, ctx());
+check('…and so is the person, in English and Arabic on the step', !!bigRes.isError && /too large/.test(bigRes.content) && !/did not answer/.test(bigRes.content) && /too large/.test(bigRes.data?.summary?.en) && /أكبر/.test(bigRes.data?.summary?.ar), bigRes);
 process.env.SULLAM_MAC_HELPER = keepHelper;
 process.env.SULLAM_OSASCRIPT = keepOsa;
 if (process.platform !== 'win32') {

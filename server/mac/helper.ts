@@ -12,7 +12,7 @@ export type MacKind = 'calendar' | 'reminders' | 'contacts' | 'notes' | 'mail';
 
 export class MacError extends Error {
   constructor(
-    /** not_determined | denied | restricted | write_only | not_found | read_only | timeout | app_not_running | bad_request | internal | unavailable */
+    /** not_determined | denied | restricted | write_only | not_found | read_only | timeout | app_not_running | bad_request | too_large | internal | unavailable */
     public code: string,
     public kind: string,
     message: string,
@@ -30,6 +30,8 @@ export const scriptOn = () => !!process.env.SULLAM_OSASCRIPT || (process.platfor
 /** The most an answer may hold, in characters. A longer one is stopped and reported as too large. */
 const OUT_CAP = 2_000_000;
 const TOO_LARGE = 'The answer from the Mac was too large to use. Ask for less at a time (fewer days, fewer items, or one note or message).';
+/** The step's line for an answer that was too large (MacError 'too_large'), in both languages. */
+export const TOO_LARGE_SUMMARY = { en: 'The answer from the Mac was too large', ar: 'كان ردّ الماك أكبر من أن يُستخدم' };
 
 function runProgram(file: string, args: string[], input: string, timeoutMs: number): Promise<{ code: number | null; out: string; err: string; timedOut: boolean; tooLarge: boolean }> {
   const viaNode = file.endsWith('.mjs') || file.endsWith('.js');
@@ -73,7 +75,7 @@ export async function mac<T = any>(cmd: string, req: Record<string, unknown> = {
   if (!helperOn()) throw new MacError('unavailable', '', 'This needs the Sullam app on a Mac.');
   const r = await runProgram(helperPath(), [cmd], JSON.stringify(req), timeoutMs);
   const kind = cmd.split('.')[0];
-  if (r.tooLarge) throw new MacError('internal', kind, TOO_LARGE);
+  if (r.tooLarge) throw new MacError('too_large', kind, TOO_LARGE);
   if (r.timedOut) throw new MacError('timeout', kind, 'The Mac did not answer in time. If macOS is asking something on the Mac’s screen, answer it there.');
   let j: any = null;
   try {
@@ -95,7 +97,7 @@ const OSASCRIPT = () => process.env.SULLAM_OSASCRIPT || '/usr/bin/osascript';
 export async function osa(script: string, args: string[], kind: MacKind, timeoutMs = 25_000): Promise<string> {
   if (!scriptOn()) throw new MacError('unavailable', kind, 'This needs the Sullam app on a Mac.');
   const r = await runProgram(OSASCRIPT(), ['-', ...args.map((a) => String(a))], script, timeoutMs);
-  if (r.tooLarge) throw new MacError('internal', kind, TOO_LARGE);
+  if (r.tooLarge) throw new MacError('too_large', kind, TOO_LARGE);
   if (r.timedOut) throw new MacError('timeout', kind, 'The Mac did not answer in time. If macOS is asking something on the Mac’s screen, answer it there.');
   if (r.code !== 0) {
     const msg = r.err.trim();
