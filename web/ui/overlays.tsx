@@ -188,7 +188,9 @@ export function SheetHost() {
 // A toast closes by itself after a while (toast-timer.ts): pointing at it, focusing inside it or leaving the
 // window holds it, and its × closes it. One with an action stays at least ten seconds. Each toast is read out
 // once, from one of two live regions that are always on the page: a failure at once, anything else politely.
-// The toasts themselves are not a live region, so nothing is read twice.
+// The toasts themselves are not a live region, so nothing is read twice. Both regions are aria-atomic="false"
+// (role status and role alert are atomic by default), so a second toast reads only its own line, not the first
+// one again.
 interface ToastSpec {
   id: number;
   text: ReactNode;
@@ -213,12 +215,14 @@ export function toastError(e: unknown, opts: { action?: ToastSpec['action'] } = 
 }
 export function ToastHost() {
   const list = useSyncExternalStore(toastStore.sub, toastStore.get);
-  // A new toast adds one line to its region and only that line is read; a toast going away is not read.
+  // A new toast adds one line to its region and only that line is read (aria-atomic="false", aria-relevant
+  // "additions text"); a toast going away is not read. dir="auto" as on the visible toast, for a title in the
+  // other script.
   const said = (danger: boolean) =>
     list
       .filter((t) => (t.tone === 'danger') === danger)
       .map((t) => (
-        <div key={t.id}>
+        <div key={t.id} dir="auto">
           {t.text}
           {t.action && <> {t.action.label}</>}
         </div>
@@ -230,10 +234,10 @@ export function ToastHost() {
           <ToastItem key={t.id} spec={t} />
         ))}
       </div>
-      <div className="sr-only" role="status" aria-live="polite">
+      <div className="sr-only" role="status" aria-live="polite" aria-atomic="false" aria-relevant="additions text">
         {said(false)}
       </div>
-      <div className="sr-only" role="alert" aria-live="assertive">
+      <div className="sr-only" role="alert" aria-live="assertive" aria-atomic="false" aria-relevant="additions text">
         {said(true)}
       </div>
     </>
