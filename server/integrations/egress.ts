@@ -1,6 +1,6 @@
 // Where outbound calls may go. config.egress 'open' allows any http(s) URL an admin configured;
 // 'local-only' (air-gapped installs) allows only loopback, private-network and single-label
-// hostnames. SULLAM_EGRESS_ALLOW (comma-separated hosts or *.suffix) adds exceptions.
+// hostnames. SULLAM_EGRESS_ALLOW, or egressAllow in the config file (hosts or *.suffix), adds exceptions.
 import dns from 'node:dns/promises';
 import net from 'node:net';
 import { config } from '../config.ts';
@@ -44,10 +44,7 @@ export function isLocalHost(host: string) {
 }
 
 function allowList(): string[] {
-  return (process.env.SULLAM_EGRESS_ALLOW || '')
-    .split(',')
-    .map((s) => s.trim().toLowerCase())
-    .filter(Boolean);
+  return config.egressAllow.map((s) => s.toLowerCase());
 }
 
 export function egressCheck(url: string | null | undefined): EgressVerdict {
@@ -64,8 +61,8 @@ export function egressCheck(url: string | null | undefined): EgressVerdict {
   if (isMetadataHost(host) && !allowed) return { ok: false, host, reason: `${host} is a cloud metadata or link-local address; Sullam never calls it.` };
   if (config.egress !== 'local-only') return { ok: true, host, reason: 'Egress is open on this installation.' };
   if (isLocalHost(host)) return { ok: true, host, reason: 'Local or private-network address.' };
-  if (allowed) return { ok: true, host, reason: 'Allowed by SULLAM_EGRESS_ALLOW.' };
-  return { ok: false, host, reason: `This installation is local-only; ${host} is outside the network. An administrator can allow it with SULLAM_EGRESS_ALLOW.` };
+  if (allowed) return { ok: true, host, reason: 'Allowed by SULLAM_EGRESS_ALLOW (egressAllow in the config file).' };
+  return { ok: false, host, reason: `This installation is local-only; ${host} is outside the network. An administrator can allow it with SULLAM_EGRESS_ALLOW (egressAllow in the config file).` };
 }
 
 export class EgressError extends Error {
@@ -80,7 +77,8 @@ export function assertEgress(url: string) {
 
 /**
  * Where a person's own AI account ("My AI accounts") may point. Only IT reaches inside the network
- * (Settings → Models); a personal address must be public https, unless SULLAM_PERSONAL_HOSTS lists it.
+ * (Settings → Models); a personal address must be public https, unless SULLAM_PERSONAL_HOSTS (personalHosts in the
+ * config file) lists it.
  * The name is resolved too, so a public-looking name that points inside is refused.
  */
 export async function personalUrlProblem(url: string): Promise<string | null> {
@@ -88,10 +86,8 @@ export async function personalUrlProblem(url: string): Promise<string | null> {
   if (!v.ok) return v.reason;
   const u = new URL(url);
   const host = u.hostname.replace(/^\[|\]$/g, '').toLowerCase();
-  const listed = (process.env.SULLAM_PERSONAL_HOSTS || '')
-    .split(',')
-    .map((s) => s.trim().toLowerCase())
-    .filter(Boolean)
+  const listed = config.personalHosts
+    .map((s) => s.toLowerCase())
     .some((a) => (a.startsWith('*.') ? host.endsWith(a.slice(1)) : host === a));
   if (listed) return null;
   if (u.protocol !== 'https:') return 'A personal account must use an https address.';

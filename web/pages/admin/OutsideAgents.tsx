@@ -189,7 +189,7 @@ export function OutsideAgents() {
           )}
           {d.egress === 'local-only' && (
             <Callout tone="ok" icon="shield">
-              {t('This installation only calls addresses inside your network. Outside agents elsewhere need SULLAM_EGRESS_ALLOW on the server.', 'لا يتصل هذا التثبيت إلا بعناوين داخل شبكتكم، والوكلاء خارجها يحتاجون SULLAM_EGRESS_ALLOW على الخادم.')}
+              {t('This installation only calls addresses inside your network. Outside agents elsewhere need SULLAM_EGRESS_ALLOW on the server, or egressAllow in sullam.config.yaml.', 'لا يتصل هذا التثبيت إلا بعناوين داخل شبكتكم، والوكلاء خارجها يحتاجون SULLAM_EGRESS_ALLOW على الخادم أو egressAllow في sullam.config.yaml.')}
             </Callout>
           )}
 

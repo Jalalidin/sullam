@@ -70,8 +70,30 @@ export interface SullamConfig {
   agents: { allowLocal: boolean; local: LocalAgentDecl[] };
   // Memory (stage 4A): when the notes do not all fit, bring those that mean the same as the request.
   memory: { byMeaning: boolean };
-  /** Connectors: the official MCP library drives them (stage 5B); false keeps the hand-written client. */
-  mcp: { sdk: boolean };
+  /**
+   * Connectors: the official MCP library drives them (stage 5B); false keeps the hand-written client.
+   * `local`: connectors that run a command on this computer, true or false; null when neither SULLAM_MCP_LOCAL
+   * nor mcp.local says, and then only the desktop app allows them (server/integrations/mcpClient.ts). Once
+   * SULLAM_MCP_LOCAL is set, only it decides: a value other than 1 or 0 gives null, never the file's value.
+   */
+  mcp: { sdk: boolean; readonly local: boolean | null };
+  // The lists below, the embedding model and the reading switches are read again each time they are asked
+  // for, so the environment can change while the server runs (the checks do). The environment wins over the
+  // file, as everywhere else; empty or missing in both means the same as before they could be set in the file.
+  /** Hosts allowed even with local-only egress; also the only way to allow a metadata address (SULLAM_EGRESS_ALLOW). */
+  readonly egressAllow: string[];
+  /** Hosts personal model accounts may use although they are not public https addresses (SULLAM_PERSONAL_HOSTS). */
+  readonly personalHosts: string[];
+  /** Internal hosts pasted links may open (SULLAM_LINK_ALLOW). */
+  readonly linkAllow: string[];
+  /** Sites allowed to show Sullam in a panel inside their own pages (SULLAM_EMBED_ORIGINS). */
+  readonly embedOrigins: string[];
+  /** Pins one text embedding model (SULLAM_EMBED_MODEL); null: the first one found. */
+  readonly embedModel: string | null;
+  /** Text recognition or speech-to-text switched off regardless of Admin (SULLAM_OCR=off, SULLAM_SPEECH=off). */
+  reading: { readonly ocrOff: boolean; readonly speechOff: boolean };
+  /** Largest file upload accepted, in MB (SULLAM_MAX_UPLOAD_MB): any number 0 or more, fractions too. Anything else gives 200 and a warning. */
+  maxUploadMb: number;
   /** Backups of the data folder (stage 6D): daily and before an update, `keep` kept. */
   backups: { on: boolean; keep: number };
   // True when the Sullam desktop app started this server for one person on their own computer.
@@ -117,6 +139,36 @@ const oneOf = <T extends string>(v: any, allowed: T[], fallback: T): T => (allow
 const count = (v: any, fallback: number) => (v != null && v !== '' && Number.isInteger(Number(v)) && Number(v) >= 0 ? Number(v) : fallback);
 const flag = (envValue: string | undefined, fileValue: any, fallback: boolean) =>
   envValue != null && envValue !== '' ? !/^(0|false|no|off)$/i.test(envValue) : typeof fileValue === 'boolean' ? fileValue : fallback;
+const given = (v: any) => v != null && v !== '';
+/**
+ * A size from the environment or, when the environment does not set it, from the file: any number 0 or more,
+ * fractions included (0.5, 12.5), written as a number or as text. Anything else that is given (200MB, -5, true,
+ * a list) logs one warning naming the setting and gives the fallback; a bad value in the environment does not
+ * fall back to the file.
+ */
+const sizeOrWarn = (envKey: string, fileKey: string, fileValue: any, fallback: number) => {
+  const fromEnv = given(env[envKey]);
+  const v = fromEnv ? env[envKey] : fileValue;
+  const n = typeof v === 'number' ? v : typeof v === 'string' && v.trim() !== '' ? Number(v) : NaN;
+  if (Number.isFinite(n) && n >= 0) return n;
+  const shown = typeof v === 'string' ? `"${v}"` : typeof v === 'number' ? String(v) : JSON.stringify(v);
+  if (given(v)) console.warn(`[sullam] warning: ${fromEnv ? envKey : `${fileKey} in the config file`} is ${shown}, which is not a number of 0 or more; using ${fallback}.`);
+  return fallback;
+};
+/**
+ * A list from the environment (comma-separated) or, when the environment does not set it, from the file (a
+ * YAML list, or one comma-separated line). An item of a YAML list is split on commas too, so ["a, b"] reads
+ * as a and b. Items are trimmed and empty ones dropped; anything else in the file gives an empty list, the
+ * same as leaving it out.
+ */
+const list = (envValue: string | undefined, fileValue: any): string[] => {
+  const items = given(envValue) ? String(envValue).split(',') : Array.isArray(fileValue) ? fileValue.filter((x) => typeof x === 'string' || typeof x === 'number').flatMap((x) => String(x).split(',')) : typeof fileValue === 'string' ? fileValue.split(',') : [];
+  return items.map((x) => x.trim()).filter(Boolean);
+};
+/** A text from the environment or else the file; null when neither gives one. */
+const text = (envValue: string | undefined, fileValue: any): string | null => (given(envValue) ? String(envValue) : typeof fileValue === 'string' && fileValue.trim() ? fileValue.trim() : null);
+/** An engine switched off: the environment says "off", or (when it says nothing) the file says off or false. */
+const switchedOff = (envValue: string | undefined, fileValue: any) => (given(envValue) ? envValue === 'off' : fileValue === 'off' || fileValue === false);
 
 // The port Sullam listens on. PORT wins over SULLAM_PORT (platforms and the desktop app set PORT), and the
 // address built below uses this same value, so the two always agree.
@@ -188,7 +240,40 @@ export const config: SullamConfig = {
   },
   mcp: {
     sdk: flag(env.SULLAM_MCP_SDK, raw.mcp?.sdk, true),
+    // Once SULLAM_MCP_LOCAL is set it decides and the file is not read: "1" allows, "0" refuses, and any other
+    // value leaves it to the desktop app, as before. Only when it is not set does mcp.local (true or false) decide.
+    get local() {
+      const v = env.SULLAM_MCP_LOCAL;
+      if (v === '0') return false;
+      if (v === '1') return true;
+      if (given(v)) return null;
+      return typeof raw.mcp?.local === 'boolean' ? raw.mcp.local : null;
+    },
   },
+  get egressAllow() {
+    return list(env.SULLAM_EGRESS_ALLOW, raw.egressAllow);
+  },
+  get personalHosts() {
+    return list(env.SULLAM_PERSONAL_HOSTS, raw.personalHosts);
+  },
+  get linkAllow() {
+    return list(env.SULLAM_LINK_ALLOW, raw.linkAllow);
+  },
+  get embedOrigins() {
+    return list(env.SULLAM_EMBED_ORIGINS, raw.embedOrigins);
+  },
+  get embedModel() {
+    return text(env.SULLAM_EMBED_MODEL, raw.embedModel);
+  },
+  reading: {
+    get ocrOff() {
+      return switchedOff(env.SULLAM_OCR, raw.reading?.ocr);
+    },
+    get speechOff() {
+      return switchedOff(env.SULLAM_SPEECH, raw.reading?.speech);
+    },
+  },
+  maxUploadMb: sizeOrWarn('SULLAM_MAX_UPLOAD_MB', 'maxUploadMb', raw.maxUploadMb, 200),
   backups: {
     on: flag(env.SULLAM_BACKUPS, raw.backups?.on, true),
     keep: Math.max(1, Math.min(60, Number(env.SULLAM_BACKUPS_KEEP ?? raw.backups?.keep ?? 7) || 7)),

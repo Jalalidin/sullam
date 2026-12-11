@@ -49,7 +49,7 @@ export const securityHeaders: MiddlewareHandler = async (c, next) => {
   const h = c.res.headers;
   h.set('x-content-type-options', 'nosniff');
   h.set('referrer-policy', 'same-origin');
-  // Sullam is framed only by the systems named in SULLAM_EMBED_ORIGINS (see server/embed.ts).
+  // Sullam is framed only by the systems named in SULLAM_EMBED_ORIGINS or embedOrigins (see server/embed.ts).
   // A route that sets its own (a made web page shown in Sullam's own frame) keeps it.
   if (!embedOrigins().length && !h.has('x-frame-options')) h.set('x-frame-options', 'DENY');
   h.set('permissions-policy', 'camera=(), geolocation=(), payment=(), usb=(), microphone=(self)');
@@ -105,7 +105,7 @@ const MB = 1024 * 1024;
 const UPLOAD_PATHS = /\/(upload|uploads|files|attachments|import|imports|transcribe|voice|audio|documents|library|kb|records)(\/|$)/;
 const tooLarge = (c: any) => c.json({ error: 'That is too large to send.' }, 413);
 const smallBody = bodyLimit({ maxSize: 2 * MB, onError: tooLarge });
-const largeBody = bodyLimit({ maxSize: Number(process.env.SULLAM_MAX_UPLOAD_MB || 200) * MB, onError: tooLarge });
+const largeBody = bodyLimit({ maxSize: config.maxUploadMb * MB, onError: tooLarge });
 app.use('*', (c, next) => {
   if (c.req.method === 'GET' || c.req.method === 'HEAD') return next();
   const multipart = (c.req.header('content-type') || '').startsWith('multipart/');

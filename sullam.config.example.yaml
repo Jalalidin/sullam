@@ -30,7 +30,8 @@ packDir: packs/starter                  # SULLAM_PACK_DIR
 # Optional local models for search (embeddings and image search). Nothing is downloaded at run
 # time; fetch them once with `npm run models:fetch` or copy the folders in. See docs/KNOWLEDGE.md.
 modelsDir: models                       # SULLAM_MODELS_DIR
-# SULLAM_EMBED_MODEL=Xenova/multilingual-e5-small   pins one text model when several are present
+# Pins one text model when several are present. Left out, the first one found is used.
+# embedModel: Xenova/multilingual-e5-small   # SULLAM_EMBED_MODEL
 
 auth:
   # auto:     email and password (plus single sign-on when configured). The sample-person chooser
@@ -52,9 +53,14 @@ auth:
 bootstrapModels: true
 
 # open: model and connector calls may go to any configured endpoint.
-# local-only: only loopback and private addresses (air-gapped installs). Add exceptions with
-#   SULLAM_EGRESS_ALLOW=llm.gateway.internal,*.example.gov
+# local-only: only loopback and private addresses (air-gapped installs). Names ending in .internal,
+#   .lan, .local or .localhost count as private already.
 egress: open                            # SULLAM_EGRESS
+# Hosts allowed even with local-only, as a list ("*.suffix", in quotes, allows every name under it).
+# Also the only way to allow a cloud metadata address. In the environment: comma-separated.
+# egressAllow:                          # SULLAM_EGRESS_ALLOW
+#   - llm.gateway.example.gov
+#   - "*.example.gov"
 
 # How much initiative Sullam may take in this installation. Admins choose a level in
 # Admin → Proactivity but can never go above the one set here.
@@ -117,13 +123,32 @@ agents:
     #   env: { ANTHROPIC_API_KEY: "$ANTHROPIC_API_KEY" }
     #   description: Anthropic's coding and research agent (sends its input to Anthropic).
 
-# Personal model accounts (Admin → My AI accounts) must use public https addresses. To allow named
-# hosts anyway: SULLAM_PERSONAL_HOSTS=models.partner.example
-# Cloud metadata addresses are never called unless listed in SULLAM_EGRESS_ALLOW.
+# Personal model accounts (Admin → My AI accounts) must use public https addresses. Hosts listed
+# here are allowed anyway. Cloud metadata addresses are never called unless listed in egressAllow.
+# personalHosts: [models.partner.example]   # SULLAM_PERSONAL_HOSTS
 
-# Reading scans and recordings is set in Admin → Reading files. SULLAM_OCR=off or SULLAM_SPEECH=off
-# switch an engine off regardless; SULLAM_SPEECH_MODEL pins a Whisper folder; SULLAM_FFMPEG points
-# at ffmpeg if it is not on the path.
+# Internal hosts a pasted link may open (pasted links never reach inside the network otherwise).
+# linkAllow: [intranet.example, "*.wiki.example"]   # SULLAM_LINK_ALLOW
+
+# Sites allowed to show Sullam in a panel inside their own pages (Admin → Systems gives the line to add).
+# embedOrigins: ["https://leasing.example.com"]     # SULLAM_EMBED_ORIGINS
+
+# Largest file upload accepted, in MB: any number 0 or more, fractions too (0.5). Anything else is
+# ignored with a warning and 200 is used.
+# maxUploadMb: 200                      # SULLAM_MAX_UPLOAD_MB
+
+# Connectors that run a command on this computer. Left out: allowed in the desktop app only.
+# true allows them on this server too (an admin could then run any command here); false turns them off.
+# mcp:
+#   local: false                        # SULLAM_MCP_LOCAL (1 or 0; once set, it alone decides)
+
+# Reading scans and recordings is set in Admin → Reading files. off switches an engine off
+# regardless of Admin.
+# reading:
+#   ocr: off                            # SULLAM_OCR
+#   speech: off                         # SULLAM_SPEECH
+# Environment only: SULLAM_SPEECH_MODEL pins a Whisper folder; SULLAM_FFMPEG points at ffmpeg if it
+# is not on the path.
 
 # Secrets (API keys, client secrets) are encrypted at rest. By default the key is generated in
 # dataDir/.secret.key; set SULLAM_SECRET to manage it from your vault instead. To move an existing

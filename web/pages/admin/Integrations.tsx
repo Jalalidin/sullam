@@ -252,7 +252,7 @@ export function Integrations() {
         {servers.data?.egress === 'local-only' && (
           <div className="card-body pb-0">
             <Callout tone="ok" icon="shield">
-              {t('This installation only calls addresses inside your network. Others need SULLAM_EGRESS_ALLOW on the server.', 'لا يتصل هذا التثبيت إلا بعناوين داخل شبكتكم، وغيرها يحتاج SULLAM_EGRESS_ALLOW على الخادم.')}
+              {t('This installation only calls addresses inside your network. Others need SULLAM_EGRESS_ALLOW on the server, or egressAllow in sullam.config.yaml.', 'لا يتصل هذا التثبيت إلا بعناوين داخل شبكتكم، وغيرها يحتاج SULLAM_EGRESS_ALLOW على الخادم أو egressAllow في sullam.config.yaml.')}
             </Callout>
           </div>
         )}

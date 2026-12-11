@@ -60,7 +60,8 @@ What this area owns, how to call it, and how to add a model provider. Code: `ser
   https only, and a public address after DNS lookup. Private, loopback and link-local addresses
   are for IT connections. Cloud metadata addresses (169.254.x, `metadata.google.internal`,
   100.100.100.200, `fd00:ec2::254`) are refused for everyone unless listed in
-  `SULLAM_EGRESS_ALLOW`. `SULLAM_PERSONAL_HOSTS` lists exceptions for personal accounts.
+  `SULLAM_EGRESS_ALLOW` (`egressAllow` in the config file). `SULLAM_PERSONAL_HOSTS` (`personalHosts`)
+  lists exceptions for personal accounts.
 - Secrets are sealed with `config.seal()`; the browser only ever gets `keyHint` (`sk-…1234`).
 
 ## Personal sign-in (desktop app)
