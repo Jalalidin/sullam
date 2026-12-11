@@ -335,7 +335,7 @@ check('“forget …” removes the matching note for good', /Removed from memor
   const demoEn = await ask(NOURA, 'Remember that I park at the Harbour View office on Thursdays.');
   check('the built-in model saves a note beside a related one and names it', count() === n7 + 1 && /I'll remember that/.test(demoEn.answer) && /related note: “(Works from the Harbour View office|Parks at the Harbour View office on Tuesdays)\.”/.test(demoEn.answer) && /Memory/.test(demoEn.answer), demoEn.answer);
   const demoAr = await ask(NOURA, 'تذكر أن أسكن في جدة الآن.');
-  check('in Arabic too', count() === n7 + 2 && /سأتذكّر ذلك/.test(demoAr.answer) && /ملاحظة قريبة: «(أسكن في دبي|Moved to Riyadh last month)\.»/.test(demoAr.answer), demoAr.answer);
+  check('in Arabic too', count() === n7 + 2 && /حفظت هذا في الذاكرة/.test(demoAr.answer) && /ملاحظة قريبة: «(أسكن في دبي|Moved to Riyadh last month)\.»/.test(demoAr.answer), demoAr.answer);
 }
 
 // 10. Memory by meaning (stage 4A): when the notes do not all fit, those that mean the same as the
