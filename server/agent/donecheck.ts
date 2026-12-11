@@ -105,9 +105,15 @@ export function readVerdict(text: string, count: number): { met: boolean; why?: 
   return out;
 }
 
-export const repairNote = (missing: S.PlanCheck['points']) =>
+/**
+ * The note that sends work back for one more round. It lists only the points more work could meet;
+ * `left` says whether there are others (they need the person or cannot be done here), which are not
+ * to be reached another way and are reported to the person as they are.
+ */
+export const repairNote = (work: S.PlanCheck['points'], left = false) =>
   [
     '[Check by Sullam, not from the person] Before this is reported as done, these points are not met yet:',
-    ...missing.map((p) => `- ${p.text}${p.why ? ` (${p.why})` : ''}`),
+    ...work.map((p) => `- ${p.text}${p.why ? ` (${p.why})` : ''}`),
     'Finish them with the tools if you can. If a point cannot be met, say so plainly and why. Then give the complete final answer again.',
+    ...(left ? ['Other points need the person or cannot be done here. Leave them: do not try to reach them another way; they are reported to the person as they are.'] : []),
   ].join('\n');

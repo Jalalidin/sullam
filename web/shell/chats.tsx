@@ -45,7 +45,10 @@ export async function deleteChat(c: ChatRef, t: T, personal: boolean): Promise<b
     body: c.version
       ? t(`This is “${c.title}” as it was before a message was edited. Only this copy is removed; the conversation itself stays. This cannot be undone.`, `هذه «${c.title}» كما كانت قبل تعديل رسالة. تُحذف هذه النسخة فقط وتبقى المحادثة نفسها. لا يمكن التراجع عن ذلك.`)
       : personal
-      ? t(`“${c.title}” will be removed with its side chats, the files attached in it and the work behind its answers. This cannot be undone. What Sullam remembers about you stays in Memory.`, `ستُحذف «${c.title}» مع محادثاتها الجانبية والملفات المرفقة فيها والعمل الذي أنتج إجاباتها. لا يمكن التراجع عن ذلك. ما يتذكره Sullam عنك يبقى في الذاكرة.`)
+      ? t(
+          `“${c.title}” will be removed with its side chats, the files attached in it, its notifications and the work behind its answers. This cannot be undone. Activity keeps a one-line record of each action taken, such as what was sent and what you agreed to or turned down. What Sullam remembers about you stays in Memory.`,
+          `ستُحذف «${c.title}» مع محادثاتها الجانبية والملفات المرفقة فيها وإشعاراتها والعمل الذي أنتج إجاباتها. لا يمكن التراجع عن ذلك. يبقى في النشاط سطر واحد عن كل إجراء اتُّخذ، مثل ما أُرسل وما وافقت عليه أو رفضته. ما يتذكره Sullam عنك يبقى في الذاكرة.`,
+        )
       : t(`“${c.title}” and its side chats will be removed. This cannot be undone. The record of the work done stays in Activity and the Ledger.`, `ستُحذف «${c.title}» ومحادثاتها الجانبية. لا يمكن التراجع عن ذلك. يبقى سجل العمل المنجز في النشاط والسجل.`),
     confirm: t('Delete', 'حذف'),
     danger: true,

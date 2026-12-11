@@ -8,10 +8,13 @@
 //      var(--focus) (under 3:1, WCAG 1.4.11) or sets the outline to none (Windows high contrast drops shadows,
 //      so nothing would show), except on the few elements that only take focus from script. Nor does one
 //      draw its outline in a line colour (var(--accent-line), var(--line…)): those reach only about 2:1 too.
+//   5. Text that may be in the other language gets lang beside dir (WCAG 3.1.2), so a screen reader reads it
+//      in the right voice: textLang() gives both, and no page works out dir from isArabic() alone.
 // Run: node --import tsx scripts/check-style.mts (--counts prints the current inline style counts).
 import { readFileSync, readdirSync, statSync } from 'node:fs';
 import { join, relative } from 'node:path';
 import { fileURLToPath } from 'node:url';
+import { textLang } from '../web/lib/i18n.tsx';
 
 const root = fileURLToPath(new URL('..', import.meta.url));
 const errors: string[] = [];
@@ -59,6 +62,27 @@ for (const file of files.filter((f) => f.endsWith('.css'))) {
     check(!none || SCRIPT_FOCUS_ONLY.has(`${rel} ${sel}`), `${at} ${sel} removes the keyboard focus outline; Windows high contrast drops shadows, so nothing would show. Keep the outline from base.css (or use outline: 2px solid transparent beside your own ring)`);
     const faint = /(?:^|;)\s*outline(?:-color)?\s*:[^;]*var\(--(?:accent-line|line[\w-]*)\)/.test(m[2]);
     check(!faint, `${at} ${sel} draws the keyboard focus outline in a line colour; lines reach only about 2:1. Keep the outline from base.css`);
+  }
+}
+
+// 5: lang beside dir. First the helper itself, then every page: a dir={…} worked out from isArabic() has no
+// lang, so it must be {...textLang(text)} instead.
+const same = (a: object, b: object) => JSON.stringify(a) === JSON.stringify(b);
+check(same(textLang('ما الرسوم المطلوبة لرخصة البناء؟'), { dir: 'rtl', lang: 'ar' }), 'textLang: an Arabic question is not rtl and ar');
+check(same(textLang('What does a building permit cost?'), { dir: 'ltr', lang: 'en' }), 'textLang: an English question is not ltr and en');
+check(same(textLang('Summarise the رخصة البناء file in English please'), { dir: 'ltr', lang: 'en' }), 'textLang: mostly English with an Arabic name is not ltr and en');
+check(same(textLang('لخّص ملف PDF الخاص بالرخصة'), { dir: 'rtl', lang: 'ar' }), 'textLang: mostly Arabic with PDF in it is not rtl and ar');
+check(same(textLang('12,500 — 2026'), { dir: 'ltr' }) && same(textLang('12,500', 'rtl'), { dir: 'rtl' }) && same(textLang(''), { dir: 'ltr' }), 'textLang: a text with no letters must keep the language around it and take the direction given');
+for (const file of files.filter((f) => f.endsWith('.tsx'))) {
+  const rel = relative(root, file);
+  const src = readFileSync(file, 'utf8');
+  for (const m of src.matchAll(/\bdir=\{/g)) {
+    // The expression runs to the brace that closes this one.
+    let depth = 1;
+    let i = m.index! + m[0].length;
+    for (; i < src.length && depth; i++) depth += src[i] === '{' ? 1 : src[i] === '}' ? -1 : 0;
+    const expr = src.slice(m.index! + m[0].length, i - 1);
+    check(!/\bisArabic\(/.test(expr), `${rel}:${lineOf(src, m.index!)} dir is worked out from isArabic() with no lang beside it, so a screen reader reads it in the page's voice: use {...textLang(text)} (web/lib/i18n.tsx)`);
   }
 }
 

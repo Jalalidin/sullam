@@ -73,6 +73,9 @@ sent, what it would have sent without the saver, and what the vendor reported as
 - **ffmpeg.** Built-in speech-to-text needs ffmpeg (`SULLAM_FFMPEG` if it is not on the path). The
   Docker image includes it.
 - **Back-ups.** Back up `SULLAM_DATA_DIR`: the database, uploaded files and `.secret.key`.
+- **Secrets key.** To keep the key in a vault instead of `.secret.key`, set
+  `SULLAM_SECRET=base64:<content of .secret.key>`: the same key, so nothing needs entering again. Each
+  start checks that the key opens what is stored and stops with a plain message if it does not.
 
 ## Known gaps
 
