@@ -94,7 +94,7 @@ const pad = db.prepare('INSERT INTO backup_check_pad VALUES (randomblob(4096))')
 for (let i = 0; i < 16000; i++) pad.run();
 db.exec('COMMIT');
 /** The longest the event loop waited between two turns while fn ran, in milliseconds. */
-const gapAround = async <T>(fn: () => Promise<T>) => {
+const gapAround = async <T,>(fn: () => Promise<T>) => {
   let last = performance.now();
   let worst = 0;
   const tick = () => {
