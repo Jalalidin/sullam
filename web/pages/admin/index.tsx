@@ -34,6 +34,7 @@ const PAGES: Record<string, ComponentType<{ route: Route }>> = {
   users: page(() => import('./People.tsx'), 'People'),
   branding: page(() => import('./Branding.tsx'), 'Branding'),
   notice: page(() => import('./Notice.tsx'), 'Notice'),
+  register: page(() => import('./Register.tsx'), 'Register'),
   proactive: page(() => import('./Proactivity.tsx'), 'Proactivity'),
   incidents: page(() => import('./Incidents.tsx'), 'Incidents'),
   emergency: page(() => import('./Safety.tsx'), 'Emergency'),

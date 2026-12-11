@@ -321,6 +321,7 @@ const PROBES: Probe[] = [
   { path: '/api/admin/users/:id', what: "A's account, from the administrators' page", ids: { id: A }, body: () => ({ name: 'Taken' }) },
   { path: '/api/admin/incidents/:id', what: 'an incident, from the administrators’ page', ids: { id: a.incident }, body: (r) => (r.endsWith('/aware') ? { awareAt: new Date().toISOString(), reason: 'Taken' } : r.endsWith('/checklist') ? { item: 'document', done: true } : { title: 'Taken', text: 'Taken' }) },
   { path: '/api/admin/backups/:name', what: 'a backup of everyone’s data', ids: { name: 'sullam-backup.db' } },
+  { path: '/api/admin/register/:key', what: "the register's row for A's workflow, for administrators and auditors only", ids: { key: `routine:${a.routine}` }, body: () => ({ purpose: 'Taken', tier: 'low', reason: 'Taken' }) },
   { path: '/api/integrations', what: "A's API token and the connected servers", ids: { id: a.token } },
   { path: '/api/connectors', what: 'a connected system', ids: { id: 'any-connector', op: 'any', msg: 'any' } },
   // Messages from outside systems carry a key, not a session: a signed-in person without it gets nothing.

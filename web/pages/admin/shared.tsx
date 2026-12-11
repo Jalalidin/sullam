@@ -23,7 +23,7 @@ export interface SectionDef {
   label: Bi2;
   sub: Bi2;
   perm: string | null; // null: every signed-in person
-  group: 'you' | 'assistant' | 'connections' | 'workspace';
+  group: 'you' | 'assistant' | 'connections' | 'workspace' | 'governance';
   /** A page of its own elsewhere (Skills, Memory, Ledger): Settings lists it and marks it while it is open. */
   href?: string;
   /**
@@ -38,6 +38,7 @@ export const GROUPS: Record<SectionDef['group'], Bi2> = {
   assistant: { en: 'Assistant', ar: 'المساعد' },
   connections: { en: 'Connections', ar: 'الارتباطات' },
   workspace: { en: 'Workspace', ar: 'مساحة العمل' },
+  governance: { en: 'Governance', ar: 'الحوكمة' },
 };
 
 // The order here is the order in the Settings list: what one person sets for themself first, then how
@@ -70,13 +71,14 @@ export const SECTIONS: SectionDef[] = [
   { id: 'ledger', icon: 'scroll-text', label: { en: 'Ledger', ar: 'السجل' }, sub: { en: 'Every action Sullam took, in order, and who approved it.', ar: 'كل إجراء اتخذه سُلّم بالترتيب، ومن وافق عليه.' }, perm: null, group: 'workspace', href: '/ledger', solo: { tier: 'advanced', label: { en: 'Activity record', ar: 'سجل النشاط' }, sub: { en: 'Everything Sullam did, in order, and what you said yes to.', ar: 'كل ما فعله سُلّم بالترتيب، وما وافقت عليه.' } } },
   { id: 'backups', icon: 'archive', label: { en: 'Backups', ar: 'النسخ الاحتياطية' }, sub: { en: 'Daily copies of the data on this server, and how to put one back.', ar: 'نسخ يومية من البيانات على هذا الخادم، وطريقة استعادة إحداها.' }, perm: 'admin', group: 'workspace', solo: { tier: 'main', sub: { en: 'Copies of your conversations, memory and settings, made every day on this computer.', ar: 'نسخ من محادثاتك وذاكرتك وإعداداتك، تُنشأ كل يوم على هذا الجهاز.' } } },
   { id: 'reset', icon: 'rotate-ccw', label: { en: 'Reset demo', ar: 'إعادة ضبط العرض' }, sub: { en: 'Start the demo again from the original pack.', ar: 'بدء العرض من جديد من الحزمة الأصلية.' }, perm: 'admin', group: 'workspace', solo: { tier: 'advanced', sub: { en: 'Start the demo again from the beginning.', ar: 'ابدأ العرض التجريبي من جديد.' } } },
+  { id: 'register', icon: 'clipboard-list', label: { en: 'AI uses', ar: 'استخدامات الذكاء الاصطناعي' }, sub: { en: 'Every place Sullam does work: who owns it, what it is for, how risky it is and how closely a person checks it.', ar: 'كل موضع يعمل فيه سُلّم: من يملكه، وما غرضه، وما مدى خطورته، وإلى أي حد يتحقق منه شخص.' }, perm: 'ledger.read', group: 'governance', solo: { tier: 'team' } },
 ];
 
 /** Where a section opens: its own page under /settings, or the page it points at. */
 export const sectionHref = (s: SectionDef) => s.href || `/settings/${s.id}`;
 
 /** Settings that are changed on the Mac itself, so a paired phone does not list them. */
-const MAC_SETTINGS = new Set(['me', 'models', 'reading', 'tools', 'parameters', 'integrations', 'systems', 'agents', 'tokens', 'users', 'identity', 'branding', 'notice', 'reset']);
+const MAC_SETTINGS = new Set(['me', 'models', 'reading', 'tools', 'parameters', 'integrations', 'systems', 'agents', 'tokens', 'users', 'identity', 'branding', 'notice', 'register', 'reset']);
 
 // Sections that exist only on a demonstration installation (me.demo).
 const DEMO_ONLY = new Set(['reset']);
