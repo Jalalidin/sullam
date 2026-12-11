@@ -118,8 +118,9 @@ export function parseDate(s: string, fmt: string, withTime: boolean): string | n
     const rest = v.slice(m[0].length);
     const timed = order.some((t) => t === 'HH' || t === 'H' || t === 'mm' || t === 'ss');
     const clock = timed ? '(?::\\d{2}){0,2}(?:\\.\\d+)?' : '(?:[\\sT]+\\d{1,2}:\\d{2}(?::\\d{2})?(?:\\.\\d+)?)?';
-    // A date-only field may also carry "AM"/"PM"; a time is never read on a 12-hour clock, so a datetime field refuses it.
-    if (!new RegExp(`^${clock}${withTime ? '' : '(?:\\s*[ap]\\.?m\\.?)?'}\\s*$`, 'i').test(rest)) return null;
+    // A date-only field may also carry "AM"/"PM", or ص/م as Excel and Windows write them in Arabic; a time
+    // is never read on a 12-hour clock, so a datetime field refuses it.
+    if (!new RegExp(`^${clock}${withTime ? '' : '(?:\\s*(?:[ap]\\.?m\\.?|ص|م))?'}\\s*$`, 'i').test(rest)) return null;
     const parts: Record<string, number> = {};
     order.forEach((tok, i) => m[i + 1] != null && (parts[tok] = Number(m[i + 1])));
     y = parts.YYYY ?? (parts.YY != null ? 2000 + parts.YY : NaN);
@@ -137,7 +138,7 @@ export function parseDate(s: string, fmt: string, withTime: boolean): string | n
 }
 
 /** A number cell read: its value (null when empty), or why it could not be read. */
-export type NumberRead = { value: number | null } | { error: 'decimal' | 'not_number' };
+export type NumberRead = { value: number | null } | { error: 'decimal' | 'not_number' } | { error: 'currency'; sign: string };
 
 /**
  * "1,234.50", "AED 1 234.50", "(500.00)", "500 DR", "١٬٢٣٤٫٥٠" → number. Empty, or only a currency or
@@ -148,13 +149,22 @@ export function readNumber(s: string, decimal: Decimal = '.'): NumberRead {
   const v = latin(String(s ?? '')).trim();
   if (!v || v === '-') return { value: null };
   const group = decimal === '.' ? ',' : '.';
-  let neg = /^\(.*\)$/.test(v) || /DR$/i.test(v);
+  let neg = /DR$/i.test(v);
   // ٫ is always the decimal sign and ٬ always the thousands sign, whichever the file uses otherwise.
   let t = v
     .replace(/\u066B/g, decimal)
     .replace(/\u066C/g, group)
     .replace(/AED|درهم|CR$|DR$/gi, '')
-    .replace(/[()\s]/g, '');
+    .trim();
+  // Brackets mean an amount out. They are read once the currency is gone, so "AED (500.00)" and
+  // "(500.00) AED" count as minus as "(AED 500.00)" does. A bracket left without its partner is not a number.
+  if (/^\(.*\)$/.test(t)) (neg = true), (t = t.slice(1, -1).trim());
+  // A currency sign this import does not know ("د.إ 1,234.50", "1,234.50 SAR") is named, rather than
+  // being taken for a decimal-sign problem because of the dot in it.
+  const sign = /^([\p{L}\p{Sc}][\p{L}\p{Sc}.]*)\s*[-+]?[\d.,]/u.exec(t)?.[1] || /[\d.,]\s*([\p{L}\p{Sc}][\p{L}\p{Sc}.]*)$/u.exec(t)?.[1];
+  if (sign && !/^e$/i.test(sign)) return { error: 'currency', sign };
+  t = t.replace(/\s/g, '');
+  if (/[()]/.test(t)) return { error: 'not_number' };
   if (t.startsWith('-')) (neg = true), (t = t.slice(1));
   else if (t.startsWith('+')) t = t.slice(1);
   if (!t) return { value: null };
@@ -211,9 +221,13 @@ export async function parseFile(def: ImportDef, name: string, buf: Buffer): Prom
         const num = readNumber(cell, decimal);
         if ('error' in num)
           throw new ImportFileError(
-            num.error === 'decimal'
-              ? `Row ${n}: “${cell}” in ${headers[i]} is unclear. This import reads “${decimal}” as the decimal sign and “${group}” between thousands.`
-              : `Row ${n}: “${cell}” in ${headers[i]} is not a number.`,
+            num.error === 'currency'
+              ? `Row ${n}: “${cell}” in ${headers[i]} has “${num.sign}” in it, a currency or word this import does not read. Amounts may carry AED or درهم, or CR or DR after them.`
+              : num.error === 'decimal'
+                ? xlsx
+                  ? `Row ${n}: “${cell}” in ${headers[i]} is unclear. In an Excel file, a number kept as text is read with “.” as the decimal sign and “,” between thousands.`
+                  : `Row ${n}: “${cell}” in ${headers[i]} is unclear. This import reads “${decimal}” as the decimal sign and “${group}” between thousands.`
+                : `Row ${n}: “${cell}” in ${headers[i]} is not a number.`,
           );
         data[field] = num.value;
       } else if (c.type === 'date' || c.type === 'datetime') {

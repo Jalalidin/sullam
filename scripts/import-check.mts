@@ -17,6 +17,10 @@ const same = (a: any, b: any) => Object.is(a, b) || JSON.stringify(a) === JSON.s
     ['1,234.50', 1234.5],
     ['AED 1 234.50', 1234.5],
     ['(500.00)', -500],
+    ['AED (500.00)', -500], // brackets read once the currency is gone, whichever side it is on
+    ['(500.00) AED', -500],
+    ['(AED 500.00)', -500],
+    ['(500.00', undefined], // a bracket without its partner
     ['-500', -500],
     ['−500', -500], // the minus sign, not a hyphen
     ['AED -500', -500],
@@ -40,6 +44,8 @@ const same = (a: any, b: any) => Object.is(a, b) || JSON.stringify(a) === JSON.s
     ['abc', undefined],
     ['0x10', undefined],
     ['--5', undefined],
+    ['د.إ 1,234.50', undefined], // a currency sign the import does not know
+    ['1,234.50 SAR', undefined],
     ['1.234,50', 1234.5, ','],
     ['1,5', 1.5, ','],
     ['1.234', 1234, ','],
@@ -52,6 +58,7 @@ const same = (a: any, b: any) => Object.is(a, b) || JSON.stringify(a) === JSON.s
   const wrong = rows.map(([cell, want, dec]) => ({ cell, dec: dec || '.', want, got: parseNumber(cell, dec) })).filter((r) => !same(r.got, r.want));
   k.check(`numbers: ${rows.length} cells read as expected`, wrong.length === 0, wrong);
   k.check('a decimal comma under "." is refused as a decimal-sign problem, not as "not a number"', same(readNumber('1.234,50'), { error: 'decimal' }) && same(readNumber('abc'), { error: 'not_number' }));
+  k.check('a currency sign it does not know is named, not taken for a decimal-sign problem', same(readNumber('د.إ 1,234.50'), { error: 'currency', sign: 'د.إ' }) && same(readNumber('١٬٢٣٤٫٥٠ ر.س'), { error: 'currency', sign: 'ر.س' }));
   k.check('an import reads decimal: "," and defaults to "."', normalizeImport({ id: 'a', target: 'x.y', columns: { a: 'A' }, decimal: ',' }).decimal === ',' && normalizeImport({ id: 'b', target: 'x.y', columns: { a: 'A' } }).decimal === '.');
 }
 
@@ -66,6 +73,8 @@ const same = (a: any, b: any) => Object.is(a, b) || JSON.stringify(a) === JSON.s
     ['12/05/2026 00:00:00', 'DD/MM/YYYY', false, '2026-05-12'],
     ['12/05/2026', 'DD/MM/YYYY HH:mm', false, '2026-05-12'],
     ['12/05/2026 10:30 PM', 'DD/MM/YYYY HH:mm', false, '2026-05-12'],
+    ['12/05/2026 10:30 م', 'DD/MM/YYYY', false, '2026-05-12'], // AM/PM as Excel writes it in Arabic
+    ['١٢/٠٥/٢٠٢٦ ١٠:٣٠ ص', 'DD/MM/YYYY', false, '2026-05-12'],
     ['12/05/2026 10:30', 'DD/MM/YYYY HH:mm', true, '2026-05-12T10:30:00+04:00'],
     ['12/05/2026 10:30:15', 'DD/MM/YYYY HH:mm', true, '2026-05-12T10:30:00+04:00'],
     ['2026-05-12', 'DD/MM/YYYY', false, '2026-05-12'],
@@ -79,6 +88,7 @@ const same = (a: any, b: any) => Object.is(a, b) || JSON.stringify(a) === JSON.s
     ['2026-05-121', 'DD/MM/YYYY', false, null],
     ['12/05/2026 25:00', 'DD/MM/YYYY HH:mm', true, null],
     ['12/05/2026 10:30 PM', 'DD/MM/YYYY HH:mm', true, null], // never read on a 12-hour clock
+    ['12/05/2026 10:30 م', 'DD/MM/YYYY HH:mm', true, null],
   ];
   const wrong = rows.map(([cell, fmt, withTime, want]) => ({ cell, fmt, withTime, want, got: parseDate(cell, fmt, withTime) })).filter((r) => r.got !== r.want);
   k.check(`dates: ${rows.length} cells read as expected`, wrong.length === 0, wrong);

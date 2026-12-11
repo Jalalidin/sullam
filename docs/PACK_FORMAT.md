@@ -791,10 +791,14 @@ roles: [treasury]                     # optional; default anyone who may add lin
   other, or an amount within 10%), and the person picks one.
 - Numbers may carry AED or درهم, brackets or a trailing DR for an amount out, and Arabic-Indic digits.
   A cell written with the other decimal sign (`1.234,50` when `decimal` is `"."`, or `1,5`) refuses the
-  file and names the row, rather than being guessed. A workbook (.xlsx) keeps numbers as numbers, so
-  `decimal` only applies to CSV files. A cell with only a currency or brackets in it is empty.
+  file and names the row, rather than being guessed. Any other currency sign (`SAR`, `د.إ`, `$`) refuses
+  the file too, and the message names it. A workbook (.xlsx) keeps numbers as numbers, so `decimal` only
+  applies to CSV files. A cell with only a currency or brackets in it is empty.
 - A date that does not exist (31/02) or has more than a date and a time of day in it refuses the file.
-  Row numbers in messages and in the preview are the ones a spreadsheet shows, blank rows included.
+  A date column may carry AM/PM, or ص/م, after the time.
+- In CSV files, row numbers in messages and in the preview are the ones a spreadsheet shows, blank rows
+  included. In Excel files (.xlsx) rows with nothing in them are not counted, so a number there can be
+  lower than the one the spreadsheet shows.
 - `sample: demo/files/statement.csv` offers "Use the sample file" next to the upload, for
   walk-throughs. The file must be inside the pack.
 
