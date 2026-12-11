@@ -187,16 +187,16 @@ function settings(vars: Record<string, string>, file: { text?: string; path?: st
 // URL.port is '' for 80 on http and 443 on https, so this holds only for other ports, which are all the cases use.
 const agree = (s: Settings) => Number(new URL(s.server.publicUrl).port) === s.server.port;
 
-const p1 = settings({ SULLAM_PORT: '8080' });
-check('SULLAM_PORT alone: Sullam listens on it and the public address uses it', p1.server.port === 8080 && p1.server.publicUrl === 'http://localhost:8080', p1.server);
-const p2 = settings({ PORT: '9090', SULLAM_PORT: '8080' });
-check('PORT and SULLAM_PORT both set: PORT wins, and the listening port and the address agree', p2.server.port === 9090 && agree(p2), p2.server);
-const p3 = settings({ PORT: '7070' });
-check('PORT alone: the listening port and the address agree', p3.server.port === 7070 && p3.server.publicUrl === 'http://localhost:7070', p3.server);
-const p4 = settings({}, { text: 'server:\n  port: 5050\n' });
-check('server.port in the config file: the listening port and the address agree', p4.server.port === 5050 && agree(p4), p4.server);
-const p5 = settings({ SULLAM_PORT: '8080', SULLAM_PUBLIC_URL: 'https://sullam.example.lan' });
-check('a public address that is set is kept as it is', p5.server.port === 8080 && p5.server.publicUrl === 'https://sullam.example.lan', p5.server);
+const port1 = settings({ SULLAM_PORT: '8080' });
+check('SULLAM_PORT alone: Sullam listens on it and the public address uses it', port1.server.port === 8080 && port1.server.publicUrl === 'http://localhost:8080', port1.server);
+const port2 = settings({ PORT: '9090', SULLAM_PORT: '8080' });
+check('PORT and SULLAM_PORT both set: PORT wins, and the listening port and the address agree', port2.server.port === 9090 && agree(port2), port2.server);
+const port3 = settings({ PORT: '7070' });
+check('PORT alone: the listening port and the address agree', port3.server.port === 7070 && port3.server.publicUrl === 'http://localhost:7070', port3.server);
+const port4 = settings({}, { text: 'server:\n  port: 5050\n' });
+check('server.port in the config file: the listening port and the address agree', port4.server.port === 5050 && agree(port4), port4.server);
+const port5 = settings({ SULLAM_PORT: '8080', SULLAM_PUBLIC_URL: 'https://sullam.example.lan' });
+check('a public address that is set is kept as it is', port5.server.port === 8080 && port5.server.publicUrl === 'https://sullam.example.lan', port5.server);
 
 const w1 = settings({ SULLAM_HOST: '0.0.0.0' });
 check('listening for other computers with the localhost address: one warning that names SULLAM_PUBLIC_URL', w1.warnings.length === 1 && w1.warnings[0].includes('SULLAM_PUBLIC_URL'), w1.warnings);
