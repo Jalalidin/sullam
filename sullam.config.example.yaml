@@ -3,15 +3,20 @@
 # Model connections, sign-in (SSO), branding, roles and modules are managed in the app under
 # Admin, and are stored in this installation's own database.
 
-tenant:
-  id: wadi-al-noor                      # SULLAM_TENANT_ID
-  name: Wadi Al Noor Municipality       # SULLAM_TENANT_NAME
-  name_ar: بلدية وادي النور
+# The organisation's name. Left out, it is "Your organisation"; the first administrator can also set it in the app.
+# tenant:
+#   id: wadi-al-noor                    # SULLAM_TENANT_ID
+#   name: Wadi Al Noor Municipality     # SULLAM_TENANT_NAME
+#   name_ar: بلدية وادي النور
 
 server:
   host: 127.0.0.1                       # SULLAM_HOST (use 0.0.0.0 inside a container)
-  port: 4310                            # SULLAM_PORT or PORT
-  publicUrl: https://sullam.example.internal   # SULLAM_PUBLIC_URL (used for SSO callbacks, MCP and A2A cards)
+  port: 4310                            # PORT, then SULLAM_PORT (PORT wins when both are set)
+  # The address people type to open Sullam. Single sign-on, connector sign-in, MCP and A2A cards and links in
+  # messages use it. Left out, it is http://localhost and the port above, which works on this computer only.
+  # Use https:// only when a proxy in front of Sullam serves https: with an https address the sign-in cookie is
+  # marked Secure, and browsers drop it on a plain http page, so people land back on the sign-in page.
+  # publicUrl: http://sullam.example.lan:4310   # SULLAM_PUBLIC_URL
 
 # Where the database, uploaded files and the secrets key live. Back this folder up.
 dataDir: data                           # SULLAM_DATA_DIR
@@ -59,9 +64,10 @@ egress: open                            # SULLAM_EGRESS
 proactivity:
   mode: autonomous                      # SULLAM_PROACTIVITY
   cap: draft                            # SULLAM_PROACTIVITY_CAP (suggest | draft)
-  capNote:
-    en: "Client policy: no autonomous sends in 2026"
-    ar: "سياسة الجهة: لا إرسال تلقائي في 2026"
+  # The note people see where sending on its own is off. Left out, a plain default is shown.
+  # capNote:
+  #   en: "Organisation policy: a person sends every message"
+  #   ar: "سياسة الجهة: يرسل شخص كل رسالة"
   # Let Sullam learn from people's edits and answers: it proposes lessons (tested on past cases and
   # approved before use) and suggests calmer alert thresholds. Lessons already adopted stay.
   selfImprove: true                     # SULLAM_SELF_IMPROVE

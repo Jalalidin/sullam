@@ -118,6 +118,10 @@ const count = (v: any, fallback: number) => (v != null && v !== '' && Number.isI
 const flag = (envValue: string | undefined, fileValue: any, fallback: boolean) =>
   envValue != null && envValue !== '' ? !/^(0|false|no|off)$/i.test(envValue) : typeof fileValue === 'boolean' ? fileValue : fallback;
 
+// The port Sullam listens on. PORT wins over SULLAM_PORT (platforms and the desktop app set PORT), and the
+// address built below uses this same value, so the two always agree.
+const port = Number(env.PORT || env.SULLAM_PORT || raw.server?.port || 4310);
+
 export const config: SullamConfig = {
   tenant: {
     id: env.SULLAM_TENANT_ID || raw.tenant?.id || 'demo',
@@ -125,9 +129,9 @@ export const config: SullamConfig = {
     name_ar: raw.tenant?.name_ar || 'مؤسستك',
   },
   server: {
-    port: Number(env.PORT || env.SULLAM_PORT || raw.server?.port || 4310),
+    port,
     host: env.SULLAM_HOST || raw.server?.host || '127.0.0.1',
-    publicUrl: env.SULLAM_PUBLIC_URL || raw.server?.publicUrl || `http://localhost:${env.PORT || raw.server?.port || 4310}`,
+    publicUrl: env.SULLAM_PUBLIC_URL || raw.server?.publicUrl || `http://localhost:${port}`,
   },
   dataDir: path.resolve(ROOT, env.SULLAM_DATA_DIR || raw.dataDir || 'data'),
   packDir: path.resolve(ROOT, env.SULLAM_PACK_DIR || raw.packDir || 'packs/starter'),
@@ -315,6 +319,38 @@ export function thisComputerAgents(): LocalAgentDecl[] {
   add('opencode', 'OpenCode on this computer', 'opencode auth login', 'OpenCode, with the model it is set up with.');
   add('hermes', 'Hermes on this computer', 'hermes acp --setup', 'Nous Research’s Hermes Agent, with the model it is set up with.');
   return found;
+}
+
+/** True for a name or address that only this computer can open (localhost, 127.x.x.x, ::1). */
+export const isLoopbackName = (host: string) => /^(localhost|127(\.\d{1,3}){3}|\[?::1\]?)$/i.test(host) || /\.localhost$/i.test(host);
+
+/**
+ * What is plainly wrong with the public address, for the start-up log. Single sign-on, connector sign-in,
+ * MCP and A2A cards, links in messages and the session cookie's Secure flag all come from it, and each
+ * fails quietly when it is wrong. Only cases that are certain are reported: a proxy in front cannot be seen
+ * from here.
+ */
+export function publicUrlWarnings(server: SullamConfig['server']): string[] {
+  let url: URL;
+  try {
+    url = new URL(server.publicUrl);
+  } catch {
+    return [`The public address "${server.publicUrl}" is not a web address. Set SULLAM_PUBLIC_URL (server.publicUrl in the config file) to the address people type, for example http://sullam.example.lan:${server.port}.`];
+  }
+  const out: string[] = [];
+  if (isLoopbackName(url.hostname) && !isLoopbackName(server.host))
+    out.push(
+      `The public address is ${server.publicUrl}, which only this computer can open, but Sullam is listening for other computers (${server.host}). ` +
+        `Set SULLAM_PUBLIC_URL (server.publicUrl in the config file) to the address people type, for example http://sullam.example.lan:${server.port}. ` +
+        'Single sign-on, connector sign-in and links in messages use it.',
+    );
+  // Sullam itself serves plain http. An https address on the very port it listens on cannot be right.
+  if (url.protocol === 'https:' && Number(url.port || 443) === server.port)
+    out.push(
+      `The public address is ${server.publicUrl}, but Sullam serves plain http on port ${server.port}. ` +
+        'Put a proxy that serves https in front of it, or use an http:// address. Until then the sign-in cookie is marked Secure and browsers on other computers drop it.',
+    );
+  return out;
 }
 
 fs.mkdirSync(config.dataDir, { recursive: true });

@@ -5,7 +5,7 @@ import { serve } from '@hono/node-server';
 import { serveStatic } from '@hono/node-server/serve-static';
 import { boot, bootTimes } from './boot.ts';
 import { toApp } from './parent.ts';
-import { config, rootDir } from './config.ts';
+import { config, publicUrlWarnings, rootDir } from './config.ts';
 import { db, now } from './db.ts';
 import { RESTART_CODE, onRestart } from './backup.ts';
 import { killAllLocal, runningLocal } from './agents/acpClient.ts';
@@ -34,6 +34,7 @@ async function main() {
   }
   const server = serve({ fetch: app.fetch, port: config.server.port, hostname: config.server.host }, (info) => {
     console.log(`[sullam] ${config.tenant.name} · http://${config.server.host}:${info.port} · ${now()}`);
+    for (const w of publicUrlWarnings(config.server)) console.warn(`[sullam] warning: ${w}`);
     // Inside the desktop app: it opens the window on Sullam at this word, instead of asking until it answers.
     toApp({ t: 'listening', port: info.port, boot: bootTimes() });
   });

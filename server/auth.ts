@@ -3,7 +3,7 @@
 import type { Context, MiddlewareHandler } from 'hono';
 import { getCookie, setCookie, deleteCookie } from 'hono/cookie';
 import crypto from 'node:crypto';
-import { config } from './config.ts';
+import { config, isLoopbackName } from './config.ts';
 import { all, get, run, now, uid, hydrate, J } from './db.ts';
 import { can, type User } from './policy.ts';
 
@@ -85,6 +85,22 @@ export function upsertUser(u: Partial<User> & { id?: string; email?: string; nam
   return getUserById(id)!;
 }
 
+// Said once per run: a Secure cookie set on a page that reached Sullam over plain http, from another computer.
+let warnedSecureOverHttp = false;
+function warnSecureOverHttp(c: Context) {
+  if (warnedSecureOverHttp) return;
+  const url = new URL(c.req.url);
+  const proto = (c.req.header('x-forwarded-proto') || '').split(',')[0].trim();
+  // Browsers keep a Secure cookie on http only for localhost; a proxy that serves https says so in x-forwarded-proto.
+  if (url.protocol !== 'http:' || proto === 'https' || isLoopbackName(url.hostname)) return;
+  warnedSecureOverHttp = true;
+  console.warn(
+    `[sullam] warning: someone signed in over plain http (${url.host}), but the public address ${config.server.publicUrl} is https, so the sign-in cookie is marked Secure ` +
+      'and the browser drops it: they land back on the sign-in page. Open Sullam at its https address, or set SULLAM_PUBLIC_URL (server.publicUrl) to the http address people use. ' +
+      'If a proxy in front serves https, have it send x-forwarded-proto: https.',
+  );
+}
+
 export function createSession(c: Context, userId: string, via = 'demo', deviceId?: string) {
   const id = crypto.randomBytes(24).toString('base64url');
   const phone = c.get('door') === 'phone';
@@ -93,7 +109,9 @@ export function createSession(c: Context, userId: string, via = 'demo', deviceId
   // Secure whenever the page is served over https (the session cookie never travels in clear): always
   // on the phone door, and on an installation whose public address is https. The phone's is Strict as
   // well: its pages are public and every call is to this same site, so nothing is lost.
-  setCookie(c, COOKIE, id, { httpOnly: true, sameSite: phone ? 'Strict' : 'Lax', path: '/', maxAge: seconds, secure: phone || config.server.publicUrl.startsWith('https:') });
+  const secure = phone || config.server.publicUrl.startsWith('https:');
+  if (secure && !phone) warnSecureOverHttp(c);
+  setCookie(c, COOKIE, id, { httpOnly: true, sameSite: phone ? 'Strict' : 'Lax', path: '/', maxAge: seconds, secure });
   run('UPDATE users SET last_seen = ? WHERE id = ?', now(), userId);
   return id;
 }
