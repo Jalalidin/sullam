@@ -446,6 +446,8 @@ export function cutMessages(threadId: string, fromSeq: number) {
  * Deletes a conversation for good, with its side chats and the copies kept from before edits.
  * keepWork (a team installation): the record of the work done stays for the ledger and Activity; only
  * what was said goes. Otherwise the work goes too, except work a branch still shows.
+ * Its notifications go with it, and so do the marks of what its work read from outside and the
+ * addresses it saw (kept while a branch made from it still reads them).
  * Returns what was removed, for the ledger. Files attached here are returned for the caller to remove.
  */
 export function deleteThread(id: string, keepWork: boolean) {
@@ -465,9 +467,16 @@ export function deleteThread(id: string, keepWork: boolean) {
       ...all<{ id: string }>(`SELECT DISTINCT m.job_id AS id FROM messages m JOIN jobs j ON j.id = m.job_id WHERE m.thread_id IN (${marks}) AND j.thread_id IS NULL`, ...ids).map((j) => j.id),
     ]),
   ];
+  // The conversation it hangs off, whose leftovers may be waiting for its last branch to go (below).
+  const above = all<{ id: string }>(`SELECT DISTINCT parent_id AS id FROM threads WHERE id IN (${marks}) AND parent_id IS NOT NULL`, ...ids)
+    .map((r) => r.id)
+    .filter((x) => !ids.includes(x));
   run(`DELETE FROM messages_fts WHERE thread_id IN (${marks})`, ...ids);
   run(`DELETE FROM messages WHERE thread_id IN (${marks})`, ...ids);
   run(`DELETE FROM thread_summaries WHERE thread_id IN (${marks})`, ...ids);
+  // The bell's notices that open this conversation quote it (a question, the start of an answer).
+  run(`DELETE FROM notifications WHERE href IN (${marks})`, ...ids.map((x) => `#/chat/${x}`));
+  const removed: string[] = [];
   let work = 0;
   for (const j of jobs) {
     // Work that another conversation still shows (a branch's copied answer) stays, and so does every record on a team installation.
@@ -479,10 +488,22 @@ export function deleteThread(id: string, keepWork: boolean) {
     }
     for (const t of ['job_citations', 'questions', 'approvals', 'action_reviews', 'job_steps', 'job_state', 'job_events']) run(`DELETE FROM ${t} WHERE job_id = ?`, j);
     run('DELETE FROM jobs WHERE id = ?', j);
+    removed.push(j);
     work++;
   }
+  if (removed.length) run(`DELETE FROM notifications WHERE json_extract(data_json, '$.jobId') IN (${removed.map(() => '?').join(',')})`, ...removed);
+  // Where the work read outside text, and the addresses it saw. A branch made from here still reads
+  // them through its parent (server/agent/outside.ts, addresses.ts), so they stay while one does.
+  if (!branched)
+    for (const t of ['outside_marks', 'known_addresses']) {
+      run(`DELETE FROM ${t} WHERE thread_id IN (${marks})`, ...ids);
+      if (removed.length) run(`DELETE FROM ${t} WHERE job_id IN (${removed.map(() => '?').join(',')})`, ...removed);
+    }
   run(`DELETE FROM thread_queue WHERE thread_id IN (${marks})`, ...ids);
   run(`DELETE FROM threads WHERE id IN (${marks})`, ...ids);
+  // A conversation deleted earlier kept them for its branches; once no conversation is left that reads them, they go.
+  for (const up of above)
+    if (!get('SELECT 1 FROM threads WHERE id = ? OR parent_id = ? LIMIT 1', up, up)) for (const t of ['outside_marks', 'known_addresses']) run(`DELETE FROM ${t} WHERE thread_id = ?`, up);
   return { threads: ids, messages, work, keepFiles: branched };
 }
 /** Whether a conversation, one of its side chats or one of its kept copies still has work going. */

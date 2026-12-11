@@ -182,6 +182,45 @@ check('the branch keeps the work behind its copied answer and the file', !!S.get
 await as(NOURA, 'DELETE', `/api/threads/${br.id}`);
 check('deleting the branch then removes the work it still showed', !S.getJob(q.jobId), S.getJob(q.jobId));
 
+// What a deleted conversation leaves elsewhere: its notices in the bell, the marks of what its work read
+// from outside and the addresses it saw go with it. Activity's lines about the work never held the words
+// of the request; they show its title only while the work is still there.
+{
+  const { all: rows } = await import('../server/db.ts');
+  const { notify } = await import('../server/notify.ts');
+  const { markOutside, outsideInThread } = await import('../server/agent/outside.ts');
+  const { noteAddresses } = await import('../server/agent/addresses.ts');
+  const PHRASE = 'zephyrquill lantern';
+  const r = await say(NOURA, `Traces check: remind me what the ${PHRASE} is for`);
+  const job = S.getJob(r.jobId)!;
+  notify(`user:${NOURA}`, { kind: 'question', title: `About the ${PHRASE}?`, body: 'Which one?', href: `#/chat/${r.threadId}`, data: { jobId: r.jobId } });
+  notify(`user:${NOURA}`, { kind: 'job.done', title: `${job.title}: finished`, body: `The ${PHRASE} is for…`, href: `#/activity?job=${r.jobId}`, data: { jobId: r.jobId } });
+  markOutside(job, 'zephyrquill.example');
+  noteAddresses(job, 'See https://zephyrquill.example/lantern for more.', {});
+  const traces = (threadId: string, jobId: string) => ({
+    bell: rows<any>('SELECT * FROM notifications').filter((n) => JSON.stringify(n).includes(PHRASE) || JSON.stringify(n).includes(threadId) || JSON.stringify(n).includes(jobId)).length,
+    marks: rows<any>('SELECT * FROM outside_marks WHERE thread_id = ? OR job_id = ?', threadId, jobId).length,
+    addresses: rows<any>('SELECT * FROM known_addresses WHERE thread_id = ? OR job_id = ?', threadId, jobId).length,
+  });
+  check('before the delete the bell, the marks and the addresses hold it', JSON.stringify(traces(r.threadId, r.jobId)) === JSON.stringify({ bell: 2, marks: 1, addresses: 1 }), traces(r.threadId, r.jobId));
+  const lines = (await as(NOURA, 'GET', '/api/ledger?action=job.&limit=500')).entries.filter((e: any) => e.job_id === r.jobId);
+  const started = lines.find((e: any) => e.action === 'job.started');
+  check("Activity's job lines name the kind of work, not the request's words", lines.length >= 2 && lines.every((e: any) => !/zephyrquill|Traces check/i.test(e.summary) && !e.summary.includes(r.threadId)), lines.map((e: any) => e.summary));
+  check('while the work is there, Activity shows its title beside the line', started?.job_title === job.title, started);
+  await as(NOURA, 'DELETE', `/api/threads/${r.threadId}`);
+  check('after the delete nothing of it is left in the bell, the marks or the addresses', JSON.stringify(traces(r.threadId, r.jobId)) === JSON.stringify({ bell: 0, marks: 0, addresses: 0 }), traces(r.threadId, r.jobId));
+  check('and the job lines stay, now with no title beside them', (await as(NOURA, 'GET', '/api/ledger?action=job.&limit=500')).entries.filter((e: any) => e.job_id === r.jobId).every((e: any) => !e.job_title && !/zephyrquill/i.test(e.summary)));
+  // A branch made from it still reads its parent's marks (a planted instruction may have come along in the
+  // copied answers), so they stay until the branch goes too.
+  const b = await say(NOURA, 'Traces check: read this page for me');
+  markOutside(S.getJob(b.jobId)!, 'branch-parent.example');
+  const bb = (await as(NOURA, 'POST', `/api/threads/${b.threadId}/branch`, {})).thread;
+  await as(NOURA, 'DELETE', `/api/threads/${b.threadId}`);
+  check('a branch still knows its parent read outside text after the parent is deleted', outsideInThread(bb.id) && rows('SELECT 1 FROM outside_marks WHERE thread_id = ?', b.threadId).length === 1);
+  await as(NOURA, 'DELETE', `/api/threads/${bb.id}`);
+  check('once the branch is deleted too, the marks go', rows('SELECT 1 FROM outside_marks WHERE thread_id = ? OR job_id = ?', b.threadId, b.jobId).length === 0);
+}
+
 // What the list says about each chat: an answer not yet read, until the chat is opened.
 {
   const { subscribe } = await import('../server/events.ts');

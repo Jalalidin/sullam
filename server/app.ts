@@ -253,10 +253,17 @@ api.get('/ledger', requireUser, (c) => {
   const all = readsAll(u);
   const entries = listLedger({ jobId: q.job, deskId: q.desk, action: q.action, q: q.q, before: q.before ? Number(q.before) : undefined, limit: Math.min(q.limit ? Number(q.limit) : 200, 500), forUser: all ? undefined : u.id });
   const names = new Map<string, any>();
+  // A job line names the work by its kind; while the work is still there, its title is shown beside it.
+  const titles = new Map<string, string | null>();
+  const titleOf = (id: string) => {
+    if (!titles.has(id)) titles.set(id, get<{ title: string }>('SELECT title FROM jobs WHERE id = ?', id)?.title ?? null);
+    return titles.get(id) ?? null;
+  };
   const named = (entries as any[]).map((e) => {
     if (e.actor_type !== 'system' && !names.has(e.actor)) names.set(e.actor, getUserById(e.actor) || null);
     const who = names.get(e.actor);
-    return { ...e, actor_name: who?.name || null, actor_name_ar: who?.name_ar || null };
+    const title = e.job_id && String(e.action).startsWith('job.') ? titleOf(e.job_id) : null;
+    return { ...e, actor_name: who?.name || null, actor_name_ar: who?.name_ar || null, job_title: title && !String(e.summary).includes(title) ? title : null };
   });
   return c.json({ entries: named, scope: all ? 'all' : 'mine', canExport: can(u, 'ledger.export') || can(u, 'admin') });
 });
