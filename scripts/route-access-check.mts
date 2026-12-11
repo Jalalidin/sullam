@@ -47,6 +47,7 @@ const { insertNotice, insertReminder } = await import('../server/resident/notice
 const { insertLong, setLong } = await import('../server/resident/long-store.ts');
 const { insertRun, listImports } = await import('../server/imports/store.ts');
 const { upsertReview } = await import('../server/reviews/store.ts');
+const { openIncident } = await import('../server/admin/incidents.ts');
 
 const A = 'u_sara'; // officer, Citizen Inquiries desk, clearance internal
 const B = 'u_noura'; // officer, Licensing desk, clearance confidential
@@ -145,6 +146,8 @@ a.gap = String(addGap({ question: `Where is the policy on ${MARK}?`, userId: A, 
 // A's own workflow (no desk) and a dry run of it; an import preview A made.
 a.routine = Rt.insertRoutine({ id: uid('rt_'), name: { en: `Workflow ${MARK}`, ar: MARK }, desk_id: null, owner: A, status: 'draft', trigger: { type: 'manual' }, check: [], steps: [], faces: [], source: 'user', published_by: null, published_at: null } as any).id;
 a.run = Rt.createRun({ routine: Rt.getRoutine(a.routine)!, trigger: { type: 'manual' }, recordId: null, mode: 'dry', depth: 0, actor: A }).id;
+// An incident that names A's words (#287): only administrators and security administrators handle one, auditors read it.
+a.incident = openIncident(getUserById('u_aisha')!, { title: `Leak about ${MARK}`, kind: 'personal_data', awareAt: new Date().toISOString(), regime: { id: 'sa_pdpl' }, owner: 'u_aisha', second: 'u_khalid' }).id;
 a.importRun = insertRun({ import_id: listImports()[0]?.id || 'none', file_name: `${MARK}.csv`, file_id: null, by: A, lines: [], counts: {} });
 
 // The assistant's side: goal, ticket (set aside, so nothing runs it), journal, notice, reminder, long work.
@@ -311,6 +314,7 @@ const PROBES: Probe[] = [
   { path: '/api/routines/runs/:runId', what: "a run of A's workflow", ids: { runId: a.run }, body: () => ({ decision: 'approve' }) },
   // For administrators only (B is not one): A's own ids where there is one, the area's own otherwise.
   { path: '/api/admin/users/:id', what: "A's account, from the administrators' page", ids: { id: A }, body: () => ({ name: 'Taken' }) },
+  { path: '/api/admin/incidents/:id', what: 'an incident, from the administrators’ page', ids: { id: a.incident }, body: (r) => (r.endsWith('/aware') ? { awareAt: new Date().toISOString(), reason: 'Taken' } : r.endsWith('/checklist') ? { item: 'document', done: true } : { title: 'Taken', text: 'Taken' }) },
   { path: '/api/admin/backups/:name', what: 'a backup of everyone’s data', ids: { name: 'sullam-backup.db' } },
   { path: '/api/integrations', what: "A's API token and the connected servers", ids: { id: a.token } },
   { path: '/api/connectors', what: 'a connected system', ids: { id: 'any-connector', op: 'any', msg: 'any' } },

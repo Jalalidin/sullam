@@ -723,3 +723,19 @@ button.admin-chip { font-family: inherit; cursor: pointer; }
 
 /* Settings → AI notice: room to read the notice while writing it. */
 .admin-notice-input { min-block-size: 220px; }
+
+/* Settings → Incidents: the facts beside their names, the checklist's stages, the notice template, the timeline. */
+.admin-incident-facts { display: grid; grid-template-columns: max-content minmax(0, 1fr); gap: 6px 16px; margin: 0; font-size: var(--fs-small); }
+.admin-incident-facts dt { color: var(--ink-3); }
+.admin-incident-facts dd { margin: 0; overflow-wrap: anywhere; }
+@media (max-width: 560px) { .admin-incident-facts { grid-template-columns: 1fr; } .admin-incident-facts dd { margin-block-end: 6px; } }
+.admin-incident-list { margin: 0; padding-inline-start: 18px; display: flex; flex-direction: column; gap: 4px; }
+.admin-incident-stage { border: 0; margin: 0; padding: 0; display: flex; flex-direction: column; gap: 10px; }
+.admin-incident-stage legend { padding: 0; margin-block-end: 8px; }
+.admin-incident-stage .badge { margin-inline-start: 8px; }
+.admin-incident-template { margin: 0; padding: 12px 14px; max-block-size: 420px; overflow: auto; white-space: pre-wrap; overflow-wrap: anywhere; font-family: var(--mono); font-size: var(--fs-small); background: var(--surface-2); border: 1px solid var(--line); border-radius: var(--r-xs); }
+.admin-incident-counts { display: flex; flex-wrap: wrap; gap: 8px 20px; }
+.admin-incident-counts b { font-size: 1.25em; font-variant-numeric: tabular-nums; }
+.admin-incident-timeline { margin: 0; padding: 0; list-style: none; display: flex; flex-direction: column; }
+.admin-incident-timeline li { display: flex; flex-direction: column; gap: 2px; padding: 8px 0; border-block-end: 1px solid var(--line); overflow-wrap: anywhere; }
+.admin-incident-timeline li:last-child { border-block-end: 0; }

@@ -12,6 +12,22 @@ CREATE TABLE oidc_states (state TEXT PRIMARY KEY, verifier TEXT NOT NULL, nonce 
 `,
 );
 
+// Incidents (#287, server/admin/incidents.ts): one row each, with its clock, checklist, the facts for the notice,
+// the reminders it set and its scoping results. What was done about it is in the ledger (subject: the incident's
+// id), not here, so the record of it cannot be changed afterwards.
+registerMigration(
+  '233_incidents',
+  `
+CREATE TABLE incidents (
+  id TEXT PRIMARY KEY, ref TEXT NOT NULL, title TEXT NOT NULL, kind TEXT NOT NULL, status TEXT NOT NULL DEFAULT 'open',
+  aware_at TEXT NOT NULL, regime_json TEXT NOT NULL, deadline_at TEXT NOT NULL, owner_id TEXT NOT NULL, second_id TEXT,
+  supplier_json TEXT, notice_json TEXT, checklist_json TEXT, reminders_json TEXT, scoping_json TEXT,
+  created_by TEXT, created_at TEXT, updated_at TEXT, closed_at TEXT, closed_by TEXT
+);
+CREATE INDEX incidents_status ON incidents(status, deadline_at);
+`,
+);
+
 export function getKv<T>(key: string, fallback: T): T {
   const r = get<any>('SELECT value_json FROM admin_kv WHERE key = ?', key);
   return r ? P<T>(r.value_json, fallback) : fallback;
