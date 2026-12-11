@@ -1,4 +1,4 @@
-// Settings → Incidents (#287): when personal data may have leaked, or something else went wrong that a regulator
+// Settings → Incidents (issue 287): when personal data may have leaked, or something else went wrong that a regulator
 // or the organisation must hear about. An incident holds the time the organisation became aware, the rule its
 // notice is made under and the deadline that follows, an owner and a second person (both reminded at 50, 80 and
 // 100 percent of the clock), SDAIA's three stages as a checklist, the facts for the notice and a template filled
