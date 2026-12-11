@@ -90,7 +90,9 @@ Supported connection types:
 - The built-in offline demo model
 
 Quick option: set keys in the environment before the first start, and they become admin-managed
-connections automatically:
+connections automatically. The first of them (in the order below) becomes the default model, so chats
+use it for Internal data; Confidential and Secret data still go to the built-in offline model. Once an
+admin picks a default in **Admin → Models**, that choice is kept:
 
 ```bash
 ANTHROPIC_API_KEY=... OPENAI_API_KEY=... XAI_API_KEY=... GEMINI_API_KEY=... npm start
