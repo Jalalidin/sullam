@@ -93,7 +93,7 @@ A test passes when the stated result is seen and the console shows no new error.
 |---|---|---|---|
 | T1 | Hand over a task | Plan and checklist appear; steps tick off | S, B |
 | T2 | Task with stated "done when" | The result says what it was checked against | S: `agent-check.mts`; B: the plan shows "Done when", then the check marks |
-| T3 | Check finds a gap | One repair round, then done or an honest "not finished" | S: `agent-check.mts` |
+| T3 | Check finds a gap | One repair round for points more work could meet, then done or an honest "not finished"; points that need the person go straight to "Needs you" | S: `agent-check.mts` |
 | T4 | Approve, edit first, decline | Each does what it says; a decided card becomes one line | S, B |
 | T5 | Stop the server in the middle, start it again | The task continues from its note; an action that was in flight is asked about, not repeated | S: `agent-check.mts` (simulated stop: pending approval kept, "It was done" and "Do it again"); P: quit the trial copy mid-task |
 | T7 | A chat reaches the step limit | The answer offers Continue; Continue carries the plan, finish line and what was done | S: `agent-check.mts`; B: the Continue button |
