@@ -7,6 +7,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { migrate, getSetting, pendingMigrations, registerMigration } from './db.ts';
 import { backupBeforeUpdate, noteRestore, feature as backup } from './backup.ts';
+import { checkSecretKey } from './key-check.ts';
 import { pruneSessions } from './auth.ts';
 import { refreshExamples, setFeatures, seedAll } from './lifecycle.ts';
 import type { Feature } from './feature.ts';
@@ -91,9 +92,13 @@ export function boot(opts: { quiet?: boolean } = {}) {
     };
     for (const f of features) f.register?.(api);
     lap('register');
+    // The secrets key must open what this data folder keeps; a wrong one stops here, before anything changes.
+    const secretKey = checkSecretKey();
+    if (!opts.quiet) console.log(`[sullam] secrets key: ${secretKey.source}`);
     // An update that changes the database is preceded by a backup of it (stage 6D).
     backupBeforeUpdate(pendingMigrations());
     migrate();
+    secretKey.record();
     noteRestore();
     lap('migrate');
     // A data folder keeps the pack it was created with, unless the installation names one.

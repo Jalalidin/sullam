@@ -120,4 +120,9 @@ agents:
 # at ffmpeg if it is not on the path.
 
 # Secrets (API keys, client secrets) are encrypted at rest. By default the key is generated in
-# dataDir/.secret.key; set SULLAM_SECRET to manage it from your vault instead.
+# dataDir/.secret.key; set SULLAM_SECRET to manage it from your vault instead. To move an existing
+# data folder's key there, use the file's content with "base64:" in front:
+#   SULLAM_SECRET=base64:<content of dataDir/.secret.key>
+# Any other value is a passphrase, turned into a key; a data folder that already keeps secrets does not
+# start with a key that cannot open them, and says which setting to fix. If the earlier key is lost,
+# SULLAM_SECRET_ACCEPT=1 starts once with the new key; the stored secrets must then be entered again.

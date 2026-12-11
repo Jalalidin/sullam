@@ -8,6 +8,7 @@ import { toApp } from './parent.ts';
 import { config, rootDir } from './config.ts';
 import { db, now } from './db.ts';
 import { RESTART_CODE, onRestart } from './backup.ts';
+import { SecretKeyMismatch } from './key-check.ts';
 import { killAllLocal, runningLocal } from './agents/acpClient.ts';
 import { stopModelHelpers } from './kb/modelHost.ts';
 import { stopEngine as stopRoutines } from './routines/engine.ts';
@@ -85,6 +86,7 @@ async function main() {
 }
 
 main().catch((e) => {
-  console.error(e);
+  // A wrong secrets key is a setting to fix, not a crash: its message alone says which.
+  console.error(e instanceof SecretKeyMismatch ? `[sullam] ${e.message}` : e);
   process.exit(1);
 });

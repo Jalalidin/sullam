@@ -320,30 +320,87 @@ export function thisComputerAgents(): LocalAgentDecl[] {
 fs.mkdirSync(config.dataDir, { recursive: true });
 fs.mkdirSync(path.join(config.dataDir, 'files'), { recursive: true });
 
-// Secrets (API keys, client secrets) are encrypted at rest with a key that stays on the box.
-function loadKey(): Buffer {
-  if (env.SULLAM_SECRET) return crypto.createHash('sha256').update(env.SULLAM_SECRET).digest();
-  const keyFile = path.join(config.dataDir, '.secret.key');
-  if (!fs.existsSync(keyFile)) fs.writeFileSync(keyFile, crypto.randomBytes(32).toString('base64'), { mode: 0o600 });
-  return Buffer.from(fs.readFileSync(keyFile, 'utf8').trim(), 'base64');
+// Secrets (API keys, client secrets) are encrypted at rest with a key that stays on the box. By default it is
+// dataDir/.secret.key: 32 random bytes in base64, used as they are. SULLAM_SECRET replaces the file: a
+// passphrase is turned into a key (SHA-256), as always, and "base64:" followed by the file's content is used
+// as it is, so the file's key can move to a vault without entering every secret again. A value that is
+// exactly the file's content is also tried as the file's key. server/key-check.ts checks at start which of
+// these opens what the data folder keeps, and stops with a plain message when none does.
+export interface SecretKey {
+  key: Buffer;
+  /** Where the key came from, for the start-up log and messages; never the key. */
+  source: string;
 }
-const KEY = loadKey();
+const KEY_BYTES = 32;
+const rawKey = (text: string): Buffer | null => {
+  if (!/^[A-Za-z0-9+/_-]+={0,2}$/.test(text)) return null; // base64, or its URL form
+  const b = Buffer.from(text, 'base64');
+  return b.length === KEY_BYTES ? b : null;
+};
+const passphraseKey = (value: string) => crypto.createHash('sha256').update(value).digest();
+export const secretKeyFile = (dataDir: string) => path.join(dataDir, '.secret.key');
 
-export function seal(plain: string | undefined | null): string | null {
-  if (!plain) return null;
+/**
+ * The keys this start may use, best first. Only one of them opens what is stored: server/key-check.ts picks it.
+ * Without SULLAM_SECRET the data folder's own file is made when missing.
+ */
+export function secretKeyChoices(value: string | undefined, dataDir: string): SecretKey[] {
+  const keyFile = secretKeyFile(dataDir);
+  if (!value) {
+    if (!fs.existsSync(keyFile)) fs.writeFileSync(keyFile, crypto.randomBytes(KEY_BYTES).toString('base64'), { mode: 0o600 });
+    const key = rawKey(fs.readFileSync(keyFile, 'utf8').trim());
+    if (!key) throw new Error(`${keyFile} does not hold a secrets key (32 bytes in base64). Put the earlier file back, or set SULLAM_SECRET.`);
+    return [{ key, source: `the file ${keyFile}` }];
+  }
+  const choices: SecretKey[] = [];
+  if (value.startsWith('base64:')) {
+    const key = rawKey(value.slice(7).trim());
+    if (key) choices.push({ key, source: 'SULLAM_SECRET (a key in base64)' });
+  } else if (fs.existsSync(keyFile)) {
+    // The file's content put into SULLAM_SECRET without "base64:" is the same key.
+    const text = fs.readFileSync(keyFile, 'utf8').trim();
+    const key = value.trim() === text ? rawKey(text) : null;
+    if (key) choices.push({ key, source: `SULLAM_SECRET (the key from ${keyFile})` });
+  }
+  // A passphrase, as before; also the fallback for one that happens to start with "base64:".
+  choices.push({ key: passphraseKey(value), source: 'SULLAM_SECRET (a passphrase)' });
+  return choices;
+}
+
+/** The keys this start may use (see secretKeyChoices); the first until server/key-check.ts has picked one. */
+export const SECRET_KEYS = secretKeyChoices(env.SULLAM_SECRET, config.dataDir);
+/** How SULLAM_SECRET was given, for server/key-check.ts's messages: the desktop app takes it out of the environment once the server has loaded. */
+export const SECRET_SETTING = { set: !!env.SULLAM_SECRET, base64: !!env.SULLAM_SECRET?.startsWith('base64:') };
+let KEY = SECRET_KEYS[0].key;
+/** Seals and opens with the key SECRET_KEYS[i] from now on. Only server/key-check.ts calls this, at start. */
+export function useSecretKey(i: number) {
+  KEY = SECRET_KEYS[i].key;
+}
+
+export function sealWith(key: Buffer, plain: string): string {
   const iv = crypto.randomBytes(12);
-  const c = crypto.createCipheriv('aes-256-gcm', KEY, iv);
+  const c = crypto.createCipheriv('aes-256-gcm', key, iv);
   const enc = Buffer.concat([c.update(plain, 'utf8'), c.final()]);
   return ['v1', iv.toString('base64'), c.getAuthTag().toString('base64'), enc.toString('base64')].join(':');
 }
 
-export function unseal(sealed: string | undefined | null): string | null {
-  if (!sealed) return null;
+/** Opens a sealed value; throws when the key is not the one it was sealed with. */
+export function unsealWith(key: Buffer, sealed: string): string | null {
   const [v, iv, tag, enc] = sealed.split(':');
   if (v !== 'v1') return null;
-  const d = crypto.createDecipheriv('aes-256-gcm', KEY, Buffer.from(iv, 'base64'));
+  const d = crypto.createDecipheriv('aes-256-gcm', key, Buffer.from(iv, 'base64'));
   d.setAuthTag(Buffer.from(tag, 'base64'));
   return Buffer.concat([d.update(Buffer.from(enc, 'base64')), d.final()]).toString('utf8');
+}
+
+export function seal(plain: string | undefined | null): string | null {
+  if (!plain) return null;
+  return sealWith(KEY, plain);
+}
+
+export function unseal(sealed: string | undefined | null): string | null {
+  if (!sealed) return null;
+  return unsealWith(KEY, sealed);
 }
 
 export const mask = (k?: string | null) => (k ? `${k.slice(0, 4)}…${k.slice(-4)}` : '');
