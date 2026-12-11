@@ -2,7 +2,7 @@
 // and dates, drop the lines the definition skips and sort the rest by kind (classify).
 import { extractXlsx } from '../kb/formats.ts';
 import { matches } from '../modules/dashboard-def.ts';
-import type { ImportDef } from './types.ts';
+import type { Decimal, ImportDef } from './types.ts';
 
 export const MAX_IMPORT_BYTES = 10 * 1024 * 1024;
 export const MAX_LINES = 5000;
@@ -17,16 +17,26 @@ export interface ParsedLine {
 
 export class ImportFileError extends Error {}
 
-/** CSV with quotes, doubled quotes, CRLF, a BOM, and comma, semicolon or tab separators. */
-export function parseCsv(text: string): string[][] {
+/** One row of the file, with its row number as a spreadsheet shows it (blank rows count). */
+export interface FileRow {
+  n: number;
+  cells: string[];
+}
+
+/**
+ * CSV with quotes, doubled quotes, CRLF, a BOM, and comma, semicolon or tab separators. Blank rows are
+ * left out but still counted, so each row keeps the number a spreadsheet would show for it.
+ */
+export function parseCsv(text: string): FileRow[] {
   const src = text.replace(/^\uFEFF/, '');
   const first = src.slice(0, src.indexOf('\n') < 0 ? src.length : src.indexOf('\n'));
   const counts = [',', ';', '\t'].map((d) => [d, first.split(d).length] as const).sort((a, b) => b[1] - a[1]);
   const sep = counts[0][1] > 1 ? counts[0][0] : ',';
-  const rows: string[][] = [];
+  const rows: FileRow[] = [];
   let row: string[] = [];
   let cell = '';
   let quoted = false;
+  let n = 1; // the row being read; a line break inside quotes stays in the same row
   for (let i = 0; i < src.length; i++) {
     const ch = src[i];
     if (quoted) {
@@ -39,30 +49,32 @@ export function parseCsv(text: string): string[][] {
     else if (ch === '\n' || ch === '\r') {
       if (ch === '\r' && src[i + 1] === '\n') i++;
       row.push(cell), (cell = '');
-      if (row.some((c) => c.trim())) rows.push(row);
+      if (row.some((c) => c.trim())) rows.push({ n, cells: row });
       row = [];
+      n++;
       if (rows.length > MAX_LINES + 50) break;
     } else cell += ch;
   }
   row.push(cell);
-  if (row.some((c) => c.trim())) rows.push(row);
+  if (row.some((c) => c.trim())) rows.push({ n, cells: row });
   return rows;
 }
 
 const norm = (s: string) => String(s || '').toLowerCase().replace(/[^\p{L}\p{N}]+/gu, '');
 
 /** The rows of a CSV or Excel file. For workbooks, the first sheet that has the header. */
-export async function readRows(def: ImportDef, name: string, buf: Buffer): Promise<string[][]> {
+export async function readRows(def: ImportDef, name: string, buf: Buffer): Promise<{ rows: FileRow[]; xlsx: boolean }> {
   if (buf.byteLength > MAX_IMPORT_BYTES) throw new ImportFileError(`The file is larger than ${MAX_IMPORT_BYTES / 1024 / 1024} MB.`);
   const isXlsx = def.format === 'xlsx' || (def.format === 'auto' && (/\.xlsx$/i.test(name) || buf.subarray(0, 2).toString() === 'PK'));
   if (isXlsx) {
     const sheets = await extractXlsx(buf, MAX_LINES + 50).catch((e) => {
       throw new ImportFileError((e as Error).message);
     });
-    return sheets.find((s) => headerIndex(def, s.rows) >= 0)?.rows || sheets[0].rows;
+    const rows = sheets.find((s) => headerIndex(def, s.rows) >= 0)?.rows || sheets[0].rows;
+    return { rows: rows.map((cells, i) => ({ n: i + 1, cells })), xlsx: true };
   }
   if (/\.(xls|pdf|docx?)$/i.test(name)) throw new ImportFileError('Save the file as CSV or Excel (.xlsx) and try again.');
-  return parseCsv(buf.toString('utf8'));
+  return { rows: parseCsv(buf.toString('utf8')), xlsx: false };
 }
 
 export function headerIndex(def: ImportDef, rows: string[][]) {
@@ -74,27 +86,41 @@ export function headerIndex(def: ImportDef, rows: string[][]) {
   });
 }
 
-/** "DD/MM/YYYY HH:mm" and friends → ISO. Also accepts ISO and Excel's "YYYY-MM-DD HH:mm". */
+const AR_DIGITS = /[\u0660-\u0669\u06F0-\u06F9]/g;
+/** Arabic-Indic (and Persian) digits → 0–9, and the minus sign (−) → "-", as server/kb/text.ts reads digits. */
+const latin = (s: string) => s.replace(AR_DIGITS, (d) => String((d.charCodeAt(0) & 0xf) % 10)).replace(/\u2212/g, '-');
+
+const daysIn = (y: number, mo: number) => new Date(Date.UTC(y, mo, 0)).getUTCDate();
+
+/**
+ * "DD/MM/YYYY HH:mm" and friends → ISO. Also accepts ISO and Excel's "YYYY-MM-DD HH:mm". Null for a date
+ * that does not exist (31/02) and for a cell with more than a date and a time of day in it.
+ */
 export function parseDate(s: string, fmt: string, withTime: boolean): string | null {
-  const v = String(s || '').trim();
+  const v = latin(String(s || '')).trim();
   if (!v) return null;
-  const iso = /^(\d{4})-(\d{2})-(\d{2})(?:[ T](\d{2}):(\d{2})(?::(\d{2}))?)?/.exec(v);
+  const iso = /^(\d{4})-(\d{2})-(\d{2})(?:[ T](\d{2}):(\d{2})(?::(\d{2})(?:\.\d+)?)?)?(?:Z|[+-]\d{2}:?\d{2})?$/.exec(v);
   let y: number, mo: number, d: number, h = 0, mi = 0, se = 0;
   if (iso) [y, mo, d, h, mi, se] = [+iso[1], +iso[2], +iso[3], +(iso[4] || 0), +(iso[5] || 0), +(iso[6] || 0)];
   else {
     const order: string[] = [];
-    const re = new RegExp(
-      '^' +
-        fmt
-          .replace(/[.*+?^${}()|[\]\\]/g, '\\$&')
-          .replace(/YYYY|YY|MM|DD|HH|mm|ss|M|D|H/g, (tok) => {
-            order.push(tok);
-            return tok === 'YYYY' ? '(\\d{4})' : tok.length === 1 ? '(\\d{1,2})' : '(\\d{1,2})';
-          })
-          .replace(/\s+/g, '\\s+'),
-    );
-    const m = re.exec(v) || (withTime ? null : new RegExp(re.source.split('\\s+')[0]).exec(v));
+    const body = fmt
+      .replace(/[.*+?^${}()|[\]\\]/g, '\\$&')
+      .replace(/YYYY|YY|MM|DD|HH|mm|ss|M|D|H/g, (tok) => {
+        order.push(tok);
+        return tok === 'YYYY' ? '(\\d{4})' : tok.length === 1 ? '(\\d{1,2})' : '(\\d{1,2})';
+      })
+      .replace(/\s+/g, '\\s+');
+    const m = new RegExp('^' + body).exec(v) || (withTime ? null : new RegExp('^' + body.split('\\s+')[0]).exec(v));
     if (!m) return null;
+    // After the date only a time of day may follow: more of the format's own time ("…HH:mm" then ":ss"),
+    // or, when the format has no time, a whole one. "12/05/20261" or "12/05/2026 ref 4" is not a date.
+    const rest = v.slice(m[0].length);
+    const timed = order.some((t) => t === 'HH' || t === 'H' || t === 'mm' || t === 'ss');
+    const clock = timed ? '(?::\\d{2}){0,2}(?:\\.\\d+)?' : '(?:[\\sT]+\\d{1,2}:\\d{2}(?::\\d{2})?(?:\\.\\d+)?)?';
+    // A date-only field may also carry "AM"/"PM", or ص/م as Excel and Windows write them in Arabic; a time
+    // is never read on a 12-hour clock, so a datetime field refuses it.
+    if (!new RegExp(`^${clock}${withTime ? '' : '(?:\\s*(?:[ap]\\.?m\\.?|ص|م))?'}\\s*$`, 'i').test(rest)) return null;
     const parts: Record<string, number> = {};
     order.forEach((tok, i) => m[i + 1] != null && (parts[tok] = Number(m[i + 1])));
     y = parts.YYYY ?? (parts.YY != null ? 2000 + parts.YY : NaN);
@@ -104,27 +130,72 @@ export function parseDate(s: string, fmt: string, withTime: boolean): string | n
     mi = parts.mm ?? 0;
     se = parts.ss ?? 0;
   }
-  if (!(mo >= 1 && mo <= 12 && d >= 1 && d <= 31 && y > 1900)) return null;
+  if (!(y > 1900 && mo >= 1 && mo <= 12 && d >= 1 && d <= daysIn(y, mo))) return null;
+  if (!(h <= 23 && mi <= 59 && se <= 59)) return null;
   const p2 = (n: number) => String(n).padStart(2, '0');
   const date = `${y}-${p2(mo)}-${p2(d)}`;
   return withTime ? `${date}T${p2(h)}:${p2(mi)}:${p2(se)}+04:00` : date;
 }
 
-/** "1,234.50", "AED 1 234.50", "(500.00)" → number. Empty → null. */
-export function parseNumber(s: string): number | null | undefined {
-  const v = String(s ?? '').trim();
-  if (!v || v === '-') return null;
-  const neg = /^\(.*\)$/.test(v) || /^-/.test(v) || /\bDR$/i.test(v);
-  const n = Number(v.replace(/[()\s,]|AED|درهم|CR$|DR$/gi, '').replace(/^-/, ''));
-  return Number.isFinite(n) ? (neg ? -n : n) : undefined;
+/** A number cell read: its value (null when empty), or why it could not be read. */
+export type NumberRead = { value: number | null } | { error: 'decimal' | 'not_number' } | { error: 'currency'; sign: string };
+
+/**
+ * "1,234.50", "AED 1 234.50", "(500.00)", "500 DR", "١٬٢٣٤٫٥٠" → number. Empty, or only a currency or
+ * brackets → null. `decimal` is the file's decimal sign; a cell written the other way ("1.234,50" or
+ * "1,5" when it is ".") is refused rather than guessed, since a wrong guess scales the amount.
+ */
+export function readNumber(s: string, decimal: Decimal = '.'): NumberRead {
+  const v = latin(String(s ?? '')).trim();
+  if (!v || v === '-') return { value: null };
+  const group = decimal === '.' ? ',' : '.';
+  let neg = /DR$/i.test(v);
+  // ٫ is always the decimal sign and ٬ always the thousands sign, whichever the file uses otherwise.
+  let t = v
+    .replace(/\u066B/g, decimal)
+    .replace(/\u066C/g, group)
+    .replace(/AED|درهم|CR$|DR$/gi, '')
+    .trim();
+  // Brackets mean an amount out. They are read once the currency is gone, so "AED (500.00)" and
+  // "(500.00) AED" count as minus as "(AED 500.00)" does. A bracket left without its partner is not a number.
+  if (/^\(.*\)$/.test(t)) (neg = true), (t = t.slice(1, -1).trim());
+  // A currency sign this import does not know ("د.إ 1,234.50", "1,234.50 SAR") is named, rather than
+  // being taken for a decimal-sign problem because of the dot in it.
+  const sign = /^([\p{L}\p{Sc}][\p{L}\p{Sc}.]*)\s*[-+]?[\d.,]/u.exec(t)?.[1] || /[\d.,]\s*([\p{L}\p{Sc}][\p{L}\p{Sc}.]*)$/u.exec(t)?.[1];
+  if (sign && !/^e$/i.test(sign)) return { error: 'currency', sign };
+  t = t.replace(/\s/g, '');
+  if (/[()]/.test(t)) return { error: 'not_number' };
+  if (t.startsWith('-')) (neg = true), (t = t.slice(1));
+  else if (t.startsWith('+')) t = t.slice(1);
+  if (!t) return { value: null };
+  const dec = t.indexOf(decimal);
+  const grp = t.lastIndexOf(group);
+  if (dec >= 0 && t.lastIndexOf(decimal) !== dec) return { error: 'decimal' }; // 1.234.567 when "." is the decimal sign
+  if (grp >= 0) {
+    if (dec >= 0 && grp > dec) return { error: 'decimal' }; // 1.234,50 when "." is the decimal sign
+    if (!/^\d{3}$/.test(t.slice(grp + 1, dec >= 0 ? dec : undefined))) return { error: 'decimal' }; // 1,5 or 1,23
+  }
+  const plain = t.split(group).join('').replace(decimal, '.');
+  if (!/^(?:\d+(?:\.\d*)?|\.\d+)(?:e[+-]?\d+)?$/i.test(plain)) return { error: 'not_number' };
+  const n = Number(plain);
+  return Number.isFinite(n) ? { value: neg ? -n : n } : { error: 'not_number' };
+}
+
+/** readNumber's value, or undefined when the cell is not a number it can read. */
+export function parseNumber(s: string, decimal: Decimal = '.'): number | null | undefined {
+  const r = readNumber(s, decimal);
+  return 'error' in r ? undefined : r.value;
 }
 
 /** All lines of the file, read and sorted. Throws ImportFileError with a message people can act on. */
 export async function parseFile(def: ImportDef, name: string, buf: Buffer): Promise<{ lines: ParsedLine[]; skipped: number; headers: string[] }> {
-  const rows = await readRows(def, name, buf);
-  const h = headerIndex(def, rows);
+  const { rows, xlsx } = await readRows(def, name, buf);
+  const h = headerIndex(def, rows.map((r) => r.cells));
   if (h < 0) throw new ImportFileError(`This does not look like a ${def.name.en.toLowerCase()}: no row has the columns ${def.header.join(', ')}.`);
-  const headers = rows[h].map((x) => String(x).trim());
+  const headers = rows[h].cells.map((x) => String(x).trim());
+  // A workbook keeps numbers as numbers, always written with ".", so the decimal sign only applies to text files.
+  const decimal: Decimal = xlsx ? '.' : def.decimal;
+  const group = decimal === '.' ? ',' : '.';
   const index = new Map(headers.map((x, i) => [norm(x), i] as const));
   const colOf: Record<string, number> = {};
   const missing: string[] = [];
@@ -138,7 +209,7 @@ export async function parseFile(def: ImportDef, name: string, buf: Buffer): Prom
   let skipped = 0;
   for (let r = h + 1; r < rows.length; r++) {
     if (lines.length >= MAX_LINES) throw new ImportFileError(`The file has more than ${MAX_LINES} lines. Split it and import each part.`);
-    const row = rows[r];
+    const { n, cells: row } = rows[r];
     const data: Record<string, any> = {};
     const raw: Record<string, string> = {};
     for (const [field, c] of Object.entries(def.columns)) {
@@ -147,12 +218,21 @@ export async function parseFile(def: ImportDef, name: string, buf: Buffer): Prom
       const cell = String(row[i] ?? '').trim().slice(0, MAX_CELL);
       raw[headers[i]] = cell;
       if (c.type === 'number') {
-        const n = parseNumber(cell);
-        if (n === undefined) throw new ImportFileError(`Row ${r + 1}: “${cell}” in ${headers[i]} is not a number.`);
-        data[field] = n;
+        const num = readNumber(cell, decimal);
+        if ('error' in num)
+          throw new ImportFileError(
+            num.error === 'currency'
+              ? `Row ${n}: “${cell}” in ${headers[i]} has “${num.sign}” in it, a currency or word this import does not read. Amounts may carry AED or درهم, or CR or DR after them.`
+              : num.error === 'decimal'
+                ? xlsx
+                  ? `Row ${n}: “${cell}” in ${headers[i]} is unclear. In an Excel file, a number kept as text is read with “.” as the decimal sign and “,” between thousands.`
+                  : `Row ${n}: “${cell}” in ${headers[i]} is unclear. This import reads “${decimal}” as the decimal sign and “${group}” between thousands.`
+                : `Row ${n}: “${cell}” in ${headers[i]} is not a number.`,
+          );
+        data[field] = num.value;
       } else if (c.type === 'date' || c.type === 'datetime') {
         const d = parseDate(cell, c.date_format || def.dateFormat, c.type === 'datetime');
-        if (cell && !d) throw new ImportFileError(`Row ${r + 1}: “${cell}” in ${headers[i]} is not a date in the form ${c.date_format || def.dateFormat}.`);
+        if (cell && !d) throw new ImportFileError(`Row ${n}: “${cell}” in ${headers[i]} is not a date in the form ${c.date_format || def.dateFormat}.`);
         data[field] = d;
       } else data[field] = cell || null;
     }
@@ -171,7 +251,7 @@ export async function parseFile(def: ImportDef, name: string, buf: Buffer): Prom
       break;
     }
     if (def.typeField) data[def.typeField] = type;
-    lines.push({ n: r + 1, raw, data, type });
+    lines.push({ n, raw, data, type });
   }
   return { lines, skipped, headers };
 }

@@ -1051,6 +1051,66 @@ if (ap) {
   check('service: it cannot gain a person’s role, and a person cannot become one', promote.status === 400 && demote.status === 400, [promote.status, demote.status]);
 }
 
+// 5m. The wait timer reads each run again before it acts: a run that a person carried on while the timer was
+// busy with another is not run twice, and a sign-off answered meanwhile is not escalated or reopened.
+{
+  const E = await import('../server/routines/engine.ts');
+  const RS = await import('../server/routines/store.ts');
+  const { getUserById } = await import('../server/auth.ts');
+  const { listNotifications } = await import('../server/notify.ts');
+  const khalid = getUserById('u_khalid')!;
+  const make = async (name: string, steps: any[]) => {
+    const id = (await as('u_khalid', 'POST', '/api/routines', { name: { en: name, ar: name }, desk_id: 'licensing', trigger: { type: 'manual', module: 'licensing', entity: 'application' }, steps })).routine.id;
+    await as('u_khalid', 'POST', `/api/routines/${id}/status`, { status: 'live' });
+    return id as string;
+  };
+  const note = (n: number) => ({ type: 'add_note', text: { en: `Step ${n} after the wait.`, ar: `الخطوة ${n} بعد الانتظار.` } });
+  const slow = await make('Wait, then five notes', [{ type: 'wait', days: 1 }, note(1), note(2), note(3), note(4), note(5)]);
+  const quick = await make('Wait, then one note', [{ type: 'wait', days: 1 }, note(1)]);
+  const signoff = await make('Sign-off with a deadline', [{ type: 'approval', approvers: ['u_khalid'], sla_hours: 1, escalate_to: 'u_mariam' }, note(1)]);
+  // Each run waits, and is made due in this order: the slow one first, so the round is busy with it. Its
+  // five steps are quick; the round is "slow" because each step's awaits let the other calls below run first.
+  const due = async (routine: string, recordId: string, minutesAgo: number) => {
+    const runId = (await as('u_khalid', 'POST', `/api/routines/${routine}/run`, { recordId, dry: false })).run.id as string;
+    for (let i = 0; i < 100 && RS.getRun(runId)?.status !== 'waiting'; i++) await new Promise((r) => setTimeout(r, 20));
+    const r = RS.getRun(runId)!;
+    r.resume_at = new Date(Date.now() - minutesAgo * 60_000).toISOString();
+    RS.saveRun(r);
+    return runId;
+  };
+  const r1 = await due(slow, 'app_0412', 3);
+  const r2 = await due(quick, 'app_0410', 2);
+  const r3 = await due(signoff, 'app_0418', 1);
+  const notes = async (recordId: string, routine: string) => ((await as('u_khalid', 'GET', `/api/records/${recordId}`)).notes || []).filter((n: any) => n.by === `routine:${routine}`).length;
+
+  // The round starts on the slow run; a second call meanwhile does not start a second round alongside it.
+  const first = E.tick();
+  const second = E.tick();
+  // While the round works, a person skips the quick run's wait and answers the sign-off; both finish first.
+  await Promise.all([E.skipWait(r2, khalid), E.decide(r3, khalid, 'approve', 'Checked while the timer was busy.')]);
+  const quickDone = RS.getRun(r2)!;
+  const signDone = RS.getRun(r3)!;
+  await Promise.all([first, second]);
+
+  const a = RS.getRun(r1)!;
+  const b = RS.getRun(r2)!;
+  const c = RS.getRun(r3)!;
+  check('wait timer: the slow run carries on once, every step once', a.status === 'done' && a.steps.every((x) => x.status === 'done') && (await notes('app_0412', slow)) === 5, { status: a.status, steps: a.steps.map((x) => x.status), notes: await notes('app_0412', slow) });
+  check('wait timer: a run a person carried on meanwhile is not run again', quickDone.status === 'done' && b.status === 'done' && JSON.stringify(b.steps) === JSON.stringify(quickDone.steps) && (await notes('app_0410', quick)) === 1, { status: b.status, notes: await notes('app_0410', quick) });
+  const esc = (await as('u_omar', 'GET', '/api/ledger?limit=800')).entries.filter((e: any) => e.action === 'routine.signoff_escalated' && e.data?.runId === r3);
+  const overdue = ['u_khalid', 'u_mariam'].flatMap((u) => listNotifications(u)).filter((n: any) => n.data?.runId === r3 && n.kind === 'signoff' && /Overdue|تجاوز الموعد|passed to|أُحيل/.test(`${n.title} ${n.body || ''}`));
+  check('wait timer: a sign-off answered meanwhile stays done and is not escalated', signDone.status === 'done' && c.status === 'done' && JSON.stringify(c.steps) === JSON.stringify(signDone.steps) && !esc.length && !overdue.length && (await notes('app_0418', signoff)) === 1, { status: c.status, escalated: esc.length, overdue: overdue.map((n: any) => n.title) });
+
+  // A copy of a run read before it moved on cannot take it again.
+  const r4 = await due(quick, 'app_0412', 1);
+  const stale = RS.getRun(r4)!;
+  await E.skipWait(r4, khalid);
+  const after = RS.getRun(r4)!;
+  check('wait timer: a stale copy cannot claim a run that has moved on', after.status === 'done' && !RS.claimWaitingRun(stale.id, stale.cursor) && !RS.claimEscalation(stale.id, stale.cursor, stale.resume_at) && RS.getRun(r4)!.status === 'done', { status: RS.getRun(r4)!.status });
+  check('wait timer: skipping a wait that already ended is refused', (await raw('u_khalid', 'POST', `/api/routines/runs/${r4}/skip-wait`, {})).status >= 400);
+  for (const id of [slow, quick, signoff]) await as('u_khalid', 'POST', `/api/routines/${id}/status`, { status: 'paused' });
+}
+
 // 6. Ledger.
 const v = await as('u_omar', 'GET', '/api/ledger/verify');
 check('ledger chain verifies', v.ok, v);
