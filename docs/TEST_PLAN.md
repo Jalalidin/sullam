@@ -220,6 +220,7 @@ A test passes when the stated result is seen and the console shows no new error.
 |---|---|---|---|
 | E1 | Sample packs: every scripted line | All pass | S |
 | E2 | Desks, approvals by another person, the embedded panel | Unchanged behaviour | B |
+| E3 | Import a statement: amounts with a decimal comma, a currency alone, Arabic-Indic digits; 31/02; a date with text after it; blank rows | Each amount read right or the file refused with the decimal sign named; impossible dates refused; the message names the row a spreadsheet shows | S: `import-check.mts` |
 
 ### On a phone
 

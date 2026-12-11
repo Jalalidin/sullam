@@ -745,6 +745,7 @@ target: finance.statement_line        # <app>.<list> that receives one record pe
 format: auto                          # auto | csv | xlsx
 header: { find: [Date, Description, Deposits] }   # the header row is the first row with all of these
 date_format: DD/MM/YYYY
+decimal: "."                          # "." for 1,234.50 (the default) or "," for 1.234,50
 columns:
   posted_at: { from: [Date/Time, Date], type: datetime, date_format: "DD/MM/YYYY HH:mm" }
   description: Description
@@ -788,6 +789,12 @@ roles: [treasury]                     # optional; default anyone who may add lin
   near misses, for example `suggest: { investor_name: "{{sender}}" }` when a transfer's amount does
   not match. Suggestions show which fields agree and which are close (a name that contains the
   other, or an amount within 10%), and the person picks one.
+- Numbers may carry AED or درهم, brackets or a trailing DR for an amount out, and Arabic-Indic digits.
+  A cell written with the other decimal sign (`1.234,50` when `decimal` is `"."`, or `1,5`) refuses the
+  file and names the row, rather than being guessed. A workbook (.xlsx) keeps numbers as numbers, so
+  `decimal` only applies to CSV files. A cell with only a currency or brackets in it is empty.
+- A date that does not exist (31/02) or has more than a date and a time of day in it refuses the file.
+  Row numbers in messages and in the preview are the ones a spreadsheet shows, blank rows included.
 - `sample: demo/files/statement.csv` offers "Use the sample file" next to the upload, for
   walk-throughs. The file must be inside the pack.
 
