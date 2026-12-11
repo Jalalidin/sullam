@@ -1,7 +1,8 @@
 // Reading import files (server/imports/parse.ts): numbers in either decimal style, a currency or brackets
-// alone, Arabic-Indic digits, dates that do not exist or carry more than a date, and the row number a
-// refused cell is reported at when the file has blank rows. Tables of cells, then one statement read
-// through the preview route as a person would send it. Offline; no model.
+// alone, brackets or a minus together with CR or DR (refused as unclear), Arabic-Indic digits, dates that
+// do not exist or carry more than a date, and the row number a refused cell is reported at when the file
+// has blank rows. Tables of cells, then one statement read through the preview route as a person would
+// send it, and the Arabic (error_ar) every refusal carries. Offline; no model.
 // Usage: node --import tsx scripts/import-check.mts
 import { bootKit } from './kit.mts';
 
@@ -27,6 +28,13 @@ const same = (a: any, b: any) => Object.is(a, b) || JSON.stringify(a) === JSON.s
     ['500 DR', -500],
     ['500DR', -500],
     ['500 CR', 500],
+    ['500.00 CR', 500],
+    ['(500.00) CR', undefined], // brackets say out, CR says in: refused as unclear, not read as -500
+    ['(500.00) DR', undefined], // the sign written twice is refused too, so a cell is read one way only
+    ['AED (500.00) CR', undefined],
+    ['-500 CR', undefined], // a minus is the same as brackets
+    ['-500 DR', undefined],
+    ['+500 CR', 500],
     ['12,345,678', 12345678],
     ['1,23,456.00', 123456],
     ['١٬٢٣٤٫٥٠', 1234.5],
@@ -59,6 +67,10 @@ const same = (a: any, b: any) => Object.is(a, b) || JSON.stringify(a) === JSON.s
   k.check(`numbers: ${rows.length} cells read as expected`, wrong.length === 0, wrong);
   k.check('a decimal comma under "." is refused as a decimal-sign problem, not as "not a number"', same(readNumber('1.234,50'), { error: 'decimal' }) && same(readNumber('abc'), { error: 'not_number' }));
   k.check('a currency sign it does not know is named, not taken for a decimal-sign problem', same(readNumber('د.إ 1,234.50'), { error: 'currency', sign: 'د.إ' }) && same(readNumber('١٬٢٣٤٫٥٠ ر.س'), { error: 'currency', sign: 'ر.س' }));
+  k.check(
+    'brackets or a minus together with CR or DR are refused as unclear, naming which',
+    same(readNumber('(500.00) CR'), { error: 'two_signs', mark: 'CR' }) && same(readNumber('(500.00) dr'), { error: 'two_signs', mark: 'DR' }) && same(readNumber('(abc) CR'), { error: 'not_number' }),
+  );
   k.check('an import reads decimal: "," and defaults to "."', normalizeImport({ id: 'a', target: 'x.y', columns: { a: 'A' }, decimal: ',' }).decimal === ',' && normalizeImport({ id: 'b', target: 'x.y', columns: { a: 'A' } }).decimal === '.');
 }
 
@@ -141,6 +153,31 @@ const same = (a: any, b: any) => Object.is(a, b) || JSON.stringify(a) === JSON.s
 
   const date = await send('chk-point', 'Date,Name,Amount\n31/02/2026,A,5\n');
   k.check('a date that does not exist refuses the file', date.status === 422 && /^Row 2: “31\/02\/2026” in Date is not a date/.test(date.body?.error || ''), date);
+  k.check('…and says so in Arabic too, with the cell and the column as in the file', /^السطر 2: «31\/02\/2026» في العمود Date ليس تاريخًا بالصيغة DD\/MM\/YYYY\.$/.test(date.body?.error_ar || ''), date.body);
+
+  // Issue 572: brackets with CR were read as money out. The file is refused instead, in both languages.
+  const crBrackets = await send('chk-point', 'Date,Name,Amount\n12/05/2026,Wadi Bakery,(500.00) CR\n');
+  k.check(
+    '"(500.00) CR" refuses the file as unclear, naming the row, in English and Arabic',
+    crBrackets.status === 422 && /^Row 2: “\(500\.00\) CR” in Amount is unclear/.test(crBrackets.body?.error || '') && /^السطر 2: «\(500\.00\) CR» في العمود Amount غير واضح/.test(crBrackets.body?.error_ar || ''),
+    crBrackets,
+  );
+  const crPlain = await send('chk-point', 'Date,Name,Amount\n12/05/2026,Wadi Bakery,500.00 CR\n13/05/2026,Noor Cafe,(500.00)\n');
+  k.check('"500.00 CR" reads as money in and "(500.00)" as money out', crPlain.status === 200 && same((crPlain.body?.lines || []).map((l: any) => l.data.fee_aed), [500, -500]), crPlain);
+
+  // Every refusal of the import carries Arabic as error_ar, which the import page shows in Arabic.
+  const arabic = (s: any) => typeof s === 'string' && /[\u0600-\u06FF]/.test(s);
+  const noHeader = await send('chk-point', 'When,Who\n12/05/2026,A\n');
+  const noFile = await k.app.fetch(new Request('http://x/api/imports/chk-point/preview', { method: 'POST', headers: { cookie }, body: new FormData() }));
+  const noFileBody = (await noFile.json().catch(() => null)) as any;
+  const expired = await k.raw('u_aisha', 'POST', '/api/imports/runs/no-such-run/commit', {});
+  const refusals = { noHeader: noHeader.body, comma: comma.body, noFile: noFileBody, expired: expired.body };
+  k.check(
+    'every refusal of a file or an import has an Arabic error_ar beside its English error',
+    noHeader.status === 422 && noFile.status === 400 && expired.status === 404 && Object.values(refusals).every((b) => b?.error && arabic(b.error_ar) && b.error_ar !== b.error),
+    refusals,
+  );
+  k.check('a file without the columns names the import in Arabic and keeps the column names as they are', /كشف الرسوم/.test(noHeader.body?.error_ar || '') && /Date، Amount/.test(noHeader.body?.error_ar || ''), noHeader.body);
 }
 
 k.done('import-check');

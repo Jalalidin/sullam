@@ -15,7 +15,27 @@ export interface ParsedLine {
   type: string | null;
 }
 
-export class ImportFileError extends Error {}
+/** A file that cannot be read, said in English (the message) and in Arabic, numbers and column names as in the file. */
+export class ImportFileError extends Error {
+  ar: string;
+  constructor(en: string, ar: string) {
+    super(en);
+    this.ar = ar;
+  }
+}
+
+// What the workbook reader (server/kb/formats.ts) says when it cannot open a file, in Arabic.
+const XLSX_AR: [RegExp, string][] = [
+  [/^The file is damaged/, 'الملف تالف، أو ليس فعلًا بهذه الصيغة.'],
+  [/^This file has too many parts/, 'في هذا الملف أجزاء أكثر مما في أي مستند عادي.'],
+  [/^This file expands to far more/, 'يتمدد هذا الملف إلى أكبر بكثير من أي مستند عادي (أكثر من 300 ميغابايت بعد فكّه)، فلم يُفتح.'],
+  [/^This is not an Excel workbook/, 'هذا ليس مصنف Excel (.xlsx).'],
+  [/^The workbook has no visible sheets/, 'لا توجد في المصنف أوراق ظاهرة فيها بيانات.'],
+];
+const xlsxError = (e: unknown) => {
+  const en = (e as Error)?.message || 'The workbook could not be read.';
+  return new ImportFileError(en, XLSX_AR.find(([re]) => re.test(en))?.[1] || 'تعذّرت قراءة مصنف Excel هذا.');
+};
 
 /** One row of the file, with its row number as a spreadsheet shows it (blank rows count). */
 export interface FileRow {
@@ -64,16 +84,16 @@ const norm = (s: string) => String(s || '').toLowerCase().replace(/[^\p{L}\p{N}]
 
 /** The rows of a CSV or Excel file. For workbooks, the first sheet that has the header. */
 export async function readRows(def: ImportDef, name: string, buf: Buffer): Promise<{ rows: FileRow[]; xlsx: boolean }> {
-  if (buf.byteLength > MAX_IMPORT_BYTES) throw new ImportFileError(`The file is larger than ${MAX_IMPORT_BYTES / 1024 / 1024} MB.`);
+  if (buf.byteLength > MAX_IMPORT_BYTES) throw new ImportFileError(`The file is larger than ${MAX_IMPORT_BYTES / 1024 / 1024} MB.`, `الملف أكبر من ${MAX_IMPORT_BYTES / 1024 / 1024} ميغابايت.`);
   const isXlsx = def.format === 'xlsx' || (def.format === 'auto' && (/\.xlsx$/i.test(name) || buf.subarray(0, 2).toString() === 'PK'));
   if (isXlsx) {
     const sheets = await extractXlsx(buf, MAX_LINES + 50).catch((e) => {
-      throw new ImportFileError((e as Error).message);
+      throw xlsxError(e);
     });
     const rows = sheets.find((s) => headerIndex(def, s.rows) >= 0)?.rows || sheets[0].rows;
     return { rows: rows.map((cells, i) => ({ n: i + 1, cells })), xlsx: true };
   }
-  if (/\.(xls|pdf|docx?)$/i.test(name)) throw new ImportFileError('Save the file as CSV or Excel (.xlsx) and try again.');
+  if (/\.(xls|pdf|docx?)$/i.test(name)) throw new ImportFileError('Save the file as CSV or Excel (.xlsx) and try again.', 'احفظ الملف بصيغة CSV أو Excel (.xlsx) ثم حاول مرة أخرى.');
   return { rows: parseCsv(buf.toString('utf8')), xlsx: false };
 }
 
@@ -138,18 +158,27 @@ export function parseDate(s: string, fmt: string, withTime: boolean): string | n
 }
 
 /** A number cell read: its value (null when empty), or why it could not be read. */
-export type NumberRead = { value: number | null } | { error: 'decimal' | 'not_number' } | { error: 'currency'; sign: string };
+export type NumberRead =
+  | { value: number | null }
+  | { error: 'decimal' | 'not_number' }
+  | { error: 'currency'; sign: string }
+  | { error: 'two_signs'; mark: 'CR' | 'DR' };
 
 /**
  * "1,234.50", "AED 1 234.50", "(500.00)", "500 DR", "١٬٢٣٤٫٥٠" → number. Empty, or only a currency or
  * brackets → null. `decimal` is the file's decimal sign; a cell written the other way ("1.234,50" or
  * "1,5" when it is ".") is refused rather than guessed, since a wrong guess scales the amount.
+ * The sign is read from one place: CR after the amount is money in, DR money out, and brackets or a
+ * minus money out. A cell with both ("(500.00) CR", "(500.00) DR", "-500 CR") is refused as unclear
+ * rather than one of them being picked, since "(500.00) CR" says out and in at once.
  */
 export function readNumber(s: string, decimal: Decimal = '.'): NumberRead {
   const v = latin(String(s ?? '')).trim();
   if (!v || v === '-') return { value: null };
   const group = decimal === '.' ? ',' : '.';
-  let neg = /DR$/i.test(v);
+  const mark = /(CR|DR)$/i.exec(v)?.[1].toUpperCase() as 'CR' | 'DR' | undefined;
+  let neg = mark === 'DR';
+  let signed = false; // brackets or a minus in the cell itself
   // ٫ is always the decimal sign and ٬ always the thousands sign, whichever the file uses otherwise.
   let t = v
     .replace(/\u066B/g, decimal)
@@ -158,14 +187,14 @@ export function readNumber(s: string, decimal: Decimal = '.'): NumberRead {
     .trim();
   // Brackets mean an amount out. They are read once the currency is gone, so "AED (500.00)" and
   // "(500.00) AED" count as minus as "(AED 500.00)" does. A bracket left without its partner is not a number.
-  if (/^\(.*\)$/.test(t)) (neg = true), (t = t.slice(1, -1).trim());
+  if (/^\(.*\)$/.test(t)) (neg = signed = true), (t = t.slice(1, -1).trim());
   // A currency sign this import does not know ("د.إ 1,234.50", "1,234.50 SAR") is named, rather than
   // being taken for a decimal-sign problem because of the dot in it.
   const sign = /^([\p{L}\p{Sc}][\p{L}\p{Sc}.]*)\s*[-+]?[\d.,]/u.exec(t)?.[1] || /[\d.,]\s*([\p{L}\p{Sc}][\p{L}\p{Sc}.]*)$/u.exec(t)?.[1];
   if (sign && !/^e$/i.test(sign)) return { error: 'currency', sign };
   t = t.replace(/\s/g, '');
   if (/[()]/.test(t)) return { error: 'not_number' };
-  if (t.startsWith('-')) (neg = true), (t = t.slice(1));
+  if (t.startsWith('-')) (neg = signed = true), (t = t.slice(1));
   else if (t.startsWith('+')) t = t.slice(1);
   if (!t) return { value: null };
   const dec = t.indexOf(decimal);
@@ -178,6 +207,7 @@ export function readNumber(s: string, decimal: Decimal = '.'): NumberRead {
   const plain = t.split(group).join('').replace(decimal, '.');
   if (!/^(?:\d+(?:\.\d*)?|\.\d+)(?:e[+-]?\d+)?$/i.test(plain)) return { error: 'not_number' };
   const n = Number(plain);
+  if (signed && mark) return { error: 'two_signs', mark };
   return Number.isFinite(n) ? { value: neg ? -n : n } : { error: 'not_number' };
 }
 
@@ -191,7 +221,11 @@ export function parseNumber(s: string, decimal: Decimal = '.'): number | null | 
 export async function parseFile(def: ImportDef, name: string, buf: Buffer): Promise<{ lines: ParsedLine[]; skipped: number; headers: string[] }> {
   const { rows, xlsx } = await readRows(def, name, buf);
   const h = headerIndex(def, rows.map((r) => r.cells));
-  if (h < 0) throw new ImportFileError(`This does not look like a ${def.name.en.toLowerCase()}: no row has the columns ${def.header.join(', ')}.`);
+  if (h < 0)
+    throw new ImportFileError(
+      `This does not look like a ${def.name.en.toLowerCase()}: no row has the columns ${def.header.join(', ')}.`,
+      `لا يبدو هذا الملف «${def.name.ar || def.name.en}»: لا يوجد فيه صف يضم الأعمدة ${def.header.join('، ')}.`,
+    );
   const headers = rows[h].cells.map((x) => String(x).trim());
   // A workbook keeps numbers as numbers, always written with ".", so the decimal sign only applies to text files.
   const decimal: Decimal = xlsx ? '.' : def.decimal;
@@ -204,11 +238,13 @@ export async function parseFile(def: ImportDef, name: string, buf: Buffer): Prom
     if (i == null) missing.push(c.from[0]);
     else colOf[field] = i;
   }
-  if (missing.length === Object.keys(def.columns).length) throw new ImportFileError(`None of the expected columns were found (${missing.join(', ')}).`);
+  if (missing.length === Object.keys(def.columns).length)
+    throw new ImportFileError(`None of the expected columns were found (${missing.join(', ')}).`, `لم يُعثر على أي من الأعمدة المتوقعة (${missing.join('، ')}).`);
   const lines: ParsedLine[] = [];
   let skipped = 0;
   for (let r = h + 1; r < rows.length; r++) {
-    if (lines.length >= MAX_LINES) throw new ImportFileError(`The file has more than ${MAX_LINES} lines. Split it and import each part.`);
+    if (lines.length >= MAX_LINES)
+      throw new ImportFileError(`The file has more than ${MAX_LINES} lines. Split it and import each part.`, `في الملف أكثر من ${MAX_LINES} بند. قسّمه واستورد كل جزء على حدة.`);
     const { n, cells: row } = rows[r];
     const data: Record<string, any> = {};
     const raw: Record<string, string> = {};
@@ -219,20 +255,45 @@ export async function parseFile(def: ImportDef, name: string, buf: Buffer): Prom
       raw[headers[i]] = cell;
       if (c.type === 'number') {
         const num = readNumber(cell, decimal);
-        if ('error' in num)
-          throw new ImportFileError(
+        if ('error' in num) {
+          const col = headers[i];
+          const [en, ar] =
             num.error === 'currency'
-              ? `Row ${n}: “${cell}” in ${headers[i]} has “${num.sign}” in it, a currency or word this import does not read. Amounts may carry AED or درهم, or CR or DR after them.`
-              : num.error === 'decimal'
-                ? xlsx
-                  ? `Row ${n}: “${cell}” in ${headers[i]} is unclear. In an Excel file, a number kept as text is read with “.” as the decimal sign and “,” between thousands.`
-                  : `Row ${n}: “${cell}” in ${headers[i]} is unclear. This import reads “${decimal}” as the decimal sign and “${group}” between thousands.`
-                : `Row ${n}: “${cell}” in ${headers[i]} is not a number.`,
-          );
+              ? [
+                  `Row ${n}: “${cell}” in ${col} has “${num.sign}” in it, a currency or word this import does not read. Amounts may carry AED or درهم, or CR or DR after them.`,
+                  `السطر ${n}: «${cell}» في العمود ${col} فيه «${num.sign}»، وهي عملة أو كلمة لا يقرؤها هذا الاستيراد. يجوز أن يرافق المبلغ AED أو درهم، أو CR أو DR بعده.`,
+                ]
+              : num.error === 'two_signs'
+                ? num.mark === 'CR'
+                  ? [
+                      `Row ${n}: “${cell}” in ${col} is unclear: brackets or a minus mean money out, but CR means money in. Keep only one: CR for money in, or brackets for money out.`,
+                      `السطر ${n}: «${cell}» في العمود ${col} غير واضح: القوسان أو علامة السالب تعني مبلغًا خارجًا، و CR تعني مبلغًا داخلًا. أبقِ واحدة منهما: CR لمبلغ داخل، أو القوسين لمبلغ خارج.`,
+                    ]
+                  : [
+                      `Row ${n}: “${cell}” in ${col} is unclear: it marks money out twice, with brackets or a minus and with DR. Keep only one of them.`,
+                      `السطر ${n}: «${cell}» في العمود ${col} غير واضح: فيه علامتان لمبلغ خارج، القوسان أو علامة السالب و DR. أبقِ واحدة منهما.`,
+                    ]
+                : num.error === 'decimal'
+                  ? xlsx
+                    ? [
+                        `Row ${n}: “${cell}” in ${col} is unclear. In an Excel file, a number kept as text is read with “.” as the decimal sign and “,” between thousands.`,
+                        `السطر ${n}: «${cell}» في العمود ${col} غير واضح. في ملف Excel يُقرأ الرقم المحفوظ نصًا بـ«.» فاصلةً عشرية و«,» بين الآلاف.`,
+                      ]
+                    : [
+                        `Row ${n}: “${cell}” in ${col} is unclear. This import reads “${decimal}” as the decimal sign and “${group}” between thousands.`,
+                        `السطر ${n}: «${cell}» في العمود ${col} غير واضح. يقرأ هذا الاستيراد «${decimal}» فاصلةً عشرية و«${group}» بين الآلاف.`,
+                      ]
+                  : [`Row ${n}: “${cell}” in ${col} is not a number.`, `السطر ${n}: «${cell}» في العمود ${col} ليس رقمًا.`];
+          throw new ImportFileError(en, ar);
+        }
         data[field] = num.value;
       } else if (c.type === 'date' || c.type === 'datetime') {
         const d = parseDate(cell, c.date_format || def.dateFormat, c.type === 'datetime');
-        if (cell && !d) throw new ImportFileError(`Row ${n}: “${cell}” in ${headers[i]} is not a date in the form ${c.date_format || def.dateFormat}.`);
+        if (cell && !d)
+          throw new ImportFileError(
+            `Row ${n}: “${cell}” in ${headers[i]} is not a date in the form ${c.date_format || def.dateFormat}.`,
+            `السطر ${n}: «${cell}» في العمود ${headers[i]} ليس تاريخًا بالصيغة ${c.date_format || def.dateFormat}.`,
+          );
         data[field] = d;
       } else data[field] = cell || null;
     }

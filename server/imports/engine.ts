@@ -15,13 +15,18 @@ import { ImportFileError, parseFile, type ParsedLine } from './parse.ts';
 import { dropStalePreviews, getImport, getRun, importsFor, insertRun, markCommitted, recentRuns } from './store.ts';
 import type { ImportDef, LineStatus, MatchRule } from './types.ts';
 
+/** A refusal, in English (the message) and Arabic; details are the rows behind it, in both languages too. */
 export class ImportError extends Error {
+  ar: string;
   status: number;
   details?: string[];
-  constructor(message: string, status = 400, details?: string[]) {
+  detailsAr?: string[];
+  constructor(message: string, ar: string, status = 400, details?: string[], detailsAr?: string[]) {
     super(message);
+    this.ar = ar;
     this.status = status;
     this.details = details;
+    this.detailsAr = detailsAr;
   }
 }
 
@@ -152,11 +157,11 @@ class Matcher {
 
 // ---- permissions -------------------------------------------------------------------------------------
 function usable(def: ImportDef | undefined, user: User): ImportDef {
-  if (!def) throw new ImportError('This import does not exist.', 404);
+  if (!def) throw new ImportError('This import does not exist.', 'هذا الاستيراد غير موجود.', 404);
   const e = entityFor(def.module, def.entity);
-  if (!e || !isInstalled(def.module)) throw new ImportError('The app this import fills is not installed.', 409);
-  if (!canWrite(user, e.classification, e.acl)) throw new ImportError(`${user.name} cannot add ${e.plural.en.toLowerCase()}.`, 403);
-  if (def.roles && !user.roles.some((r) => def.roles!.includes(r)) && !can(user, 'admin')) throw new ImportError(`Only ${def.roles.join(', ')} may run this import.`, 403);
+  if (!e || !isInstalled(def.module)) throw new ImportError('The app this import fills is not installed.', 'التطبيق الذي يملؤه هذا الاستيراد غير مثبّت.', 409);
+  if (!canWrite(user, e.classification, e.acl)) throw new ImportError(`${user.name} cannot add ${e.plural.en.toLowerCase()}.`, `لا صلاحية لدى ${user.name} لإضافة «${e.plural.ar || e.plural.en}».`, 403);
+  if (def.roles && !user.roles.some((r) => def.roles!.includes(r)) && !can(user, 'admin')) throw new ImportError(`Only ${def.roles.join(', ')} may run this import.`, `لا يشغّل هذا الاستيراد إلا: ${def.roles.join('، ')}.`, 403);
   return def;
 }
 export function importsForUser(user: User, module: string, entity: string) {
@@ -185,7 +190,7 @@ export async function preview(user: User, importId: string, file: { name: string
   try {
     parsed = await parseFile(def, file.name, file.buf);
   } catch (e) {
-    if (e instanceof ImportFileError) throw new ImportError(e.message, 422);
+    if (e instanceof ImportFileError) throw new ImportError(e.message, e.ar, 422);
     throw e;
   }
   const m = new Matcher(def, user);
@@ -208,9 +213,9 @@ export async function preview(user: User, importId: string, file: { name: string
 // ---- commit --------------------------------------------------------------------------------------------
 export function commit(user: User, runId: string) {
   const r = getRun(runId);
-  if (!r) throw new ImportError('This preview has expired. Choose the file again.', 404);
-  if (r.status !== 'preview') throw new ImportError('This file was already imported.', 409);
-  if (r.by !== user.id) throw new ImportError('Only the person who read the file can import it.', 403);
+  if (!r) throw new ImportError('This preview has expired. Choose the file again.', 'انتهت صلاحية هذه المعاينة. اختر الملف مرة أخرى.', 404);
+  if (r.status !== 'preview') throw new ImportError('This file was already imported.', 'استُورد هذا الملف من قبل.', 409);
+  if (r.by !== user.id) throw new ImportError('Only the person who read the file can import it.', 'لا يستورد الملف إلا من قرأه.', 403);
   const def = usable(getImport(r.import_id), user);
   const e = entityFor(def.module, def.entity)!;
   const lines = r.lines as ParsedLine[];
@@ -218,7 +223,7 @@ export function commit(user: User, runId: string) {
   const outcomes = lines.map((l) => m.outcome(l));
   // Check every line before writing any, so a bad file leaves nothing half-imported.
   const writes: { line: ParsedLine; o: Outcome; rule?: MatchRule; data: Record<string, any> }[] = [];
-  const problems: string[] = [];
+  const problems: { en: string; ar: string }[] = [];
   lines.forEach((line, i) => {
     const o = outcomes[i];
     if (o.status === 'duplicate') return;
@@ -229,10 +234,17 @@ export function commit(user: User, runId: string) {
     if (def.batchField) input[def.batchField] = r.file_name;
     if (o.target && rule?.link) input[rule.link] = o.target.id;
     const { data, errors } = validate(def.module, e, input, false);
-    if (errors.length) problems.push(`Row ${line.n}: ${errors.map((x) => x.en).join(' ')}`);
+    if (errors.length) problems.push({ en: `Row ${line.n}: ${errors.map((x) => x.en).join(' ')}`, ar: `السطر ${line.n}: ${errors.map((x) => x.ar || x.en).join(' ')}` });
     else writes.push({ line, o, rule, data });
   });
-  if (problems.length) throw new ImportError(`Nothing was imported: ${problems.length} ${problems.length === 1 ? 'line has' : 'lines have'} a problem.`, 422, problems.slice(0, 20));
+  if (problems.length)
+    throw new ImportError(
+      `Nothing was imported: ${problems.length} ${problems.length === 1 ? 'line has' : 'lines have'} a problem.`,
+      `لم يُستورد شيء: عدد البنود التي فيها مشكلة ${problems.length}.`,
+      422,
+      problems.slice(0, 20).map((p) => p.en),
+      problems.slice(0, 20).map((p) => p.ar),
+    );
   const actor: Actor = { kind: 'user', user };
   const created: RecordRow[] = [];
   const updated: string[] = [];
@@ -276,9 +288,9 @@ export function commit(user: User, runId: string) {
 // ---- matching by hand ---------------------------------------------------------------------------------
 function lineContext(user: User, lineId: string) {
   const line = getRecord(lineId);
-  if (!line || !canSee(user, line.classification, line.acl)) throw new ImportError('This line is not available.', 404);
+  if (!line || !canSee(user, line.classification, line.acl)) throw new ImportError('This line is not available.', 'هذا البند غير متاح.', 404);
   const def = importsFor(line.module, line.entity)[0];
-  if (!def) throw new ImportError('This record did not come from an import.', 404);
+  if (!def) throw new ImportError('This record did not come from an import.', 'لم يأتِ هذا السجل من استيراد.', 404);
   const rules = def.match.filter((x) => x.find && x.link);
   const own = rules.find((x) => matches(line.data, x.when));
   return { line, def, rules: own ? [own, ...rules.filter((x) => x !== own)] : rules, own };
@@ -324,13 +336,13 @@ export function candidates(user: User, lineId: string, ruleId?: string | null, q
 export function matchByHand(user: User, lineId: string, input: { targetId: string; rule?: string | null }) {
   const { line, def, rules } = lineContext(user, lineId);
   const sf = def.statusField;
-  if (sf && line.data[sf] !== 'unmatched') throw new ImportError('This line is already matched or does not need a match.', 409);
+  if (sf && line.data[sf] !== 'unmatched') throw new ImportError('This line is already matched or does not need a match.', 'هذا البند مربوط من قبل، أو لا يحتاج إلى ربط.', 409);
   const target = getRecord(String(input.targetId || ''));
-  if (!target || !canSee(user, target.classification, target.acl)) throw new ImportError('That record is not available.', 404);
+  if (!target || !canSee(user, target.classification, target.acl)) throw new ImportError('That record is not available.', 'ذلك السجل غير متاح.', 404);
   const rule = rules.find((x) => (input.rule ? x.id === input.rule : x.find!.module === target.module && x.find!.entity === target.entity));
-  if (!rule || rule.find!.module !== target.module || rule.find!.entity !== target.entity) throw new ImportError('This line cannot be matched to that kind of record.', 400);
+  if (!rule || rule.find!.module !== target.module || rule.find!.entity !== target.entity) throw new ImportError('This line cannot be matched to that kind of record.', 'لا يمكن ربط هذا البند بهذا النوع من السجلات.', 400);
   const m = new Matcher(def, user);
-  if (m.isLinked(target.id, rule.link)) throw new ImportError(`${target.title} is already matched to another line.`, 409);
+  if (m.isLinked(target.id, rule.link)) throw new ImportError(`${target.title} is already matched to another line.`, `«${target.title}» مربوط ببند آخر من قبل.`, 409);
   const actor: Actor = { kind: 'user', user };
   const e = entityFor(line.module, line.entity)!;
   const patch: Record<string, any> = { [rule.link!]: target.id };
