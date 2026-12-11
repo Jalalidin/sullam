@@ -841,7 +841,11 @@ assistant turn, redacted blocks go back as they came, and a failed tool result c
 Those are built in stages 1B and 2D.
 
 **Claude's thinking and Claude on the clouds (roadmap stage 2D, re-checked 26 Nov 2026).**
-- Current Claude models think by default, and within a tool-use turn "you must pass the thinking blocks
+- The Claude 5 family thinks when the request says nothing about thinking; Opus 4.8, 4.7, 4.6 and
+  Sonnet 4.6 think only when it sets `thinking: {type: "adaptive"}`, so Sullam sets it for them (and sends
+  no `temperature` with it), and Opus 4.5 and older are sent no thinking field (re-checked 11 Dec 2026).
+  Effort on those: Opus 4.7 and 4.8 `low` to `max` with `xhigh`, Opus 4.6 and Sonnet 4.6 `low`, `medium`,
+  `high`, `max`, Opus 4.5 `low` to `high`. Within a tool-use turn "you must pass the thinking blocks
   from the assistant message back to the API, complete and unmodified"
   ([Thinking](https://platform.claude.com/docs/en/build-with-claude/thinking)). Sullam did not, so Claude
   quietly stopped thinking after its first tool call. Each tool-calling turn is now kept as it came

@@ -1,7 +1,8 @@
 // Backups (stage 6D): a backup made from Settings holds the database and the stored files; seven are
 // kept; only an administrator makes or restores one; a copy whose activity record was changed is refused;
 // a restore is applied when Sullam starts again (here: a fresh process on the same data folder), keeps what
-// it replaced, and is recorded; an update that changes the database is preceded by a backup.
+// it replaced, and is recorded; an update that changes the database is preceded by a backup. A server
+// says it does not start itself again, and the page and the install guide say what that means.
 // Usage: SULLAM_DEMO_FAST=1 node --import tsx scripts/backup-check.mts
 import { spawnSync } from 'node:child_process';
 import fs from 'node:fs';
@@ -39,6 +40,7 @@ const filesIn = (p: string) => (fs.existsSync(p) ? fs.readdirSync(p, { recursive
 // 1. Nothing yet; only an administrator.
 const v0 = await as(ADMIN, 'GET', '/api/admin/backups');
 check('no backups at first, and backups are on', v0.backups.length === 0 && v0.on === true && v0.keep === 7, v0);
+check('a server that is not the desktop app says it does not start itself again', v0.restartsItself === false, v0.restartsItself);
 const noAdmin = await raw(ME, 'POST', '/api/admin/backups');
 check('only an administrator makes a backup', noAdmin.status === 403, noAdmin.status);
 
@@ -80,6 +82,7 @@ check('a copy can be saved elsewhere, and that is recorded', dl.status === 200 &
 await as(ME, 'PATCH', `/api/threads/${thread.threadId}`, { title: 'Renamed after the backup' });
 const asked = await as(ADMIN, 'POST', `/api/admin/backups/${good}/restore`);
 check('a restore is asked for and Sullam will restart to apply it', asked.ok === true && fs.existsSync(path.join(k.dir, 'restore-pending.json')), asked);
+check('the answer says nothing here starts Sullam again, so the page waits and says what to do', asked.restartsItself === false, asked);
 fs.rmSync(path.join(k.dir, 'files'), { recursive: true, force: true }); // a lost file, which the restore brings back
 const child = spawnSync(process.execPath, ['--import', 'tsx', new URL(import.meta.url).pathname], { env: { ...process.env, BACKUP_CHILD: '1', SULLAM_DATA_DIR: k.dir }, encoding: 'utf8', timeout: 120_000 });
 const m = child.stdout.match(/CHILD(.*)$/s);
@@ -88,5 +91,16 @@ check('at the next start the backup is in place: the later change is gone', r?.r
 check('stored files come back with it', (r?.files ?? 0) > 0, r?.files);
 check('what it replaced is kept as a backup of its own, and the record says so', r?.reasons.includes('before-restore') && r.restored.length === 1 && /kept as sullam-.*-before-restore\.db/.test(r.restored[0]), r);
 check('an update that changes the database is preceded by a backup', r?.reasons.includes('update'), r?.reasons);
+
+// 6. What a restore means on a server: the page warns before, the dialog can be closed and gives up waiting,
+//    and the install guide brings Sullam back with Docker's restart policy or systemd on the restart code.
+const { RESTART_CODE } = await import('../server/backup.ts');
+const read = (rel: string) => fs.readFileSync(new URL(`../${rel}`, import.meta.url), 'utf8');
+const page = read('web/pages/admin/Backups.tsx');
+check('the restore warning depends on whether Sullam starts itself again', /body: v\.data\?\.restartsItself\s*\?/.test(page) && /must be started again on the server/.test(page) && /ويجب تشغيله من جديد على الخادم/.test(page));
+check('the restore dialog can be closed and says what to do after two minutes', !/onClose=\{\(\) => \{\}\}/.test(page) && /onClose=\{closeRestoring\}/.test(page) && /RESTORE_LATE_MS = 2 \* 60_000/.test(page) && /has not come back after two minutes/.test(page) && /لم يعد سُلّم بعد دقيقتين/.test(page));
+const install = read('docs/INSTALL.md');
+check('the install guide restarts Sullam under systemd on the restart code', new RegExp(`RestartForceExitStatus=${RESTART_CODE}\\b`).test(install) && /Restart=on-failure/.test(install));
+check('every docker run line in the guide and the Dockerfile has a restart policy', [install, read('Dockerfile')].every((t) => (t.match(/docker run [^\n]*/g) || ['none']).every((l) => /--restart \S+/.test(l))));
 
 k.done('backup-check');

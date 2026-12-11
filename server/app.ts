@@ -59,6 +59,13 @@ export const securityHeaders: MiddlewareHandler = async (c, next) => {
     h.set('content-security-policy', `${pageCsp()}; ${frameAncestors()}`);
     h.set('cross-origin-opener-policy', 'same-origin');
   }
+  // What /api answers is a person's own (answers, transcripts, documents): the browser keeps none of it
+  // on disk, where the next person at a shared computer could find it, and no other site's page may load
+  // it. A route that sets its own keeps it: a file kept for a few minutes, the live event stream.
+  if (c.req.path.startsWith('/api/')) {
+    if (!h.has('cache-control')) h.set('cache-control', 'no-store');
+    if (!h.has('cross-origin-resource-policy')) h.set('cross-origin-resource-policy', 'same-origin');
+  }
 };
 app.use('*', securityHeaders);
 app.route('/', embedRouter);
