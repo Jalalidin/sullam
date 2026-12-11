@@ -38,7 +38,7 @@ import { argsObject } from './validate.ts';
 import { halt } from './decisions.ts';
 import { checkDone, repairNote } from './donecheck.ts';
 import { foldThread, handoffNote, keepVersion, sideContext, threadHistory, titleThread } from './upkeep.ts';
-import { clip, cutText, estimateTokens, isArabicChar } from './text.ts';
+import { clip, cutText, estimateTokens, isArabicChar, workName, WorkName } from './text.ts';
 // Parts moved to their own files (stage 9E); importers of harness.ts keep their names.
 export { answerQuestion, decideApproval, haltJob, lapse, mayDecide, placeOf, startLapses, stopJob, stopLapses } from './decisions.ts';
 export { cleanNext, cleanTitle, suggestNext, titleThread } from './upkeep.ts';
@@ -408,7 +408,7 @@ function finish(rt: Runtime, status: 'done' | 'failed' | 'stopped', patch: Parti
     subject: rt.job.id,
     deskId: rt.job.desk_id,
     jobId: rt.job.id,
-    summary: `${rt.job.title}: ${status}${status === 'stopped' && rt.stoppedBy ? ` by ${rt.stoppedBy}` : ''} after ${secs}s`,
+    summary: `${WorkName(rt.job)}: ${status}${status === 'stopped' && rt.stoppedBy ? ` by ${rt.stoppedBy}` : ''} after ${secs}s`,
     data: { status, steps: S.listSteps(rt.job.id).length, model: rt.job.alias?.name, dataClass: rt.dataClass },
   });
   publish(`job:${rt.job.id}`, 'job.done', jobBrief(rt.job));
@@ -716,7 +716,7 @@ async function runChat(rt: Runtime, hist: { msgs: ChatMessage[]; saved: number }
   let st: LoopState;
   try {
     setJob(rt, { status: 'running', started_at: new Date().toISOString() });
-    ledger({ actor: job.user_id, actorType: 'agent', action: 'job.started', subject: job.id, deskId: job.desk_id, jobId: job.id, summary: `${rt.user.name} started: ${job.title}`, data: { origin: job.origin, rung: rt.rung, attachments: rt.attachments.map((a) => a.id), ...(job.mandate?.skills?.length ? { skills: (job.mandate.skills as SkillBrief[]).map((s) => s.slug) } : {}) } });
+    ledger({ actor: job.user_id, actorType: 'agent', action: 'job.started', subject: job.id, deskId: job.desk_id, jobId: job.id, summary: `${rt.user.name} started: ${workName(job)}`, data: { origin: job.origin, rung: rt.rung, attachments: rt.attachments.map((a) => a.id), ...(job.mandate?.skills?.length ? { skills: (job.mandate.skills as SkillBrief[]).map((s) => s.slug) } : {}) } });
     for (const s of (job.mandate?.skills || []) as SkillBrief[])
       addStep(rt, { kind: 'note', verb: 'skill', title: `Using the “${s.name.en}” skill`, titleAr: `يستخدم مهارة «${s.name.ar || s.name.en}»`, detail: `/${s.slug}`, status: 'done' });
     const att = rt.attachments.length ? readAttachments(rt, aliasId) : { text: '', images: [] };
@@ -872,7 +872,7 @@ function continueAlone(rt: Runtime) {
       whenBusy: 'after',
     }).catch((e) => console.warn('[agent] could not carry on', (e as Error).message)),
   );
-  ledger({ actor: job.user_id, actorType: 'agent', action: 'job.continued', subject: job.id, jobId: job.id, summary: `${job.title}: reached its step limit; carries on by itself (${n + 1} of ${CONT_MAX})` });
+  ledger({ actor: job.user_id, actorType: 'agent', action: 'job.continued', subject: job.id, jobId: job.id, summary: `${WorkName(job)}: reached its step limit; carries on by itself (${n + 1} of ${CONT_MAX})` });
 }
 
 // ---- long work's claim that it is finished (stage 3B) ----------------------------------------------------
@@ -1846,7 +1846,7 @@ function takeSteers(rt: Runtime, st: LoopState) {
     Q.settle(q.id, 'steered', rt.job.id);
     settledWith(q.id, { status: 'steered', text: '' });
     // The record says that it happened, not what was said.
-    ledger({ actor: rt.job.user_id, actorType: 'user', action: 'job.steered', subject: rt.job.id, deskId: rt.job.desk_id, jobId: rt.job.id, summary: `${rt.user.name} added to the work in hand: ${rt.job.title}` });
+    ledger({ actor: rt.job.user_id, actorType: 'user', action: 'job.steered', subject: rt.job.id, deskId: rt.job.desk_id, jobId: rt.job.id, summary: `${rt.user.name} added to the work in hand: ${workName(rt.job)}` });
   }
   publishQueue(tid);
   checkpoint(rt, st);
@@ -2107,7 +2107,7 @@ function resumeJob(job: S.JobRow, saved: SavedState) {
       }
       if (working) {
         addStep(rt, { kind: 'note', verb: 'resume', title: 'Picked up where it stopped, after a restart', titleAr: 'استُكمل العمل من حيث توقف، بعد إعادة التشغيل', status: 'done' });
-        ledger({ actor: job.user_id, actorType: 'agent', action: 'job.resumed', subject: job.id, deskId: job.desk_id, jobId: job.id, summary: `Carried on after a restart: ${job.title}` });
+        ledger({ actor: job.user_id, actorType: 'agent', action: 'job.resumed', subject: job.id, deskId: job.desk_id, jobId: job.id, summary: `Carried on after a restart: ${workName(job)}` });
       }
       st.images = attachmentImages(rt, st.aliasId);
       setJob(rt, { status: 'running' });

@@ -585,7 +585,9 @@ function planMemory(query: string, tools: ToolSpec[], done: Done[]): { name: str
   if (has('forget_memory') && f) return { name: 'forget_memory', args: { about: f[1] } };
   if (has('remember') && askedToRemember(first)) {
     const text = noteFromSentence(first);
-    if (text) return { name: 'remember', args: { text } };
+    // The built-in model cannot tell a changed fact from a second one, so a related note is kept beside it
+    // (keep_both) and the reply says so; the person can change either under Memory.
+    if (text) return { name: 'remember', args: { text, keep_both: true } };
   }
   return null;
 }
@@ -597,7 +599,12 @@ function composeMemory(done: Done[], ar: boolean): string | null {
   if (d.name === 'remember') {
     if (/^Already in memory/.test(d.content)) return ar ? `هذا محفوظ في الذاكرة من قبل: «${quoted}».` : `That is already in memory: “${quoted}”`;
     if (!quoted) return d.content.replace(/ Tell the person.*$/, '');
-    return ar ? `سأتذكّر ذلك: «${quoted}»\n\nيمكنك رؤيته أو تغييره أو حذفه من [صفحة الذاكرة](#/memory).` : `I'll remember that: “${quoted}”\n\nYou can see, change or remove it under [Memory](#/memory).`;
+    const beside = d.content.match(/Kept beside a related note: "([^"]+)"/)?.[1];
+    if (beside)
+      return ar
+        ? `حفظت هذا في الذاكرة: «${quoted}»\n\nفي الذاكرة أيضًا ملاحظة قريبة: «${beside}». احتفظت بالاثنتين. إن كانت الجديدة تحل محل القديمة، فغيّر أو احذف القديمة من [صفحة الذاكرة](#/memory).`
+        : `I'll remember that: “${quoted}”\n\nMemory also has a related note: “${beside}”. Both are kept. If the new one replaces it, change or remove the old one under [Memory](#/memory).`;
+    return ar ? `حفظت هذا في الذاكرة: «${quoted}»\n\nيمكنك رؤيته أو تغييره أو حذفه من [صفحة الذاكرة](#/memory).` : `I'll remember that: “${quoted}”\n\nYou can see, change or remove it under [Memory](#/memory).`;
   }
   if (d.name === 'forget_memory') return quoted ? (ar ? `حذفته من الذاكرة: «${quoted}».` : `Removed from memory: “${quoted}”`) : ar ? 'لا توجد ملاحظة مطابقة في الذاكرة. لم يُحذف شيء.' : 'No note in memory matches that. Nothing was removed.';
   if (/^Memory is empty|^Nothing in memory/.test(d.content)) return ar ? 'الذاكرة فارغة. قل «تذكّر أنّ…» لأحفظ شيئًا.' : 'Memory is empty. Say “remember that …” and I will keep it.';

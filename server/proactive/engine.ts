@@ -4,6 +4,7 @@
 import { plainError } from '../errors.ts';
 import { contactOf } from '../modules/contact.ts';
 import { Cron } from 'croner';
+import { workingWeek } from '../calendar.ts';
 import { now, run } from '../db.ts';
 import { publish, subscribe } from '../events.ts';
 import { record as ledger } from '../ledger.ts';
@@ -546,7 +547,7 @@ function due() {
 export function scheduleBriefing() {
   briefingCron?.stop();
   const [hh, mm] = getSettings().briefing.split(':').map(Number);
-  briefingCron = new Cron(`${mm || 0} ${hh || 7} * * 1-5`, { timezone: 'Asia/Dubai', protect: true, unref: true }, () => {
+  briefingCron = new Cron(`${mm || 0} ${hh || 7} * * ${workingWeek().cron}`, { timezone: 'Asia/Dubai', protect: true, unref: true }, () => {
     try {
       sendBriefings();
     } catch (e) {
