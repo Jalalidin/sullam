@@ -1,4 +1,4 @@
-// The organisation's "How we use AI" notice (#291), shown once for each version an administrator publishes:
+// The organisation's "How we use AI" notice (issue 291), shown once for each version an administrator publishes:
 // at the next sign-in, or at once in a window that is open when it is published. "I have read it" keeps the
 // acknowledgement in the activity record; "Later" puts it off until Sullam is next opened. Settings → General
 // keeps a copy to read again. Both languages are one press apart, each in its own direction.

@@ -1,4 +1,4 @@
-// Settings → AI notice (#291): the organisation's "How we use AI" notice in English and Arabic, who has read
+// Settings → AI notice (issue 291): the organisation's "How we use AI" notice in English and Arabic, who has read
 // the version in force, and the optional labels on what Sullam writes. Publishing a changed text makes a new
 // version that everyone is shown at their next sign-in (shell/AiNotice.tsx); each person's acknowledgement is
 // kept in the activity record. The labels are off until turned on here, and never change who must agree to
