@@ -29,6 +29,16 @@ export const localToday = (at = new Date()) => {
   return `${date}, a ${at.toLocaleDateString('en-GB', { weekday: 'long' })} (${zone} time)`;
 };
 
+/** Today's Umm al-Qura (Hijri) date, in the same time zone as localToday so both name the same day, in one fixed
+ * English form: "2 Rajab 1448 AH (Umm al-Qura)". Empty when this Node has no Umm al-Qura calendar. */
+export const hijriToday = (at = new Date(), timeZone?: string) => {
+  const f = new Intl.DateTimeFormat('en-u-ca-islamic-umalqura-nu-latn', { timeZone, day: 'numeric', month: 'long', year: 'numeric' });
+  if (f.resolvedOptions().calendar !== 'islamic-umalqura') return '';
+  const parts = f.formatToParts(at);
+  const of = (type: string) => parts.find((p) => p.type === type)?.value || '';
+  return `${of('day')} ${of('month')} ${of('year')} AH (Umm al-Qura)`;
+};
+
 /** Where the person said they are (Settings → General), so "the weather" and "near me" mean there. */
 export function placeLine(userId: string) {
   const place = String(getSetting<Record<string, any>>(`prefs:${userId}`, {})?.place || '')

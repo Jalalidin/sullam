@@ -1374,6 +1374,17 @@ const liveIn = async (threadId: string) => (await as(ME, 'GET', `/api/threads/${
   const me = (await import('../server/auth.ts')).getUserById(ME)!;
   const spoken = contextParts({ user: me, job: { origin: 'chat', mandate: { spoken: true } } } as any).map((p) => p.label);
   check('a spoken request gets no answer-length line: it stays short', spoken.includes('spoken') && !spoken.includes('style'), spoken);
+
+  // Today's Umm al-Qura date rides with the request too (#295), counted in the same time zone as the Gregorian date.
+  const { hijriToday } = await import('../server/agent/runtime.ts');
+  const pinned = hijriToday(new Date('2026-12-11T12:00:00Z'), 'Asia/Dubai');
+  check('the Umm al-Qura date has one fixed form: 2026-12-11 is 2 Rajab 1448 AH', pinned === '2 Rajab 1448 AH (Umm al-Qura)', pinned);
+  const lateUtc = new Date('2026-12-10T21:00:00Z'); // already 11 December in Dubai, still 10 December in UTC
+  check('the Umm al-Qura date is counted in the given time zone', hijriToday(lateUtc, 'Asia/Dubai') === '2 Rajab 1448 AH (Umm al-Qura)' && hijriToday(lateUtc, 'UTC') === '1 Rajab 1448 AH (Umm al-Qura)', [hijriToday(lateUtc, 'Asia/Dubai'), hijriToday(lateUtc, 'UTC')]);
+  const todayLine = contextParts({ user: me, job: { origin: 'chat', mandate: {} } } as any).find((p) => p.label === 'today')?.lines[0] || '';
+  check('the request’s today line gives the Gregorian and the Umm al-Qura date', /^Today is \d{4}-\d{2}-\d{2}, a \w+ \(.+ time\); \d{1,2} \S.* \d{4} AH \(Umm al-Qura\)\./.test(todayLine) && todayLine.includes(`; ${hijriToday()}.`), todayLine);
+  check('the instructions hold no Hijri date', !/Umm al-Qura|\d{4} AH\b/.test(sysOf(c.jobId)));
+  check('the new message carries the Umm al-Qura date', /<request-context>[\s\S]*Today is [^\n]*AH \(Umm al-Qura\)[\s\S]*<\/request-context>/.test(mine), mine.slice(0, 300));
   await as(ME, 'PATCH', '/api/me/prefs', { answerLength: 'short' });
 }
 
