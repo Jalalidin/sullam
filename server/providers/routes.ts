@@ -174,7 +174,7 @@ export function modelRoutes() {
       const conn = saveConnection(draft);
       let alias: Alias | undefined;
       if (body.alias?.model || body.alias?.name) alias = saveAlias(readAlias({ ...body.alias, connectionId: conn.id }));
-      changed(c.get('user').id, 'models.connection.added', conn.id, `Connected ${conn.name} (${conn.kind}, ${conn.residency.replace(/-/g, ' ')}, up to ${conn.maxClass}).`, { kind: conn.kind, residency: conn.residency, maxClass: conn.maxClass, alias: alias?.id });
+      changed(c.get('user').id, 'models.connection.added', conn.id, `Connected ${conn.name} (${conn.kind}, ${conn.residency.replace(/-/g, ' ')}, up to ${conn.maxClass}).`, { kind: conn.kind, residency: conn.residency, maxClass: conn.maxClass, alias: alias?.id, isDefault: alias?.isDefault === true });
       return c.json({ connection: safeConnection(getConnection(conn.id)!), alias }, 201);
     } catch (e) {
       return fail(c, e);

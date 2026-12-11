@@ -280,7 +280,6 @@ button.att-tile { cursor: pointer; }
 .att-table-tab { flex: none; padding: 4px 10px; border: 1px solid var(--line); border-radius: var(--r-s); background: var(--surface); color: var(--ink-2); font-size: var(--fs-small); cursor: pointer; }
 .att-table-tab.on { border-color: var(--accent); color: var(--ink); background: var(--surface-2); }
 .att-table-scroll { max-height: min(62vh, 560px); overflow: auto; border: 1px solid var(--line); border-radius: var(--r-s); background: var(--surface); }
-.att-table-scroll:focus-visible { outline: none; box-shadow: var(--focus); }
 .att-table table { border-collapse: separate; border-spacing: 0; font-size: var(--fs-small); min-width: 100%; }
 .att-table th, .att-table td { padding: 5px 10px; border-bottom: 1px solid var(--line); border-inline-end: 1px solid var(--line); text-align: start; white-space: nowrap; max-width: 260px; overflow: hidden; text-overflow: ellipsis; }
 .att-table th { position: sticky; top: 0; background: var(--surface-2); color: var(--ink); font-weight: 600; }

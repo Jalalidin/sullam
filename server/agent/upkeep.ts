@@ -117,9 +117,12 @@ export async function foldThread(threadId: string, aliasId: string | null) {
         release();
       }
       if (!text) return;
-      // Another fold got there first: keep its result.
-      if ((S.getThreadSummary(threadId)?.upto_seq ?? 0) !== from) return;
-      S.setThreadSummary(threadId, fold[fold.length - 1].seq, capText(text, 6000), (sum?.covered || 0) + fold.reduce((n, m) => n + m.content.length, 0));
+      // While the model wrote, the person may have edited an earlier message (which removes what follows
+      // it) or deleted the conversation, or another fold got there first. Then this summary read messages
+      // that are gone, so it is not kept; the next round reads the conversation as it is now and folds
+      // that, if it is still long.
+      const last = fold[fold.length - 1];
+      if (!S.saveFold(threadId, from, { id: last.id, seq: last.seq }, capText(text, 6000), (sum?.covered || 0) + fold.reduce((n, m) => n + m.content.length, 0))) continue;
     }
   } catch {
     /* the conversation is resent as it is; the fold is tried again after the next answer */
