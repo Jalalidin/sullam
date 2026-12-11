@@ -242,7 +242,7 @@ await raw(ME, 'PATCH', '/api/resident/prefs', { quiet: { on: false }, dailyCap: 
   const badWatch = await raw(ME, 'POST', '/api/resident/goals', { title: 'x', brief: 'x', when: { kind: 'watch' } });
   check('a goal needs a name, a valid time and, when it watches, something to watch', noName.status === 400 && badWhen.status === 400 && /07:30/.test(badWhen.body.error) && badWatch.status === 400, [noName, badWhen, badWatch]);
   const g = await goal({ title: 'Morning brief', brief: 'Tell me what matters today [R:report]', when: { kind: 'weekdays', at: '07:30' }, quiet: false });
-  check('a weekday goal says when it runs, in both languages, and when it runs next', g.whenText.en === 'Weekdays at 07:30' && g.whenText.ar.includes('07:30') && !!g.next && g.version === 1, g);
+  check('a weekday goal says when it runs, in both languages, and when it runs next', g.whenText.en === 'Weekdays (Monday to Friday) at 07:30' && g.whenText.ar === 'أيام العمل (من الاثنين إلى الجمعة) الساعة 07:30' && !!g.next && g.version === 1, g);
   const p = await raw(ME, 'PATCH', `/api/resident/goals/${g.id}`, { title: 'Morning brief!' });
   check('a change makes a new version', p.status === 200 && p.body.goal.version === 2, p.body);
   const theirs = await raw(OTHER, 'PATCH', `/api/resident/goals/${g.id}`, { title: 'mine now' });

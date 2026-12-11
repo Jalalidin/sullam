@@ -115,6 +115,7 @@ export interface Meta {
   egressAllowed: boolean;
   systems?: MetaSystem[];
   groups?: Record<string, Bi>;
+  weekend?: number[]; // the working calendar's weekend (0 = Sunday), so "every working day" names the right days
 }
 export interface RoutineList {
   routines: Brief[];
@@ -214,6 +215,7 @@ export function ctxFrom(meta: Meta | null): DescribeCtx {
       return d && o ? { system: d.name, operation: o.name, mode: d.mode } : undefined;
     },
     group: (id) => meta?.groups?.[id],
+    weekend: meta?.weekend,
   };
 }
 
@@ -228,7 +230,7 @@ export function useDescribe(meta: Meta | null) {
       trigger: (t: Trigger) => describeTrigger(t, ctx, lang),
       check: (list: Condition[], t: Trigger) => describeConditions(list, ctx.entity(t.module, t.entity), lang, fmt),
       step: (s: Step, t: Trigger) => describeStep(s, ctx, t, lang, fmt),
-      cron: (c?: string) => describeCron(c, lang),
+      cron: (c?: string) => describeCron(c, lang, ctx.weekend),
       target: (to: string | undefined, fallback: 'assignee' | 'owner' = 'assignee') => describeTarget(to, ctx, lang, fallback),
     };
   }, [meta, lang, money]);

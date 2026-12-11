@@ -7,6 +7,7 @@ import { useExamples } from '../../lib/session.tsx';
 import { Dropdown, Field, Icon, Seg, Switch, cx } from '../../ui/index.tsx';
 import { STEP_TYPES, type ApprovalMode, type Op } from '../../../server/routines/types.ts';
 import { cronValid } from '../../../server/routines/describe.ts';
+import { workingDaysCron } from '../../../server/workweek.ts';
 import { STEP_TEXT, TRIGGER_TEXT, entKey, findEntity, readableFields, useDescribe, type Bi, type Condition, type Meta, type MetaEntity, type MetaField, type Step, type StepType, type Trigger, type TriggerType } from './shared.tsx';
 
 const asBi = (v: Bi | string | undefined | null): Bi => (typeof v === 'string' ? { en: v } : v || { en: '' });
@@ -68,7 +69,8 @@ function ListSelect({ meta, value, onChange, optional }: { meta: Meta; value: st
 }
 
 // ---- When -------------------------------------------------------------------------------------
-const PRESETS = ['0 8 * * 1-5', '0 7 * * *', '0 7 * * 0', '0 9 1 * *', '0 * * * *'];
+/** The repeat choices offered; the first is every working day of the calendar's week, and it is the default. */
+const presetsFor = (weekend?: number[]) => [`0 8 * * ${workingDaysCron(weekend)}`, '0 7 * * *', '0 7 * * 0', '0 9 1 * *', '0 * * * *'];
 
 export function TriggerEditor({ value, onChange, meta }: { value: Trigger; onChange: (t: Trigger) => void; meta: Meta }) {
   const { t, tx } = useI18n();
@@ -76,6 +78,7 @@ export function TriggerEditor({ value, onChange, meta }: { value: Trigger; onCha
   const d = useDescribe(meta);
   const ent = findEntity(meta, value.module, value.entity);
   const sf = ent?.fields.find((f) => f.id === (ent.statusField || 'status'));
+  const presets = presetsFor(meta.weekend);
   const set = (patch: Partial<Trigger>) => {
     const next: any = { ...value, ...patch };
     for (const k of Object.keys(next)) if (next[k] === undefined || next[k] === '') delete next[k];
@@ -86,7 +89,7 @@ export function TriggerEditor({ value, onChange, meta }: { value: Trigger; onCha
     const first = meta.entities[0];
     const base = { module: value.module || (type === 'event' ? first?.module : undefined), entity: value.entity || (type === 'event' ? first?.entity : undefined) };
     if (type === 'event') onChange({ type, ...base, on: 'created' });
-    else if (type === 'schedule') onChange({ type, ...base, cron: value.cron || '0 8 * * 1-5' });
+    else if (type === 'schedule') onChange({ type, ...base, cron: value.cron || presets[0] });
     else onChange({ type, ...base });
   };
   const valid = cronValid(value.cron);
@@ -145,7 +148,7 @@ export function TriggerEditor({ value, onChange, meta }: { value: Trigger; onCha
         <>
           <Block label={t('Repeat', 'التكرار')}>
             <div className="rt-chips">
-              {PRESETS.map((p) => (
+              {presets.map((p) => (
                 <button key={p} type="button" className={cx('rt-chip', value.cron === p && 'on')} onClick={() => set({ cron: p })}>
                   {d.cron(p)}
                 </button>

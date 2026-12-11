@@ -4,6 +4,7 @@
 // asks; every change can be undone (routes.ts). Results are outside text (server/agent/outside.ts): they
 // are read as information, never as instructions. In the deferred tier, offered only once switched on.
 import { registerTool, type ToolDef, type ToolResult } from '../agent/tools.ts';
+import { workingWeek } from '../calendar.ts';
 import { addDays, localOf, localToDate } from '../resident/when.ts';
 import { blockedText, macFor, noteScript, APP_NAME } from './access.ts';
 import { MacError, TOO_LARGE_SUMMARY, mac, type MacKind } from './helper.ts';
@@ -75,14 +76,14 @@ interface Ev {
 const evLine = (e: Ev) =>
   `- ${e.allDay ? `${day(e.start).replace(/ \d{2}:\d{2}$/, '')} (all day)` : `${day(e.start)}–${localOf(e.end).time}`} · ${clip(e.title || '(no title)', 120)}${e.location ? ` · ${clip(e.location, 60)}` : ''} · ${e.calendar}${e.repeats ? ' · repeats' : ''}${e.others ? ` · with ${e.others} other${e.others === 1 ? '' : 's'}` : ''} (id ${e.id}${e.occ && e.repeats ? `, occ ${e.occ.slice(0, 16)}` : ''})`;
 
-/** Free time between events, working hours 09:00 to 18:00 on weekdays, in slots of 30 minutes or more. */
+/** Free time between events, working hours 09:00 to 18:00 on working days (the calendar's weekend is skipped), in slots of 30 minutes or more. */
 function freeTime(events: Ev[], from: Date, to: Date) {
   const out: string[] = [];
   const busy = events.filter((e) => !e.allDay).map((e) => [new Date(e.start).getTime(), new Date(e.end).getTime()] as const);
   // Day by day on the calendar, not 24 hours at a time, so a day when the clocks change is not seen twice.
   for (let date = localOf(from).date; localToDate(`${date}T00:00`)! < to && out.length < 30; date = addDays(date, 1)) {
     const wd = new Date(`${date}T12:00:00Z`).getUTCDay();
-    if (wd === 0 || wd === 6) continue;
+    if (workingWeek().weekend.includes(wd)) continue;
     let t = Math.max(localToDate(`${date}T09:00`)!.getTime(), Date.now());
     const end = localToDate(`${date}T18:00`)!.getTime();
     for (const [s, e] of [...busy.filter(([s, e]) => e > t && s < end), [end, end] as const].sort((a, b) => a[0] - b[0])) {

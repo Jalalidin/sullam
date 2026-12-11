@@ -6,7 +6,7 @@ import { marked } from 'marked';
 import DOMPurify from 'dompurify';
 import { useEffect, useLayoutEffect, useRef, useState, useSyncExternalStore, type MouseEvent } from 'react';
 import { createPortal } from 'react-dom';
-import { isArabic, useI18n } from '../lib/i18n.tsx';
+import { textLang, useI18n } from '../lib/i18n.tsx';
 import { isDesktop, openOutside } from '../lib/desktop.ts';
 import { ICONS } from './icon-set.ts';
 import { useCitePeek } from './cite-peek.tsx';
@@ -496,9 +496,11 @@ export function Markdown({ text, citeCount = 0, onCite, cites, className, autoDi
       openOutside(a.href);
     }
   };
+  // An answer in the other language carries its own direction and language, so a screen reader switches voice.
+  const own = autoDir ? textLang(text) : undefined;
   return (
     <>
-      <div className={`md ${className || ''}`} dir={autoDir ? (isArabic(text) ? 'rtl' : 'ltr') : undefined} onClick={onClick} ref={ref} {...peek.handlers} />
+      <div className={`md ${className || ''}`} dir={own?.dir} lang={own?.lang} onClick={onClick} ref={ref} {...peek.handlers} />
       {slots.map((s) => createPortal(<CopyCode slot={s} />, s, slotKey(s)))}
       {peek.node}
     </>

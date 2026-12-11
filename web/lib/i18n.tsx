@@ -99,9 +99,9 @@ export function I18nProvider({ children, initial }: { children: ReactNode; initi
 
 export const useI18n = () => useContext(Ctx);
 
-/** Detects whether a string is mostly Arabic, so mixed threads can align each message to its own language. */
-export function isArabic(s: string | null | undefined) {
-  if (!s) return false;
+/** The language most of a string's letters are in, or undefined when it has no Arabic or Latin letters at all. */
+function letterLang(s: string | null | undefined): Lang | undefined {
+  if (!s) return undefined;
   // Counted in one pass without building lists: an answer being written asks on every paint.
   let ar = 0;
   let lat = 0;
@@ -110,5 +110,22 @@ export function isArabic(s: string | null | undefined) {
     if (c >= 0x0600 && c <= 0x06ff) ar++;
     else if ((c >= 65 && c <= 90) || (c >= 97 && c <= 122)) lat++;
   }
-  return ar > lat;
+  return ar > lat ? 'ar' : lat > 0 ? 'en' : undefined;
+}
+
+/** Detects whether a string is mostly Arabic, so mixed threads can align each message to its own language. */
+export const isArabic = (s: string | null | undefined) => letterLang(s) === 'ar';
+
+/**
+ * The direction and the language of a text in either language, for the element that shows it:
+ * `<div {...textLang(s)}>`. `dir` lays it out; `lang` lets a screen reader read it in the right voice and
+ * braille table (WCAG 3.1.2), so an Arabic answer on an English screen is not read by an English voice.
+ * Both are always set together (scripts/check-style.mts fails on a dir worked out from isArabic alone).
+ * `lang` is set even when it matches the page, because an element in the other language around it would
+ * otherwise lend it the wrong one. A text with no letters (a number, a date) gets no `lang`, so it keeps
+ * the language around it, and the direction `neutral`.
+ */
+export function textLang(s: string | null | undefined, neutral: 'ltr' | 'rtl' = 'ltr'): { dir: 'ltr' | 'rtl'; lang?: Lang } {
+  const lang = letterLang(s);
+  return { dir: lang === 'ar' ? 'rtl' : lang === 'en' ? 'ltr' : neutral, lang };
 }

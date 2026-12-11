@@ -8,6 +8,7 @@ import { toApp } from './parent.ts';
 import { config, rootDir } from './config.ts';
 import { db, now } from './db.ts';
 import { RESTART_CODE, onRestart } from './backup.ts';
+import { KEY_MISMATCH_CODE, SecretKeyMismatch } from './key-check.ts';
 import { killAllLocal, runningLocal } from './agents/acpClient.ts';
 import { stopModelHelpers } from './kb/modelHost.ts';
 import { stopEngine as stopRoutines } from './routines/engine.ts';
@@ -85,6 +86,13 @@ async function main() {
 }
 
 main().catch((e) => {
+  if (e instanceof SecretKeyMismatch) {
+    // A wrong secrets key is a setting to fix, not a crash: its message alone says which, and its own exit code
+    // lets the desktop app say so in its window. The exit waits for the write, which on a pipe (the desktop
+    // app's server.log) may finish later.
+    process.stderr.write(`[sullam] ${e.message}\n`, () => process.exit(KEY_MISMATCH_CODE));
+    return;
+  }
   console.error(e);
   process.exit(1);
 });
