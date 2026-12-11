@@ -106,7 +106,8 @@ remove stays removed. `bootstrapModels: false` switches all of this off.
 **Personal accounts.** People can also add their own API key in **Admin → My AI accounts**.
 Personal connections are limited to Internal data. They must use an https address on the public
 internet: addresses inside the organisation's network are for IT only, and cloud metadata
-addresses are never called by anyone. IT can allow named hosts with `SULLAM_PERSONAL_HOSTS`.
+addresses are never called by anyone. IT can allow named hosts with `SULLAM_PERSONAL_HOSTS`
+(`personalHosts` in the config file).
 
 **Personal AI subscriptions (desktop app).** Providers let a person's own plan be used only by an
 app on that person's own computer, so these options appear in the desktop app's **My AI
@@ -232,49 +233,55 @@ rather than `npm start`, so systemd sees Sullam's own exit code.
 1. On a connected machine, run `npm run models:fetch` to download the optional search models into
    `models/`. It honours `HF_TOKEN`, `HF_ENDPOINT` (for a mirror) and `SULLAM_MODELS_DIR`.
 2. Copy the folder, together with `node_modules` or the Docker image, into the closed network.
-3. Set `SULLAM_EGRESS=local-only`. Sullam then only calls loopback and private addresses. You can
-   add exceptions with `SULLAM_EGRESS_ALLOW=llm.gateway.internal`.
+3. Set `SULLAM_EGRESS=local-only` (`egress: local-only` in the config file). Sullam then only calls
+   loopback and private addresses; names ending in `.internal`, `.lan`, `.local` or `.localhost`
+   count as private. You can add exceptions with `egressAllow: [llm.gateway.example.gov]` in the
+   config file, or `SULLAM_EGRESS_ALLOW=llm.gateway.example.gov`.
 
 Without the models folder, search uses a built-in keyword-and-hash method and still works.
 
 ## Configuration
 
 Copy `sullam.config.example.yaml` to `sullam.config.yaml`, or point `SULLAM_CONFIG` at another
-path. Every value can also be set with an environment variable:
+path. Every value in the file can also be set with an environment variable, which wins when both are
+set. Lists (`egressAllow`, `personalHosts`, `linkAllow`,
+`embedOrigins`) are YAML lists in the file and comma-separated in the environment. A few settings are
+read from the environment only: secrets and the setup code are kept out of a file that is often under
+change control, and the rest are for one computer or for tests.
 
-| Variable | Default | Meaning |
-|---|---|---|
-| `SULLAM_TENANT_ID`, `SULLAM_TENANT_NAME` | `demo`, `Your organisation` | Organisation identity |
-| `SULLAM_HOST` | `127.0.0.1` | Use `0.0.0.0` inside a container |
-| `PORT` or `SULLAM_PORT` | `4310` | Listening port. `PORT` wins when both are set |
-| `SULLAM_PUBLIC_URL` | `http://localhost:` and the port | The address people type: SSO callbacks, MCP and A2A cards, links in messages. An `https://` address makes the sign-in cookie Secure and turns on HSTS (browsers then insist on https for a year), so use it only behind a proxy that serves https |
-| `SULLAM_DATA_DIR` | `data` | Database, uploads and the secrets key. Back this folder up. |
-| `SULLAM_PACK_DIR` | `packs/starter` | The organisation's pack (`packs/demo-municipal` is the demonstration) |
-| `SULLAM_MODELS_DIR` | `models` | Optional local search models |
-| `SULLAM_EMBED_MODEL` | | Pins one text embedding model |
-| `SULLAM_AUTH_MODE` | `auto` | `auto`, `password`, `oidc`, `demo` or `both` |
-| `SULLAM_PLAN_SIGNIN` | on in the desktop app | `1` lets each person use their own Claude, ChatGPT or Grok plan through that vendor's tool on this computer |
-| `SULLAM_SETUP_CODE` | generated | Code asked for on first run when the server is reachable from other computers |
-| `SULLAM_MCP_LOCAL` | on in the desktop app | `1` allows connectors that run a command on this computer; `0` switches them off |
-| `SULLAM_MCP_IDLE_S` | `600` | Seconds a connector on this computer may sit unused before it is stopped |
-| `SULLAM_MAX_UPLOAD_MB` | `200` | Largest file upload accepted |
-| `SULLAM_EGRESS` | `open` | `open` or `local-only` |
-| `SULLAM_SECRET` | generated | Key that encrypts stored API keys and client secrets, in place of `dataDir/.secret.key`. `base64:<content of .secret.key>` moves the file's key here unchanged; any other value is a passphrase. A key that cannot open what the data folder keeps stops the start with a message naming the setting |
-| `SULLAM_SECRET_ACCEPT` | | When the earlier key is lost: the fingerprint that the wrong-key message gives for the new key. The start then uses that key, which opens none of the stored secrets, so they must be entered again. It accepts only the key it names, and is ignored once that key is in use: remove it then |
-| `SULLAM_PROACTIVITY` | `autonomous` | Most initiative allowed: `off`, `suggest` or `autonomous` |
-| `SULLAM_PROACTIVITY_CAP` | `draft` | Highest rung Sullam may reach on its own: `suggest` or `draft` |
-| `SULLAM_SELF_IMPROVE` | `true` | Whether Sullam may propose lessons and tuning at all |
-| `SULLAM_LINK_ALLOW` | | Internal hosts pasted links may open, e.g. `intranet.example,*.wiki.example` |
-| `SULLAM_EMBED_ORIGINS` | | Sites allowed to show Sullam in a panel inside their own pages, e.g. `https://leasing.example.com` |
-| `SULLAM_EGRESS_ALLOW` | | Hosts allowed even with `local-only` egress (also the only way to allow a metadata address) |
-| `SULLAM_PERSONAL_HOSTS` | | Hosts personal model accounts may use even though they are not public https addresses |
-| `SULLAM_TOKEN_SAVER` | `true` | Trim what the agent resends each turn and let vendors cache the stable start of each request |
-| `SULLAM_MAX_JOBS_PER_PERSON` | `3` | Jobs one person can have working at once (`0` = no limit). Workflows and jobs waiting for an answer do not count |
-| `SULLAM_MAX_MODEL_CALLS` | `8` | Model requests running at once across everyone (`0` = no limit); the rest wait in line |
-| `SULLAM_MAX_TURNS` | `20` | Model turns one job may take before it must answer (2 to 40) |
-| `SULLAM_WAIT_DAYS` | `14` | A job waiting for a person's answer is stopped after this many days (`0` = never) |
-| `SULLAM_LOCAL_AGENTS` | `true` | Whether local agents declared under `agents.local` may run at all |
-| `SULLAM_OCR`, `SULLAM_SPEECH` | | Set to `off` to switch text recognition or speech-to-text off regardless of Admin |
-| `SULLAM_SPEECH_MODEL` | | Pins one Whisper folder, e.g. `onnx-community/whisper-small` |
-| `SULLAM_FFMPEG` | `ffmpeg` | Path to ffmpeg, which built-in speech-to-text uses to read recordings other than WAV |
-| `SULLAM_VOICE_LIVE_BASE` | the provider's address | For tests only: where a realtime call connects (`scripts/trial/fake-live.mjs` is a stand-in that runs on this computer) |
+| Variable | Config file | Default | Meaning |
+|---|---|---|---|
+| `SULLAM_TENANT_ID`, `SULLAM_TENANT_NAME` | `tenant.id`, `tenant.name` | `demo`, `Your organisation` | Organisation identity |
+| `SULLAM_HOST` | `server.host` | `127.0.0.1` | Use `0.0.0.0` inside a container |
+| `PORT` or `SULLAM_PORT` | `server.port` | `4310` | Listening port. `PORT` wins when both are set |
+| `SULLAM_PUBLIC_URL` | `server.publicUrl` | `http://localhost:` and the port | The address people type: SSO callbacks, MCP and A2A cards, links in messages. An `https://` address makes the sign-in cookie Secure and turns on HSTS (browsers then insist on https for a year), so use it only behind a proxy that serves https |
+| `SULLAM_DATA_DIR` | `dataDir` | `data` | Database, uploads and the secrets key. Back this folder up. |
+| `SULLAM_PACK_DIR` | `packDir` | `packs/starter` | The organisation's pack (`packs/demo-municipal` is the demonstration) |
+| `SULLAM_MODELS_DIR` | `modelsDir` | `models` | Optional local search models |
+| `SULLAM_EMBED_MODEL` | `embedModel` | | Pins one text embedding model |
+| `SULLAM_AUTH_MODE` | `auth.mode` | `auto` | `auto`, `password`, `oidc`, `demo` or `both` |
+| `SULLAM_PLAN_SIGNIN` | environment only | on in the desktop app | `1` lets each person use their own Claude, ChatGPT or Grok plan through that vendor's tool on this computer |
+| `SULLAM_SETUP_CODE` | environment only | generated | Code asked for on first run when the server is reachable from other computers |
+| `SULLAM_MCP_LOCAL` | `mcp.local` (`true` or `false`) | on in the desktop app | `1` (`true`) allows connectors that run a command on this computer; `0` (`false`) switches them off |
+| `SULLAM_MCP_IDLE_S` | environment only | `600` | Seconds a connector on this computer may sit unused before it is stopped |
+| `SULLAM_MAX_UPLOAD_MB` | `maxUploadMb` | `200` | Largest file upload accepted, in MB. A value that is not a whole number (`200MB`) logs a warning and `200` is used |
+| `SULLAM_EGRESS` | `egress` | `open` | `open` or `local-only` |
+| `SULLAM_SECRET` | environment only | generated | Key that encrypts stored API keys and client secrets, in place of `dataDir/.secret.key`. `base64:<content of .secret.key>` moves the file's key here unchanged; any other value is a passphrase. A key that cannot open what the data folder keeps stops the start with a message naming the setting |
+| `SULLAM_SECRET_ACCEPT` | environment only | | When the earlier key is lost: the fingerprint that the wrong-key message gives for the new key. The start then uses that key, which opens none of the stored secrets, so they must be entered again. It accepts only the key it names, and is ignored once that key is in use: remove it then |
+| `SULLAM_PROACTIVITY` | `proactivity.mode` | `autonomous` | Most initiative allowed: `off`, `suggest` or `autonomous` |
+| `SULLAM_PROACTIVITY_CAP` | `proactivity.cap` | `draft` | Highest rung Sullam may reach on its own: `suggest` or `draft` |
+| `SULLAM_SELF_IMPROVE` | `proactivity.selfImprove` | `true` | Whether Sullam may propose lessons and tuning at all |
+| `SULLAM_LINK_ALLOW` | `linkAllow` | | Internal hosts pasted links may open, e.g. `intranet.example,*.wiki.example` |
+| `SULLAM_EMBED_ORIGINS` | `embedOrigins` | | Sites allowed to show Sullam in a panel inside their own pages, e.g. `https://leasing.example.com` |
+| `SULLAM_EGRESS_ALLOW` | `egressAllow` | | Hosts allowed even with `local-only` egress (also the only way to allow a metadata address) |
+| `SULLAM_PERSONAL_HOSTS` | `personalHosts` | | Hosts personal model accounts may use even though they are not public https addresses |
+| `SULLAM_TOKEN_SAVER` | `agentLoop.tokenSaver` | `true` | Trim what the agent resends each turn and let vendors cache the stable start of each request |
+| `SULLAM_MAX_JOBS_PER_PERSON` | `agentLoop.maxJobsPerPerson` | `3` | Jobs one person can have working at once (`0` = no limit). Workflows and jobs waiting for an answer do not count |
+| `SULLAM_MAX_MODEL_CALLS` | `agentLoop.maxModelCalls` | `8` | Model requests running at once across everyone (`0` = no limit); the rest wait in line |
+| `SULLAM_MAX_TURNS` | `agentLoop.maxTurns` | `20` | Model turns one job may take before it must answer (2 to 40) |
+| `SULLAM_WAIT_DAYS` | `agentLoop.waitDays` | `14` | A job waiting for a person's answer is stopped after this many days (`0` = never) |
+| `SULLAM_LOCAL_AGENTS` | `agents.allowLocal` | `true` | Whether local agents declared under `agents.local` may run at all |
+| `SULLAM_OCR`, `SULLAM_SPEECH` | `reading.ocr`, `reading.speech` | | Set to `off` to switch text recognition or speech-to-text off regardless of Admin |
+| `SULLAM_SPEECH_MODEL` | environment only | | Pins one Whisper folder, e.g. `onnx-community/whisper-small` |
+| `SULLAM_FFMPEG` | environment only | `ffmpeg` | Path to ffmpeg, which built-in speech-to-text uses to read recordings other than WAV |
+| `SULLAM_VOICE_LIVE_BASE` | environment only | the provider's address | For tests only: where a realtime call connects (`scripts/trial/fake-live.mjs` is a stand-in that runs on this computer) |

@@ -2,14 +2,14 @@
 //   <script src="https://<this server>/embed.js" data-system="Leasing System" defer></script>
 // and a Sullam button appears; it opens a side panel (this same app, in a frame) that knows what the
 // person has on screen. The panel is the signed-in person's own Sullam: same access, same trust rules,
-// same ledger. Only the origins named in SULLAM_EMBED_ORIGINS may frame it.
+// same ledger. Only the origins named in SULLAM_EMBED_ORIGINS (embedOrigins in the config file) may frame it.
 import { Hono } from 'hono';
+import { config } from './config.ts';
 
 /** Origins allowed to show Sullam in a frame ("https://leasing.example.com, http://localhost:4400"). */
 export const embedOrigins = () =>
-  (process.env.SULLAM_EMBED_ORIGINS || '')
-    .split(',')
-    .map((s) => s.trim().replace(/\/+$/, ''))
+  config.embedOrigins
+    .map((s) => s.replace(/\/+$/, ''))
     .filter((s) => /^https?:\/\/[^\s/]+$/i.test(s));
 
 /** The frame-ancestors part of the page's content-security policy. */

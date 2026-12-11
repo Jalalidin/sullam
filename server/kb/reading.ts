@@ -28,9 +28,9 @@ export const READING_DEFAULTS: ReadingSettings = { ocr: 'builtin', ocrLangs: ['a
 
 export function readingSettings(): ReadingSettings {
   const s = { ...READING_DEFAULTS, ...getKv<Partial<ReadingSettings>>('kb.reading', {}) };
-  // Tests and air-gapped demos can switch an engine off without touching the database.
-  if (process.env.SULLAM_OCR === 'off') s.ocr = 'off';
-  if (process.env.SULLAM_SPEECH === 'off') s.speech = 'off';
+  // The server's environment or config file can switch an engine off without touching the database.
+  if (config.reading.ocrOff) s.ocr = 'off';
+  if (config.reading.speechOff) s.speech = 'off';
   return s;
 }
 

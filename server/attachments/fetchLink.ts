@@ -1,8 +1,9 @@
 // Reads a web address a person pasted. Their links are untrusted input: the address must pass the
 // installation's outbound rule (integrations/egress.ts) and may not reach this machine or the
 // internal network (cloud metadata, admin consoles, databases) unless an administrator listed the
-// host in SULLAM_LINK_ALLOW. Every redirect is checked again, and the IP is checked when the
-// connection opens, so a name cannot resolve to a public address first and an internal one later.
+// host in SULLAM_LINK_ALLOW (linkAllow in the config file). Every redirect is checked again, and the
+// IP is checked when the connection opens, so a name cannot resolve to a public address first and an
+// internal one later.
 import http from 'node:http';
 import https from 'node:https';
 import dns from 'node:dns';
@@ -11,6 +12,7 @@ import path from 'node:path';
 import zlib from 'node:zlib';
 import type { Readable } from 'node:stream';
 import { egressCheck, isLocalHost } from '../integrations/egress.ts';
+import { config } from '../config.ts';
 
 export const LINK_MAX_BYTES = 15 * 1024 * 1024;
 const TIMEOUT_MS = 15_000;
@@ -35,10 +37,7 @@ export interface Fetched {
 }
 
 function allowList() {
-  return (process.env.SULLAM_LINK_ALLOW || '')
-    .split(',')
-    .map((s) => s.trim().toLowerCase())
-    .filter(Boolean);
+  return config.linkAllow.map((s) => s.toLowerCase());
 }
 export const allowedHost = (host: string) => allowList().some((a) => (a.startsWith('*.') ? host.endsWith(a.slice(1)) : host === a));
 
@@ -70,7 +69,7 @@ export function checkLink(raw: string): URL {
   if (!eg.ok) throw new LinkError(eg.reason, 403);
   if (allowedHost(host)) return u;
   if (net.isIP(host) ? blockedIp(host) : isLocalHost(host))
-    throw new LinkError(`${host} is inside this network. Sullam does not open internal addresses from pasted links unless an administrator allows the host (SULLAM_LINK_ALLOW).`, 403);
+    throw new LinkError(`${host} is inside this network. Sullam does not open internal addresses from pasted links unless an administrator allows the host (SULLAM_LINK_ALLOW, or linkAllow in the config file).`, 403);
   return u;
 }
 

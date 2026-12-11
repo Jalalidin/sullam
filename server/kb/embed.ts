@@ -123,7 +123,7 @@ function detectDtype(dir: string): string | null {
 }
 
 export function detectTextModel(): (TextModelSpec & { dtype: string }) | null {
-  const wanted = process.env.SULLAM_EMBED_MODEL;
+  const wanted = config.embedModel;
   const list = wanted ? TEXT_MODELS.filter((m) => m.id === wanted) : TEXT_MODELS;
   for (const m of list) {
     const dtype = detectDtype(path.join(config.modelsDir, m.id));

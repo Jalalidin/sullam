@@ -22,14 +22,13 @@ export const useSdk = () => config.mcp.sdk;
 
 /**
  * Connectors that run a command on this computer: in the desktop app, where the computer is the
- * person's own, or on a server whose operator set SULLAM_MCP_LOCAL=1. SULLAM_MCP_LOCAL=0 turns them off.
+ * person's own, or on a server whose operator set SULLAM_MCP_LOCAL=1 (mcp.local: true in the config file).
+ * SULLAM_MCP_LOCAL=0 (mcp.local: false) turns them off.
  */
 export function localConnectorsAllowed() {
-  const v = process.env.SULLAM_MCP_LOCAL;
-  if (v === '0') return false;
-  return v === '1' || config.desktop;
+  return config.mcp.local ?? config.desktop;
 }
-const LOCAL_OFF = 'Connectors that run on this computer are available in the Sullam desktop app (on a server: SULLAM_MCP_LOCAL=1).';
+const LOCAL_OFF = 'Connectors that run on this computer are available in the Sullam desktop app (on a server: SULLAM_MCP_LOCAL=1, or mcp.local: true in the config file).';
 
 const PROTOCOL = '2025-11-25';
 const CLIENT_INFO = { name: 'sullam', title: 'Sullam', version: APP_VERSION };

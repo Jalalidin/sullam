@@ -421,8 +421,8 @@ function readingStatus() {
   const aliases = listAliases().filter((a) => !a.owner);
   return {
     settings: s,
-    // Switched off by the server's environment: the screen shows it and does not offer to change it.
-    locked: { ocr: process.env.SULLAM_OCR === 'off', speech: process.env.SULLAM_SPEECH === 'off' },
+    // Switched off by the server's environment or config file: the screen shows it and does not offer to change it.
+    locked: { ocr: config.reading.ocrOff, speech: config.reading.speechOff },
     ocr: { installed: tesseractInstalled(), languages: ocrLanguages() },
     speech: { ffmpeg: !!ffmpeg(), builtin: builtinSpeech(), known: SPEECH_MODELS.map((m) => m.name) },
     aliases: {

@@ -70,8 +70,29 @@ export interface SullamConfig {
   agents: { allowLocal: boolean; local: LocalAgentDecl[] };
   // Memory (stage 4A): when the notes do not all fit, bring those that mean the same as the request.
   memory: { byMeaning: boolean };
-  /** Connectors: the official MCP library drives them (stage 5B); false keeps the hand-written client. */
-  mcp: { sdk: boolean };
+  /**
+   * Connectors: the official MCP library drives them (stage 5B); false keeps the hand-written client.
+   * `local`: connectors that run a command on this computer, true or false; null when neither SULLAM_MCP_LOCAL
+   * nor mcp.local says, and then only the desktop app allows them (server/integrations/mcpClient.ts).
+   */
+  mcp: { sdk: boolean; readonly local: boolean | null };
+  // The lists below, the embedding model and the reading switches are read again each time they are asked
+  // for, so the environment can change while the server runs (the checks do). The environment wins over the
+  // file, as everywhere else; empty or missing in both means the same as before they could be set in the file.
+  /** Hosts allowed even with local-only egress; also the only way to allow a metadata address (SULLAM_EGRESS_ALLOW). */
+  readonly egressAllow: string[];
+  /** Hosts personal model accounts may use although they are not public https addresses (SULLAM_PERSONAL_HOSTS). */
+  readonly personalHosts: string[];
+  /** Internal hosts pasted links may open (SULLAM_LINK_ALLOW). */
+  readonly linkAllow: string[];
+  /** Sites allowed to show Sullam in a panel inside their own pages (SULLAM_EMBED_ORIGINS). */
+  readonly embedOrigins: string[];
+  /** Pins one text embedding model (SULLAM_EMBED_MODEL); null: the first one found. */
+  readonly embedModel: string | null;
+  /** Text recognition or speech-to-text switched off regardless of Admin (SULLAM_OCR=off, SULLAM_SPEECH=off). */
+  reading: { readonly ocrOff: boolean; readonly speechOff: boolean };
+  /** Largest file upload accepted, in MB (SULLAM_MAX_UPLOAD_MB). A value that is not a whole number gives 200 and a warning. */
+  maxUploadMb: number;
   /** Backups of the data folder (stage 6D): daily and before an update, `keep` kept. */
   backups: { on: boolean; keep: number };
   // True when the Sullam desktop app started this server for one person on their own computer.
@@ -117,6 +138,29 @@ const oneOf = <T extends string>(v: any, allowed: T[], fallback: T): T => (allow
 const count = (v: any, fallback: number) => (v != null && v !== '' && Number.isInteger(Number(v)) && Number(v) >= 0 ? Number(v) : fallback);
 const flag = (envValue: string | undefined, fileValue: any, fallback: boolean) =>
   envValue != null && envValue !== '' ? !/^(0|false|no|off)$/i.test(envValue) : typeof fileValue === 'boolean' ? fileValue : fallback;
+const given = (v: any) => v != null && v !== '';
+/** count(), but a value that is given and is not a whole number logs one warning naming the setting. */
+const countOrWarn = (envKey: string, fileKey: string, fileValue: any, fallback: number) => {
+  const fromEnv = given(env[envKey]);
+  const v = fromEnv ? env[envKey] : fileValue;
+  const n = count(v, -1);
+  if (n >= 0) return n;
+  if (given(v)) console.warn(`[sullam] warning: ${fromEnv ? envKey : `${fileKey} in the config file`} is "${v}", which is not a whole number; using ${fallback}.`);
+  return fallback;
+};
+/**
+ * A list from the environment (comma-separated) or, when the environment does not set it, from the file (a
+ * YAML list, or one comma-separated line). Items are trimmed and empty ones dropped; anything else in the
+ * file gives an empty list, the same as leaving it out.
+ */
+const list = (envValue: string | undefined, fileValue: any): string[] => {
+  const items = given(envValue) ? String(envValue).split(',') : Array.isArray(fileValue) ? fileValue.filter((x) => typeof x === 'string' || typeof x === 'number').map(String) : typeof fileValue === 'string' ? fileValue.split(',') : [];
+  return items.map((x) => x.trim()).filter(Boolean);
+};
+/** A text from the environment or else the file; null when neither gives one. */
+const text = (envValue: string | undefined, fileValue: any): string | null => (given(envValue) ? String(envValue) : typeof fileValue === 'string' && fileValue.trim() ? fileValue.trim() : null);
+/** An engine switched off: the environment says "off", or (when it says nothing) the file says off or false. */
+const switchedOff = (envValue: string | undefined, fileValue: any) => (given(envValue) ? envValue === 'off' : fileValue === 'off' || fileValue === false);
 
 // The port Sullam listens on. PORT wins over SULLAM_PORT (platforms and the desktop app set PORT), and the
 // address built below uses this same value, so the two always agree.
@@ -188,7 +232,38 @@ export const config: SullamConfig = {
   },
   mcp: {
     sdk: flag(env.SULLAM_MCP_SDK, raw.mcp?.sdk, true),
+    // Only "1" and "0" in the environment decide, as before; otherwise mcp.local when it is true or false.
+    get local() {
+      const v = env.SULLAM_MCP_LOCAL;
+      if (v === '0') return false;
+      if (v === '1') return true;
+      return typeof raw.mcp?.local === 'boolean' ? raw.mcp.local : null;
+    },
   },
+  get egressAllow() {
+    return list(env.SULLAM_EGRESS_ALLOW, raw.egressAllow);
+  },
+  get personalHosts() {
+    return list(env.SULLAM_PERSONAL_HOSTS, raw.personalHosts);
+  },
+  get linkAllow() {
+    return list(env.SULLAM_LINK_ALLOW, raw.linkAllow);
+  },
+  get embedOrigins() {
+    return list(env.SULLAM_EMBED_ORIGINS, raw.embedOrigins);
+  },
+  get embedModel() {
+    return text(env.SULLAM_EMBED_MODEL, raw.embedModel);
+  },
+  reading: {
+    get ocrOff() {
+      return switchedOff(env.SULLAM_OCR, raw.reading?.ocr);
+    },
+    get speechOff() {
+      return switchedOff(env.SULLAM_SPEECH, raw.reading?.speech);
+    },
+  },
+  maxUploadMb: countOrWarn('SULLAM_MAX_UPLOAD_MB', 'maxUploadMb', raw.maxUploadMb, 200),
   backups: {
     on: flag(env.SULLAM_BACKUPS, raw.backups?.on, true),
     keep: Math.max(1, Math.min(60, Number(env.SULLAM_BACKUPS_KEEP ?? raw.backups?.keep ?? 7) || 7)),

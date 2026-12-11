@@ -7,6 +7,9 @@
 // a connection is only saved, and a request is only routed.
 // Also the port and the public address (server/config.ts): whichever of PORT, SULLAM_PORT and server.port is used
 // for listening is the port in the address built from it, and the start-up warnings name only what is certain.
+// And the settings that were once read from the environment only (allow lists, embed origins, local connectors,
+// the upload limit, the embedding model, the reading switches): the config file sets them too, the environment
+// wins, and an upload limit that is not a whole number is 200 with one warning.
 // Usage: node --import tsx scripts/env-keys-check.mts
 import { spawnSync } from 'node:child_process';
 import fs from 'node:fs';
@@ -84,7 +87,22 @@ if (process.argv[2] === '--start') {
 // ---- the settings alone: the port, the public address and the start-up warnings about it -----------------------
 if (process.argv[2] === '--config') {
   const { config, publicUrlWarnings } = await import('../server/config.ts');
-  console.log('RESULT ' + JSON.stringify({ server: config.server, tenant: config.tenant.id, warnings: publicUrlWarnings(config.server) }));
+  const { egressCheck } = await import('../server/integrations/egress.ts');
+  const reach = Object.fromEntries(['llm.gateway.example.gov', 'other.example.gov', '169.254.169.254'].map((h) => [h, egressCheck(`https://${h}/v1`).ok]));
+  const more = {
+    maxUploadMb: config.maxUploadMb,
+    egress: config.egress,
+    egressAllow: config.egressAllow,
+    personalHosts: config.personalHosts,
+    linkAllow: config.linkAllow,
+    embedOrigins: config.embedOrigins,
+    embedModel: config.embedModel,
+    mcpLocal: config.mcp.local,
+    ocrOff: config.reading.ocrOff,
+    speechOff: config.reading.speechOff,
+    reach,
+  };
+  console.log('RESULT ' + JSON.stringify({ server: config.server, tenant: config.tenant.id, warnings: publicUrlWarnings(config.server), more }));
   process.exit(0);
 }
 
@@ -169,20 +187,35 @@ const m2 = start({ XAI_API_KEY: 'xai-made-up-3434', GEMINI_API_KEY: 'gem-made-up
 check('a provider the person already set up (even switched off) gets no second connection from the environment', !m2.ids.includes('conn_env_xai') && m2.ids.includes('conn_env_gemini'), m2);
 
 // ---- the port and the public address ------------------------------------------------------------------------
-type Settings = { server: { port: number; host: string; publicUrl: string }; tenant: string; warnings: string[] };
+type More = {
+  maxUploadMb: number;
+  egress: string;
+  egressAllow: string[];
+  personalHosts: string[];
+  linkAllow: string[];
+  embedOrigins: string[];
+  embedModel: string | null;
+  mcpLocal: boolean | null;
+  ocrOff: boolean;
+  speechOff: boolean;
+  reach: Record<string, boolean>;
+};
+type Settings = { server: { port: number; host: string; publicUrl: string }; tenant: string; warnings: string[]; more: More; stderr: string };
+// The settings once read from the environment only; none of them comes from this shell.
+const FILE_TOO = ['SULLAM_EGRESS', 'SULLAM_EGRESS_ALLOW', 'SULLAM_PERSONAL_HOSTS', 'SULLAM_LINK_ALLOW', 'SULLAM_EMBED_ORIGINS', 'SULLAM_EMBED_MODEL', 'SULLAM_MCP_LOCAL', 'SULLAM_MAX_UPLOAD_MB', 'SULLAM_OCR', 'SULLAM_SPEECH'];
 /** Reads the settings with exactly these variables (none of the four below from this shell) and this config file. */
 function settings(vars: Record<string, string>, file: { text?: string; path?: string } = {}): Settings {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'sullam-env-config-'));
   const cfg = file.path || path.join(dir, 'config.yaml');
   if (!file.path) fs.writeFileSync(cfg, file.text || '');
   const env: Record<string, string | undefined> = { ...process.env, SULLAM_DATA_DIR: dir, SULLAM_CONFIG: cfg };
-  for (const k of ['PORT', 'SULLAM_PORT', 'SULLAM_HOST', 'SULLAM_PUBLIC_URL', 'SULLAM_TENANT_ID']) delete env[k];
+  for (const k of ['PORT', 'SULLAM_PORT', 'SULLAM_HOST', 'SULLAM_PUBLIC_URL', 'SULLAM_TENANT_ID', ...FILE_TOO]) delete env[k];
   Object.assign(env, vars);
   const r = spawnSync(process.execPath, ['--import', 'tsx', fileURLToPath(import.meta.url), '--config'], { cwd: ROOT, env, encoding: 'utf8', timeout: 60_000 });
   fs.rmSync(dir, { recursive: true, force: true });
   const line = (r.stdout || '').split('\n').find((l) => l.startsWith('RESULT '));
   if (!line) throw new Error(`reading the settings failed: ${(r.stderr || r.stdout || '').slice(-800)}`);
-  return JSON.parse(line.slice(7));
+  return { ...JSON.parse(line.slice(7)), stderr: r.stderr || '' };
 }
 // URL.port is '' for 80 on http and 443 on https, so this holds only for other ports, which are all the cases use.
 const agree = (s: Settings) => Number(new URL(s.server.publicUrl).port) === s.server.port;
@@ -218,6 +251,74 @@ check('a public address without http:// is not a web address: one warning that n
 // sample organisation.
 const ex = settings({}, { path: path.join(ROOT, 'sullam.config.example.yaml') });
 check('the example config file copied as it is: a plain http address on its own port, and no sample organisation', ex.server.publicUrl.startsWith('http://') && agree(ex) && ex.tenant === 'demo', ex);
+
+// ---- settings that were once read from the environment only -----------------------------------------------------
+const uploadWarnings = (s: Settings) => s.stderr.split('\n').filter((l) => /SULLAM_MAX_UPLOAD_MB|maxUploadMb/.test(l));
+const up1 = settings({ SULLAM_MAX_UPLOAD_MB: 'abc' });
+const up2 = settings({ SULLAM_MAX_UPLOAD_MB: '200MB' });
+check('an upload limit that is not a whole number ("abc", "200MB") is 200 MB', up1.more.maxUploadMb === 200 && up2.more.maxUploadMb === 200, [up1.more.maxUploadMb, up2.more.maxUploadMb]);
+check('…with one warning that names SULLAM_MAX_UPLOAD_MB and the value', [up1, up2].every((s) => uploadWarnings(s).length === 1 && uploadWarnings(s)[0].includes('SULLAM_MAX_UPLOAD_MB')) && uploadWarnings(up2)[0].includes('"200MB"'), [uploadWarnings(up1), uploadWarnings(up2)]);
+const up3 = settings({}, { text: 'maxUploadMb: 500\n' });
+const up4 = settings({ SULLAM_MAX_UPLOAD_MB: '300' }, { text: 'maxUploadMb: 500\n' });
+const up5 = settings({}, { text: 'maxUploadMb: 1GB\n' });
+check('maxUploadMb in the config file is used, and SULLAM_MAX_UPLOAD_MB wins over it', up3.more.maxUploadMb === 500 && up4.more.maxUploadMb === 300 && !uploadWarnings(up3).length && !uploadWarnings(up4).length, [up3.more.maxUploadMb, up4.more.maxUploadMb]);
+check('a bad maxUploadMb in the file: 200, and the warning names the file key', up5.more.maxUploadMb === 200 && uploadWarnings(up5).length === 1 && uploadWarnings(up5)[0].includes('maxUploadMb'), uploadWarnings(up5));
+check('no upload limit set anywhere: 200 MB and no warning', w2.more.maxUploadMb === 200 && !uploadWarnings(w2).length, w2.more.maxUploadMb);
+
+const LOCAL_ONLY = 'egress: local-only\n';
+const eg0 = settings({}, { text: LOCAL_ONLY });
+check('local-only with no allow list anywhere: an outside host is refused, as before', eg0.more.egressAllow.length === 0 && eg0.more.reach['llm.gateway.example.gov'] === false && eg0.more.reach['169.254.169.254'] === false, eg0.more);
+const eg1 = settings({}, { text: LOCAL_ONLY + 'egressAllow: [llm.gateway.example.gov]\n' });
+check("local-only: egressAllow in the config file allows that host, and only that host", eg1.more.reach['llm.gateway.example.gov'] === true && eg1.more.reach['other.example.gov'] === false && eg1.more.reach['169.254.169.254'] === false, eg1.more);
+const eg2 = settings({ SULLAM_EGRESS_ALLOW: 'other.example.gov' }, { text: LOCAL_ONLY + 'egressAllow: [llm.gateway.example.gov]\n' });
+check('SULLAM_EGRESS_ALLOW wins over the file: its host is allowed and the file\'s is not', eg2.more.egressAllow.join() === 'other.example.gov' && eg2.more.reach['other.example.gov'] === true && eg2.more.reach['llm.gateway.example.gov'] === false, eg2.more);
+const eg3 = settings({}, { text: LOCAL_ONLY + 'egressAllow: "llm.gateway.example.gov, *.partner.example"\n' });
+check('egressAllow as one comma-separated line reads the same as a list', eg3.more.egressAllow.join() === 'llm.gateway.example.gov,*.partner.example' && eg3.more.reach['llm.gateway.example.gov'] === true, eg3.more.egressAllow);
+const eg4 = settings({}, { text: LOCAL_ONLY + 'egressAllow: 12\npersonalHosts: { a: b }\n' });
+check('an allow list in the file that is not a list reads as empty: nothing more is allowed', eg4.more.egressAllow.length === 0 && eg4.more.personalHosts.length === 0 && eg4.more.reach['llm.gateway.example.gov'] === false, eg4.more);
+
+const FILE = [
+  'personalHosts: [models.partner.example]',
+  'linkAllow: [intranet.example, "*.wiki.example"]',
+  'embedOrigins: ["https://leasing.example.com"]',
+  'embedModel: Xenova/multilingual-e5-small',
+  'mcp:',
+  '  local: false',
+  'reading:',
+  '  ocr: off',
+  '  speech: off',
+].join('\n');
+const fi1 = settings({}, { text: FILE });
+check(
+  'the other settings are read from the config file',
+  fi1.more.personalHosts.join() === 'models.partner.example' &&
+    fi1.more.linkAllow.join() === 'intranet.example,*.wiki.example' &&
+    fi1.more.embedOrigins.join() === 'https://leasing.example.com' &&
+    fi1.more.embedModel === 'Xenova/multilingual-e5-small' &&
+    fi1.more.mcpLocal === false &&
+    fi1.more.ocrOff &&
+    fi1.more.speechOff,
+  fi1.more,
+);
+const fi2 = settings({ SULLAM_PERSONAL_HOSTS: 'a.example', SULLAM_LINK_ALLOW: 'b.example', SULLAM_EMBED_ORIGINS: 'https://c.example', SULLAM_EMBED_MODEL: 'Xenova/other', SULLAM_MCP_LOCAL: '1', SULLAM_OCR: 'on' }, { text: FILE });
+check(
+  '…and the environment wins over each of them',
+  fi2.more.personalHosts.join() === 'a.example' &&
+    fi2.more.linkAllow.join() === 'b.example' &&
+    fi2.more.embedOrigins.join() === 'https://c.example' &&
+    fi2.more.embedModel === 'Xenova/other' &&
+    fi2.more.mcpLocal === true &&
+    !fi2.more.ocrOff &&
+    fi2.more.speechOff,
+  fi2.more,
+);
+check(
+  'none of them set anywhere: empty lists, no pinned model, local connectors left to the desktop app, both engines as Admin chooses',
+  w2.more.personalHosts.length === 0 && w2.more.linkAllow.length === 0 && w2.more.embedOrigins.length === 0 && w2.more.embedModel === null && w2.more.mcpLocal === null && !w2.more.ocrOff && !w2.more.speechOff,
+  w2.more,
+);
+const fi3 = settings({ SULLAM_MCP_LOCAL: 'yes' }, { text: 'mcp:\n  local: "yes"\n' });
+check('only "1" and "0" in the environment, and true or false in the file, decide local connectors', fi3.more.mcpLocal === null, fi3.more.mcpLocal);
 
 for (const d of [data, fresh, pre, off, old, mine]) fs.rmSync(d, { recursive: true, force: true });
 console.log(failures ? `\n${failures} check(s) failed` : '\nenv-keys-check: all passed');
