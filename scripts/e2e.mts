@@ -405,6 +405,7 @@ if (ap) {
   const fp = await raw('u_noura', 'GET', `/api/attachments/${img.attachment.id}/file`);
   const fx = await raw('u_noura', 'GET', `/api/attachments/${xl.attachment.id}/file`);
   check('photos open in the browser, other files download', fp.headers.get('content-type') === 'image/png' && /^inline/.test(fp.headers.get('content-disposition') || '') && /^attachment/.test(fx.headers.get('content-disposition') || '') && fx.headers.get('x-content-type-options') === 'nosniff', [fp.headers.get('content-disposition'), fx.headers.get('content-disposition'), fx.headers.get('x-content-type-options')]);
+  check('files keep their own short cache, and only Sullam\'s own pages load them', [fp, fx].every((r) => r.headers.get('cache-control') === 'private, max-age=300' && r.headers.get('cross-origin-resource-policy') === 'same-origin'), [fp, fx].map((r) => [r.headers.get('cache-control'), r.headers.get('cross-origin-resource-policy')]));
   const tl = await as('u_noura', 'POST', `/api/attachments/${xl.attachment.id}/to-library`, { access: 'me' });
   check('an attachment can be added to the Library, in the file\'s own language', !!tl.document?.id && tl.document.lang === 'en', tl.document && [tl.document.id, tl.document.lang]);
   const proof = await as('u_noura', 'GET', `/api/jobs/${chat.jobId}/proof`);
@@ -673,11 +674,17 @@ if (ap) {
   check('pages carry a strict content policy', /script-src 'self'/.test(csp) && /frame-ancestors 'none'/.test(csp) && /object-src 'none'/.test(csp), csp);
   const hj = await raw('u_noura', 'GET', '/api/health');
   check('every answer says: no sniffing, no framing, no referrer outside', hj.headers.get('x-content-type-options') === 'nosniff' && hj.headers.get('x-frame-options') === 'DENY' && hj.headers.get('referrer-policy') === 'same-origin', [...hj.headers.entries()].filter(([k]) => /x-|referrer|permissions/.test(k)));
+  // What /api answers stays out of the browser's disk cache (a shared computer at a counter) and out of other sites' pages.
+  const apiAnswers = [await raw('u_noura', 'GET', '/api/me'), await raw('u_noura', 'GET', '/api/threads')];
+  check('api answers: not kept by the browser, not loaded by other sites', apiAnswers.every((r) => r.status === 200 && r.headers.get('cache-control') === 'no-store' && r.headers.get('cross-origin-resource-policy') === 'same-origin'), apiAnswers.map((r) => [r.status, r.headers.get('cache-control'), r.headers.get('cross-origin-resource-policy')]));
+  const embedJs = await raw('u_noura', 'GET', '/embed.js');
+  check('the embed script keeps its own headers: loadable from other sites, cached a few minutes', embedJs.status === 200 && embedJs.headers.get('cross-origin-resource-policy') === 'cross-origin' && embedJs.headers.get('cache-control') === 'public, max-age=300', [embedJs.status, embedJs.headers.get('cross-origin-resource-policy'), embedJs.headers.get('cache-control')]);
 
   const theirs = (await as('u_khalid', 'GET', '/api/routines')).routines.map((r: any) => r.id);
   const saras = new Set((await as('u_sara', 'GET', '/api/routines')).routines.map((r: any) => r.id));
   const hidden = theirs.find((id: string) => !saras.has(id));
   const es = await raw('u_sara', 'GET', `/api/events?topics=${encodeURIComponent(['made-up:1', `routine:${hidden}`, 'ledger', ...Array.from({ length: 30 }, (_, i) => `job:x${i}`)].join(','))}`);
+  check('live events: still a stream, never cached', (es.headers.get('content-type') || '').startsWith('text/event-stream') && /no-(cache|store)/.test(es.headers.get('cache-control') || '') && es.headers.get('cross-origin-resource-policy') === 'same-origin', [es.headers.get('content-type'), es.headers.get('cache-control'), es.headers.get('cross-origin-resource-policy')]);
   const reader = es.body!.getReader();
   const first = new TextDecoder().decode((await reader.read()).value);
   await reader.cancel();
