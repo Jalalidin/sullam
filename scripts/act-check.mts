@@ -2,8 +2,9 @@
 // scripted model and a stand-in reviewer: where the level is offered and what it reads as while no second
 // check can run; which steps run, which the second check looks at and which stay the person's; what the
 // check is shown (the person's words and the step, never what a page said); a refusal, an answer that cannot
-// be read or was cut off at the output limit (left to the person, never a refusal), and a step left to the person; lowering the level in the middle of work; allowing a refused step
-// once; and the switch that trips after too many refusals, for one piece of work and for the person.
+// be read or was cut off at the output limit (left to the person, never a refusal), and a step left to the
+// person; lowering the level in the middle of work; allowing a refused step once; and the switch that trips
+// after too many refusals, for one piece of work and for the person.
 // Usage: SULLAM_DEMO_FAST=1 node --import tsx scripts/act-check.mts
 import { bootKit } from './kit.mts';
 
