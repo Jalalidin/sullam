@@ -262,7 +262,12 @@ async function makeOne(reason: 'daily' | 'manual', by: string | null): Promise<B
     if (useOnline) await settleOnlineCopy(`${file}.part`);
     fs.renameSync(`${file}.part`, file);
   } catch (e) {
-    remove(`${p.base}.db`);
+    // Clean up what we can, but never let a file the stopped check still holds open (Windows) hide the real reason.
+    try {
+      remove(`${p.base}.db`);
+    } catch (err) {
+      console.error('[sullam] backup: could not clear a failed copy; it is removed at the next backup:', err);
+    }
     throw e;
   }
   return finish(reason, by, p.dir, p.base, files);
