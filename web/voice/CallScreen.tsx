@@ -11,7 +11,7 @@ import { useNarrow } from '../lib/viewport.ts';
 import { cx, Icon, Modal } from '../ui/index.tsx';
 import { call, useCall, type CallState } from './call.ts';
 import { CallAsk } from './CallAsk.tsx';
-import { Clock, tail } from './CallBar.tsx';
+import { callMoment, Clock, tail } from './CallBar.tsx';
 import { useLook } from './look.ts';
 import { askingText } from './mic-help.ts';
 import { LookPicker } from './LookPicker.tsx';
@@ -151,7 +151,10 @@ export function CallScreen({ view }: { view: Exclude<CallView, 'bar'> }) {
     return (
       <div className="call-beside" role="group" aria-label={t(`Call with ${s.name}`, `مكالمة مع ${s.name}`)} {...(narrow ? stripDrag : drag)}>
         {presence}
-        <div className="call-beside-text" role="status" aria-live="polite">
+        <div className="call-beside-text">
+          <span className="sr-only" role="status">
+            {callMoment(s, t)}
+          </span>
           <span className="call-who">
             {s.name}
             <span className="call-engine">
@@ -159,7 +162,7 @@ export function CallScreen({ view }: { view: Exclude<CallView, 'bar'> }) {
               <Clock from={s.startedAt} />
             </span>
           </span>
-          <span className={cx('call-beside-line', cap.who)} dir="auto">
+          <span className={cx('call-beside-line', cap.who)} role="region" aria-label={t('Captions', 'الترجمة النصية')} dir="auto">
             {cap.text}
           </span>
           {(s.waiting || s.jobId) && <WorkChip s={s} onAsk={() => setAsking(true)} />}
@@ -212,7 +215,10 @@ export function CallScreen({ view }: { view: Exclude<CallView, 'bar'> }) {
 
       <div className="call-stage">{presence}</div>
 
-      <div className={cx('call-caption', cap.who)} role="status" aria-live="polite" dir="auto">
+      <span className="sr-only" role="status">
+        {callMoment(s, t)}
+      </span>
+      <div className={cx('call-caption', cap.who)} role="region" aria-label={t('Captions', 'الترجمة النصية')} dir="auto">
         {cap.text}
       </div>
       {free && <div className="call-note">{t('Google may review this call (free Gemini key).', 'قد تراجع Google هذه المكالمة (مفتاح Gemini مجاني).')}</div>}

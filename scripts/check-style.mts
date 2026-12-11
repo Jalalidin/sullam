@@ -12,6 +12,8 @@
 //      in the right voice: textLang() gives both, and no page works out dir from isArabic() alone.
 //   6. Icons that point along the line (MIRROR in web/ui/icon-set.ts: arrows, chevrons, sign in and out, send,
 //      side panels) are turned round in right to left by Icon itself, so no page writes flip-rtl on one by hand.
+//   7. A live region (role status, alert or log, or aria-live other than off) holds no clock (Elapsed, Clock) and
+//      not the model's thinking as it streams: a screen reader would read it out over and over (#273).
 // Run: node --import tsx scripts/check-style.mts (--counts prints the current inline style counts).
 import { readFileSync, readdirSync, statSync } from 'node:fs';
 import { join, relative } from 'node:path';
@@ -112,6 +114,254 @@ for (const file of files.filter((f) => f.endsWith('.tsx'))) {
   const rel = relative(root, file);
   const src = readFileSync(file, 'utf8');
   for (const f of handFlips(src)) check(false, `${rel}:${lineOf(src, f.at)} flip-rtl written by hand on “${f.name}”: Icon turns the icons in MIRROR (web/ui/icon-set.ts) round in right to left by itself, so take the class away (mirror={false} keeps one as drawn, beside text with its own direction)`);
+}
+
+// 7: live regions stay calm. A region (role status, alert or log, or aria-live other than off) is read out each
+// time its text changes, so a clock or the model's thinking as it streams inside one talks over the person
+// without end. Each region's markup is searched, with what it pulls in from the same file, a few levels deep: a
+// const or let it shows ({line}) and what a function or component defined there returns (<WorkChip />). The live
+// thought is followed through every name given it, directly or through another (label = thought || …), and a
+// name is looked up first in the top-level function or statement it is used in, then in the file. The search
+// reads the text of one file at a time: a clock or thought passed in as a prop, or built in another file, is not
+// seen, so a clean run means none was found, not that none is there.
+const TICKING = /<(?:Elapsed|Clock)\b/;
+const LIVE_ATTR = /\b(?:role=(?:"(?:status|alert|log)"|\{[^}]*'(?:status|alert|log)'[^}]*\})|aria-live=(?:"(?:polite|assertive)"|\{))/;
+const OPENS = '"\'`({[';
+/** Just past a comment that starts at i, or i itself when none does. */
+const comment = (src: string, i: number): number => {
+  if (src[i] !== '/' || (src[i + 1] !== '/' && src[i + 1] !== '*')) return i;
+  const end = src[i + 1] === '/' ? src.indexOf('\n', i) : src.indexOf('*/', i + 2);
+  return end < 0 ? src.length : src[i + 1] === '/' ? end : end + 2;
+};
+/** From an opening quote, brace or bracket at i, the index just past what it closes (strings and comments are skipped). */
+const skip = (src: string, i: number): number => {
+  const q = src[i];
+  if (q === '"' || q === "'" || q === '`') {
+    for (let j = i + 1; j < src.length; j++) {
+      if (src[j] === '\\') j++;
+      else if (src[j] === q) return j + 1;
+    }
+    return src.length;
+  }
+  const close = ({ '(': ')', '{': '}', '[': ']' } as Record<string, string>)[q];
+  let j = i + 1;
+  while (j < src.length && src[j] !== close) {
+    const k = comment(src, j);
+    j = k !== j ? k : OPENS.includes(src[j]) ? skip(src, j) : j + 1;
+  }
+  return j + 1;
+};
+/** From i, where the expression that starts there ends: at a ; or a closing bracket outside its own brackets. */
+const exprEnd = (src: string, i: number): number => {
+  let j = i;
+  while (j < src.length && !';)}]'.includes(src[j])) {
+    const k = comment(src, j);
+    j = k !== j ? k : OPENS.includes(src[j]) ? skip(src, j) : j + 1;
+  }
+  return j;
+};
+/** The opening tag that starts at i (at "<"): where it ends and whether it closes itself. */
+const tagAt = (src: string, i: number) => {
+  let j = i + 1;
+  while (j < src.length && src[j] !== '>') j = '"\'{'.includes(src[j]) ? skip(src, j) : j + 1;
+  return { end: j + 1, self: src[j - 1] === '/' };
+};
+/** Where the whole element that opens at i ends, after its closing tag. */
+const elementEnd = (src: string, i: number, name: string) => {
+  const open = tagAt(src, i);
+  if (open.self) return open.end;
+  let depth = 1;
+  const re = new RegExp(`<(/?)${name.replace('.', '\\.')}(?![\\w.])`, 'g');
+  re.lastIndex = open.end;
+  for (let m: RegExpExecArray | null; (m = re.exec(src)); ) {
+    if (m[1]) depth--;
+    else if (!tagAt(src, m.index).self) depth++;
+    if (!depth) return src.indexOf('>', m.index) + 1;
+    re.lastIndex = m[1] ? m.index + 2 : tagAt(src, m.index).end;
+  }
+  return src.length;
+};
+type Use = { name: string; at: number };
+const IDENT = /[A-Za-z_$][\w$]*/y;
+/** The names used in the code from `from` to `to`, where each is: not a property after a dot, not in a string or comment. */
+const namesIn = (src: string, from: number, to: number): Use[] => {
+  const out: Use[] = [];
+  for (let j = from; j < to; ) {
+    const k = comment(src, j);
+    if (k !== j) j = k;
+    else if (src[j] === '"' || src[j] === "'") j = skip(src, j);
+    else if (src[j] === '`') {
+      // A template string: only what is inside ${…} is code.
+      let e = j + 1;
+      while (e < to && src[e] !== '`') {
+        if (src[e] === '\\') e += 2;
+        else if (src[e] === '$' && src[e + 1] === '{') {
+          const close = skip(src, e + 1);
+          out.push(...namesIn(src, e + 2, close - 1));
+          e = close;
+        } else e++;
+      }
+      j = e + 1;
+    } else {
+      IDENT.lastIndex = j;
+      const m = IDENT.exec(src);
+      if (m && !/[\w$]/.test(src[j - 1] || '')) {
+        if (src[j - 1] !== '.' || src[j - 2] === '.') out.push({ name: m[0], at: j });
+        j += m[0].length;
+      } else j++;
+    }
+  }
+  return out;
+};
+/** What a region shows: the names in its {…} children (not in an attribute's value) and the components it holds. */
+const shownBy = (src: string, from: number, to: number): Use[] => {
+  const out: Use[] = [];
+  for (const m of src.slice(from, to).matchAll(/<([A-Z][\w$]*)/g)) out.push({ name: m[1], at: from + m.index! + 1 });
+  for (let j = from; j < to; ) {
+    if (src[j] === '"') j = skip(src, j);
+    else if (src[j] === '{') {
+      const close = skip(src, j);
+      if (!/=\s*$/.test(src.slice(Math.max(from, j - 4), j))) out.push(...namesIn(src, j + 1, close - 1));
+      j = close;
+    } else j++;
+  }
+  return out;
+};
+/** The names defined in a file, by the scope they are defined in, with what each shows: a const's or let's
+ *  values, or a function's returned expressions; and which of them carry the live thought. */
+const scopesOf = (src: string) => {
+  // Each top-level statement is a scope; what comes before the first one is scope 0 too.
+  const starts = [0, ...[...src.matchAll(/^(?:export\s+(?:default\s+)?)?(?:async\s+)?(?:function|const|let|var|class)\b/gm)].map((m) => m.index!).filter((i) => i > 0)];
+  const scopeAt = (i: number) => {
+    let lo = 0;
+    let hi = starts.length - 1;
+    while (lo < hi) {
+      const mid = (lo + hi + 1) >> 1;
+      if (starts[mid] <= i) lo = mid;
+      else hi = mid - 1;
+    }
+    return lo;
+  };
+  // A name defined on a scope's own first line belongs to the file; any other belongs to its scope.
+  const keyFor = (name: string, i: number) => {
+    const k = scopeAt(i);
+    return src.slice(starts[k], i).includes('\n') ? `${k}:${name}` : `:${name}`;
+  };
+  // The names a top-level function takes as parameters stand for themselves in it, not for the file's.
+  const params = starts.map((s) => {
+    const m = /^(?:export\s+(?:default\s+)?)?(?:async\s+)?(?:function\s*[\w$]*\s*(?:<[^>\n]*>)?|(?:const|let|var)\s+[\w$]+\s*=\s*(?:async\s*)?)\(/.exec(src.slice(s, s + 300));
+    return new Set(m ? namesIn(src, s + m[0].length, skip(src, s + m[0].length - 1) - 1).map((u) => u.name) : []);
+  });
+  const shown = new Map<string, [number, number][]>();
+  const resolve = (name: string, at: number) => {
+    const k = scopeAt(at);
+    if (shown.has(`${k}:${name}`)) return `${k}:${name}`;
+    return params[k].has(name) || !shown.has(`:${name}`) ? '' : `:${name}`;
+  };
+  /** What a function whose body starts at i returns (a block's return statements, or an arrow's expression). */
+  const returns = (i: number): [number, number][] => {
+    while (/\s/.test(src[i] || '')) i++;
+    if (src[i] !== '{') return [[i, exprEnd(src, i)]];
+    const end = skip(src, i);
+    return [...src.slice(i, end).matchAll(/\breturn\b/g)].map((m) => i + m.index! + 6).map((a) => [a, exprEnd(src, a)] as [number, number]);
+  };
+  /** Where an assigned value starts: what it shows, as an arrow function's returns or as itself. */
+  const value = (v: number): [number, number][] => {
+    while (/\s/.test(src[v] || '')) v++;
+    let j = src.startsWith('async', v) ? v + 5 : v;
+    while (/\s/.test(src[j] || '')) j++;
+    if (src[j] === '(') j = skip(src, j);
+    else {
+      IDENT.lastIndex = j;
+      const m = IDENT.exec(src);
+      j = m ? j + m[0].length : -1;
+    }
+    if (j >= 0) {
+      while (/\s/.test(src[j] || '')) j++;
+      if (src[j] === ':') j = src.indexOf('=>', j); // a return type
+      if (j >= 0 && src.startsWith('=>', j) && j < exprEnd(src, v)) return returns(j + 2);
+    }
+    return [[v, exprEnd(src, v)]];
+  };
+  const add = (key: string, ranges: [number, number][]) => shown.set(key, [...(shown.get(key) || []), ...ranges]);
+  for (const m of src.matchAll(/\b(?:const|let|var)\s+([A-Za-z_$][\w$]*)(\s*(?::[^=;\n]+)?=(?![=>]))?/g))
+    add(keyFor(m[1], m.index!), m[2] ? value(m.index! + m[0].length) : []);
+  for (const m of src.matchAll(/\bfunction\s+([A-Za-z_$][\w$]*)\s*(?:<[^>\n]*>)?\s*\(/g)) {
+    // The body is the first brace after the parameters that a new line or its own end follows (a return type's
+    // braces are followed by what is in them).
+    let j = skip(src, m.index! + m[0].length - 1);
+    while (j < src.length && !(src[j] === '{' && /^\{\s*(?:\n|\})/.test(src.slice(j, j + 80)))) j = OPENS.includes(src[j]) ? skip(src, j) : j + 1;
+    add(keyFor(m[1], m.index!), j < src.length ? returns(j) : []);
+  }
+  // A name given a value again later (label = …): the value counts for the name it reaches from there.
+  for (const m of src.matchAll(/(?<![\w$.]|\b(?:const|let|var|type)\s+)([A-Za-z_$][\w$]*)\s+=\s+/g)) {
+    const key = resolve(m[1], m.index!);
+    if (key) add(key, value(m.index! + m[0].length));
+  }
+  // The live thought, and every name whose value mentions a name that carries it, until no more are found.
+  const thoughts = new Set([...shown].filter(([, ranges]) => ranges.some(([a, b]) => src.slice(a, b).includes('useLiveThought('))).map(([key]) => key));
+  for (let more = true; more; ) {
+    more = false;
+    for (const [key, ranges] of shown) {
+      if (thoughts.has(key) || !ranges.some(([a, b]) => namesIn(src, a, b).some((u) => thoughts.has(resolve(u.name, u.at))))) continue;
+      thoughts.add(key);
+      more = true;
+    }
+  }
+  return { shown, resolve, thoughts };
+};
+/** The region's markup with what it pulls in from the same file, searched for a clock or the live thought. */
+const restless = (src: string, scope: ReturnType<typeof scopesOf>, from: number, to: number, uses: Use[], depth = 0, seen = new Set<string>()): string => {
+  if (TICKING.test(src.slice(from, to))) return 'a clock (Elapsed or Clock)';
+  for (const u of uses) if (scope.thoughts.has(scope.resolve(u.name, u.at))) return `the model's thinking as it streams ({${u.name}})`;
+  if (depth >= 3) return '';
+  for (const u of uses) {
+    const key = scope.resolve(u.name, u.at);
+    if (!key || seen.has(key)) continue;
+    seen.add(key);
+    for (const [a, b] of scope.shown.get(key)!) {
+      const why = restless(src, scope, a, b, namesIn(src, a, b), depth + 1, seen);
+      if (why) return why;
+    }
+  }
+  return '';
+};
+/** Every live region in a file: its line, and what restless thing it holds ('' for none). */
+const liveRegions = (src: string) => {
+  const scope = scopesOf(src);
+  const found: { line: number; why: string }[] = [];
+  for (const m of src.matchAll(/<([A-Za-z][\w.]*)(?=[\s>/])/g)) {
+    const tag = src.slice(m.index!, tagAt(src, m.index!).end);
+    if (!LIVE_ATTR.test(tag) || /aria-live="off"/.test(tag)) continue;
+    const end = elementEnd(src, m.index!, m[1]);
+    found.push({ line: lineOf(src, m.index!), why: restless(src, scope, m.index!, end, shownBy(src, m.index!, end)) });
+  }
+  return found;
+};
+const restlessRegions = (src: string) => liveRegions(src).filter((r) => r.why);
+// First the search itself, on the shapes it must catch and the ones it must let be.
+const before = `const thought = useLiveThought(liveText, id);
+  const line = (
+    <>
+      <span className="chat-work-label">{label}</span>
+      {active && <span className="chat-work-more">· <Elapsed from={job.started_at} /></span>}
+    </>
+  );
+  return <span className="chat-work-line" role={active ? 'status' : undefined}>{line}</span>;`;
+check(restlessRegions(before).length === 1, 'live regions: a clock reached through {line} inside a role={… \'status\' …} region is not found');
+check(restlessRegions('const thought = useLiveThought(l, id);\nreturn <p aria-live="polite">{thought}</p>;').length === 1, 'live regions: the live thought shown in an aria-live region is not found');
+check(restlessRegions('const thought = useLiveThought(l, id);\nlet label;\nlabel = thought || \'x\';\nreturn <span role="status">{label}</span>;').length === 1, 'live regions: the live thought reached through label = thought || … is not found');
+check(restlessRegions('const thought = useLiveThought(l, id);\nconst state = writing ? \'w\' : \'Thinking\';\nlet label;\nlabel = thought ? thought : state;\nreturn <span><span role="status">{state}</span><b className={cx(label && \'x\')}>{label}</b></span>;').length === 0, 'live regions: a region that holds only a state worked out without the thought is taken for the thought');
+check(restlessRegions('function Tick() {\n  return <b><Clock from={1} /></b>;\n}\nreturn <div role="status" aria-live="polite"><Tick /></div>;').length === 1, 'live regions: a clock inside a component of the same file is not found');
+check(restlessRegions('function A() {\n  const line = \'x\';\n  return <i>{line}</i>;\n}\nfunction B() {\n  const line = <Elapsed from={a} />;\n  return <b role="status">{line}</b>;\n}').length === 1, 'live regions: a name is looked up in another component than the one around the region (a clock is missed)');
+check(restlessRegions('function A() {\n  const line = <Elapsed from={a} />;\n  return <i>{line}</i>;\n}\nfunction B() {\n  const line = \'x\';\n  return <b role="status">{line}</b>;\n}').length === 0, 'live regions: a name is looked up in another component than the one around the region (a calm one is flagged)');
+check(restlessRegions('return <span className="w"><span role="status">{said}</span> · <Elapsed from={a} /></span>;').length === 0, 'live regions: a clock beside a region, outside it, is taken for one inside');
+check(restlessRegions('return <div aria-live="off"><Clock from={a} /></div>;').length === 0, 'live regions: aria-live="off" is taken for a live region');
+check(restlessRegions('return <div role="status"><div role="status">x</div></div>;\nconst y = <Elapsed from={a} />;').length === 0, 'live regions: a region nested in one of the same tag runs past its own end');
+for (const file of files.filter((f) => f.endsWith('.tsx'))) {
+  const rel = relative(root, file);
+  for (const { line, why } of liveRegions(readFileSync(file, 'utf8')))
+    check(!why, `${rel}:${line} a live region holds ${why}; it would be read out over and over. Keep only the state in the region and show the rest beside it, outside it (as CallBar does with its clock)`);
 }
 
 // 3: inline styles in the pages.
