@@ -121,6 +121,12 @@ registerMigration('100_thread_project', 'ALTER TABLE threads ADD COLUMN project_
 // seen_at: when the person last had the conversation open, so the list can mark answers they have not read.
 registerMigration('141_thread_seen', 'ALTER TABLE threads ADD COLUMN seen_at TEXT; UPDATE threads SET seen_at = updated_at;');
 registerMigration('138_lapses', 'ALTER TABLE approvals ADD COLUMN lapses_at TEXT; ALTER TABLE questions ADD COLUMN lapses_at TEXT;');
+// reason_ar: set when the reason is the tool's own (ToolDef.asks with both languages), so a personal
+// workspace's card shows it instead of its plain general line (stage 16).
+registerMigration('151_approval_reason_ar', 'ALTER TABLE approvals ADD COLUMN reason_ar TEXT;');
+// mode: how Sullam works in the conversation (round 18). chat: answers, looking things up and small things in
+// the person's calendar, reminders and notes; work: everything Sullam may do. Conversations from before stay work.
+registerMigration('152_thread_mode', "ALTER TABLE threads ADD COLUMN mode TEXT DEFAULT 'work';");
 registerMigration('136_thread_titles', 'ALTER TABLE threads ADD COLUMN title_auto INTEGER DEFAULT 0; ALTER TABLE threads ADD COLUMN version_of TEXT; CREATE INDEX threads_version ON threads(version_of);');
 // Conversations brought in from another assistant's export (server/agent/chat-import.ts). import_id: the
 // import that wrote it, so the whole import can be removed; import_key: where it came from and its id there,
@@ -165,6 +171,8 @@ export interface ThreadRow {
   imported_from?: ImportSource | null;
   /** The class its imported text was given; read with its work's classes by threadDataClasses. */
   data_class?: string | null;
+  /** Chat or Work (round 18); see ThreadMode. */
+  mode: ThreadMode;
   created_at: string;
   updated_at: string;
 }
@@ -180,6 +188,11 @@ export const importedFrom = (m: { meta?: { imported?: string } | null } | string
   IMPORT_NAMES[(typeof m === 'string' ? m : m?.meta?.imported) as ImportSource] || 'another assistant';
 /** Who said an imported message, as the model is shown it: never "Sullam", never the person asking now. */
 export const importedSpeaker = (m: { role: string; meta?: { imported?: string } | null }) => (m.role === 'user' ? 'Person (imported, earlier, elsewhere)' : `${importedFrom(m)} (imported, background)`);
+/** chat: answers, looking things up and small things in the person's own apps; work: everything Sullam may do (round 18). */
+export type ThreadMode = 'chat' | 'work';
+export const isThreadMode = (m: unknown): m is ThreadMode => m === 'chat' || m === 'work';
+/** Kinds whose mode the person chooses. A task, the agent's work and an assistant's own conversation are always work; a side chat is always chat. */
+export const modeChoosable = (kind: ThreadKind) => kind === 'chat' || kind === 'branch';
 export type ThreadListRow = ThreadRow & { last_status: string | null; last_job: string | null; /** Answers that came after the person last had it open. */ unread: number };
 
 export interface MessageRow {
@@ -324,6 +337,8 @@ export interface ApprovalRow {
   preview: string;
   risk: string;
   reason: string;
+  /** The tool's own reason in Arabic: present only when reason is the tool's own words (stage 16). */
+  reason_ar?: string | null;
   /** taken: the person did the step themselves instead (stage 9A). */
   status: 'pending' | 'approved' | 'rejected' | 'expired' | 'taken';
   assignee: string;
@@ -358,20 +373,25 @@ export interface QuestionRow {
 }
 
 // ---- threads -----------------------------------------------------------------------------
-export function createThread(userId: string, title: string, deskId?: string | null, extra: { kind?: ThreadKind; parentId?: string | null; branchSeq?: number | null; projectId?: string | null; titleAuto?: boolean; versionOf?: string | null } = {}): ThreadRow {
+export function createThread(userId: string, title: string, deskId?: string | null, extra: { kind?: ThreadKind; parentId?: string | null; branchSeq?: number | null; projectId?: string | null; titleAuto?: boolean; versionOf?: string | null; mode?: ThreadMode } = {}): ThreadRow {
   const t = { id: uid('th_'), user_id: userId, title, desk_id: deskId ?? null, created_at: now(), updated_at: now() };
   // A branch or side chat stays in the project of the conversation it came from.
-  const projectId = extra.projectId !== undefined ? extra.projectId : extra.parentId ? (getThread(extra.parentId)?.project_id ?? null) : null;
+  const parent = extra.parentId ? getThread(extra.parentId) : undefined;
+  const projectId = extra.projectId !== undefined ? extra.projectId : (parent?.project_id ?? null);
   // A branch, side chat or kept copy of an imported conversation holds or reads its text: it keeps the
   // import's class and where it came from (not the import itself, so removing the import leaves it).
-  const from = extra.parentId ? getThread(extra.parentId) : extra.versionOf ? getThread(extra.versionOf) : undefined;
+  const from = extra.parentId ? parent : extra.versionOf ? getThread(extra.versionOf) : undefined;
+  // A side chat only talks; a task and an assistant's own conversation always work; a branch, or a copy kept
+  // before an edit, keeps its parent's mode.
+  const kind = extra.kind || 'chat';
+  const mode: ThreadMode = kind === 'side' ? 'chat' : kind === 'task' || kind === 'agent' || kind === 'agent_chat' ? 'work' : extra.mode || parent?.mode || 'work';
   run(
-    'INSERT INTO threads (id, user_id, title, desk_id, kind, parent_id, branch_seq, project_id, title_auto, version_of, archived, imported_from, data_class, created_at, updated_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)',
+    'INSERT INTO threads (id, user_id, title, desk_id, kind, parent_id, branch_seq, project_id, title_auto, version_of, archived, imported_from, data_class, mode, created_at, updated_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)',
     t.id,
     t.user_id,
     t.title,
     t.desk_id,
-    extra.kind || 'chat',
+    kind,
     extra.parentId ?? null,
     extra.branchSeq ?? null,
     projectId,
@@ -381,6 +401,7 @@ export function createThread(userId: string, title: string, deskId?: string | nu
     extra.versionOf ? 1 : 0,
     from?.imported_from ?? null,
     from?.data_class ?? null,
+    mode,
     t.created_at,
     t.updated_at,
   );
@@ -438,6 +459,10 @@ export function listThreads(userId: string, limit = 50, kinds: ThreadKind[] = ['
 /** The side chats of one conversation, newest first. */
 export function listSideThreads(parentId: string) {
   return all<ThreadListRow>(`${THREAD_LIST} WHERE t.parent_id = ? AND t.kind = 'side' AND t.archived = 0 ORDER BY t.updated_at DESC LIMIT 30`, parentId);
+}
+/** Switches a conversation between Chat and Work. Its next piece of work uses the new mode. */
+export function setThreadMode(id: string, mode: ThreadMode) {
+  run('UPDATE threads SET mode = ? WHERE id = ?', mode, id);
 }
 export function touchThread(id: string, patch: Partial<Pick<ThreadRow, 'title' | 'pinned' | 'archived' | 'kind'>> = {}) {
   const t = getThread(id);
@@ -1020,8 +1045,8 @@ export const listCitations = (jobId: string): (Citation & { n: number })[] =>
 export function insertApproval(a: Omit<ApprovalRow, 'id' | 'status' | 'decided_by' | 'decided_at' | 'note' | 'apply_similar' | 'created_at' | 'edited'>): ApprovalRow {
   const id = uid('ap_');
   run(
-    `INSERT INTO approvals (id, job_id, step_id, tool, args_json, preview, risk, reason, status, assignee, desk_id, created_at, draft_json)
-     VALUES (?, ?, ?, ?, ?, ?, ?, ?, 'pending', ?, ?, ?, ?)`,
+    `INSERT INTO approvals (id, job_id, step_id, tool, args_json, preview, risk, reason, reason_ar, status, assignee, desk_id, created_at, draft_json)
+     VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, 'pending', ?, ?, ?, ?)`,
     id,
     a.job_id,
     a.step_id,
@@ -1030,6 +1055,7 @@ export function insertApproval(a: Omit<ApprovalRow, 'id' | 'status' | 'decided_b
     a.preview,
     a.risk,
     a.reason,
+    a.reason_ar ?? null,
     a.assignee,
     a.desk_id,
     now(),

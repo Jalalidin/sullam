@@ -6,9 +6,14 @@
 //   screen.status   accessibility / screen recording granted, screen locked, which app is in front
 //   screen.request  {kind: accessibility|screen}  shows macOS's own question
 //   screen.apps     the open apps with windows
-//   screen.read     {bundle}  the front window as items, each with a path for screen.act
-//   screen.act      {bundle, action, path?, role?, label?, text?, keys?, direction?, amount?, x?, y?, menu?}
+//   screen.read     {bundle, enhance?}  the front window as items, each with a path for screen.act; in a
+//                   browser also the page's address, and for each item whether it is on the page (web),
+//                   in a frame from another address (in) or a link's address (href)
+//   screen.act      {bundle, action, path?, role?, label?, text?, keys?, direction?, amount?, x?, y?, menu?,
+//                   expect?: {page, in?}}  with expect (a page in a browser, stage 16), the page and the
+//                   item's frame must still have those addresses, or nothing is done (page_changed)
 //   screen.shot     {bundle}  a JPEG of the app's front window, at most 1280 pixels wide
+//   screen.release  {bundle}  hands a Chromium browser's page tree back (AXEnhancedUserInterface off)
 //
 // Every action first brings the app to the front and checks that it is there, so a key or a click can
 // never land in another app or in a macOS question that appeared meanwhile. Password fields are never
@@ -96,6 +101,25 @@ func axFrame(_ e: AXUIElement) -> CGRect? {
   AXValueGetValue(p as! AXValue, .cgPoint, &pt)
   AXValueGetValue(s as! AXValue, .cgSize, &sz)
   return CGRect(origin: pt, size: sz)
+}
+/** A page's or a link's address: AXURL is a URL object, not text. */
+func axURL(_ e: AXUIElement) -> String {
+  guard let v = ax(e, "AXURL") else { return "" }
+  if let u = v as? URL { return u.absoluteString }
+  if let s = v as? String { return s }
+  return ""
+}
+/** An address without its #part, which a page changes as it scrolls. */
+func sansFragment(_ u: String) -> String { u.split(separator: "#", maxSplits: 1, omittingEmptySubsequences: false).first.map(String.init) ?? u }
+/** Whether e is the element, or holds the element, that pt or focus names (walking up from it). */
+func within(_ inner: AXUIElement?, _ e: AXUIElement) -> Bool {
+  var cur = inner
+  for _ in 0..<8 {
+    guard let c = cur else { return false }
+    if CFEqual(c, e) { return true }
+    cur = axElement(ax(c, kAXParentAttribute))
+  }
+  return false
 }
 /** Children in reading order; a table or list gives only the rows on screen. */
 func axKids(_ e: AXUIElement, _ role: String) -> [AXUIElement] {
@@ -190,9 +214,12 @@ struct Reading {
   var items: [[String: Any]] = []
   var visited = 0
   var truncated = false
+  /** The first page on screen (a browser's tab in front), by address. */
+  var page: String? = nil
   let window: CGRect
 }
-func readTree(_ e: AXUIElement, _ path: [Int], _ depth: Int, _ labelled: Bool, _ r: inout Reading) {
+/** web: the addresses of the pages this element is inside, outermost first (a frame is a page in a page). */
+func readTree(_ e: AXUIElement, _ path: [Int], _ depth: Int, _ labelled: Bool, _ web: [String], _ r: inout Reading) {
   if r.items.count >= 400 || r.visited >= 5000 || depth > 40 {
     r.truncated = true
     return
@@ -203,6 +230,12 @@ func readTree(_ e: AXUIElement, _ path: [Int], _ depth: Int, _ labelled: Bool, _
   // Off screen (scrolled away, a hidden tab): left out with everything inside it.
   if let f = frame, f.width > 0, f.height > 0, !f.intersects(r.window.insetBy(dx: -2, dy: -2)) { return }
   var inside = labelled
+  var pages = web
+  if role == "AXWebArea" {
+    let u = axURL(e)
+    pages.append(u)
+    if r.page == nil { r.page = u }
+  }
   if !path.isEmpty, ROLE_WORD[role] != nil || axText(e, kAXSubroleAttribute) == "AXSearchField" {
     let d = describe(e)
     let skip = (role == "AXStaticText" && (labelled || d.label.isEmpty)) || (role == "AXImage" && d.label.isEmpty) || ((role == "AXRow" || role == "AXCell") && d.label.isEmpty)
@@ -211,13 +244,33 @@ func readTree(_ e: AXUIElement, _ path: [Int], _ depth: Int, _ labelled: Bool, _
       if !d.value.isEmpty { item["value"] = d.value }
       if !d.state.isEmpty { item["state"] = d.state }
       if let f = frame { item["frame"] = [Int(f.minX - r.window.minX), Int(f.minY - r.window.minY), Int(f.width), Int(f.height)] }
+      if let inner = pages.last {
+        item["web"] = true
+        if sansFragment(inner) != sansFragment(r.page ?? "") { item["in"] = inner }
+        if role == "AXLink" { let h = axURL(e); if !h.isEmpty { item["href"] = h } }
+      }
       r.items.append(item)
     }
     if LABELLED.contains(role) { inside = true }
   }
   for (i, k) in axKids(e, role).prefix(300).enumerated() {
-    readTree(k, path + [i], depth + 1, inside, &r)
+    readTree(k, path + [i], depth + 1, inside, pages, &r)
   }
+}
+/** The address of the first page on screen in the window, found the way readTree finds it. */
+func pageURL(_ win: AXUIElement) -> String? {
+  let wf = axFrame(win) ?? .zero
+  var visited = 0
+  func walk(_ e: AXUIElement, _ depth: Int) -> String? {
+    visited += 1
+    if visited > 5000 || depth > 40 { return nil }
+    if let f = axFrame(e), f.width > 0, f.height > 0, !f.intersects(wf.insetBy(dx: -2, dy: -2)) { return nil }
+    let role = axText(e, kAXRoleAttribute)
+    if role == "AXWebArea" { return axURL(e) }
+    for k in axKids(e, role).prefix(300) { if let u = walk(k, depth + 1) { return u } }
+    return nil
+  }
+  return walk(win, 0)
 }
 /** Electron apps (Slack, VS Code and the like) build their accessibility tree only when asked to. */
 func askForTree(_ app: AXUIElement) {
@@ -231,13 +284,31 @@ func screenRead(_ req: [String: Any]) throws -> Any {
   guard let win = frontWindow(app) else { throw fail("not_found", 20, "screen", "\(a.localizedName ?? "That app") has no open window.") }
   let wf = axFrame(win) ?? .zero
   var r = Reading(window: wf)
-  readTree(win, [], 0, false, &r)
+  readTree(win, [], 0, false, [], &r)
+  // A Chromium browser builds its page's tree only for assistive apps that say so: asked only when the
+  // page came back empty, and handed back when the session ends (screen.release).
+  var enhanced = false
+  if (req["enhance"] as? Bool) == true, !r.items.contains(where: { $0["web"] != nil }), (ax(app, "AXEnhancedUserInterface") as? NSNumber)?.boolValue != true {
+    AXUIElementSetAttributeValue(app, "AXEnhancedUserInterface" as CFString, kCFBooleanTrue)
+    enhanced = true
+    RunLoop.current.run(until: Date().addingTimeInterval(0.6))
+    r = Reading(window: wf)
+    readTree(win, [], 0, false, [], &r)
+  }
   let others = ((ax(app, kAXWindowsAttribute) as? [AXUIElement]) ?? []).map { axText($0, kAXTitleAttribute) }.filter { !$0.isEmpty }
-  return [
+  var out: [String: Any] = [
     "app": a.localizedName ?? "", "bundle": a.bundleIdentifier ?? "", "window": axText(win, kAXTitleAttribute),
     "windows": others, "frame": [Int(wf.minX), Int(wf.minY), Int(wf.width), Int(wf.height)],
     "items": r.items, "truncated": r.truncated, "front": NSWorkspace.shared.frontmostApplication?.processIdentifier == a.processIdentifier,
   ]
+  if let p = r.page { out["page"] = p }
+  if enhanced { out["enhanced"] = true }
+  return out
+}
+func screenRelease(_ req: [String: Any]) throws -> Any {
+  let a = try targetApp(req)
+  AXUIElementSetAttributeValue(AXUIElementCreateApplication(a.processIdentifier), "AXEnhancedUserInterface" as CFString, kCFBooleanFalse)
+  return ["released": true]
 }
 
 // ---- acting ---------------------------------------------------------------------------------------------
@@ -261,23 +332,32 @@ func bringToFront(_ a: NSRunningApplication, _ app: AXUIElement) throws {
     throw fail("not_front", 30, "screen", "\(a.localizedName ?? "The app") did not come to the front: \(front?.localizedName ?? "something else") is in front, perhaps with a question for the person.")
   }
 }
-func resolve(_ win: AXUIElement, _ path: String) -> AXUIElement? {
+/** The element at a path, and the addresses of the pages passed on the way to it (outermost first). */
+func resolve(_ win: AXUIElement, _ path: String) -> (AXUIElement, [String])? {
   var e = win
+  var pages: [String] = []
   for part in path.split(separator: ".") {
     guard let i = Int(part) else { return nil }
     let kids = axKids(e, axText(e, kAXRoleAttribute))
     guard i >= 0, i < kids.count else { return nil }
     e = kids[i]
+    if axText(e, kAXRoleAttribute) == "AXWebArea" { pages.append(axURL(e)) }
   }
-  return e
+  return (e, pages)
 }
+let PAGE_CHANGED = "The page is not the one Sullam read (another tab, address or frame), so nothing was done. Read it again."
 /** The item the reading named, if the window still has it where it was; otherwise the window changed. */
 func item(_ win: AXUIElement, _ req: [String: Any]) throws -> AXUIElement {
-  guard let path = req["path"] as? String, !path.isEmpty, let e = resolve(win, path) else { throw fail("changed", 32, "screen", "That item is no longer there: the window changed. Read it again.") }
+  guard let path = req["path"] as? String, !path.isEmpty, let (e, pages) = resolve(win, path) else { throw fail("changed", 32, "screen", "That item is no longer there: the window changed. Read it again.") }
   let d = describe(e)
   let role = (req["role"] as? String) ?? ""
   let label = (req["label"] as? String) ?? ""
   if (!role.isEmpty && d.word != role) || (!label.isEmpty && d.label != label) { throw fail("changed", 32, "screen", "That item is no longer there: the window changed. Read it again.") }
+  // On a page: the item must be in the frame Sullam read it in, at the same address.
+  if let exp = req["expect"] as? [String: Any] {
+    let want = (exp["in"] as? String) ?? (exp["page"] as? String) ?? ""
+    guard let inner = pages.last, !want.isEmpty, sansFragment(inner) == sansFragment(want) else { throw fail("page_changed", 34, "screen", PAGE_CHANGED) }
+  }
   return e
 }
 func center(_ e: AXUIElement) -> CGPoint? {
@@ -421,23 +501,41 @@ func screenAct(_ req: [String: Any]) throws -> Any {
   let action = (req["action"] as? String) ?? ""
   try bringToFront(a, app)
   guard let win = frontWindow(app) else { throw fail("not_found", 20, "screen", "\(a.localizedName ?? "That app") has no open window.") }
+  // A page in a browser (stage 16): still the page the server decided on, checked right before acting.
+  let onPage = req["expect"] as? [String: Any]
+  if let exp = onPage {
+    guard let want = exp["page"] as? String, !want.isEmpty, let now = pageURL(win), sansFragment(now) == sansFragment(want) else { throw fail("page_changed", 34, "screen", PAGE_CHANGED) }
+    if ["click", "menu"].contains(action) || (action == "type" && req["path"] == nil) { throw fail("refused", 33, "screen", "On a page Sullam presses and types only into the numbered items.") }
+  }
   var did = ""
   switch action {
   case "press":
     let e = try item(win, req)
-    if AXUIElementPerformAction(e, kAXPressAction as CFString) != .success {
+    let pressed = AXUIElementPerformAction(e, kAXPressAction as CFString)
+    if pressed != .success {
+      // On a page a real click is a fallback only for an item that cannot be pressed, and only on it:
+      // a page that did not take the press may be showing a question of its own.
+      if onPage != nil && pressed != .actionUnsupported { throw fail("refused", 33, "screen", "The page did not take the press: it may be showing a question. Read it again.") }
       guard let p = center(e) else { throw fail("refused", 33, "screen", "That item cannot be pressed.") }
       try checkPoint(p, pid)
+      if onPage != nil {
+        var hit: AXUIElement?
+        _ = AXUIElementCopyElementAtPosition(AXUIElementCreateSystemWide(), Float(p.x), Float(p.y), &hit)
+        if !within(hit, e) { throw fail("changed", 32, "screen", "Something else is over that item now. Read the page again.") }
+      }
       click(p)
     }
     did = "pressed"
   case "type":
     guard let text = req["text"] as? String, !text.isEmpty else { throw fail("bad_request", 2, "screen", "Give the text to type.") }
+    if onPage != nil && (text.contains("\n") || text.contains("\r")) { throw fail("refused", 33, "screen", "On a page Sullam types no line breaks: Return is a step of its own.") }
     if req["path"] != nil {
       let e = try item(win, req)
       if isSecure(e) { throw fail("refused", 33, "screen", "Sullam does not type into password fields.") }
       AXUIElementSetAttributeValue(e, kAXFocusedAttribute as CFString, kCFBooleanTrue)
       usleep(80_000)
+      // On a page the typing goes nowhere but the field: the focus must be on it.
+      if onPage != nil && !within(axElement(ax(app, kAXFocusedUIElementAttribute)), e) { throw fail("changed", 32, "screen", "The field did not take the focus, so nothing was typed. Read the page again.") }
       if (req["replace"] as? Bool) == true {
         var settable: DarwinBoolean = false
         if AXUIElementIsAttributeSettable(e, kAXValueAttribute as CFString, &settable) == .success, settable.boolValue, AXUIElementSetAttributeValue(e, kAXValueAttribute as CFString, text as CFString) == .success {

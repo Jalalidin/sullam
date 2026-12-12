@@ -27,6 +27,7 @@ Every finished update gets a version number, an entry here, a `vX.Y.Z` git tag a
 - Agents are now called assistants (المساعدون), and each assistant is one conversation. The sidebar lists the assistants at the top (Sullam first, then helpers, each with its own picture); an assistant's page shows only its conversation, where work it does on its own appears live and then as its report, and its name at the top opens its details (how it acts, goals, its browser, its journal, files, and for Sullam itself reminders, long work and the phone). New helpers get a name, one job and a picture from sixteen shapes and fourteen tones. The Agent dashboard with its tabs is gone; links to it open the matching part of the details.
 - An assistant's details say in one sentence how it acts (on its own, asking before it sends or changes anything) instead of offering a choice between two levels. Where "Act and report" is offered, one switch beside that sentence turns it on.
 - In the desktop app, Chat and Work tabs sit at the top of the sidebar. Chat is a plain conversation with the model: it reads only what Sullam already holds (the Library, records, memory, earlier chats) and the web, changes nothing and reaches nothing on the Mac, calls started there included, and its sidebar leaves out the assistants, tasks and workflows; Work acts for you, on the Mac too, and asks first. The web and the phone have no tabs. The "Answer only" switch in the box's + menu is gone.
+- The desktop app's Chat tab works beside each conversation's own Chat or Work mode (0.11.0). A message sent from the Chat tab is answered only, whatever the conversation's mode, so that tab shows no mode switch and no "Continue in Work"; a conversation started there is a Chat one. In the Work tab, on the web and on the phone, every conversation keeps its own Chat | Work switch.
 - The README is now a short overview with a screenshot, quick start and links. Its full content moved into `docs/INSTALL.md` (installing and configuring), `docs/GUIDE.md` (what each part does, and known limits) and `docs/DEMO.md` (the ten-minute demo). `docs/README.md` lists every document.
 - The Mac app starts sooner. It no longer waits for your Terminal's settings before opening its window: it asks for them in the background (giving up after five seconds), and only the server waits for the answer. The window then goes to Sullam as soon as the server says it is ready, instead of the app asking four times a second. On a test Mac, an ordinary start to Sullam's own screen went from 1.16 s to 1.04 s (median of 24 starts each).
 - Closing Sullam's window on the Mac only hides it; Sullam keeps running, as before. Opening it again from the Dock, the menu-bar icon, a notification or a link is immediate and keeps the chat you were in, where you had scrolled and what you were typing. Up to 0.9.2 the window was rebuilt and Sullam loaded again. ⌘Q still quits.
@@ -75,6 +76,71 @@ Every finished update gets a version number, an entry here, a `vX.Y.Z` git tag a
 
 ### Checked
 - One person cannot reach another person's things by their id (`scripts/route-access-check.mts`, #265). The check seeds a conversation, files, records, a desk review, an assistant and more for one officer, then calls every route that takes an id as a second officer in another group with those ids, and fails on any answer that lets the second officer in or carries the first one's words. Routes meant to be shared are on a short list with the reason for each. A new route with an id that is not tried and not on that list fails the check, so the next one cannot be forgotten.
+
+## [0.11.0] - 2026-12-12 (pre-release)
+
+Sullam has two modes: **Chat**, for answers and small things, and **Work**, for using your files, apps and commands.
+
+### Added
+- A Chat | Work switch above the message box on Home. New conversations start in Chat, from Home, the quick-ask window, a project or a page.
+- **Chat** answers, looks things up (the web, your Library, memory, earlier chats, and your mail, calendar, reminders, notes and contacts when they are switched on), makes files, drafts emails, and adds to or changes your calendar, reminders and notes, each with its card as before. It does not use your files and folders, apps, the screen, browsers or commands, and sends or deletes nothing. This is enforced: Chat's work is not given those tools, and a call to one is refused.
+- When a request in Chat needs Work, the answer ends with **Continue in Work**. One click switches the conversation and carries on.
+- **Work** is what every conversation did before: everything Sullam may do, each change still asked first. On a wide window the work opens in the side panel beside the conversation.
+- The mode belongs to the conversation. Switch it in the conversation's bar, or on a phone from its menu, where Work also shows a small mark in the bar. The next message uses the new mode; work already running finishes as it started, and a message that switches waits for it. Under the box, Chat says what it does and links to Work.
+
+### Changed
+- Chat sends Sullam smaller requests: fewer tools and shorter instructions, about 12% less with nothing switched on and more with your Mac's apps, commands and browser on.
+- Conversations from before 0.11.0 stay in Work. A task always works; a side chat is always Chat; a branch keeps its conversation's mode. Desk starters and calls start in Work as before.
+
+## [0.10.1] - 2026-12-03 (pre-release)
+
+Sullam can start a command that keeps running, like a local web server, read what it says later, and stop it.
+
+### Added
+- `run_command` with `keep: true` starts a command that keeps running in Sullam's closed box. It always asks first: the card shows the exact command and folder, and says it keeps running until stopped. There is no "Always allow" for it.
+- It may listen on this Mac only, not on your network or the internet. macOS cannot hold a program to that by itself, so Sullam reads every second where each command listens, and stops one that opens to your network, saying why. It reaches another program on this Mac (a local database) only when the card names that port, and never Sullam's own.
+- Sullam reads what a running command wrote since it last looked, and can open a page from the command's own server to check that it answers.
+- "Running now" in Settings → Tools and access, and a small line above the message box in the chat, list each running command with its address and Stop. The phone can see and stop them too.
+- At most three at a time. Each ends when you or Sullam stop it, when Sullam quits, after four hours, or when acting on this Mac is switched off.
+
+### Changed
+- A command that would leave something running in the background (`&`, `nohup`) without `keep` is refused with a plain hint. Before, it held the call until the time limit.
+- An ordinary command now ends as soon as it is done, even when something it started still holds its output.
+- Sullam's working folder for commands is one per conversation, so a later message finds what an earlier one made. Folders older than a week are cleared.
+- What a running command started is ended with it, also after a crash: a small watchdog in the box ends the command when Sullam's server goes away, and the next start of Sullam ends anything an earlier run left behind.
+
+## [0.10.0] - 2026-12-02 (pre-release)
+
+Sullam can press and type in your own Safari and Chrome, where you are signed in, site by site and while you watch.
+
+### Added
+- A "Your own browser" switch under Settings → Tools and access → Using apps on the screen: **Look only** (the default), **Ask each step**, or **Free** on sites you allow. It can be raised only at the Mac, and set back to Look only from anywhere.
+- At Free, Sullam asks once per site per task ("Use github.com in Google Chrome for this task?"). On a site you allowed it follows links on that site, presses ordinary buttons and types your own words from the chat. Paying, buying, sending, posting, signing in or out, deleting, granting access, approving or merging, a button with no label, a link to another site, Return, and text Sullam wrote itself always ask, and the card says why and shows the whole text. Nothing is remembered after the task.
+- Sullam reads the page's address, so it knows which site it is on. Before each step it checks that the tab, the address and the frame are still the ones it read: if you switch tabs while a card waits, nothing is done.
+- Never on a page: the address bar, tabs, menus, extensions and the browser's own settings; password, card, code and PIN fields; frames from another site; keys other than Page Up, Page Down, Home, End, Esc, Back, Forward and Reload. Pages that are not web sites, pages on this Mac or your home network, and password, banking, payment and account pages are look only. A page with a sign-in form waits for you to sign in yourself.
+
+### Changed
+- Approval cards say the real reason for a step ("This would pay or buy something", "This link goes to another site") in English and Arabic. Before, a personal workspace's card always said "Sullam asks you before it changes anything".
+- After Sullam reads a web page in a task, each step in another app (Numbers, Notes, any app it may use freely) asks first, and the card for that app names the page it read.
+- Steps on the screen are approved at the Mac only. They can still be declined from the phone.
+- Readings of a browser show the page alone, with its address, not the tabs and toolbars around it or other windows' titles. Card numbers and codes in any app's fields are hidden from Sullam.
+- The words that make a step ask (pay, send, sign in, delete…) are one list for Sullam's own browser and yours, with more words: sign out, revoke, invite, share, approve, merge, archive. AppleScript refuses every browser Sullam knows, not six of them.
+
+## [0.9.3] - 2026-12-02 (pre-release)
+
+Smaller requests, a monthly spending limit, no double copies of your files, and a phone that keeps what you write when the Mac is out of reach.
+
+### Added
+- A monthly spending limit in dollars (Settings → Usage), for models paid per request. You are told once at 80%; at the limit, new chats and Sullam's own work wait for the 1st of the month, or until you raise it. A "This month" bar shows the estimate against the limit. Plans and models on your Mac do not count.
+- Home's Today card shows your Mac's own calendar for today, the reminders due or overdue in Reminders, and how many emails are unread in Mail, once those are switched on under This Mac. In Arabic too.
+- A Share button on answers, where the device has a share sheet (iPhone, iPad, Safari): the answer goes to Messages, WhatsApp, Mail or Notes as plain text, without source numbers. The Mac app keeps Copy.
+
+### Changed
+- Every request to the model carries less. A connector's tools, Sullam's browser and your agents are one line each in Sullam's list of tools; four tools used now and then (looking up an earlier chat, listing memory, moving and saving files) moved to that list; rules that repeated a tool's own description were taken out; the folder tool is a line until you share a folder. A personal workspace as installed went from about 3,320 to about 2,760 tokens a request, and with everything on (the browser, a 20-tool connector, This Mac and working on the Mac) from about 4,970 to about 3,920.
+- Emails are shorter before the model reads them: besides quoted replies and signatures, Outlook's reply block, "Sent from my iPhone", a legal footer at the end, pictures from newsletters and the tracking part of long links are left out. What the sender wrote stays word for word. Notes lose invisible characters and runs of empty lines.
+- The nightly memory review runs on the smaller model of the same account, at its lightest effort, and asks the main model only when the small one gives no usable answer.
+- A file Sullam reads from your folders is no longer copied into Sullam's data folder: the text it read stays with the conversation, and opening the file opens the original, while it is unchanged. Copies kept by earlier versions are cleared a minute after start (and then once a day) when their original is still there and unchanged.
+- A message written while your Mac cannot be reached is kept on the phone, with any others, and they go in order as soon as the Mac answers, even after the app was closed. Before, only one was kept, and only while the page stayed open.
 
 ## [0.9.2] - 2026-12-02 (pre-release)
 

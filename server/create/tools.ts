@@ -24,9 +24,9 @@ export function registerCreateTools() {
     name: 'create_file',
     title: { en: 'Make a file', ar: 'إنشاء ملف' },
     description:
-      'Make a file the person can open and save; its kind follows the extension in name: .docx, .xlsx, .md, .txt, .csv, .json, .html, .svg or other plain text. ' +
-      '.docx: content in Markdown (headings, bold, lists, tables, quotes), which becomes a formatted document (Arabic right to left). ' +
-      '.xlsx: sheets ([{ name, rows: [[header…], [values…]] }]) or CSV or Markdown tables; numbers, percentages and dates become real values, and a cell starting with = is a formula. ' +
+      'Make a file the person can open and save; the extension in name sets its kind: .docx, .xlsx, .md, .txt, .csv, .json, .html, .svg or other plain text. ' +
+      '.docx: content in Markdown, which becomes a formatted document (Arabic right to left). ' +
+      '.xlsx: sheets, or CSV or Markdown tables in content; numbers, percentages and dates become real values, and a cell starting with = is a formula. ' +
       '.html opens in a locked preview with no internet: keep styles and scripts inline. ' +
       'The file shows under your answer: say in a sentence what it holds instead of repeating it. To change it, make it again with the same name; to put it in a shared folder, use save_file after.',
     parameters: {

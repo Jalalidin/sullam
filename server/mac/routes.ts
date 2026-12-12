@@ -9,6 +9,7 @@
 //   POST /api/mac/screen/allow   { kind: accessibility | screen }: macOS asks (Mac only); accessibility switches screen use on
 //   PUT  /api/mac/screen         { on }: screen use on (Mac only) or off (anywhere, and ends what is in use)
 //   POST /api/mac/screen/stop    stops the app in use now (anywhere)
+import { keptFor, keptView, listKept, stopAllKept, stopKept } from './running.ts';
 import { execFile } from 'node:child_process';
 import fs from 'node:fs';
 import { Hono } from 'hono';
@@ -24,8 +25,9 @@ import { probeNotes, removeNote, restoreNote } from './notes.ts';
 import { macActOn, macLevel, setMacLevel, type MacLevel } from './level.ts';
 import { GUARDED, guardedPath, guardedState, setGuardedState, type GuardedId, type GuardedState } from '../folders/access.ts';
 import { scriptedApps } from './script.ts';
-import { screenAvailable, screenMacos, screenSwitch, setScreenSwitch } from '../screen/access.ts';
+import { BROWSER_MODES, ownBrowserMode, screenAvailable, screenMacos, screenSwitch, setOwnBrowserMode, setScreenSwitch } from '../screen/access.ts';
 import { activeSession, end as endScreen } from '../screen/session.ts';
+import { forgetMacToday } from '../resident/remind.ts';
 
 export const macRouter = new Hono<AppEnv>();
 macRouter.use('*', requireUser);
@@ -45,7 +47,7 @@ macRouter.get('/', async (c) => {
     canConnect: mayConnect(u),
     kinds: KINDS.map((kind) => ({ kind, available: kindOn(kind), on: a.userId === u.id && a.on.includes(kind), macos: macos[kind] })),
     // How freely Sullam acts on this Mac (stage 13): commands, the home folder and the folders macOS guards.
-    act: macActOn() ? { level: macLevel(u.id), folders: guardedView(), apps: scriptedApps().map((a) => ({ app: a.app, state: a.state })) } : null,
+    act: macActOn() ? { level: macLevel(u.id), folders: guardedView(), apps: scriptedApps().map((a) => ({ app: a.app, state: a.state })), running: listKept(u.id).map(keptView) } : null,
     // Using apps on the screen (stage 14): the switch, what macOS says, and the app in use now.
     screen: screenAvailable() ? await screenView(u.id) : null,
   });
@@ -54,8 +56,23 @@ macRouter.get('/', async (c) => {
 async function screenView(userId: string) {
   const m = await screenMacos(true);
   const s = activeSession();
-  return { on: screenSwitch(userId), accessibility: m?.accessibility || 'off', recording: m?.screen || 'off', using: s && s.userId === userId ? s.app : null };
+  return { on: screenSwitch(userId), accessibility: m?.accessibility || 'off', recording: m?.screen || 'off', using: s && s.userId === userId ? s.app : null, browser: ownBrowserMode(userId) };
 }
+
+// The person's own Safari and Chrome (stage 16): look only, ask each step, or free on sites they allow.
+// Raised at the Mac only (door.ts); back to look only from anywhere.
+macRouter.put('/screen/browser', async (c) => {
+  const u = c.get('user');
+  const b = (await c.req.json().catch(() => ({}))) as any;
+  if (!BROWSER_MODES.includes(b?.mode)) return c.json({ error: 'mode must be look, ask or free.' }, 400);
+  if (!screenAvailable()) return c.json({ error: 'This works in the Sullam app on a Mac, for one person.' }, 400);
+  const before = ownBrowserMode(u.id);
+  setOwnBrowserMode(u.id, b.mode);
+  // Back to look only: a browser in use now stops acting at once, since its reach is read at each step.
+  const words = { look: 'let Sullam only look at pages in their own browser', ask: 'let Sullam act on pages in their own browser, asking at each step', free: 'let Sullam act on pages in their own browser, on sites they allow one by one' }[b.mode as 'look' | 'ask' | 'free'];
+  if (before !== b.mode) record({ actor: u.id, actorType: 'user', action: 'mac.browser', subject: u.id, summary: `${u.name} ${words}`, data: { mode: b.mode, before } });
+  return c.json({ ok: true, screen: await screenView(u.id) });
+});
 
 macRouter.post('/screen/allow', async (c) => {
   const u = c.get('user');
@@ -126,8 +143,24 @@ macRouter.put('/level', async (c) => {
   if (!['off', 'ask', 'free'].includes(b?.level)) return c.json({ error: 'Choose off, ask or free.' }, 400);
   if (!macActOn()) return c.json({ error: 'This works in the Sullam app on a Mac, for one person.' }, 400);
   setMacLevel(u.id, b.level as MacLevel);
+  // Off ends the commands kept running too (stage 17).
+  if (b.level === 'off') stopAllKept(u.id, 'acting on this Mac was switched off');
   record({ actor: u.id, actorType: 'user', action: 'mac.level', subject: u.id, summary: `${u.name} set how freely Sullam acts on this Mac: ${b.level}`, data: { level: b.level } });
   return c.json({ ok: true, level: macLevel(u.id) });
+});
+
+// Commands kept running (stage 17): listed with Stop in Settings and the chat; Stop works from the phone too.
+macRouter.get('/commands', (c) => {
+  const u = c.get('user');
+  const thread = c.req.query('thread');
+  return c.json({ commands: listKept(u.id, thread === undefined ? undefined : thread || null).map(keptView) });
+});
+macRouter.post('/commands/:id/stop', (c) => {
+  const u = c.get('user');
+  const k = keptFor(u.id, c.req.param('id'));
+  if (!k) return c.json({ error: 'There is no such command.' }, 404);
+  stopKept(k, 'you stopped it');
+  return c.json({ ok: true, command: keptView(k) });
 });
 
 /**
@@ -174,6 +207,8 @@ macRouter.put('/access', async (c) => {
   if (b.on && !mayConnect(u)) return c.json({ error: 'An administrator connects the apps on this Mac.' }, 403);
   const r = setOn(u.id, b.kind, b.on);
   if (r.error) return c.json({ error: r.error }, 409);
+  // Home's Today card shows the change at once, not after its minute.
+  forgetMacToday(u.id);
   record({ actor: u.id, actorType: 'user', action: b.on ? 'mac.connected' : 'mac.disconnected', subject: b.kind, summary: `${u.name} ${b.on ? 'let Sullam use' : 'stopped Sullam using'} ${APP_NAME[b.kind as MacKind]} on this Mac`, data: { kind: b.kind } });
   return c.json({ ok: true });
 });

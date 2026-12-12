@@ -359,6 +359,18 @@ shown by `pmset -g assertions` as `NoDisplaySleepAssertion` for Sullam). Sullam'
 keys do not count as you being there, so otherwise the display would dim, sleep and lock the Mac
 part-way through, and a locked screen ends the work. Locking the screen yourself still stops it.
 
+**Your own Safari and Chrome (stage 16).** Settings → Tools and access → "Your own browser": Look only
+(the default), Ask each step, or Free on sites you allow; raised at the Mac only. The helper reads the
+page's address (`AXURL` on the page's `AXWebArea`) and marks each item as page or browser bar, with its
+frame's address and a link's address. At Free the first step on a site asks once for the task; risky steps
+(pay, send, sign in, delete, grant, merge…), unlabelled buttons, links to other sites, Return and text
+Sullam composed always ask; the bars, menus, most keys, password, card and code fields, frames from other
+sites, and pages that are not web sites, local, banking, payment or account pages are refused
+(`server/screen/web.ts`). Each step carries the page and frame addresses it was weighed on, and the helper
+refuses with `page_changed` when they differ right before acting. Chrome is asked for its page tree
+(`AXEnhancedUserInterface`) only when the page comes back empty, and handed it back when the session ends
+(`screen.release`). Steps on the screen are approved at the Mac only.
+
 **Sullam's browser reads pages apart from their scripts.** Its reading and its steps run in an
 isolated world on the page (as browser extensions do), not in the page's own JavaScript: the same
 document, none of the page's code. A page that rewrites `innerText`, `querySelectorAll` or
