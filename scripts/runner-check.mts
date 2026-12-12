@@ -1,7 +1,8 @@
 // The check runner's time limit (run-step.mts): a check that never ends is stopped once its limit runs out,
 // together with the child it started, and is reported as timed out with what it wrote; one that ignores the
 // polite stop is made to stop; one that ends in time is left alone; and nothing a check started outlives it.
-// It runs scripts/fixtures/hang-check.mjs with limits of a second or two, so it takes a few seconds.
+// It runs scripts/fixtures/hang-check.mjs with limits of a second or two, so it takes a few seconds. Last, the
+// runner's --log file: every check's whole output, kept for a failing run.
 // Usage: node --import tsx scripts/runner-check.mts
 import fs from 'node:fs';
 import os from 'node:os';
@@ -98,6 +99,19 @@ if (!onWindows) {
   stopAll();
   const r = await h.ran;
   check('stopping the runner stops a check that is still running', !r.timedOut && r.code !== 0 && (await gone(h.pid())), r);
+}
+
+// 6. --log: the runner writes each check's whole output into one file, the passing ones too, while its own
+// output keeps to the summary. CI keeps that file when a run fails (.github/workflows/check.yml).
+{
+  const log = path.join(dir, 'run.log');
+  fs.writeFileSync(log, 'left from an earlier run\n');
+  const r = await runChild(['--import', 'tsx', path.join(ROOT, 'scripts/run-checks.mts'), '--only', 'check-private,check-colors', '--log', log], { cwd: ROOT, env: process.env, limitMs: 120_000 });
+  const text = fs.existsSync(log) ? fs.readFileSync(log, 'utf8') : '';
+  check('the runner still ends well with --log', r.code === 0 && !r.timedOut, r.out.slice(-600));
+  check('the log starts empty, not after an earlier run', !text.includes('left from an earlier run'), text.slice(0, 200));
+  check('the log has a heading for each check, with how it ended', /===== check-private: exit 0, [\d.]+ s =====/.test(text) && /===== check-colors: exit 0, [\d.]+ s =====/.test(text), text.slice(0, 600));
+  check("the log holds a check's own lines, which the summary leaves out", text.includes('private names:') && !r.out.includes('private names:'), { log: text.slice(0, 300), out: r.out.slice(0, 300) });
 }
 
 fs.rmSync(dir, { recursive: true, force: true });
