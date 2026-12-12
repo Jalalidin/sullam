@@ -106,7 +106,7 @@ export async function makeXlsx(sheets: SheetIn[], o: { title: string; author?: s
     const label = /^(clause|article|version|reference|المادة|البند|الإصدار|المرجع)$/i;
     rows.forEach((row, ri) => row.forEach((v, ci) => {
       if (typeof v !== 'string') return;
-      if (head && ri === 0 ? label.test(v.trim()) : /^\d+(?:\.\d+){2,}$/.test(v.trim())) references.add(ci);
+      if (head ? ri === 0 && label.test(v.trim()) : /^\d+(?:\.\d+){2,}$/.test(v.trim())) references.add(ci);
     }));
     const widths = new Array(cols).fill(0);
     const grid = rows.map((r, ri) =>

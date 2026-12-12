@@ -113,6 +113,9 @@ const zipText = async (buf: Buffer, name: string) => (await JSZip.loadAsync(buf)
     const saved = (await extractXlsx(await makeXlsx([{ rows: register }], { title: 'Register' })))[0].rows;
     check('clause and version numbers keep their spelling while prices still add up',
       saved.slice(1).map((r) => r.join('|')).join(',') === '4.1|3.0|0.50|1250.5,4.10|4.20|2.10.1|10.5,007|2.0|10.50|1261', saved);
+    const metrics = [['Metric', 'Value'], ['Release', '2.10.1'], ['Fee', '1250.50'], ['Tax', '10.50'], ['Total', '=SUM(B3:B4)']];
+    const values = (await extractXlsx(await makeXlsx([{ rows: metrics }], { title: 'Metrics' })))[0].rows;
+    check('a release in a mixed column leaves amounts numeric', values[4][1] === '1261', values);
     const rows: any[][] = [
       ['Item', 'Day 1', 'Day 2', 'Total', 'Note'],
       ['Hotel', 450, '450', '=SUM(B2:C2)', '=IF(D2>800,"over","ok")'],
