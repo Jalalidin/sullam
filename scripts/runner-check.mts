@@ -132,6 +132,8 @@ if (!onWindows) {
   check('the usual run on another system leaves those out, and on a Mac has them', onMac ? marked.every((n) => all.names.includes(n)) : marked.every((n) => !all.names.includes(n)), all.names.filter((n) => marked.includes(n)));
   const yml = fs.readFileSync(path.join(ROOT, '.github/workflows/check.yml'), 'utf8');
   check('CI\u2019s Mac job picks them by that mark, not by a list of names', /run-checks\.mts[^\n]*--mac\b/.test(yml) && !/--only command-check/.test(yml), yml.match(/run-checks\.mts[^\n]*/g));
+  // In a group shared by the branch, GitHub cancels a waiting run when the next merge arrives; a group for each commit keeps them all.
+  check('a run for a merge has a group of its own, so the next merge does not cancel it while it waits', /group: check-\$\{\{ github\.event\.pull_request\.number \|\| github\.sha \}\}/.test(yml) && !/\|\| github\.ref \}\}/.test(yml), yml.match(/group: [^\n]*/g));
 }
 
 fs.rmSync(dir, { recursive: true, force: true });
