@@ -407,6 +407,10 @@ async function parseDocx(buf: Buffer, lang?: string | null): Promise<ChunkIn[]> 
 // ---- CSV ----------------------------------------------------------------------------------
 
 export function parseCsvRows(src: string, delim = ','): string[][] {
+  return csvRows(src, delim, Infinity, true);
+}
+
+function csvRows(src: string, delim: string, maxRows: number, keepTail: boolean): string[][] {
   const rows: string[][] = [];
   let row: string[] = [];
   let cell = '';
@@ -424,16 +428,43 @@ export function parseCsvRows(src: string, delim = ','): string[][] {
       if (ch === '\r' && s[i + 1] === '\n') i++;
       row.push(cell);
       cell = '';
-      if (row.some((c) => c.trim())) rows.push(row);
+      if (row.some((c) => c.trim())) {
+        rows.push(row);
+        if (rows.length >= maxRows) return rows;
+      }
       row = [];
     } else cell += ch;
   }
   row.push(cell);
-  if (row.some((c) => c.trim())) rows.push(row);
+  if (keepTail && row.some((c) => c.trim())) rows.push(row);
   return rows;
 }
 
-function parseCsv(src: string, lang?: string | null, delim = ','): { chunks: ChunkIn[]; meta: any } {
+/** Infer a delimiter from up to five complete, non-empty records, using the normal quote rules. */
+export function detectCsvDelimiter(src: string): string {
+  const sample = src.slice(0, 64 * 1024);
+  let best = ',';
+  let bestMatches = 0;
+  let bestWidth = 0;
+  let tied = false;
+  for (const delim of [',', ';', '\t', '|']) {
+    const rows = csvRows(sample, delim, 5, sample.length === src.length);
+    // The first row names the columns. This keeps decimal commas in the data from looking like separators.
+    const width = rows[0]?.length ?? 0;
+    if (width < 2) continue;
+    const matches = rows.filter((row) => row.length === width).length;
+    if (matches * 2 <= rows.length) continue;
+    if (matches > bestMatches || (matches === bestMatches && width > bestWidth)) {
+      best = delim;
+      bestMatches = matches;
+      bestWidth = width;
+      tied = false;
+    } else if (matches === bestMatches && width === bestWidth) tied = true;
+  }
+  return tied ? ',' : best;
+}
+
+function parseCsv(src: string, lang?: string | null, delim = detectCsvDelimiter(src)): { chunks: ChunkIn[]; meta: any } {
   const rows = parseCsvRows(src, delim);
   const header = rows[0] || [];
   const body = rows.slice(1);
@@ -705,7 +736,7 @@ export async function parseFile(file: string, buf: Buffer, input: Pick<IngestInp
     return { kind, chunks: parsePptxSlides(slides, lang), meta: { slides: slides.length } };
   }
   if (kind === 'csv') {
-    const r = parseCsv(decodeText(buf), lang, path.extname(file).toLowerCase() === '.tsv' ? '\t' : ',');
+    const r = parseCsv(decodeText(buf), lang, path.extname(file).toLowerCase() === '.tsv' ? '\t' : undefined);
     return { kind, chunks: r.chunks, meta: r.meta };
   }
   if (kind === 'xlsx') {
