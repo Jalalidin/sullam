@@ -58,7 +58,7 @@ jobs:
   # The checks that drive macOS itself (its sandbox, AppleScript stand-ins, a pretend home under /private/tmp)
   # are left out on Linux, so they get a Mac here: after each merge and at night, not on every pull request.
   mac:
-    # if: github.event_name != 'pull_request'   (off for this pull request's first run, to try the job)
+    if: github.event_name != 'pull_request'
     runs-on: macos-latest
     timeout-minutes: 30
     env:
