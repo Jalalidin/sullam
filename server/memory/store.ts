@@ -339,6 +339,20 @@ export function alike(a: string, b: string) {
   return shared / (A.size + B.size - shared);
 }
 
+const NEGATION = new Set(['no', 'not', 'never', 'لا', 'ليس', 'لن', 'لم']);
+function hasNegation(text: string) {
+  return text.toLowerCase()
+    .replace(/[ً-ْـ]/g, '')
+    .replace(/n['’]t(?=$|[^\p{L}\p{N}])/gu, ' not')
+    .split(/[^\p{L}\p{N}]+/u)
+    .some((word) => NEGATION.has(word));
+}
+
+/** Opposite phrasing can be related without being a duplicate. Keep forgotten-note fingerprints unchanged. */
+export function duplicateScore(a: string, b: string) {
+  return hasNegation(a) === hasNegation(b) ? alike(a, b) : 0;
+}
+
 /**
  * A note's short handle, shown before it in the memory block ([n3fa2c1]) so the model can name the
  * note a changed fact replaces. Made from the id alone, so the block stays the same while the notes do.
