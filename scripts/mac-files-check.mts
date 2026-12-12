@@ -43,7 +43,7 @@ const k = await bootKit({ env: { HOME: home, SULLAM_MAC_ACT: '1', SULLAM_FOLDERS
 const { toolsFor } = await import('../server/agent/toolrun.ts');
 const { getUserById } = await import('../server/auth.ts');
 const { setMacLevel } = await import('../server/mac/level.ts');
-const { resolvePath, grantsFor, setGuardedState } = await import('../server/folders/access.ts');
+const { resolvePath, grantsFor, setGuardedState, SECRET_DIRS } = await import('../server/folders/access.ts');
 const { markOutside } = await import('../server/agent/outside.ts');
 const { sweepUndo } = await import('../server/resident/upkeep.ts');
 const { config, rootDir } = await import('../server/config.ts');
@@ -82,8 +82,17 @@ k.check('a key folder is refused', !!refused('~/.ssh/id_ed25519'));
 k.check('the Library is refused', /system|Library|refused/.test(refused('~/Library/Mail/inbox.txt')));
 k.check('nothing is changed inside a .git folder', /\.git folder/.test(refused('~/Projects/site/.git/config', true)) && !refused('~/Projects/site/.git/config'));
 k.check('nothing is changed inside an app', /inside an app/.test(refused('~/Applications/Tool.app/Contents/Info.plist', true)));
-await k.as(ME, 'POST', '/api/folders', { path: path.join(rootDir, 'docs') });
-k.check("Sullam's own program files are never changed, even in a folder the person shared", /own program files/.test(refused(path.join(rootDir, 'docs', 'TEST_PLAN.md'), true)));
+// A checkout that itself sits inside a folder Sullam refuses by name (a git worktree under .claude, say) cannot
+// be shared at all, so this part cannot be tried there: it says so and goes on. CI's checkout has no such folder
+// above it and always tries it.
+const refusedAbove = rootDir.split(path.sep).find((part) => SECRET_DIRS.has(part.toLowerCase()));
+if (refusedAbove) {
+  const r = await k.raw(ME, 'POST', '/api/folders', { path: path.join(rootDir, 'docs') });
+  k.check(`this checkout sits inside "${refusedAbove}", which Sullam refuses by name, so sharing it is refused (the program-files part is not tried here)`, r.status === 403 && /keys, passwords/.test(r.text), [r.status, r.text.slice(0, 200)]);
+} else {
+  await k.as(ME, 'POST', '/api/folders', { path: path.join(rootDir, 'docs') });
+  k.check("Sullam's own program files are never changed, even in a folder the person shared", /own program files/.test(refused(path.join(rootDir, 'docs', 'TEST_PLAN.md'), true)));
+}
 
 // ---- the folders macOS guards -----------------------------------------------------------------------------
 k.check('Documents is closed until it was checked at the Mac, and the reason says how', /Check folders/.test(refused('~/Documents/plan.md')));
