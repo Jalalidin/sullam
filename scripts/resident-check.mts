@@ -131,6 +131,7 @@ const NOTICE: Record<string, any> = {
   meet3: () => [{ kind: 'event', title: 'Dentist', start: `${day(3)}T09:30`, minutes: 60 }],
   meet4: () => [{ kind: 'event', title: 'Lunch with Huda', start: `${day(4)}T13:00`, minutes: 60 }],
   meet5: () => [{ kind: 'event', title: 'Review with Lina', start: `${day(5)}T11:00`, minutes: 30 }],
+  meetz: () => [{ kind: 'event', title: 'Site visit', start: `${day(6)}T14:00`, minutes: 30 }],
   reply: () => [{ kind: 'reminder', text: 'Reply to Sara', due: day(0) }],
   bank: () => [{ kind: 'reminder', text: 'Call the bank', due: `${day(1)}T10:00` }],
   routine: () => [{ kind: 'goal', title: 'Top 5 tasks', brief: 'Send me my 5 most important tasks', when: { kind: 'weekdays', at: '07:30' } }],
@@ -807,13 +808,28 @@ let approveTicket: any;
   const auto = await raw(ME, 'PATCH', '/api/resident/prefs', { calendar: 'auto' });
   const m3 = await say('Dentist on Friday at 9:30 [N:meet3]');
   const a3 = await raw(ME, 'POST', `/api/resident/notices/${m3.notices[0]?.id}/add`);
-  check('Automatic picks a connected calendar and fills its fields', auto.body.target === 'tool:cal_create_event' && a3.status === 200 && a3.body.notice.ref.target === 'tool:cal_create_event' && a3.body.notice.ref.uid === 'evt_778899' && made[0]?.title === 'Dentist' && made[0]?.start === `${day(3)}T09:30:00` && made[0]?.end === `${day(3)}T10:30:00`, { a: a3.body, made });
+  check('Automatic picks a connected calendar and fills its fields', auto.body.target === 'tool:cal_create_event' && a3.status === 200 && a3.body.notice.ref.target === 'tool:cal_create_event' && a3.body.notice.ref.uid === 'evt_778899' && made[0]?.title === 'Dentist' && String(made[0]?.start).startsWith(`${day(3)}T09:30:00`) && String(made[0]?.end).startsWith(`${day(3)}T10:30:00`), { a: a3.body, made });
+  // The time names its distance from UTC, so a calendar that reads a bare time as UTC (or in its own zone) cannot put
+  // the meeting at another hour. The three runs of this check (this computer's zone, Dubai, New York) each see their own.
+  const exact = localToDate(`${day(3)}T09:30`)!.getTime();
+  const off = /T09:30:00([+-]\d{2}:\d{2})$/.exec(String(made[0]?.start))?.[1];
+  check(`a connected calendar is given the time with its distance from UTC (${TIME_ZONE}: ${off})`, !!off && new Date(made[0].start).getTime() === exact && new Date(made[0].end).getTime() === exact + 60 * 60_000 && (TIME_ZONE !== 'Asia/Dubai' || off === '+04:00') && (TIME_ZONE !== 'America/New_York' || off === '-05:00' || off === '-04:00'), { made: made[0], exact: new Date(exact).toISOString() });
+  check('a calendar that has no field for the zone is not sent one', !('timeZone' in (made[0] || {})) && Object.keys(made[0] || {}).sort().join() === 'end,start,title', made[0]);
   check('after the third meeting added, the card offers "always"', a3.body.notice.offer_always === 1 && a1.body.notice.offer_always === 0, a3.body.notice);
   const al = await raw(ME, 'POST', `/api/resident/notices/${a3.body.notice.id}/always`, { on: true });
   await raw(ME, 'PATCH', '/api/resident/prefs', { calendar: 'ics' });
   const m4 = await say('Lunch with Huda on Sunday at 1pm [N:meet4]');
   check('with "always" on, the next meeting is added without a tap, and keeps Undo', al.status === 200 && al.body.prefs.always.event === true && m4.notices[0]?.status === 'added' && m4.notices[0].offer_always === 0, m4.notices[0]);
   await raw(ME, 'PATCH', '/api/resident/prefs', { always: { event: false } });
+
+  // A calendar that asks for the zone by name is given it, and still counts as one Sullam can fill.
+  const zoned: any[] = [];
+  registerTool({ name: 'zcal_add_event', title: { en: 'Test calendar with a zone', ar: 'تقويم تجريبي بمنطقة زمنية' }, description: 'Creates an event (test).', parameters: { type: 'object', properties: { summary: { type: 'string' }, startDateTime: { type: 'string' }, endDateTime: { type: 'string' }, timeZone: { type: 'string' } }, required: ['summary', 'startDateTime', 'timeZone'] }, risk: 'write', source: 'mcp', handler: async (a) => (zoned.push(a), { content: 'Created', data: { id: 'evt_zone_1' } }) });
+  const zp = await raw(ME, 'PATCH', '/api/resident/prefs', { calendar: 'tool:zcal_add_event' });
+  const mz = await say('Site visit next week [N:meetz]');
+  const az = await raw(ME, 'POST', `/api/resident/notices/${mz.notices[0]?.id}/add`);
+  check('a calendar that asks for the zone by name is given it', zp.body.target === 'tool:zcal_add_event' && az.status === 200 && az.body.notice.ref.uid === 'evt_zone_1' && zoned[0]?.timeZone === TIME_ZONE && /T14:00:00[+-]\d{2}:\d{2}$/.test(String(zoned[0]?.startDateTime)) && new Date(zoned[0].startDateTime).getTime() === localToDate(`${day(6)}T14:00`)!.getTime(), { z: zp.body.target, a: az.body, zoned });
+  await raw(ME, 'PATCH', '/api/resident/prefs', { calendar: 'ics' });
 
   // Said no; a repeat in another chat; a bad answer from the model; nothing in the past.
   const m5 = await say('Review with Lina next Tuesday at 11 [N:meet5]');
