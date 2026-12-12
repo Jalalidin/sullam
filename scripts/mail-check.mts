@@ -127,11 +127,15 @@ w.mailDenied = false;
 fs.writeFileSync(worldFile, JSON.stringify(w));
 const IM = await import('../server/mail/imap.ts');
 const { all: dbAll } = await import('../server/db.ts');
-const raw = (subject: string, from: string, body: string, id: string) => Buffer.from(`From: ${from}\r\nTo: me@gmail.example\r\nSubject: ${subject}\r\nMessage-ID: <${id}>\r\nDate: Mon, 30 Nov 2026 09:00:00 +0400\r\nContent-Type: text/plain; charset=utf-8\r\n\r\n${body}\r\n`);
+const raw = (subject: string, from: string, body: string, id: string, more = '') => Buffer.from(`From: ${from}\r\nTo: me@gmail.example\r\nSubject: ${subject}\r\nMessage-ID: <${id}>\r\n${more}Date: Mon, 30 Nov 2026 09:00:00 +0400\r\nContent-Type: text/plain; charset=utf-8\r\n\r\n${body}\r\n`);
 const server: Record<string, { uid: number; subject: string; from: { name: string; address: string }; date: number; flags: Set<string>; source: Buffer; messageId: string }[]> = {
   INBOX: [
     { uid: 7, subject: 'Visa renewal', from: { name: 'Residency Office', address: 'noreply@residency.example' }, date: Date.now() - 7200_000, flags: new Set(), source: raw('Visa renewal', 'Residency Office <noreply@residency.example>', 'Your residence visa expires on 12 January.', 'v7@residency'), messageId: '<v7@residency>' },
     { uid: 8, subject: 'Weekend plans', from: { name: 'Sara', address: 'sara@example.ae' }, date: Date.now() - 60_000, flags: new Set(['\\Seen']), source: raw('Weekend plans', 'Sara <sara@example.ae>', 'Beach on Saturday?', 's8@ex'), messageId: '<s8@ex>' },
+    // The fourth message of a thread: its References header is folded over two lines, as long ones are.
+    { uid: 9, subject: 'Re: Venue for the workshop', from: { name: 'Huda', address: 'huda@example.ae' }, date: Date.now() - 30_000, flags: new Set(), source: raw('Re: Venue for the workshop', 'Huda <huda@example.ae>', 'The hall on the second floor is free.', 't4@ex', 'In-Reply-To: <t3@ex>\r\nReferences: <t1@ex> <t2@ex>\r\n <t3@ex>\r\n'), messageId: '<t4@ex>' },
+    // The second of a thread, from a mail program that writes In-Reply-To and no References.
+    { uid: 10, subject: 'Re: Parking pass', from: { name: 'Lina', address: 'lina@example.ae' }, date: Date.now() - 20_000, flags: new Set(), source: raw('Re: Parking pass', 'Lina <lina@example.ae>', 'It is at the front desk.', 'p2@ex', 'In-Reply-To: <p1@ex>\r\n'), messageId: '<p2@ex>' },
   ],
   Sent: [],
   Drafts: [],
@@ -215,6 +219,21 @@ await k.chat(ADMIN, '[K:isend] Reply to Sara', () => ({ decision: 'approve', edi
 const sm = smtpSent.at(-1);
 k.check('a reply from the account goes through its server with the edit, as a reply', !!sm && /See you at 4\./.test(sm.raw) && /In-Reply-To: <s8@ex>/i.test(sm.raw) && /Subject: Re: Weekend plans/.test(sm.raw) && sm.envelope.to[0] === 'sara@example.ae', sm);
 k.check('Gmail files what it sends by itself, so no copy is added to Sent', !appended.some((a) => a.path === 'Sent'));
+// A reply keeps the whole thread in References, oldest first, then the message answered, so mail programs that
+// thread by that header keep the conversation in one piece.
+const refsOf = (rawMail: string) => (/^References:((?:.*(?:\r?\n[ \t].*)*))/im.exec(rawMail)?.[1] || '').replace(/\s+/g, ' ').trim();
+k.script('ithread', [{ name: 'call_tool', arguments: { name: 'mail_send', arguments: { to: 'huda@example.ae', body: 'Booked, thank you.', reply_to: IM.imapRef(IM.listAccounts(ADMIN)[0].id, 'INBOX', 9) } } }]);
+await k.chat(ADMIN, '[K:ithread] Reply to Huda', () => ({ decision: 'approve' }));
+const st = smtpSent.at(-1);
+k.check('a reply to the fourth message of a thread names all four in References, in order', !!st && /Booked, thank you\./.test(st.raw) && refsOf(st.raw) === '<t1@ex> <t2@ex> <t3@ex> <t4@ex>' && /In-Reply-To: <t4@ex>/i.test(st.raw), st && { refs: refsOf(st.raw), raw: st.raw.slice(0, 500) });
+k.script('ithread2', [{ name: 'call_tool', arguments: { name: 'mail_send', arguments: { to: 'lina@example.ae', body: 'Got it.', reply_to: IM.imapRef(IM.listAccounts(ADMIN)[0].id, 'INBOX', 10) } } }]);
+await k.chat(ADMIN, '[K:ithread2] Reply to Lina', () => ({ decision: 'approve' }));
+const st2 = smtpSent.at(-1);
+k.check('where the message has no References, its In-Reply-To starts the list', !!st2 && /Got it\./.test(st2.raw) && refsOf(st2.raw) === '<p1@ex> <p2@ex>', st2 && { refs: refsOf(st2.raw) });
+const { threadOf, referencesFor } = IM as any;
+k.check('only well-formed ids are taken from a message, each once', typeof threadOf === 'function' && threadOf(Buffer.from('Subject: x\r\nReferences: <a@x> junk <b@x>\r\n\t<a@x> <c d@x> <e@x\r\nX-Other: <z@x>\r\n\r\nReferences: <body@x>\r\n')).join(' ') === '<a@x> <b@x>', typeof threadOf === 'function' ? threadOf(Buffer.from('Subject: x\r\nReferences: <a@x> junk <b@x>\r\n\t<a@x> <c d@x> <e@x\r\nX-Other: <z@x>\r\n\r\nReferences: <body@x>\r\n')) : 'no threadOf');
+const many = Array.from({ length: 80 }, (_, i) => `<m${i}@x>`).join(' ');
+k.check('a very long thread keeps its first id and the latest ones', typeof referencesFor === 'function' && referencesFor(many, '<last@x>').split(' ').length === 40 && referencesFor(many, '<last@x>').startsWith('<m0@x> ') && referencesFor(many, '<last@x>').endsWith('<m79@x> <last@x>') && referencesFor('<a@x> <last@x> <b@x>', '<last@x>') === '<a@x> <b@x> <last@x>' && referencesFor(undefined, '<last@x>') === '<last@x>', typeof referencesFor === 'function' ? referencesFor(many, '<last@x>').slice(0, 120) : 'no referencesFor');
 const tidyI = await run('mail_change', { refs: [iref], action: 'flag' });
 k.check('a message in the account can be flagged', !tidyI.isError && server.INBOX.find((m) => m.uid === 7)!.flags.has('\\Flagged'));
 const del = await k.raw(ADMIN, 'DELETE', `/api/mail/accounts/${IM.listAccounts(ADMIN)[0].id}`);
