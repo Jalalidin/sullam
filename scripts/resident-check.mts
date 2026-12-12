@@ -1177,7 +1177,10 @@ let approveTicket: any;
 // The home screen's glance (stage 8A): today's reminders, the work going on, answers that came while away.
 {
   const A2 = await import('../server/agent/store.ts');
-  const soon = N.insertReminder({ userId: ME, text: 'Glance: water the plants', dueAt: new Date(Date.now() + 5 * 60_000).toISOString(), source: 'manual' });
+  // Due in a few minutes, but never after today ends as the glance counts it (this computer's clock), so it holds at 23:58 too.
+  const dayEnd = localToDate(`${localOf(Date.now()).date}T00:00`)!.getTime() + 86_400_000;
+  const soonAt = Math.min(Date.now() + 5 * 60_000, dayEnd - 1000);
+  const soon = N.insertReminder({ userId: ME, text: 'Glance: water the plants', dueAt: new Date(soonAt).toISOString(), source: 'manual' });
   const later = N.insertReminder({ userId: ME, text: 'Glance: next week', dueAt: new Date(Date.now() + 8 * 86_400_000).toISOString(), source: 'manual' });
   const th = A2.createThread(ME, 'Glance: the supplier list', null);
   A2.addMessage({ threadId: th.id, role: 'user', content: 'Make the supplier list.' });
