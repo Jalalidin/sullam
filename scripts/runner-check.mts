@@ -2,7 +2,8 @@
 // together with the child it started, and is reported as timed out with what it wrote; one that ignores the
 // polite stop is made to stop; one that ends in time is left alone; and nothing a check started outlives it.
 // It runs scripts/fixtures/hang-check.mjs with limits of a second or two, so it takes a few seconds. Last, the
-// runner's --log file: every check's whole output, kept for a failing run.
+// runner's --log file: every check's whole output, kept for a failing run; and --mac with --list, which CI's Mac
+// job leans on.
 // Usage: node --import tsx scripts/runner-check.mts
 import fs from 'node:fs';
 import os from 'node:os';
@@ -112,6 +113,25 @@ if (!onWindows) {
   check('the log starts empty, not after an earlier run', !text.includes('left from an earlier run'), text.slice(0, 200));
   check('the log has a heading for each check, with how it ended', /===== check-private: exit 0, [\d.]+ s =====/.test(text) && /===== check-colors: exit 0, [\d.]+ s =====/.test(text), text.slice(0, 600));
   check("the log holds a check's own lines, which the summary leaves out", text.includes('private names:') && !r.out.includes('private names:'), { log: text.slice(0, 300), out: r.out.slice(0, 300) });
+}
+
+// 7. --mac picks every check marked as needing macOS, so CI's Mac job runs a new one without being told its name;
+// --list names what a run would start, and starts nothing.
+{
+  const list = async (...args: string[]) => {
+    const r = await runChild(['--import', 'tsx', path.join(ROOT, 'scripts/run-checks.mts'), ...args, '--list'], { cwd: ROOT, env: process.env, limitMs: 60_000 });
+    return { code: r.code, names: r.out.split('\n').map((l) => l.trim()).filter((l) => /^[\w@.-]+$/.test(l)), out: r.out };
+  };
+  const src = fs.readFileSync(path.join(ROOT, 'scripts/run-checks.mts'), 'utf8');
+  const marked = [...src.matchAll(/check\('([\w-]+)', \{[^}]*\bmac: true[^}]*\}\)/g)].map((m) => m[1]).sort();
+  const mac = await list('--mac');
+  const all = await list();
+  const onMac = process.platform === 'darwin';
+  check('--list names the checks a run would start, and starts none', all.code === 0 && all.names.includes('runner-check') && all.names.includes('e2e') && !/passed|failed/.test(all.out), all.out.slice(0, 300));
+  check('--mac picks every check marked as needing macOS, and no other', mac.code === 0 && marked.length >= 6 && (onMac ? mac.names.slice().sort().join() === marked.join() : mac.names.length === 0), { marked, got: mac.names, out: mac.out.slice(0, 300) });
+  check('the usual run on another system leaves those out, and on a Mac has them', onMac ? marked.every((n) => all.names.includes(n)) : marked.every((n) => !all.names.includes(n)), all.names.filter((n) => marked.includes(n)));
+  const yml = fs.readFileSync(path.join(ROOT, '.github/workflows/check.yml'), 'utf8');
+  check('CI\u2019s Mac job picks them by that mark, not by a list of names', /run-checks\.mts[^\n]*--mac\b/.test(yml) && !/--only command-check/.test(yml), yml.match(/run-checks\.mts[^\n]*/g));
 }
 
 fs.rmSync(dir, { recursive: true, force: true });
