@@ -1,8 +1,9 @@
 name: check
 
 # Runs on every pull request and on every push to main and develop. Each night the full run (npm test) is
-# made on the default branch; GitHub starts scheduled runs only from there. The actions are pinned to a
-# commit, and Dependabot proposes their updates (.github/dependabot.yml).
+# made on develop. GitHub starts scheduled runs, and reads Dependabot's file, only from the default branch,
+# so both begin once this file is on main. The actions are pinned to a commit, and Dependabot proposes
+# their updates (.github/dependabot.yml).
 on:
   push:
     branches: [main, develop]
@@ -35,6 +36,9 @@ jobs:
       SULLAM_CHECK_TIMEOUT_MIN: '6'
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          # The nightly run is started from the default branch, and checks the branch the work goes to.
+          ref: ${{ github.event_name == 'schedule' && 'develop' || '' }}
       - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
         with:
           node-version-file: .nvmrc
@@ -66,6 +70,9 @@ jobs:
       SULLAM_CHECK_TIMEOUT_MIN: '6'
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          # The nightly run is started from the default branch, and checks the branch the work goes to.
+          ref: ${{ github.event_name == 'schedule' && 'develop' || '' }}
       - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
         with:
           node-version-file: .nvmrc
