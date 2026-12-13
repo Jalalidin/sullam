@@ -531,7 +531,9 @@ same permission, data-class and approval checks.
 - API keys and client secrets are encrypted at rest. The browser only ever sees the last four
   characters.
 - The ledger is hash-chained, and auditors can verify it.
-- **Admin → Emergency stop** stops every agent from changing anything, at once. **Admin → Reset
+- **Admin → Emergency stop** stops every agent from changing anything, at once. A card that was
+  already waiting cannot be approved while the stop is on (it can still be declined); once the stop
+  is released it can be approved as before. **Admin → Reset
   demo** restores the original pack before a new demo.
 - Every page carries a strict content policy, and every answer says no sniffing, no framing and no
   referrer outside. Cookies are `Secure` when the public address is https, and expired sessions

@@ -98,10 +98,18 @@ export interface ToolDecisionInput {
   alwaysApprove?: boolean;
 }
 
+/** Whether the emergency stop is on: only reading runs, and nothing that was waiting can be approved. */
+export const emergencyOn = () => !!getSetting<{ active: boolean }>('emergency_stop', { active: false })?.active;
+
+/** Why a yes is refused while the stop is on. Declining, and doing the step oneself, still work. */
+export const STOP_HOLDS = {
+  en: 'The emergency stop is on, so nothing can be approved now. Release it first, then approve. You can still decline.',
+  ar: 'إيقاف الطوارئ مفعّل، لذا لا يمكن اعتماد أي شيء الآن. ارفعه أولًا ثم اعتمد. ما زال بإمكانك الرفض.',
+};
+
 /** The Trust Ladder, enforced. */
 export function decide({ risk, rung, alwaysApprove }: ToolDecisionInput): { decision: Decision; reason: string } {
-  const stop = getSetting<{ active: boolean; scope?: string; reason?: string }>('emergency_stop', { active: false });
-  if (stop?.active && risk !== 'read') return { decision: 'deny', reason: 'Emergency stop is on. Only reading is allowed.' };
+  if (emergencyOn() && risk !== 'read') return { decision: 'deny', reason: 'Emergency stop is on. Only reading is allowed.' };
   if (risk === 'read') return { decision: 'allow', reason: 'Reading is allowed at every rung.' };
   if (risk === 'own') return { decision: 'allow', reason: 'This only saves or starts something inside Sullam itself.' };
   if (rung === 'watch') return { decision: 'deny', reason: 'At Watch the agent only observes.' };
