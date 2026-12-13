@@ -15,6 +15,7 @@
 //     over at most three requests.
 import { registerTool, type ToolContext } from '../agent/tools.ts';
 import * as A from '../agent/store.ts';
+import { jobDataClass } from '../agent/harness.ts';
 import { all } from '../db.ts';
 import { publish } from '../events.ts';
 import { record } from '../ledger.ts';
@@ -195,7 +196,7 @@ export function registerAgentTools() {
       if (mine?.mandate.from) return { content: 'This work was itself handed over, so it cannot be handed on. Finish it, or say in your report what is left for the person.', isError: true };
       const handed = ctx.jobId ? A.listSteps(ctx.jobId).filter((s: any) => s.tool === 'hand_to_agent' && s.status === 'done').length : 0;
       if (handed >= HANDED_PER_JOB) return { content: `You have handed over ${HANDED_PER_JOB} requests in this piece of work, which is the limit.`, isError: true };
-      const r = submit({ userId: ctx.user.id, source: 'manual', why: `Handed over by ${me.name}`, brief: request, title: clip(args?.title, 120) || request.slice(0, 80), agentId: to.id, from: ctx.threadId ? { threadId: ctx.threadId, agent: me.name } : undefined });
+      const r = submit({ userId: ctx.user.id, source: 'manual', why: `Handed over by ${me.name}`, dataClass: jobDataClass(ctx), brief: request, title: clip(args?.title, 120) || request.slice(0, 80), agentId: to.id, from: ctx.threadId ? { threadId: ctx.threadId, agent: me.name } : undefined });
       if ('skipped' in r) return { content: `${to.name} could not take it: ${r.skipped.en}.`, isError: true };
       return { content: `Handed to ${to.name}. Its report will arrive in this conversation when it is done. Tell the person in one line and do not do the same work yourself.`, summary: `${to.name}: ${r.ticket.title}`, data: { ticketId: r.ticket.id, agentId: to.id } };
     },
@@ -255,6 +256,8 @@ export function registerAgentTools() {
     const who = getAgent(t.agent_id || t.mandate.agent?.id || '')?.name || 'The agent';
     const body = t.status === 'done' ? String(t.report || '').trim().slice(0, 1800) || 'Done, with nothing to report.' : `It did not finish (${t.note?.en || t.status}).`;
     const link = t.thread_id ? `\n\n[Open ${who}'s work](#/chat/${t.thread_id})` : '';
+    // The report carries what the handed-over work read: the conversation is at least that sensitive from now on.
+    if (t.job_id) A.raiseThreadClass(thread.id, A.getJob(t.job_id)?.data_class);
     const msg = A.addMessage({ threadId: thread.id, role: 'assistant', content: `**${who}** on “${t.title}”:\n\n${body}${link}`, meta: { agent: { id: t.agent_id, name: who }, ticketId: t.id } as any });
     publish(`thread:${thread.id}`, 'message.added', msg);
   });

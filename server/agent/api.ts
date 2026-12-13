@@ -3,6 +3,7 @@
 import type { Rung } from '../policy.ts';
 import type { Effort } from '../providers/effort.ts';
 import type { ThreadMode } from './store.ts';
+import type { DataClass } from '../config.ts';
 
 export interface StartJobInput {
   title: string;
@@ -26,6 +27,8 @@ export interface StartJobInput {
   /** The same question asked again of another AI plan: shown as a "Second opinion" line, not a new message. */
   secondOpinion?: { aliasId: string; name: string };
   background?: boolean; // run without a person watching (routines)
+  /** The work starts at least this sensitive: the class of the work that handed it on (a hand-over, a mission). */
+  dataClass?: DataClass | null;
   attachments?: string[]; // ids from /api/attachments, read with the prompt
   /** Start a side chat about this conversation: it reads the conversation, and adds nothing to it. */
   sideOf?: string | null;

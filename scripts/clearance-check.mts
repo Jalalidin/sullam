@@ -12,6 +12,8 @@
 // - another person's conversation (its page, side chats, files, a file in it, its live stream) opens only for an
 //   administrator whose clearance covers what it holds, never one brought in from an export, and an opening that
 //   is allowed is written to the activity record (#14).
+// - work starts as sensitive as its conversation: the next message, work handed to another assistant and a
+//   mission started from it are sent only to models approved for that class, and do not go to the web;
 // Usage: SULLAM_DEMO_FAST=1 node --import tsx scripts/clearance-check.mts
 import { bootKit } from './kit.mts';
 
@@ -94,6 +96,77 @@ const job = (threadId: string | null, dataClass: string, extra: any = {}) => S.i
   viewedOnce({ user: aisha, action: 'check.viewed', subject: 'thing_1', summary: `${aisha.name} opened a thing` });
   viewedOnce({ user: omar, action: 'check.viewed', subject: 'thing_2', summary: `${omar.name} opened another thing` });
   check('another person, or another thing, is written', lines().length === 2 && all<any>("SELECT 1 FROM ledger WHERE action = 'check.viewed'").length === 3);
+}
+
+// ---- work starts as sensitive as its conversation -------------------------------------------------------------
+{
+  const { saveAlias } = await import('../server/providers/store.ts');
+  const { BUILTIN_CONNECTION, DEFAULT_ALIAS } = await import('../server/providers/service.ts');
+  const { insertAgent } = await import('../server/resident/agents.ts');
+  const R = await import('../server/resident/store.ts');
+  const L = await import('../server/resident/long-store.ts');
+  // The organisation's default model is approved only for Internal; the built-in one, for up to Secret.
+  saveAlias({ id: 'al_check_cloud', name: 'Cloud for Internal', purpose: 'agent', connectionId: BUILTIN_CONNECTION, model: 'sullam-demo', maxClass: 'internal', isDefault: true });
+  insertAgent({ userId: NOURA, name: 'Filing helper', purpose: 'Files and sorts documents' });
+  // The handed-over work once it has picked its model (or ended without one).
+  const ticketJob = async (ticketId: string) => {
+    const id = await k.until(async () => R.getTicket(ticketId)?.job_id, (x) => !!x, 'the handed-over work to start');
+    return k.until(async () => S.getJob(id!)!, (j) => !!j.alias || ['done', 'failed', 'stopped'].includes(j.status), 'the handed-over work to pick its model');
+  };
+  const hand = (request: string) => ({ name: 'hand_to_agent', arguments: { agent: 'Filing helper', request, title: 'Sort the memo' } });
+  const MARK = 'falcon-quota';
+
+  // A plain conversation goes to the default model.
+  k.script('cc0', []);
+  const plain = await k.chat(NOURA, '[K:cc0] What are the opening hours?');
+  check('plain work goes to the default model, approved for Internal', plain.job.data_class === 'internal' && plain.job.alias?.id === 'al_check_cloud', [plain.job.data_class, plain.job.alias?.id]);
+
+  // The first message reads a Confidential file and hands work over in the same turn.
+  const memo = (await k.as(NOURA, 'POST', '/api/attachments/text', { text: `The ${MARK} budget is 4.2M.`, name: 'budget' })).attachment;
+  await k.as(NOURA, 'PATCH', `/api/attachments/${memo.id}`, { classification: 'confidential' });
+  k.script('cc1', [hand(`Sort the ${MARK} memo into the budget folder.`)]);
+  const first = await k.chat(NOURA, '[K:cc1] What does the memo say?', undefined, { attachments: [memo.id] });
+  check('the message that read a Confidential file is Confidential, on a model approved for it', first.job.data_class === 'confidential' && first.job.alias?.id === DEFAULT_ALIAS, [first.job.data_class, first.job.alias?.id]);
+  const t1 = first.steps.find((x: any) => x.tool === 'hand_to_agent')?.result?.data?.ticketId;
+  const j1 = t1 ? await ticketJob(t1) : null;
+  check('work handed over in that same turn starts at Confidential, on a model approved for it', j1?.data_class === 'confidential' && j1?.alias?.id === DEFAULT_ALIAS, [j1?.data_class, j1?.alias?.id]);
+
+  // The next message in the same conversation: everything said before comes back as history.
+  k.script('cc2', [
+    { name: 'web_search', arguments: { query: `${MARK} budget` } },
+    { name: 'read_page', arguments: { url: `https://news.example/${MARK}` } },
+    hand(`File the ${MARK} figures.`),
+    { name: 'start_mission', arguments: { title: 'Keep the budget file tidy', goal: `Keep the ${MARK} budget folder tidy this afternoon.`, hours: 1 } },
+  ]);
+  const next = await k.chat(NOURA, '[K:cc2] Tell me more, and keep the folder tidy this afternoon', undefined, { threadId: first.threadId });
+  const step = (tool: string) => next.steps.find((x: any) => x.tool === tool);
+  check('the next message starts at Confidential', next.job.data_class === 'confidential', next.job.data_class);
+  check('… from its first step: it did not have to rise', !next.steps.some((x: any) => x.kind === 'class'), next.steps.filter((x: any) => x.kind === 'class'));
+  check('… and goes only to a model approved for Confidential', next.job.alias?.id === DEFAULT_ALIAS, next.job.alias);
+  check('a web search from it is refused', step('web_search')?.status !== 'done' && /confidential material/.test(JSON.stringify(step('web_search'))), step('web_search'));
+  check('reading a web page from it is refused', step('read_page')?.status !== 'done' && /confidential material/.test(JSON.stringify(step('read_page'))), step('read_page'));
+  const t2 = step('hand_to_agent')?.result?.data?.ticketId;
+  const j2 = t2 ? await ticketJob(t2) : null;
+  check('work handed over from the next message starts at Confidential, on a model approved for it', j2?.data_class === 'confidential' && j2?.alias?.id === DEFAULT_ALIAS, [j2?.data_class, j2?.alias?.id]);
+  const missionId = step('start_mission')?.result?.data?.missionId;
+  const part = missionId ? await k.until(async () => R.listTickets(NOURA, 200).find((t) => t.mandate.long?.id === missionId), (t) => !!t, 'the mission’s first part') : null;
+  const mj = part ? await ticketJob(part.id) : null;
+  check('a mission started from it runs its parts at Confidential, on a model approved for it', mj?.data_class === 'confidential' && mj?.alias?.id === DEFAULT_ALIAS, [mj?.data_class, mj?.alias?.id]);
+  if (missionId) await raw(NOURA, 'POST', `/api/resident/long/${missionId}/stop`);
+  if (missionId) await k.until(async () => L.getLong(missionId)?.status, (x) => x !== 'running', 'the mission to stop');
+
+  // A report coming back from Secret work keeps the conversation it lands in at Secret.
+  {
+    const t = S.createThread(AISHA, 'Asked of a helper');
+    const ticket = R.insertTicket({ userId: AISHA, goalId: null, source: 'manual', mandate: { v: 1, goal: 'x', title: 'x', why: 'x', rung: 'draft', tools: null, maxMinutes: 5, quiet: false, source: { kind: 'manual' }, from: { threadId: t.id, agent: 'Sullam' } } as any });
+    const j = S.insertJob({ user_id: AISHA, thread_id: null, title: 'Work', prompt: 'x', origin: 'agent', rung: 'draft', data_class: 'secret' } as any);
+    S.updateJob(j.id, { status: 'done', final_text: 'Done.' });
+    R.setTicket(ticket.id, { job_id: j.id, status: 'running' });
+    const { settle } = await import('../server/resident/worker.ts');
+    settle(ticket.id);
+    check('a report from Secret handed-over work leaves its conversation at Secret', S.threadClass(t.id) === 'secret', S.threadDataClasses(t.id));
+  }
+  saveAlias({ id: DEFAULT_ALIAS, name: 'Auto', purpose: 'agent', connectionId: BUILTIN_CONNECTION, model: 'sullam-demo', maxClass: 'secret', isDefault: true });
 }
 
 /** A live stream as one person hears it: `read` waits until the text so far passes a test, or gives up. */

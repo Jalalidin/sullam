@@ -65,6 +65,9 @@ export async function work(t: TicketRow): Promise<void> {
       aliasId: ag?.aliasId ?? null,
       task: true,
       background: true,
+      // Handed on from sensitive work: it starts as sensitive as that work was (the router then picks only models
+      // approved for it, whatever model the agent was given).
+      dataClass: m.dataClass ?? null,
       mandate: {
         rung: m.rung,
         ...(m.tools?.length ? { tools: m.tools } : {}),

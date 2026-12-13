@@ -4,6 +4,7 @@
 // person is asked first. Only from the person's own chat, and never from inside other long work.
 import { registerTool, type ToolContext } from '../agent/tools.ts';
 import * as A from '../agent/store.ts';
+import { jobDataClass } from '../agent/harness.ts';
 import { outsideInThread } from '../agent/outside.ts';
 import { readTerms, termsLines } from '../agent/missions.ts';
 import { LongError, startLong } from './long.ts';
@@ -71,7 +72,7 @@ export function registerMissionTools() {
       // "Act and report" only when this step itself was judged at that level, in the person's own chat.
       const level = ctx.acting ? 'act' : 'draft';
       try {
-        const l = startLong({ userId: ctx.user.id, brief: goal, title: clip(args?.title, 120) || undefined, hours, mission: { terms, words, level, originThread: ctx.threadId ?? null } });
+        const l = startLong({ userId: ctx.user.id, brief: goal, title: clip(args?.title, 120) || undefined, hours, mission: { terms, words, level, originThread: ctx.threadId ?? null, dataClass: jobDataClass(ctx) } });
         const lines = termsLines(terms);
         return {
           content: [
