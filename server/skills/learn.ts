@@ -22,7 +22,8 @@ import type { User } from '../policy.ts';
 import { ask, route, smallerOf } from '../providers/router.ts';
 import { ownBlocked } from '../usage/store.ts';
 import { registerTool } from '../agent/tools.ts';
-import { onJobSettled } from '../agent/harness.ts';
+import { jobDataClass, onJobSettled } from '../agent/harness.ts';
+import { className } from '../agent/clearance.ts';
 import * as A from '../agent/store.ts';
 import { outsideInThread } from '../resident/tools.ts';
 import { alike, getPrefs, insertNote, listNotes, looksSecret, tidy, wasForgotten } from '../memory/store.ts';
@@ -237,6 +238,11 @@ export function registerProposeTool() {
     available: () => selfImproving(),
     preview: (a) => `Propose the skill /${String(a?.name || '').slice(0, 40)}`,
     handler: async (args, ctx) => {
+      // A skill is read by later work of any class and by outside agents, and it can be exported: what it says must
+      // be no more than Internal. So, as the after-work reviewer does, it is not proposed from work above Internal.
+      const at = jobDataClass(ctx);
+      if (classRank(at) > classRank('internal'))
+        return { content: `Not proposed: this work is ${className(at)}, and a skill is read by work of any class. Tell the person they can write the skill themselves under Skills, in words fit for Internal work.`, summary: 'Not proposed', isError: true };
       const pr = propose(ctx.user, { slug: args?.name, title: args?.title, description: args?.description, instructions: args?.instructions, reason: args?.reason }, 'tool', { jobId: ctx.jobId || undefined, threadId: ctx.threadId || null, title: ctx.jobId ? A.getJob(ctx.jobId)?.title : undefined }, outsideInThread(ctx.threadId, ctx.jobId));
       if ('error' in pr) return { content: pr.error, summary: 'Not proposed', isError: true };
       return {

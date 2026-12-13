@@ -114,8 +114,9 @@ anything.
   shows there live, then as its report. A check that found nothing leaves no trace. The assistant's
   name at the top opens its details beside the conversation: how it acts, its goals, its browser
   while it works, its journal and its files. A journal line written after its work read outside
-  text waits there for the person's Keep or Drop, and no run reads it until it is kept. Sullam's
-  own details also hold reminders, long work,
+  text waits there for the person's Keep or Drop, and no run reads it until it is kept. A line keeps
+  the class of the work that wrote it, shown beside it: a run reads only lines at or below its own
+  class, and only for someone whose clearance covers them. Sullam's own details also hold reminders, long work,
   the phone and the rules for adding assistants. The "+" beside "Assistants" adds a helper with a
   name, its one job and a picture; its conversation opens with a one-line greeting.
 - **Chat and Work (desktop app only).** Two tabs under Sullam's name at the top of the sidebar.
@@ -222,7 +223,10 @@ rail). It is small on purpose: one sentence per note, read at the start of every
   the conversation it came from. "What do you remember about me?" lists them and "forget …" removes
   one for good, once Sullam knows exactly which: when more than one note could be meant, it lists
   them and asks, and it removes none on a few shared words. Notes can also be added, edited, pinned
-  and removed on the page.
+  and removed on the page. A forgotten note's words also leave the work that copied them (the step
+  that saved it, the memory later work read, and Sullam's replies); the step still shows that a note
+  was saved and forgotten. The person's own messages stay as they wrote them until they delete the
+  conversation.
 - **About you.** A free-text brief the person writes. Sullam reads it first.
 - **Memory review.** Sullam re-reads recent conversations next to what it already remembers and
   proposes changes: merge two notes that say the same thing, replace a note when something newer
@@ -308,7 +312,8 @@ and how to grow this into a vector database.
   `/plan-week`. Typing "/" lists the skills the person may use;
   one message can use up to three. Packs install the organisation's skills, and people can write up
   to 40 of their own in **Skills**; only administrators can share one with everyone. A skill shapes
-  the request and the instructions, never what the person is allowed to do.
+  the request and the instructions, never what the person is allowed to do. Sullam proposes a skill
+  only from Internal work: a skill is read by work of any class, so what it says must be fit for it.
 - **"@" mentions.** A record adds its reference, a Library document is attached, a desk sends the
   job to that desk, and a colleague is named in the request.
 - **"+" menu.** Files and photos (⌘U), the Library, skills and the desk; under **More**, a web
