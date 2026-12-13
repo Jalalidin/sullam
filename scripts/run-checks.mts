@@ -157,6 +157,7 @@ const STEPS: Step[] = [
   check('kb-answer-check'),
   check('backup-check'),
   check('import-check'),
+  check('proactive-runs-check'),
   check('ocr-check'),
   check('secret-key-check'),
   check('sealed-headers-check'),

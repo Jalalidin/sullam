@@ -339,6 +339,7 @@ config file it read, the data folder, egress, initiative, the own-level ceiling 
 | `SULLAM_PROACTIVITY_CAP` | `proactivity.cap` | `draft` | Highest rung Sullam may reach on its own: `suggest` or `draft`. Any other value stops the start |
 | `SULLAM_ACT_CEILING` | `agentLoop.actCeiling` | personal workspace `act`, team `draft` | The most a person's own level may be: `draft` never offers "Act and report", `act` allows it. Any other value stops the start |
 | `SULLAM_SELF_IMPROVE` | `proactivity.selfImprove` | `true` | Whether Sullam may propose lessons and tuning at all |
+| `SULLAM_PROACTIVE_GAP_MS` | (environment only) | `30000` | After a change, Sullam re-runs only the watches that read the changed list, and runs each such watch at most once in this many milliseconds; changes in between wait for the next run. Scheduled runs are not affected |
 | `SULLAM_LINK_ALLOW` | `linkAllow` | | Internal hosts pasted links may open, e.g. `intranet.example,*.wiki.example` |
 | `SULLAM_EMBED_ORIGINS` | `embedOrigins` | | Sites allowed to show Sullam in a panel inside their own pages, e.g. `https://leasing.example.com` |
 | `SULLAM_EGRESS_ALLOW` | `egressAllow` | | Hosts allowed even with `local-only` egress (also the only way to allow a metadata address) |
