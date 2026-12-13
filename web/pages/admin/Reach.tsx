@@ -7,12 +7,13 @@ import { useI18n } from '../../lib/i18n.tsx';
 import { Link } from '../../lib/router.tsx';
 import { useSession } from '../../lib/session.tsx';
 import { pushState, sendTest, turnOff, turnOn, type PushState } from '../../lib/push.ts';
-import { Icon, Loading, LoadError, Spinner, Switch, toast, toastError } from '../../ui/index.tsx';
+import { Icon, Loading, LoadError, Seg, Spinner, Switch, toast, toastError } from '../../ui/index.tsx';
 import { Head } from './shared.tsx';
+import { History } from '../agent/history.tsx';
 import { blockedText } from '../agent/reach.tsx';
 
 interface ReachState {
-  prefs: { quiet: { on: boolean; from: string; to: string }; dailyCap: number; lapseHours: number; hideDetails: boolean };
+  prefs: { quiet: { on: boolean; from: string; to: string }; dailyCap: number; lapseHours: number; hideDetails: boolean; review?: { on: boolean; day: number; at: string } };
   today: { sent: number; cap: number; held: number; quietNow: boolean };
   channels: { mac: boolean; telegram: { bot: string; paired: boolean; forward: boolean } | null; telegramBlocked?: string | null; telegramWhy?: 'off' | 'closed' | null; phones?: number };
   chatApps?: { value: ChatApps; mayChange: boolean };
@@ -20,6 +21,15 @@ interface ReachState {
 type ChatApps = 'off' | 'internal' | 'confidential';
 
 const LAPSE = [4, 12, 24, 0];
+const DAYS: [string, string][] = [
+  ['Sunday', 'الأحد'],
+  ['Monday', 'الاثنين'],
+  ['Tuesday', 'الثلاثاء'],
+  ['Wednesday', 'الأربعاء'],
+  ['Thursday', 'الخميس'],
+  ['Friday', 'الجمعة'],
+  ['Saturday', 'السبت'],
+];
 
 export function Reach() {
   const { t, num } = useI18n();
@@ -62,8 +72,9 @@ export function Reach() {
             <ol>
               <li>{t('Everything goes to Updates (the bell) at once, without a sound.', 'كل شيء يذهب إلى التنبيهات (الجرس) فورًا ودون صوت.')}</li>
               <li>{t('It reaches out (a banner on this Mac, your phone, Telegram) only outside quiet hours.', 'لا يتواصل معك (تنبيه على هذا الجهاز، هاتفك، تيليجرام) إلا خارج ساعات الهدوء.')}</li>
-              <li>{t('What needs your OK or your answer always comes. Everything else stops after the day’s number.', 'ما يحتاج موافقتك أو إجابتك يصل دائمًا. وما عداه يتوقف بعد العدد اليومي.')}</li>
-              <li>{t('In quiet hours only what you asked for in the last 30 minutes comes through. The rest waits; afterwards up to three things come one by one, more as one summary.', 'في ساعات الهدوء لا يصل إلا ما طلبته في آخر 30 دقيقة. وينتظر الباقي؛ ثم يصل حتى ثلاثة أمور واحدًا تلو الآخر، وأكثر من ذلك في ملخص واحد.')}</li>
+              <li>{t('What needs your OK or your answer always comes, and so does what can’t wait. Everything else stops after the day’s number.', 'ما يحتاج موافقتك أو إجابتك يصل دائمًا، وكذلك ما لا يحتمل الانتظار. وما عداه يتوقف بعد العدد اليومي.')}</li>
+              <li>{t('In quiet hours only what you asked for in the last 30 minutes comes through, and what can’t wait under a rule of yours marked “even at night”, when it has a time Sullam can check. The rest waits; afterwards up to three things come one by one, more as one summary.', 'في ساعات الهدوء لا يصل إلا ما طلبته في آخر 30 دقيقة، وما لا يحتمل الانتظار بقاعدة لك معلّمة «حتى ليلًا» حين يكون له وقت يتحقق منه سُلّم. وينتظر الباقي؛ ثم يصل حتى ثلاثة أمور واحدًا تلو الآخر، وأكثر من ذلك في ملخص واحد.')}</li>
+              <li>{t('Each morning the brief says what needs you, what was checked and is quiet, and what was set aside. On a quiet day it stays in Updates. Anything for today still unopened four waking hours later reaches you once more.', 'كل صباح يذكر الموجز ما يحتاجك، وما فُحص ولا جديد فيه، وما تُرك جانبًا. وفي اليوم الهادئ يبقى في التنبيهات. وما كان لليوم ولم يُفتح بعد أربع ساعات يقظة يصلك مرة أخرى.')}</li>
               <li>{t('Answer on one device and the others stop asking.', 'أجب من جهاز واحد فتتوقف البقية عن السؤال.')}</li>
             </ol>
             <span className="tiny muted">
@@ -126,7 +137,35 @@ export function Reach() {
             </div>
             <Switch on={p.hideDetails} onChange={(v) => void save({ hideDetails: v })} label={t('Hide details outside Sullam', 'إخفاء التفاصيل خارج سُلّم')} />
           </div>
+          {p.review && (
+            <>
+              <div className="set-row">
+                <div className="set-txt">
+                  <b>{t('Weekly review', 'المراجعة الأسبوعية')}</b>
+                  <span>{t('Once a week, in Updates: what Sullam told you and how much was useful, what it set aside, what it asked your OK for, and any rule it offers. Nothing changes until you tap Apply.', 'مرة في الأسبوع، في التنبيهات: ما أبلغك به سُلّم وكم كان مفيدًا، وما تركه جانبًا، وما طلب موافقتك عليه، وأي قاعدة يقترحها. لا يتغير شيء حتى تضغط «طبّق».')}</span>
+                </div>
+                <Switch on={p.review.on} onChange={(v) => void save({ review: { ...p.review, on: v } })} label={t('Weekly review', 'المراجعة الأسبوعية')} />
+              </div>
+              {p.review.on && (
+                <div className="set-row reach-times">
+                  <Icon name="calendar-check" size={15} className="muted" />
+                  <select className="select" value={p.review.day} onChange={(e) => void save({ review: { ...p.review, day: Number(e.target.value) } })} aria-label={t('Day', 'اليوم')}>
+                    {DAYS.map(([en, ar], i) => (
+                      <option key={en} value={i}>
+                        {t(en, ar)}
+                      </option>
+                    ))}
+                  </select>
+                  <input className="input" type="time" value={p.review.at} onChange={(e) => e.target.value && void save({ review: { ...p.review, at: e.target.value } })} aria-label={t('Time', 'الوقت')} dir="ltr" />
+                </div>
+              )}
+            </>
+          )}
         </section>
+
+        <Rules />
+
+        <History />
 
         <section className="card set-card">
           <ThisPhone phones={d.channels.phones || 0} onChange={() => void q.reload(true)} />
@@ -153,6 +192,107 @@ export function Reach() {
         </section>
       </div>
     </>
+  );
+}
+
+interface Rule {
+  id: string;
+  text: string;
+  effect: 'loud' | 'quiet';
+  night: boolean;
+  status: 'on' | 'proposed' | 'off';
+  why: string | null;
+  goalTitle: string | null;
+}
+type Sorting = 'on' | 'shadow' | 'off';
+
+/** The person's own rules for what reaches them, in their words (round 19), and whether sorting is on. */
+function Rules() {
+  const { t } = useI18n();
+  const q = useApi<{ rules: Rule[]; sorting: Sorting }>('resident/rules');
+  const [text, setText] = useState('');
+  const [effect, setEffect] = useState<'loud' | 'quiet'>('loud');
+  const [night, setNight] = useState(false);
+  const [busy, setBusy] = useState(false);
+  const act = async (fn: () => Promise<unknown>) => {
+    setBusy(true);
+    try {
+      await fn();
+      await q.reload(true);
+    } catch (e) {
+      toastError(e);
+    } finally {
+      setBusy(false);
+    }
+  };
+  const add = () =>
+    act(async () => {
+      await api('resident/rules', { body: { text, effect, night: effect === 'loud' && night } });
+      setText('');
+      setNight(false);
+    });
+  const d = q.data;
+  return (
+    <section className="card set-card">
+      <div className="set-row">
+        <div className="set-txt">
+          <b>{t('Sorting what your goals find', 'فرز ما تجده أهدافك')}</b>
+          <span>{t('Before work starts, each new thing gets a level: can’t wait, today, can wait, or set aside. Words like “urgent” in a message do not make it urgent.', 'قبل بدء العمل يأخذ كل جديد مستوى: لا يحتمل الانتظار، اليوم، يحتمل الانتظار، أو جانبًا. كلمات مثل «عاجل» في رسالة لا تجعلها عاجلة.')}</span>
+        </div>
+        {d && (
+          <Seg<Sorting>
+            options={[
+              { id: 'on', label: t('On', 'مفعّل') },
+              { id: 'shadow', label: t('Only note it', 'سجّل فقط') },
+              { id: 'off', label: t('Off', 'متوقف') },
+            ]}
+            value={d.sorting}
+            onChange={(v) => void act(() => api('resident/prefs', { method: 'PATCH', body: { sorting: v } }))}
+          />
+        )}
+      </div>
+      {d?.sorting === 'shadow' && <span className="tiny muted">{t('Everything is still worked on as before; the history says what sorting would have done.', 'يُعمل على كل شيء كما كان؛ ويذكر السجل ما كان الفرز سيفعله.')}</span>}
+      <div className="set-row">
+        <div className="set-txt">
+          <b>{t('Your rules', 'قواعدك')}</b>
+          <span>{t('In your own words. Only a rule marked “even at night” comes through quiet hours, and only for something with a time Sullam can check.', 'بكلماتك. لا تتجاوز ساعات الهدوء إلا قاعدة معلّمة «حتى ليلًا»، ولشيء له وقت يتحقق منه سُلّم فقط.')}</span>
+        </div>
+      </div>
+      {q.error && <LoadError error={q.error} onRetry={q.reload} />}
+      {d?.rules.map((r) => (
+        <div className="set-row" key={r.id}>
+          <Icon name={r.effect === 'loud' ? 'bell' : 'moon'} size={15} className="muted" />
+          <div className="set-txt">
+            <b dir="auto">{r.text}</b>
+            <span>
+              {r.effect === 'loud' ? t('Tell me more', 'أخبرني أكثر') : t('Tell me less', 'أخبرني أقل')}
+              {r.night ? t(' · even at night', ' · حتى ليلًا') : ''}
+              {r.goalTitle ? t(` · for ${r.goalTitle}`, ` · لـ ${r.goalTitle}`) : ''}
+              {r.status === 'proposed' ? t(' · offered, not in use until you apply it', ' · مقترحة، لا تُستعمل حتى تطبّقها') : ''}
+            </span>
+          </div>
+          {r.status === 'proposed' && (
+            <button className="btn sm primary" disabled={busy} onClick={() => void act(() => api(`resident/rules/${r.id}`, { method: 'PATCH', body: { status: 'on' } }))}>
+              {t('Apply', 'تطبيق')}
+            </button>
+          )}
+          <button className="btn sm ghost" disabled={busy} onClick={() => void act(() => api(`resident/rules/${r.id}`, { method: 'DELETE' }))}>
+            {r.status === 'proposed' ? t('Keep as is', 'أبقِ كما هو') : t('Remove', 'إزالة')}
+          </button>
+        </div>
+      ))}
+      <div className="set-row">
+        <input className="input" dir="auto" value={text} maxLength={300} onChange={(e) => setText(e.target.value)} placeholder={effect === 'loud' ? t('Mail from my director', 'بريد من مديري') : t('Newsletters and offers', 'النشرات والعروض')} aria-label={t('A new rule', 'قاعدة جديدة')} />
+        <select className="select" value={effect} onChange={(e) => setEffect(e.target.value as 'loud' | 'quiet')} aria-label={t('What it does', 'ما تفعله')}>
+          <option value="loud">{t('Tell me more', 'أخبرني أكثر')}</option>
+          <option value="quiet">{t('Tell me less', 'أخبرني أقل')}</option>
+        </select>
+        {effect === 'loud' && <Switch on={night} onChange={setNight} label={t('Even at night', 'حتى ليلًا')} />}
+        <button className="btn sm" disabled={busy || text.trim().length < 3} onClick={() => void add()}>
+          {t('Add', 'إضافة')}
+        </button>
+      </div>
+    </section>
   );
 }
 

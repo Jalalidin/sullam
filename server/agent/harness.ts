@@ -39,7 +39,8 @@ import { halt } from './decisions.ts';
 import { checkDone, repairNote } from './donecheck.ts';
 import { foldThread, handoffNote, keepVersion, sideContext, threadHistory, titleThread } from './upkeep.ts';
 import { clip, cutText, estimateTokens, isArabicChar, workName, WorkName } from './text.ts';
-import { className, cleared, highestClass, viewedOnce } from './clearance.ts';
+import { className, cleared, highestClass, ownCleared, viewedOnce } from './clearance.ts';
+import { aboveClearance, mayReadThread } from './threadAccess.ts';
 // Parts moved to their own files (stage 9E); importers of harness.ts keep their names.
 export { answerQuestion, decideApproval, haltJob, lapse, mayDecide, placeOf, startLapses, stopJob, stopLapses } from './decisions.ts';
 export { cleanNext, cleanTitle, suggestNext, titleThread } from './upkeep.ts';
@@ -1726,6 +1727,10 @@ export async function startChatJob(input: StartJobInput): Promise<StartedJob> {
   // One piece of work per conversation: a message for a conversation Sullam is working in waits, joins
   // the work, stops it, or is refused (StartJobInput.whenBusy). It never starts a second answer beside it.
   const asked0 = input.threadId ? S.getThread(input.threadId) : undefined;
+  // A conversation of theirs that holds more than their clearance now covers takes no more messages: an answer
+  // in it would carry what it holds.
+  for (const t of [asked0, !asked0 && input.sideOf ? S.getThread(input.sideOf) : undefined])
+    if (t && t.user_id === user.id && !mayReadThread(user, t)) throw new Error(aboveClearance(user));
   const busyRt = asked0 && asked0.user_id === user.id ? liveOn(asked0.id) : undefined;
   if (busyRt && asked0) return whileBusy(input, user, asked0, busyRt);
   const max = config.agentLoop.maxJobsPerPerson;
@@ -2097,7 +2102,8 @@ export async function runStructuredJob(
  * Job detail, proof of work, the lists, search and the live stream all ask here (server/agent/clearance.ts).
  */
 export function jobAccess(user: User, job: S.JobRow): 'own' | 'view' | 'class' | null {
-  if (job.user_id === user.id) return 'own';
+  // The person's own work, while their clearance as it is now covers what it read (ownCleared).
+  if (job.user_id === user.id) return ownCleared(user, job.data_class) ? 'own' : 'class';
   // A helper is part of the work that asked for it: whoever may see that work may see the helper.
   if (job.origin === 'helper' && job.parent_job_id) {
     const parent = S.getJob(job.parent_job_id);

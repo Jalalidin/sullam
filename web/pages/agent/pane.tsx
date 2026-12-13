@@ -199,6 +199,10 @@ function Level() {
           {t('What always stays your decision', 'ما يبقى قرارك دائمًا')}
         </Link>
       )}
+      {/* The decision log (round 19): what was told, what was kept back, and why. */}
+      <Link to="/settings/reach" className="tiny agp-more">
+        {t('What Sullam told you, and what it kept', 'ما أبلغك به سُلّم، وما احتفظ به')}
+      </Link>
     </section>
   );
 }

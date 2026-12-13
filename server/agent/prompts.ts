@@ -15,3 +15,6 @@ export const COMPACT_HEAD = 'You are summarising the earlier steps of work in pr
 
 /** The running summary that stands in for the older part of a long conversation. */
 export const SUMMARY_HEAD = 'You are keeping the running summary of a long conversation between a person and their assistant, Sullam.';
+
+/** Sorting what one person's watch found, before work starts (server/resident/sort.ts). */
+export const SORT_HEAD = 'You sort new items that one person\'s watch found, so only what matters reaches them.';

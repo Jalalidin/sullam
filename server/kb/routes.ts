@@ -25,7 +25,8 @@ import { slug, today } from './text.ts';
 export const router = new Hono<AppEnv>();
 router.use('*', requireUser);
 
-const MAX_UPLOAD = 25 * 1024 * 1024;
+/** The largest file the Library takes. The request around it is limited to this, and the form, in server/app.ts. */
+export const LIBRARY_MAX = 25 * 1024 * 1024;
 const UPLOAD_ROLES = ['admin', 'desk_owner', 'section_head', 'officer', 'security_admin'];
 export const canUpload = (u: User) => u.roles.some((r) => UPLOAD_ROLES.includes(r));
 const passages = (n = 0) => `${n} ${n === 1 ? 'passage' : 'passages'}`;
@@ -175,7 +176,7 @@ router.post('/upload', async (c) => {
   const body = await c.req.parseBody().catch(() => null);
   const file = body?.file as File | undefined;
   if (!file || typeof file === 'string') return c.json({ error: 'Choose a file to upload.' }, 400);
-  if (file.size > MAX_UPLOAD) return c.json({ error: 'Files must be 25 MB or smaller.' }, 413);
+  if (file.size > LIBRARY_MAX) return c.json({ error: 'Files must be 25 MB or smaller.' }, 413);
   const kind = kindOf(file.name);
   if (!kind) return c.json({ error: unsupportedReason(file.name) }, 415);
 
@@ -459,7 +460,7 @@ router.post('/reading/try', requirePerm('admin'), async (c) => {
   const body = await c.req.parseBody().catch(() => null);
   const file = body?.file as File | undefined;
   if (!file || typeof file === 'string') return c.json({ error: 'Choose a file to try.' }, 400);
-  if (file.size > MAX_UPLOAD) return c.json({ error: 'Files must be 25 MB or smaller.' }, 413);
+  if (file.size > LIBRARY_MAX) return c.json({ error: 'Files must be 25 MB or smaller.' }, 413);
   const kind = kindOf(file.name);
   if (!kind || !['pdf', 'image', 'audio', 'video'].includes(kind)) return c.json({ error: 'Try a scanned PDF, a photo of a document or a recording.' }, 415);
   const asked = typeof body?.classification === 'string' ? (body.classification as DataClass) : 'internal';

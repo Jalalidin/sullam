@@ -93,6 +93,7 @@ export function goalView(g: GoalRow) {
   return {
     ...g,
     quiet: !!g.quiet,
+    sorted: !!g.sorted,
     whenText: describeWhen(g.when),
     next: g.status === 'on' ? nextRun(g.when) : null,
     open: open ? { id: open.id, status: open.status, thread_id: open.thread_id } : null,

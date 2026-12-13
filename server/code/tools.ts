@@ -3,6 +3,7 @@
 // (sandbox.ts): its own folder for the task, no internet, nothing else on the computer readable, time and
 // memory limits. Files it writes come back as files in the conversation (like create_file).
 // It asks first; "Always allow" on the card stops the asking for this person.
+import { outsideHead } from '../agent/outside.ts';
 import fs from 'node:fs';
 import path from 'node:path';
 import crypto from 'node:crypto';
@@ -283,7 +284,7 @@ export function registerCodeTools() {
       const okAr = made.length ? `شغّل ${LANG_WORDS[lang][1]} في ${secs} ث · ${made.length === 1 ? made[0].name : `${made.length} ملفات`}` : `شغّل ${LANG_WORDS[lang][1]} في ${secs} ث`;
       const bad = !out.ok;
       return {
-        content: lines.join('\n\n'),
+        content: `${outsideHead('the code box')}\n${lines.join('\n\n')}`,
         isError: bad,
         summary: stop ? stop[0] : bad ? `Exit code ${out.exitCode}` : okEn,
         data: {

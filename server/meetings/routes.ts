@@ -27,7 +27,9 @@ import { addThreadContext } from '../agent/api.ts';
 import { createThread, getThread, raiseThreadClass, threadClass, touchThread } from '../agent/store.ts';
 import { className, cleared } from '../agent/clearance.ts';
 import { RouteError } from '../providers/router.ts';
+import { RESIDENCY_INFO } from '../providers/catalog.ts';
 import { markThreadOutside } from '../agent/outside.ts';
+import { aboveClearance, listedTitle, ownLocked } from '../agent/threadAccess.ts';
 import { cutText } from '../agent/text.ts';
 import * as M from './store.ts';
 
@@ -107,12 +109,19 @@ export type MeetingView = ReturnType<typeof view>;
 
 const changed = (m: M.MeetingRow) => publish(`thread:${m.id}`, 'meeting.updated', view(m));
 
-/** The person's own meeting, or nothing (someone else's meeting is not found, not forbidden). */
+/**
+ * The person's own meeting, or nothing (someone else's meeting is not found, not forbidden). One that holds more
+ * than their clearance now covers is closed to them, as their other conversations are (threadAccess).
+ */
 function mine(c: any) {
   const m = M.getMeeting(c.req.param('id'));
-  return m && m.user_id === c.get('user').id ? m : undefined;
+  return m && m.user_id === c.get('user').id && !ownLocked(c.get('user'), m.id) ? m : undefined;
 }
-const missing = (c: any) => c.json({ error: 'That meeting was not found.' }, 404);
+const missing = (c: any) => {
+  const m = M.getMeeting(c.req.param('id'));
+  if (m && m.user_id === c.get('user').id) return c.json({ error: aboveClearance(c.get('user')) }, 403);
+  return c.json({ error: 'That meeting was not found.' }, 404);
+};
 
 // ---- its class ------------------------------------------------------------------------------------
 // A meeting is at least Internal, as every conversation is.
@@ -132,6 +141,8 @@ function chosenClass(u: { clearance: DataClass }, v: unknown): DataClass | { sta
 }
 /** Words for the activity record: the class, and the name only of a meeting that is no more than Internal. */
 const named = (title: string, c: DataClass) => (classRank(c) > classRank('internal') ? `a ${className(c)} meeting` : `the meeting: ${title}`);
+/** Where a model runs, in words ("On this server", "Inside your network", …). */
+const where = (residency: string) => (RESIDENCY_INFO as Record<string, { label: { en: string } }>)[residency]?.label.en || residency.replace(/-/g, ' ');
 
 // ---- what every answer in a meeting's conversation reads ------------------------------------------
 addThreadContext((threadId, userId) => {
@@ -220,18 +231,29 @@ export async function writeNotes(id: string) {
       r = await ask({ purpose: 'chat', dataClass, userId: m.user_id, system: NOTES_SYSTEM, prompt, maxTokens: 1800, use: { source: 'you', what: 'meeting' } });
     } catch (e) {
       if (!(e instanceof RouteError)) throw e;
+      // Where the models passed over run, never which words were held back.
+      const refused = e.refused;
       record({
         actor: 'system',
         actorType: 'system',
         action: 'meeting.notes.refused',
         subject: id,
-        summary: `No model approved for ${className(dataClass)} data is set up, so the notes of ${named(m.title, dataClass)} were not written`,
-        data: { dataClass },
+        summary: `No model approved for ${className(dataClass)} data is set up, so the notes of ${named(m.title, dataClass)} were not written${refused.length ? ` (passed over: ${refused.map(where).join(', ')})` : ''}`,
+        data: { dataClass, refused },
       });
       throw new Error(`No model is approved for ${className(dataClass)} meetings, so the transcript was not sent. Write the notes yourself, or ask an administrator to connect a model that runs on this computer or in the country.`);
     }
     const notes = parseNotes(r.text || '');
     if (!notes) throw new Error('The model did not return notes. Try again, or write them yourself.');
+    const residency = r.decision.connection.residency;
+    record({
+      actor: 'system',
+      actorType: 'system',
+      action: 'meeting.notes.written',
+      subject: id,
+      summary: `The notes of ${named(m.title, dataClass)} were written by a model that runs ${where(residency).toLowerCase()}`,
+      data: { dataClass, model: r.decision.alias.name, residency },
+    });
     changed(M.updateMeeting(id, { ...notes, wrap: null, wrap_error: null, notes_lines: lines.length, notes_edited: false })!);
   } catch (e) {
     const msg = (e as Error)?.message || String(e);
@@ -250,7 +272,14 @@ export function resetWriting() {
 // ---- routes --------------------------------------------------------------------------------------
 meetingsRouter.get('/', (c) => {
   const u = c.get('user');
-  return c.json({ meetings: M.listMeetings(u.id).map((m) => ({ ...view(m), lineCount: m.lines })) });
+  // One that holds more than the person's clearance now covers is listed by its class alone, nothing of it shown.
+  return c.json({
+    meetings: M.listMeetings(u.id).map((m) =>
+      ownLocked(u, m.id)
+        ? { ...view({ ...m, title: listedTitle(u, m), summary: '', decisions_json: null, actions_json: null, wrap_error: null } as any), lineCount: 0, locked: true }
+        : { ...view(m), lineCount: m.lines },
+    ),
+  });
 });
 
 meetingsRouter.post('/', async (c) => {

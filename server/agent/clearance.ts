@@ -22,6 +22,12 @@ export function highestClass(classes: Iterable<DataClass | string | null | undef
 
 /** Whether a person's clearance covers a class. */
 export const cleared = (user: Pick<User, 'clearance'>, c: DataClass | string | null | undefined) => classRank(asClass(c)) <= classRank(user.clearance);
+/**
+ * Whether the person's own conversation, work or file of this class is still theirs to read: their clearance, as
+ * it is now, covers it. Everything starts Internal, so Internal and below always are; what closes is material
+ * above Internal once their clearance is lowered below it. It stays for an administrator cleared to it.
+ */
+export const ownCleared = (user: Pick<User, 'clearance'>, c: DataClass | string | null | undefined) => classRank(asClass(c)) <= Math.max(classRank(user.clearance), classRank('internal'));
 
 /** The class as people read it in a refusal or a neutral line: "Secret", "Confidential". */
 export const className = (c: DataClass | string | null | undefined) => {
