@@ -25,6 +25,30 @@ export interface RunOptions {
 }
 
 const onWindows = process.platform === 'win32';
+
+/** What a check reported: its PASS lines, its SKIP lines (each saying why), its FAIL lines. */
+export interface Tally {
+  pass: number;
+  skips: string[];
+  fails: string[];
+}
+export function tally(out: string): Tally {
+  const lines = out.split('\n');
+  return {
+    pass: lines.filter((l) => /^PASS\b/.test(l)).length,
+    skips: lines.filter((l) => /^SKIP\b/.test(l)).map((l) => l.slice(0, 400)),
+    fails: lines.filter((l) => /^FAIL\b/.test(l)).map((l) => l.slice(0, 400)),
+  };
+}
+/**
+ * The number of checks a script was expected to report (scripts/check-counts.json) when it reported fewer and
+ * printed no SKIP line saying why; undefined when all is well. More is fine. The same script on another clock
+ * (resident-check@Dubai) has its script's number.
+ */
+export function shortOf(name: string, t: Tally, floors: Record<string, number>): number | undefined {
+  const f = floors[name.split('@')[0]];
+  return f !== undefined && !t.skips.length && t.pass + t.fails.length < f ? f : undefined;
+}
 /** The checks running now, so they can be stopped if the runner itself is stopped. */
 const running = new Set<ChildProcess>();
 
