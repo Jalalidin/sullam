@@ -258,7 +258,11 @@ and how to grow this into a vector database.
   that everyone was told they are being transcribed, Sullam listens to the microphone, and to this
   computer's sound if you share it for an online call, and writes the transcript as people speak.
   Ask about the meeting while it runs by typing beside the transcript, with one-click questions
-  (summary so far, decisions, action items, start a document), or by saying "Sullam, …". When it
+  (summary so far, decisions, action items, start a document), or by saying "Sullam, …". A request
+  heard while this computer's sound is shared could be anyone on the call, so it waits on screen
+  until you press **Run it**; those lines carry a headphones mark. What is said in a meeting is not
+  only yours, so its conversation counts as having read outside text: "Always allow" is not offered
+  there, and a request said aloud is not counted as your own words. When it
   ends Sullam writes a summary, decisions and action items with who and when. Everything is
   editable, a line of the transcript included, and the meeting stays a conversation you can keep
   asking in. Only the words are kept, never the sound. Computer sound uses the system's sharing
@@ -361,7 +365,9 @@ filling the box.
   fetches have size and time limits.
 - **Privacy.** Only the person who added an attachment can open it. Each attachment carries a
   classification (people cannot mark above their own clearance), and a confidential attachment
-  moves the whole job to the models allowed for confidential data. Adding, reclassifying and
+  moves the whole job to the models allowed for confidential data. The conversation keeps that
+  class: its next messages, work handed from it to another assistant and a mission started from
+  it all start there, and its reports coming back keep it there. Adding, reclassifying and
   filing attachments are written to the ledger, and the proof pack lists what was attached.
 - **Keeping it.** **Add to the Library** files an attachment as a document, for the person only or
   for everyone, in the file's own language.
@@ -376,7 +382,10 @@ is the first of the two ways in; the second, building a new system on Sullam as 
    description (OpenAPI 3 or Swagger 2, as a link or pasted text). Sullam lists the operations it
    found, sorted into "can read" and "can prepare changes" by HTTP method, and the administrator
    switches on only the ones Sullam may use. The key is stored encrypted on this server and is never
-   shown to a model.
+   shown to a model. It is only ever sent to the address it was typed for (scheme, host and port).
+   Connecting a description with the same name again replaces the connection only after the
+   administrator confirms it, with the address it has now shown beside the new one; if the address
+   changes, the key is asked for again, and the Ledger entry lists the old and the new address.
 2. **Ask.** People ask in plain words and Sullam answers from the live system, with each call in
    the Ledger under the person's name.
 3. **Act.** An operation that changes data waits for a person's approval until that kind of work
@@ -446,6 +455,13 @@ same permission, data-class and approval checks.
 
 - Roles and clearances decide what each person sees. The agent never sees more than the person it
   works for.
+- Each piece of work has a data class, and only models approved for it are used. Sullam raises it
+  by itself when it sees personal data: an Emirates ID, Saudi ID or iqama, passport, IBAN or card
+  number (each only with its check digit right), a list of many people's contacts in what you send,
+  or mail its sender marked confidential («سري»). It looks in what you type and attach and in what
+  every tool brings back, before the next model reads it. With no model approved for the new class,
+  the work stops and says why, and nothing is sent. A pack can tune this (`docs/PACK_FORMAT.md`, What
+  raises the data class).
 - Risky actions, such as sending, paying or deleting, always stop for an approval card. The
   approver sees a preview and the evidence first.
 - API keys and client secrets are encrypted at rest. The browser only ever sees the last four

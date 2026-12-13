@@ -8,7 +8,7 @@ import { plainError } from '../errors.ts';
 import { Hono, type Context } from 'hono';
 import { config, DATA_CLASSES, APP_VERSION, type DataClass } from '../config.ts';
 import { all, get, run, now, getSetting, setSetting, hydrate } from '../db.ts';
-import { createSession, getUserById, mayActOn, otherActiveAdmins, upsertUser, requirePerm, type AppEnv } from '../auth.ts';
+import { createSession, endSessions, getUserById, mayActOn, otherActiveAdmins, upsertUser, requirePerm, type AppEnv } from '../auth.ts';
 import { disablePerson, enablePerson, endAccess, endedWords, pauseWorkflowsOf, refuseAndRecord, removePerson } from './access.ts';
 import { hasPassword, isDemo, passwordProblem, setPassword, signInWays, switchPack, STARTER_PACK } from '../signin.ts';
 import { can, ROLE_INFO, type User } from '../policy.ts';
@@ -243,7 +243,7 @@ export function adminRoutes() {
       const bad = passwordProblem(body.password, target);
       if (bad) throw new BadRequest(bad);
       await setPassword(target.id, body.password, me.id, true);
-      run('DELETE FROM sessions WHERE user_id = ?', target.id);
+      endSessions(target.id);
       record({ actor: me.id, actorType: 'user', action: 'identity.password.reset', subject: target.id, summary: `${me.name} set a temporary password for ${target.name}.` });
       notify(target.id, { kind: 'info', title: 'Your password was reset', body: `${me.name} set a temporary password. Choose your own when you next sign in.`, href: '#/' });
       return c.json({ ok: true });

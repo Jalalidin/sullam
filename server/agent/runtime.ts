@@ -176,6 +176,7 @@ export interface Runtime {
   markEnded: () => void;
   picked?: string | null; // the model the person chose for it, if any
   planDone?: number; // plan steps this job finished (a task that carries on alone must keep finishing some)
+  raisedBy?: { en: string; ar: string; found?: string[]; where?: string }; // why the data class last went up, when Sullam found something (issue 73)
   events?: boolean; // what the model is shown is kept in the job's event log (transcript.ts)
   eventSeq?: number; // the number of the last event written
   memoryHint?: unknown; // memory's reading of the request, worked out once before the instructions (stage 4A)

@@ -7,10 +7,10 @@ import path from 'node:path';
 import { promisify } from 'node:util';
 import YAML from 'yaml';
 import type { Context, Hono } from 'hono';
-import { config, rootDir, DATA_CLASSES } from './config.ts';
+import { config, isLoopbackName, rootDir, DATA_CLASSES } from './config.ts';
 import { resetAll } from './lifecycle.ts';
 import { get, run, now, tx, registerMigration, getSetting, setSetting } from './db.ts';
-import { createSession, getActiveUser, getUserById, isActive, listPeople, upsertUser, requireUser, type AppEnv } from './auth.ts';
+import { clientOf, createSession, endSessions, getActiveUser, getUserById, isActive, listPeople, upsertUser, requireUser, type AppEnv } from './auth.ts';
 import { record } from './ledger.ts';
 import { isService, type User } from './policy.ts';
 import { isDemo } from './demoFlag.ts';
@@ -24,6 +24,28 @@ registerMigration(
 const scrypt = promisify(crypto.scrypt) as (pw: string, salt: Buffer, len: number, opts: crypto.ScryptOptions) => Promise<Buffer>;
 const COST = { N: 32768, r: 8, p: 1, maxmem: 96 * 1024 * 1024 };
 const LOOPBACK = ['127.0.0.1', 'localhost', '::1'].includes(config.server.host);
+
+// ---- whether only this computer can reach Sullam ----------------------------------------------
+// Binding to 127.0.0.1 is not enough to say so: behind a reverse proxy (nginx, Caddy, IIS) Sullam listens on
+// 127.0.0.1 and the proxy publishes it at the public address. So the public address has to be this computer
+// too, and a request has to have come straight here: not through a proxy, and not by another name.
+const loopbackUrl = (u: string) => {
+  try {
+    return isLoopbackName(new URL(u).hostname);
+  } catch {
+    return false;
+  }
+};
+/** The desktop app, or a server bound to this computer whose public address is this computer. */
+export const localOnly = () => config.desktop || (LOOPBACK && loopbackUrl(config.server.publicUrl));
+const FORWARDED = ['forwarded', 'x-forwarded-for', 'x-forwarded-host', 'x-forwarded-proto', 'x-real-ip'];
+/** Whether this request came straight from this computer, by this computer's name. */
+function fromThisComputer(c: Context): boolean {
+  if (config.desktop) return true;
+  if (FORWARDED.some((h) => c.req.header(h))) return false;
+  const host = (c.req.header('host') || '').trim().toLowerCase().replace(/:\d+$/, '');
+  return !host || isLoopbackName(host);
+}
 
 async function hashPassword(pw: string) {
   const salt = crypto.randomBytes(16);
@@ -76,7 +98,7 @@ export { isDemo };
  */
 export function signInWays() {
   const mode = config.auth.mode;
-  const personas = mode === 'demo' || mode === 'both' || (mode === 'auto' && isDemo() && (LOOPBACK || config.desktop));
+  const personas = mode === 'demo' || mode === 'both' || (mode === 'auto' && isDemo() && localOnly());
   const ssoOn = !!getSetting<{ enabled?: boolean }>('sso_public', {})?.enabled;
   return { personas, password: mode !== 'demo' && (mode !== 'oidc' || !ssoOn), demo: isDemo() };
 }
@@ -101,8 +123,18 @@ const PERSONAL = { name: 'Personal', name_ar: 'شخصي' };
 export { workspaceKind, type WorkspaceKind };
 
 let code: string | null = null;
-/** On a server other computers can reach, the first administrator needs the code printed in the server log. */
-export const setupCodeRequired = () => !LOOPBACK && !config.desktop;
+let codeShown = false;
+/**
+ * The first administrator needs the code printed in the server log, unless only this computer can reach
+ * Sullam (localOnly) and, given a request, it came straight from this computer.
+ */
+export const setupCodeRequired = (c?: Context) => !config.desktop && (!localOnly() || (!!c && !fromThisComputer(c)));
+/** Prints the setup code in the server log, once, when someone may need it. */
+export function showSetupCode() {
+  if (codeShown) return;
+  codeShown = true;
+  console.log(`[sullam] not set up yet: open the app to create the first administrator (setup code: ${setupCode()})`);
+}
 
 /** The full name of this computer's account, offered at first run on the desktop app ("" when unknown). */
 let ownerName: Promise<string> | null = null;
@@ -317,20 +349,31 @@ export function registerSignIn(api: Hono<AppEnv>) {
     const bad = passwordProblem(b.next, u);
     if (bad) return c.json({ error: bad }, 400);
     await setPassword(u.id, b.next, u.id);
-    // Everywhere else this person is signed in is signed out.
-    run('DELETE FROM sessions WHERE user_id = ? AND id != ?', u.id, c.get('session') || '');
+    // Everywhere else this person is signed in is signed out, and what rides on those sessions ends with them.
+    endSessions(u.id, c.get('session') || '');
     record({ actor: u.id, actorType: 'user', action: 'identity.password.changed', subject: u.id, summary: `${u.name} ${had ? 'changed' : 'set'} their password.` });
     return c.json({ ok: true });
   });
 
   api.get('/setup', async (c) =>
-    c.json({ needed: setupNeeded(), code: setupNeeded() && setupCodeRequired(), passwordOptional: config.desktop, sample: sampleAvailable(), suggestedName: config.desktop && setupNeeded() ? await computerName() : undefined }),
+    c.json({ needed: setupNeeded(), code: setupNeeded() && askCode(c), passwordOptional: config.desktop, sample: sampleAvailable(c), suggestedName: config.desktop && setupNeeded() ? await computerName() : undefined }),
   );
 
   api.post('/setup', async (c) => {
     if (!setupNeeded()) return c.json({ error: 'This installation is already set up. Sign in instead.' }, 409);
     const b = await body(c);
-    if (setupCodeRequired() && !sameText(str(b.code, 64), setupCode())) return c.json({ error: 'That setup code is not right. It is printed in the server log when Sullam starts.' }, 403);
+    if (askCode(c)) {
+      // Wrong codes are counted like wrong passwords: from this client, and from everyone together.
+      const slot = reserveTry([{ key: `setup:${clientOf(c)}` }, { key: 'setup:*', max: 20, forgive: false }]);
+      if (slot.wait)
+        return c.json(
+          { error: `Too many wrong setup codes. Wait ${Math.ceil(slot.wait / 60_000)} minute${slot.wait > 60_000 ? 's' : ''} and try again.`, error_ar: `محاولات خاطئة كثيرة لرمز الإعداد. انتظروا ${Math.ceil(slot.wait / 60_000)} دقيقة ثم حاولوا مرة أخرى.`, retryInS: Math.ceil(slot.wait / 1000) },
+          429,
+        );
+      const right = sameText(str(b.code, 64), setupCode());
+      slot.done(right);
+      if (!right) return c.json({ error: 'That setup code is not right. It is printed in the server log when Sullam starts.', error_ar: 'رمز الإعداد غير صحيح. تجدونه في سجل الخادم عند بدء سُلّم.' }, 403);
+    }
     // "Just me": no organisation to name. On the desktop app a name is enough; a server still needs an email and a password to sign in with.
     const personal = b.kind === 'personal';
     const name = str(b.name, 120);
@@ -438,7 +481,7 @@ export function registerSignIn(api: Hono<AppEnv>) {
   });
 
   api.post('/setup/sample', async (c) => {
-    if (!setupNeeded() || !sampleAvailable()) return c.json({ error: 'The sample organisation can only be loaded on a new installation on this computer.' }, 409);
+    if (!setupNeeded() || !sampleAvailable(c)) return c.json({ error: 'The sample organisation can only be loaded on a new installation on this computer.', error_ar: 'لا تُحمَّل المؤسسة التجريبية إلا في تثبيت جديد على هذا الجهاز.' }, 409);
     await switchPack(SAMPLE_PACK);
     return c.json({ ok: true });
   });
@@ -464,4 +507,12 @@ export async function switchPack(dir: string) {
 /** The sample organisation shipped with the product, offered on first run as a way to look around. */
 export const SAMPLE_PACK = path.join(rootDir, 'packs', 'demo-municipal');
 export const STARTER_PACK = path.join(rootDir, 'packs', 'starter');
-export const sampleAvailable = () => !isDemo() && fs.existsSync(path.join(SAMPLE_PACK, 'pack.yaml')) && (LOOPBACK || config.desktop);
+/** The sample organisation (sample people anyone can sign in as) is offered only to this computer itself. */
+export const sampleAvailable = (c?: Context) => !isDemo() && fs.existsSync(path.join(SAMPLE_PACK, 'pack.yaml')) && localOnly() && (!c || fromThisComputer(c));
+
+/** Whether this request must give the setup code; when it must, the code is in the server log. */
+function askCode(c: Context) {
+  const must = setupCodeRequired(c);
+  if (must) showSetupCode();
+  return must;
+}
