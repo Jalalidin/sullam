@@ -88,7 +88,7 @@ export interface DocDetail extends DocSummary {
     /** Where an imported document was read from (Library "From a link", or a chat attachment). */
     source?: { url?: string; finalUrl?: string; fetchedAt?: string; contentType?: string; attachment?: boolean };
     /** Text recognition: scanned PDF pages, or the text in an image. */
-    ocr?: { engine?: string | null; via?: 'builtin' | 'model' | null; note?: string | null; pages?: number[]; confidence?: number | null; lowConfidence?: number[]; notRead?: number[]; failed?: { page: number; reason: string }[]; off?: boolean };
+    ocr?: { engine?: string | null; via?: 'builtin' | 'model' | null; note?: string | null; pages?: number[]; confidence?: number | null; lowConfidence?: number[]; notRead?: number[]; failed?: { page: number; reason: string }[] | string; off?: boolean; stamped?: number[] };
     /** Speech to text for a recording. */
     speech?: { engine: string; via: 'builtin' | 'model'; language?: string | null; note?: string | null; truncated?: boolean };
   };
@@ -818,6 +818,19 @@ export function MachineRead({ d }: { d: DocDetail }) {
       </div>
     );
   if (!o) return null;
+  // A picture whose text recognition failed: say so, rather than show the picture as read.
+  if (typeof o.failed === 'string')
+    return (
+      <div className="card lib-banner attention">
+        <Icon name="scan-line" size={18} />
+        <div className="grow">
+          <b>{t('The text in this picture could not be read', 'تعذرت قراءة النص في هذه الصورة')}</b>
+          <p className="small">{t('Searching the Library will not find words from it. Try again later, or ask an administrator to check Settings → Reading files.', 'لن يجد البحث في المكتبة كلمات منها. حاول لاحقًا، أو اطلب من المسؤول مراجعة الإعدادات ← قراءة الملفات.')}</p>
+          <p className="tiny muted" dir="ltr">{o.failed}</p>
+        </div>
+      </div>
+    );
+  const failedPages = Array.isArray(o.failed) ? o.failed : [];
   if (o.off || !o.engine)
     return o.notRead?.length ? (
       <div className="card lib-banner attention">
@@ -841,11 +854,11 @@ export function MachineRead({ d }: { d: DocDetail }) {
             : t(`Text in the picture read by ${engineName(o.engine, false)}`, `قرأ النص في الصورة آليًا: ${engineName(o.engine, true)}`)}
         </b>
         <p className="small">{t('Check names, numbers and dates against the original before quoting.', 'طابق الأسماء والأرقام والتواريخ مع الأصل قبل الاقتباس.')}</p>
-        {(low.length > 0 || !!o.notRead?.length || !!o.failed?.length) && (
+        {(low.length > 0 || !!o.notRead?.length || !!failedPages.length) && (
           <p className="tiny">
             {low.length > 0 && t(`Hard to read: page ${list(low)}. `, `صعبة القراءة: الصفحة ${list(low)}. `)}
             {!!o.notRead?.length && t(`Not read (over the page limit): ${list(o.notRead)}. `, `لم تُقرأ (تجاوزت حد الصفحات): ${list(o.notRead)}. `)}
-            {!!o.failed?.length && t(`Could not be read: ${list(o.failed.map((f) => f.page))}.`, `تعذرت قراءتها: ${list(o.failed.map((f) => f.page))}.`)}
+            {!!failedPages.length && t(`Could not be read: ${list(failedPages.map((f) => f.page))}.`, `تعذرت قراءتها: ${list(failedPages.map((f) => f.page))}.`)}
           </p>
         )}
         {o.note && <p className="tiny muted">{o.note}</p>}

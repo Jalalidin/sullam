@@ -142,9 +142,19 @@ setAlwaysAllowed(ME, nameA, true);
 k.check('…nor by a permission kept under the bare name', !isAlwaysAllowed(ME, nameA));
 setAlwaysAllowed(ME, nameA, false);
 registerTool(taken);
+// Settings shows it under the tool's name, and "Ask every time" on that name takes it away.
+const shownList = (await k.as(ME, 'GET', '/api/always')).tools as any[];
+k.check('Settings lists it under the tool’s name', shownList.some((t) => t.name === nameA && t.available), shownList);
+await k.as(ME, 'POST', '/api/always', { tool: nameA, on: false });
+k.check('"Ask every time" on that name takes it away', !isAlwaysAllowed(ME, nameA) && !alwaysAllowed(ME).includes(alwaysKey(nameA)), alwaysAllowed(ME));
+// Raising the connector's risk takes it back from everyone (#434), also when it is kept under the identity.
+setAlwaysAllowed(ME, alwaysKey(nameA), true);
+const raisedRisk = await k.as('u_aisha', 'PUT', `/api/integrations/servers/${a.id}`, { name: 'Acme CRM', riskDefault: 'external' });
+k.check('raising the connector’s risk takes it back', raisedRisk.grantsTakenFrom === 1 && !alwaysAllowed(ME).includes(alwaysKey(nameA)), { taken: raisedRisk.grantsTakenFrom, list: alwaysAllowed(ME) });
+await k.as('u_aisha', 'PUT', `/api/integrations/servers/${a.id}`, { name: 'Acme CRM', riskDefault: 'write' });
 
 // Permissions stored under a name before tools had identities move once, to the tool connected then.
-setSetting('tools.always.identity', false);
+setSetting('tools.identity_adopted', false);
 setSetting('tools.always.u_khalid', [nameA, `${nameA}#site:crm.example`, 'mcp_gone_delete_all', 'run_code', '@change_files']);
 const names = new Map(listTools((t) => t.source === 'mcp' && !!t.grant).map((t) => [t.name, t.grant!]));
 const moved = adoptGrants(names);

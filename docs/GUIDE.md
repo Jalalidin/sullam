@@ -219,7 +219,9 @@ and how to grow this into a vector database.
 
 - **Text recognition (OCR).** Scanned PDFs, photos of documents and screenshots are read by
   Tesseract on this server (Arabic and English by default), or by a model that can see. In a
-  mixed PDF only the pages without text are recognised. Low-confidence pages are flagged.
+  mixed PDF only the scanned pages are recognised, including a scan that carries a printed footer
+  or stamp. Low-confidence pages are flagged, and a file attached to a chat says which pages were
+  not read, so the answer is not taken for the whole file.
 - **Speech-to-text.** Audio and video (MP3, M4A, WAV, OGG, WebM, MP4 and others) are transcribed by
   Whisper on this server, or by a speech model the organisation runs (vLLM, Speaches) or buys
   (OpenAI, Azure). The transcript keeps its timings, so a citation jumps to the moment.
@@ -328,7 +330,9 @@ and how to grow this into a vector database.
   or one on the web. Paste the JSON block from its instructions, or type the command and its
   variables. Sullam starts it with only what a program needs and its own variables (none of Sullam's
   keys), lists its tools with a risk level, asks before any tool that is not marked as only reading,
-  and stops it after 10 minutes unused.
+  and stops it after 10 minutes unused. **Always allow** lasts only while what it was given for holds:
+  when an administrator raises a connector's risk, or lowers your roles or clearance, Sullam takes it
+  back and asks again, and a tool that sends outside asks every time.
 - **Long conversations and old chats.** A long conversation is summarised as it grows, so early
   facts stay known without resending everything. ⌘K finds a conversation by the words in it, and
   Sullam can search your earlier chats itself and link to them.

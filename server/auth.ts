@@ -3,8 +3,8 @@
 import type { Context, MiddlewareHandler } from 'hono';
 import { getCookie, setCookie, deleteCookie } from 'hono/cookie';
 import crypto from 'node:crypto';
-import { config, isLoopbackName } from './config.ts';
-import { all, get, run, now, uid, hydrate, J, getSetting, setSetting } from './db.ts';
+import { config, isLoopbackName, DATA_CLASSES, type DataClass } from './config.ts';
+import { all, get, run, now, uid, hydrate, J, getSetting, setSetting, registerMigration } from './db.ts';
 import { can, type User } from './policy.ts';
 
 // door: how the request reached the desktop app's server (see server/phone/door.ts); unset on a team server.
@@ -45,6 +45,37 @@ export function toUser(row: any): User {
 export function getUserById(id: string): User | undefined {
   const row = get('SELECT * FROM users WHERE id = ?', id);
   return row ? toUser(row) : undefined;
+}
+
+// ---- who is still here, and who may act on whom ----------------------------------------------
+// A removed person's row stays, so past work keeps a name (getUserById still finds it). So does a person an
+// administrator switched off (#414): they keep their roles and can be switched on again. Anything that lets a
+// person in, or acts for them, asks for the active person instead: a new way in cannot then forget to.
+registerMigration('236_user_disabled', 'ALTER TABLE users ADD COLUMN disabled_at TEXT; ALTER TABLE users ADD COLUMN disabled_by TEXT;');
+
+/** False for a person who was removed or is switched off. */
+export const isActive = (row: { source?: string | null; disabled_at?: string | null } | null | undefined) => !!row && row.source !== 'removed' && !row.disabled_at;
+
+/** Platform administrators who can still sign in, leaving one person out: the last one may not be taken away. */
+export const otherActiveAdmins = (exceptId: string) =>
+  all<{ id: string }>("SELECT id FROM users WHERE id != ? AND roles_json LIKE '%\"admin\"%' AND source != 'removed' AND disabled_at IS NULL", exceptId).length;
+
+/** The person, unless they were removed or switched off. For sign-in, tokens, phones, notifications and work done in their name. */
+export function getActiveUser(id: string): User | undefined {
+  const row = get<any>('SELECT * FROM users WHERE id = ?', id);
+  return isActive(row) ? toUser(row) : undefined;
+}
+
+/**
+ * The one rule for acting on a person or on data: the actor's clearance is at least the target's. Changing,
+ * signing out, removing or acting as someone cleared higher, and reading what is classed higher, all ask this.
+ * A target class Sullam does not know counts as the highest, and an unknown clearance as the lowest.
+ */
+export function mayActOn(actor: { clearance?: DataClass | string | null } | null | undefined, target: { clearance?: DataClass | string | null } | DataClass | string | null | undefined): boolean {
+  const of = (v: unknown) => DATA_CLASSES.indexOf(v as DataClass);
+  const targetClass = target && typeof target === 'object' ? target.clearance : target;
+  const need = of(targetClass) < 0 ? DATA_CLASSES.length - 1 : of(targetClass);
+  return !!actor && of(actor.clearance) >= need;
 }
 
 export function listUsers(): any[] {
@@ -111,6 +142,8 @@ function warnSecureOverHttp(c: Context) {
 }
 
 export function createSession(c: Context, userId: string, via = 'demo', deviceId?: string) {
+  // Every way in checks first and says why in its own words; this is the last guard, for a way in that forgot.
+  if (!getActiveUser(userId)) throw new Error('This account cannot sign in.');
   const id = crypto.randomBytes(24).toString('base64url');
   const phone = c.get('door') === 'phone';
   const seconds = phone ? PHONE_SESSION_HOURS * 3600 : 7 * 24 * 3600;
@@ -128,6 +161,27 @@ function putSessionCookie(c: Context, id: string, seconds: number, phone: boolea
   const secure = phone || HTTPS;
   if (secure && !phone) warnSecureOverHttp(c);
   setCookie(c, COOKIE, id, { httpOnly: true, sameSite: phone ? 'Strict' : 'Lax', path: '/', maxAge: seconds, secure });
+}
+
+// Whatever holds something open for a signed-in person (a live stream) is told when their sessions end.
+type SessionsEnded = (userId: string, keep: string | null) => void;
+const enders: SessionsEnded[] = [];
+export const onSessionsEnded = (fn: SessionsEnded) => void enders.push(fn);
+
+/**
+ * Ends a person's sessions: all of them, or all but `keep` (their own, when they sign out everywhere else).
+ * Every place that signs a person out goes through here, so what rides on a session ends with it.
+ */
+export function endSessions(userId: string, keep: string | null = null): number {
+  const n = keep ? run('DELETE FROM sessions WHERE user_id = ? AND id != ?', userId, keep).changes : run('DELETE FROM sessions WHERE user_id = ?', userId).changes;
+  for (const fn of enders) {
+    try {
+      fn(userId, keep);
+    } catch (e) {
+      console.error('[sullam] ending sessions:', e);
+    }
+  }
+  return Number(n);
 }
 
 /** Removes expired sessions; run at start and every few hours so the table does not grow forever. */
@@ -172,7 +226,7 @@ function userFromToken(header?: string | null): User | undefined {
   const scopes: string[] = JSON.parse(t.scopes_json || '[]');
   if (!scopes.includes('api') && !scopes.includes('*')) return undefined;
   run('UPDATE api_tokens SET last_used = ? WHERE id = ?', now(), t.id);
-  return getUserById(t.user_id);
+  return getActiveUser(t.user_id);
 }
 
 /** Resolves the user from the session cookie or an API token. Does not reject. */
@@ -207,7 +261,7 @@ export const loadUser: MiddlewareHandler<AppEnv> = async (c, next) => {
         putSessionCookie(c, sid, Math.max(1, Math.floor((Date.parse(s.expires_at) - Date.now()) / 1000)), !!s.device_id);
         deleteCookie(c, OLD_COOKIE, { path: '/' });
       }
-      user = getUserById(s.user_id);
+      user = getActiveUser(s.user_id);
       c.set('session', sid);
       if (s.device_id) c.set('device', s.device_id);
       if (user && !NOT_USE.has(c.req.path)) markSeen(user.id);
@@ -275,6 +329,32 @@ export const sameOriginWrites: MiddlewareHandler<AppEnv> = async (c, next) => {
     return c.json({ error: 'Send this as JSON.', error_ar: 'أرسلوا هذا بصيغة JSON.' }, 415);
   await next();
 };
+
+// ---- which computer a request came from ------------------------------------------------------
+// Sign-in tries are counted for each client as well as for each account (server/signin.ts). The client is
+// the address the connection came from. Behind a proxy that is the proxy for everyone, so the address the
+// proxy passes on (X-Forwarded-For) is believed, but only from a proxy named in SULLAM_TRUSTED_PROXIES
+// (trustedProxies in the config file): anyone else could write whatever they liked in that header.
+const plainAddress = (a: string) => a.trim().toLowerCase().replace(/^\[|\]$/g, '').replace(/^::ffff:(?=\d+\.)/, '');
+const isProxy = (address: string, trusted: string[]) => trusted.some((t) => (t === 'loopback' ? isLoopbackName(address) : plainAddress(t) === address));
+
+/** The client's address as far as it can be trusted, or 'local' when the request did not come over the network (a check, the app itself). */
+export function clientAddress(socketAddress: string | null | undefined, forwardedFor: string | null | undefined, trusted: string[] = config.trustedProxies): string {
+  const direct = plainAddress(socketAddress || '');
+  if (!direct) return 'local';
+  if (!isProxy(direct, trusted)) return direct;
+  // The proxy appends who it heard from: read from the right, past any further trusted proxies.
+  const hops = (forwardedFor || '').split(',').map(plainAddress).filter(Boolean);
+  while (hops.length && isProxy(hops[hops.length - 1], trusted)) hops.pop();
+  const client = hops.pop();
+  return client && /^[0-9a-f.:]{2,45}$/.test(client) ? client : direct;
+}
+
+/** The client this request came from (see clientAddress). */
+export function clientOf(c: Context): string {
+  const socket = (c.env as any)?.incoming?.socket?.remoteAddress as string | undefined;
+  return clientAddress(socket, c.req.header('x-forwarded-for'));
+}
 
 export const requireUser: MiddlewareHandler<AppEnv> = async (c, next) => {
   if (!c.get('user')) return c.json({ error: 'Sign in first.' }, 401);

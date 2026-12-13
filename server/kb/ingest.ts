@@ -15,7 +15,7 @@ import { HASH_MODEL, hashEmbed, toBlob } from './embed.ts';
 import { indexText, plain, slug } from './text.ts';
 import { docById, ensureCollection, invalidate, MD_KINDS, TABLE_KINDS, type DocRow, type Kind } from './store.ts';
 import { extractEml, extractOdt, extractPptx, extractRtf, extractXlsx, htmlToMarkdown, looksLikeText, srtToVtt, zip } from './formats.ts';
-import { ocrEnabled, pageImages, recognize, type OcrResult } from './ocr.ts';
+import { imageCoverage, ocrEnabled, pageImages, recognize, type OcrResult } from './ocr.ts';
 import { readingSettings } from './reading.ts';
 import { speechEnabled, toVtt, transcribe } from './transcribe.ts';
 
@@ -283,6 +283,11 @@ function parseTxt(src: string): ChunkIn[] {
 
 // A page with less text than this is treated as a scan and read with text recognition.
 const SCAN_CHARS = 40;
+// A page with more text than SCAN_CHARS but less than this is still a scan when one image covers most
+// of it: scanners and document systems add a real line of text (a footer, a stamped reference number,
+// "Page 1 of 4") on top of the scanned picture, and that line alone used to make the page count as read.
+const STAMP_CHARS = 400;
+const SCAN_COVER = 0.6;
 
 async function parsePdf(buf: Buffer, lang: string | null | undefined, ctx: ReadCtx): Promise<{ chunks: ChunkIn[]; pages: number; ocr?: Record<string, any> }> {
   const { getDocumentProxy } = await import('unpdf');
@@ -315,11 +320,31 @@ async function pageTexts(pdf: any): Promise<string[]> {
   return out;
 }
 
-/** Reads pages that carry (almost) no text with OCR, in place. Returns what the Library shows about it. */
+/**
+ * The pages that are scans: those with (almost) no text, and those with only a line or two of text on
+ * top of one image that covers most of the page. Pages with more text are never opened again, so a long
+ * digital PDF costs nothing extra.
+ */
+async function scannedPages(pdf: any, text: string[]): Promise<{ scans: number[]; stamped: number[] }> {
+  const scans: number[] = [];
+  const stamped: number[] = [];
+  for (let i = 0; i < text.length; i++) {
+    const chars = text[i].replace(/\s/g, '').length;
+    if (chars < SCAN_CHARS) scans.push(i + 1);
+    else if (chars < STAMP_CHARS && (await imageCoverage(pdf, i + 1)) >= SCAN_COVER) {
+      scans.push(i + 1);
+      stamped.push(i + 1);
+    }
+  }
+  return { scans, stamped };
+}
+
+/** Reads the scanned pages with OCR, in place. Returns what the Library shows about it. */
 async function readScannedPages(pdf: any, text: string[], lang: string | null | undefined, ctx: ReadCtx): Promise<Record<string, any> | undefined> {
-  const thin = text.map((t, i) => (t.replace(/\s/g, '').length < SCAN_CHARS ? i + 1 : 0)).filter(Boolean);
+  const { scans: thin, stamped } = await scannedPages(pdf, text);
   if (!thin.length) return undefined;
-  if (!ocrEnabled()) return { off: true, pages: [], notRead: thin };
+  const marks = stamped.length ? { stamped } : {};
+  if (!ocrEnabled()) return { off: true, pages: [], notRead: thin, ...marks };
   const { maxPages } = readingSettings();
   const pages: number[] = [];
   const lowConfidence: number[] = [];
@@ -355,6 +380,7 @@ async function readScannedPages(pdf: any, text: string[], lang: string | null | 
     lowConfidence,
     notRead: thin.slice(maxPages),
     failed,
+    ...marks,
     ms: Date.now() - t0,
   };
 }
@@ -753,7 +779,11 @@ async function parseRecording(file: string, buf: Buffer, kind: Kind, lang: strin
   };
 }
 
-export function noTextReason(kind: string) {
+/** Why a file gave no text. `ocr` is what text recognition reported for a PDF, so an error is not mistaken for an unclear scan. */
+export function noTextReason(kind: string, ocr?: { pages?: number[]; failed?: { page: number; reason: string }[] } | null) {
+  const failed = Array.isArray(ocr?.failed) ? ocr!.failed : [];
+  if (kind === 'pdf' && ocrEnabled() && failed.length && !ocr?.pages?.length)
+    return `This PDF has no text layer, and its scanned pages could not be read: ${failed[0].reason.replace(/\.$/, '')}. This is a problem with text recognition on this server, not with the scan; an administrator can check Settings → Reading files.`;
   if (kind === 'pdf')
     return ocrEnabled()
       ? 'This PDF has no text layer, and text recognition found nothing readable in it. Check that the scan is clear and upright, or add the original document.'
@@ -787,7 +817,7 @@ export async function ingest(input: IngestInput): Promise<DocRow> {
   const buf = fs.readFileSync(input.file);
   const parsed = await parseFile(input.file, buf, input);
   const searchable = parsed.chunks.filter((c) => c.searchable !== false && c.text.trim());
-  if (!searchable.length && parsed.kind !== 'image') throw new Error(noTextReason(parsed.kind));
+  if (!searchable.length && parsed.kind !== 'image') throw new Error(noTextReason(parsed.kind, parsed.meta.ocr));
   const id = input.id || uniqueId(slug(`${input.title}${input.version ? ` v${input.version}` : ''}${input.lang ? ` ${input.lang}` : ''}`) || 'doc');
   const family = input.family || (input.relPath ? familyOf(input.relPath) : id);
   const ext = path.extname(input.file).toLowerCase();

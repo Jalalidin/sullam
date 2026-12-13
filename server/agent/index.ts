@@ -1,30 +1,57 @@
 // The agent feature: conversations, jobs, the harness loop, approvals and questions.
 import type { Feature } from '../feature.ts';
 import { registerSearchProvider } from '../search.ts';
-import { registerTopicGuard } from '../events.ts';
+import { registerTopicGuard, registerTopicView } from '../events.ts';
 import { getUserById } from '../auth.ts';
-import { can } from '../policy.ts';
 import { all } from '../db.ts';
 import { router } from './routes.ts';
 import { chatImportRouter } from './chat-import.ts';
 import { registerCoreTools } from './core-tools.ts';
 import { registerHelperTool } from './helpers.ts';
 import { registerReadyTool } from './ready.ts';
-import { resetHarness, canViewJob, planResume, resumePlanned } from './harness.ts';
+import { resetHarness, canViewJob, noteJobViewed, planResume, resumePlanned } from './harness.ts';
 import { getJob, getThread, searchMessages } from './store.ts';
+import { mayReadThread, noteThreadViewed } from './threadAccess.ts';
 import './store.ts';
 
 // Live job and conversation events follow the same access rules as the REST endpoints.
 registerTopicGuard('job:', (u, id) => {
   const j = getJob(id);
   const user = getUserById(u.id);
-  return !!(j && user && canViewJob(user, j));
+  if (!j || !user || !canViewJob(user, j)) return false;
+  // Following someone else's work as it happens is a reading of it, written like one.
+  noteJobViewed(user, j);
+  return true;
 });
+// Asked again for every event: work that rises above a listener's clearance while they follow it, or a
+// listener whose clearance or part in it changed, is sent nothing more. Its owner hears all of it.
+registerTopicView('job:', (u, id) => {
+  if (getJob(id)?.user_id === u.id) return null;
+  return (ev) => {
+    const j = getJob(id);
+    const user = getUserById(u.id);
+    return j && user && canViewJob(user, j) ? ev : null;
+  };
+});
+// A conversation follows the REST route's rule (threadAccess): its owner, or an administrator cleared for what
+// it holds, and following someone else's conversation live is a reading of it, written like one. A conversation
+// brought in from another assistant's export is its owner's alone.
 registerTopicGuard('thread:', (u, id) => {
   const t = getThread(id);
   const user = getUserById(u.id);
-  // A conversation brought in from another assistant's export is its owner's alone, as on the REST route.
-  return !!(t && user && (t.user_id === u.id || (can(user, 'admin') && !t.imported_from)));
+  if (!t || !user || !mayReadThread(user, t)) return false;
+  noteThreadViewed(user, t);
+  return true;
+});
+// Asked again for every event: a conversation that rises above a listener's clearance while they follow it, or a
+// listener whose clearance or role changed, is sent nothing more. Its owner hears all of it.
+registerTopicView('thread:', (u, id) => {
+  if (getThread(id)?.user_id === u.id) return null;
+  return (ev) => {
+    const t = getThread(id);
+    const user = getUserById(u.id);
+    return t && user && mayReadThread(user, t) ? ev : null;
+  };
 });
 
 registerSearchProvider('chats', (user, q, limit) => {

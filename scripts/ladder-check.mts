@@ -1,6 +1,7 @@
 // The ladder in Settings → Permissions ("What Sullam may do on its own"): each row is Ask every time or
 // Always allow, set by the person for their own work; reading shared folders and sending anything outside
-// are fixed; a row covers every tool of its kind; one person's choice is not another's; each change is recorded.
+// are fixed; a row covers every tool of its kind; one person's choice is not another's; each change is recorded;
+// a choice lasts only while what it was given for holds: a connector's risk, the person's roles and clearance (#434).
 // Usage: SULLAM_DEMO_FAST=1 node --import tsx scripts/ladder-check.mts
 import fs from 'node:fs';
 import os from 'node:os';
@@ -113,6 +114,93 @@ const states = (v: any) => Object.fromEntries((v.ladder || []).map((r: any) => [
   check('a wrong site is refused', bad.status === 400, bad);
   await raw('u_aisha', 'PUT', '/api/tools/policy', { rules: [] });
   check('each change to the rules is recorded', all<any>("SELECT * FROM ledger WHERE action = 'tools.policy'").length === 3);
+}
+
+// 8. A grant holds only for what it was given for (#434). Sending outside asks even past an old grant; a connector
+// whose risk an administrator raises loses the grants people gave it at the lower one; less access for a person,
+// from an administrator or from single sign-on, takes back theirs. More access takes nothing.
+{
+  const { placeKey } = await import('../server/agent/always.ts');
+  const { getTool } = await import('../server/agent/tools.ts');
+  const { getSetting, setSetting, get } = await import('../server/db.ts');
+  const { setServerState, getServer, saveServer } = await import('../server/integrations/store.ts');
+  const { localToolName, refreshServer } = await import('../server/integrations/mcpClient.ts');
+  const { matchUser } = await import('../server/admin/identity.ts');
+  const ADMIN = 'u_aisha';
+  const grants = (u: string) => getSetting<string[]>(`tools.always.${u}`, []);
+  const lastLine = (action: string, subject: string) => get<any>('SELECT summary, data_json FROM ledger WHERE action = ? AND subject = ? ORDER BY rowid DESC LIMIT 1', action, subject);
+  const site = (value: string) => ({ kind: 'site' as const, value, scope: value, label: { en: '', ar: '' } });
+  const setRisk = (id: string, riskDefault: string) => {
+    saveServer({ ...(getServer(id) as any), riskDefault });
+    refreshServer(id);
+  };
+
+  // A connector at "write", with one tool, connected (its tools in the registry; no network here).
+  const add = await raw(ADMIN, 'POST', '/api/integrations/servers', { name: 'Team chat', url: 'https://chat.example.com/mcp', riskDefault: 'write' });
+  check('a connector is added at "write"', add.status === 200 && add.body.server?.riskDefault === 'write', add);
+  const id = add.body.server.id;
+  setServerState(id, { enabled: true, tools: [{ name: 'post_message', description: 'Posts a message to a channel.', inputSchema: { type: 'object', properties: {} } } as any] });
+  refreshServer(id);
+  const tool = localToolName(getServer(id)!, 'post_message');
+  check('its tool is a connector tool the card may remember', getTool(tool)?.risk === 'write' && rungOf(tool) === 'connectors' && !!getTool(tool)?.remember, getTool(tool));
+
+  // Two people chose "Always allow" on it at "write" (one for one site only); a third has other grants only.
+  // Stored as the card stores it: under the connection's identity, not the tool's name.
+  const key = alwaysKey(tool);
+  const give = () => {
+    setSetting(`tools.always.${ME}`, [key, '@change_files', 'run_code']);
+    setSetting(`tools.always.${OTHER}`, [placeKey(key, { kind: 'site', scope: 'chat.example.com' })]);
+    setSetting('tools.always.u_khalid', ['run_code']);
+  };
+  give();
+  check('at "write" the grants count', isAlwaysAllowed(ME, tool) && isAlwaysAllowed(OTHER, tool, site('chat.example.com')));
+
+  // The hole in #434: the tool now sends outside, and an "Always allow" given before skipped the card.
+  setRisk(id, 'external');
+  check('a tool now rated "sends outside" is on the fixed Ask row', getTool(tool)?.risk === 'external' && rungOf(tool) === 'send_outside');
+  check('an "Always allow" given before does not skip the card', grants(ME).includes(key) && !isAlwaysAllowed(ME, tool) && !isAlwaysAllowed(OTHER, tool, site('chat.example.com')));
+  setRisk(id, 'write');
+
+  // Lowering the risk, or saving without raising it, takes nothing.
+  const down = await raw(ADMIN, 'PUT', `/api/integrations/servers/${id}`, { name: 'Team chat', riskDefault: 'draft' });
+  check('lowering the risk keeps every grant', down.status === 200 && !down.body.grantsTakenFrom && grants(ME).includes(key) && grants(OTHER).length === 1, down.body);
+  const same = await raw(ADMIN, 'PUT', `/api/integrations/servers/${id}`, { name: 'Team chat' });
+  check('saving without a higher risk keeps them too', same.status === 200 && !same.body.grantsTakenFrom && grants(ME).includes(key), same.body);
+
+  // Raising it through the screen takes the grants on its tools away, from those who had them only, and says so.
+  const up = await raw(ADMIN, 'PUT', `/api/integrations/servers/${id}`, { name: 'Team chat', riskDefault: 'external' });
+  check('raising the risk answers how many people lose a grant', up.status === 200 && up.body.grantsTakenFrom === 2, up.body);
+  check('their grants on its tools are gone, the one-site grant too', !grants(ME).includes(key) && grants(OTHER).length === 0, { me: grants(ME), other: grants(OTHER) });
+  check('their other grants stay', grants(ME).includes('@change_files') && grants(ME).includes('run_code') && grants('u_khalid').join() === 'run_code', grants(ME));
+  const upLine = lastLine('integrations.mcp_server.updated', id);
+  check('the record names the change and how many will be asked again', /risk draft → external/.test(upLine?.summary || '') && /from 2 people/.test(upLine?.summary || '') && JSON.parse(upLine?.data_json || '{}').grantsTakenFrom === 2, upLine);
+
+  // A person's access: less takes back every grant they gave, so they are asked again; more takes none.
+  setSetting(`tools.always.${OTHER}`, ['@change_files', 'run_code']);
+  const more = await raw(ADMIN, 'PATCH', `/api/admin/users/${OTHER}`, { roles: ['officer', 'auditor'], clearance: 'confidential' });
+  check('a role added and a higher clearance keep the grants', more.status === 200 && grants(OTHER).length === 2, { more, g: grants(OTHER) });
+  const less = await raw(ADMIN, 'PATCH', `/api/admin/users/${OTHER}`, { clearance: 'internal' });
+  check('a lower clearance takes them back', less.status === 200 && grants(OTHER).length === 0, { less, g: grants(OTHER) });
+  const lessLine = lastLine('identity.user.updated', OTHER);
+  check('the record says how many were taken back', /Their 2 "Always allow" choices were taken back/.test(lessLine?.summary || '') && JSON.parse(lessLine?.data_json || '{}').grantsTaken === 2, lessLine);
+  const note = get<any>('SELECT body FROM notifications WHERE user_id = ? ORDER BY created_at DESC, rowid DESC LIMIT 1', OTHER);
+  check('the person is told Sullam will ask again', /will ask again/.test(note?.body || ''), note);
+  setSetting(`tools.always.${OTHER}`, ['run_code']);
+  const dropped = await raw(ADMIN, 'PATCH', `/api/admin/users/${OTHER}`, { roles: ['officer'] });
+  check('a role taken away takes them back too', dropped.status === 200 && grants(OTHER).length === 0, { dropped, g: grants(OTHER) });
+
+  // Single sign-on: a person it created follows the identity provider at each sign-in.
+  const cfg: any = { domains: '', groupsClaim: 'groups', rules: [{ group: 'legal', roles: ['staff'], clearance: 'confidential' }, { group: 'front', roles: ['staff'], clearance: 'internal' }], defaultRoles: ['staff'], defaultClearance: 'internal', autoCreate: true, syncRoles: true };
+  const claims = (groups: string[]) => ({ name: 'Hessa Al Mazrouei', email: 'hessa@example.org', email_verified: true, groups });
+  const hessa = matchUser(cfg, 'https://idp.example.org', 'hessa-1', claims(['legal']));
+  check('single sign-on creates the person with the clearance of their group', hessa.clearance === 'confidential', hessa);
+  setSetting(`tools.always.${hessa.id}`, ['run_code']);
+  matchUser(cfg, 'https://idp.example.org', 'hessa-1', claims(['legal', 'front']));
+  check('signing in with the same access keeps their grants', grants(hessa.id).length === 1);
+  const after = matchUser(cfg, 'https://idp.example.org', 'hessa-1', claims(['front']));
+  check('signing in with less access takes them back', after.clearance === 'internal' && grants(hessa.id).length === 0, { after, g: grants(hessa.id) });
+  const ssoLine = lastLine('tools.always.cleared', hessa.id);
+  check('and that is recorded', /less access from single sign-on/.test(ssoLine?.summary || '') && /1 "Always allow" choice was taken back/.test(ssoLine?.summary || ''), ssoLine);
 }
 
 console.log(failures ? `\n${failures} ladder check(s) failed` : '\nAll ladder checks passed');

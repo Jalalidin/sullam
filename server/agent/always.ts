@@ -4,6 +4,7 @@
 // for one server's tool never covers another's. Settings → Permissions shows the ladder, "What Sullam may
 // do on its own".
 import { all, getSetting, setSetting, setSettingIf, settingRev } from '../db.ts';
+import { classRank, type DataClass } from '../config.ts';
 import { macLevel } from '../mac/level.ts';
 import { getTool, listTools, type Place, type ToolDef } from './tools.ts';
 
@@ -76,13 +77,16 @@ const freeRow = (userId: string, row: LadderId | null) => !!row && FREE_ROWS.inc
 export const MAC_ACTING = new Set(['run_command', 'mac_open', 'mac_script', 'trash_file']);
 
 export function isAlwaysAllowed(userId: string, tool: string, place?: Place | null) {
+  const row = rungOf(tool);
+  // Sending outside always asks. That comes first: a grant given while the tool was rated lower (a connector
+  // whose risk an administrator raised since) does not cover it now (#434).
+  if (row && FIXED[row] === 'ask') return false;
   const list = alwaysAllowed(userId);
   // A tool with an identity of its own is covered only under that identity, never under its name.
   const id = grantId(tool);
   if (list.includes(id)) return true;
-  const row = rungOf(tool);
   if (row && !FIXED[row] && (list.includes(`@${row}`) || freeRow(userId, row))) return true;
-  if (!place || (row && FIXED[row] === 'ask')) return false;
+  if (!place) return false;
   return list.some((k) => {
     const m = k.match(/^([^#]+)#(site|folder|command|app):(.+)$/);
     return !!m && (m[1] === id || m[1] === alwaysKey(tool) || (!!row && m[1] === `@${row}`)) && m[2] === place.kind && covers(place.kind, m[3], place.value);
@@ -93,7 +97,7 @@ export function isAlwaysAllowed(userId: string, tool: string, place?: Place | nu
 export const allowedInPlaceOnly = (userId: string, tool: string, place?: Place | null) => !!place && isAlwaysAllowed(userId, tool, place) && !isAlwaysAllowed(userId, tool);
 
 // ---- permissions stored under a tool's name, from before tools had identities -----------------------------
-const ADOPTED = 'tools.always.identity';
+const ADOPTED = 'tools.identity_adopted';
 /**
  * Once, at the first start after tools got identities: a permission stored under a connector tool's name
  * moves to the identity of the tool that has that name now, and one whose tool is not connected is dropped
@@ -104,7 +108,6 @@ export function adoptGrants(names: Map<string, string>, isOurs: (name: string) =
   if (getSetting<boolean>(ADOPTED, false)) return 0;
   let moved = 0;
   for (const row of all<{ key: string }>("SELECT key FROM settings WHERE key LIKE 'tools.always.%'")) {
-    if (row.key === ADOPTED) continue;
     const list = getSetting<unknown>(row.key, []);
     if (!Array.isArray(list)) continue;
     const next: string[] = [];
@@ -152,9 +155,60 @@ export function orgRule(tool: string, place?: Place | null): OrgRule | null {
   return hits.find((r) => r.effect === 'deny') || hits.find((r) => r.effect === 'ask') || null;
 }
 
+/**
+ * The stored permission a name from Settings stands for: the key as given, or the same under the identity of
+ * the tool that has that name now (a connector's tool is stored under its server's identity).
+ */
+export function storedGrant(userId: string, given: string): string | null {
+  const list = alwaysAllowed(userId);
+  if (list.includes(given)) return given;
+  const at = given.indexOf('#');
+  const k = grantId(at < 0 ? given : given.slice(0, at)) + (at < 0 ? '' : given.slice(at));
+  return list.includes(k) ? k : null;
+}
+
 export function setAlwaysAllowed(userId: string, tool: string, on: boolean) {
   const now = alwaysAllowed(userId).filter((t) => t !== tool);
   setSetting(key(userId), on ? [...now, tool] : now);
+}
+
+// ---- when what a grant was given for changes (#434) -------------------------------------------------------
+// A grant is the person's answer to the tool and the access they had when they gave it. When an administrator
+// raises a connector's risk, or narrows what a person may do, the grants given before are taken away: the person
+// is asked again, on the card, and may give them again where the card still offers it.
+
+/** What a stored grant is for: the name or identity before any "#place" (a ladder row starts with "@"). */
+const grantBase = (k: string) => k.split('#')[0];
+
+/**
+ * Takes these tools' "Always allow" from everyone, for one place too. Returns the people who had one. A tool
+ * is named by its name or its identity (ToolDef.grant); a name is also taken as the identity it has now.
+ */
+export function dropGrantsFor(tools: Iterable<string>): string[] {
+  const names = new Set([...tools].flatMap((t) => [t, grantId(t)]));
+  if (!names.size) return [];
+  const people: string[] = [];
+  for (const { key: k } of all<{ key: string }>("SELECT key FROM settings WHERE key LIKE 'tools.always.%'")) {
+    const userId = k.slice('tools.always.'.length);
+    const before = alwaysAllowed(userId);
+    const after = before.filter((g) => !names.has(grantBase(g)));
+    if (after.length === before.length) continue;
+    setSetting(k, after);
+    people.push(userId);
+  }
+  return people;
+}
+
+/** Takes away every "Always allow" a person gave, their ladder rows included. Returns how many there were. */
+export function clearGrants(userId: string): number {
+  const n = alwaysAllowed(userId).length;
+  if (n) setSetting(key(userId), []);
+  return n;
+}
+
+/** Whether a change of roles or clearance takes anything away: a role dropped, or a lower clearance. */
+export function narrowed(before: { roles: string[]; clearance: DataClass | string }, after: { roles: string[]; clearance: DataClass | string }) {
+  return before.roles.some((r) => !after.roles.includes(r)) || classRank(after.clearance) < classRank(before.clearance);
 }
 
 /** Reading tools the person asked to be asked about first (today: searching the web). */

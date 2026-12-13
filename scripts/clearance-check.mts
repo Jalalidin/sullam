@@ -4,15 +4,22 @@
 // - a class put into a conversation raises it and never lowers it;
 // - "cleared" compares a person's clearance with a class, and an unknown class counts as Internal;
 // - a reading of something that is not one's own is written once for each person, thing and day;
-// - a live stream asks again for every event, so what a listener is sent can stop or lose its detail.
+// - a live stream asks again for every event, so what a listener is sent can stop or lose its detail;
+// - work that is not one's own (job detail, proof of work, what the model was shown, the second check's
+//   notes, the lists, search and the live stream) opens only when the reader's clearance covers what it read,
+//   for a desk member, someone in the desk's group, an auditor, an approver and an administrator alike, and an
+//   opening that is allowed is written to the activity record.
+// - another person's conversation (its page, side chats, files, a file in it, its live stream) opens only for an
+//   administrator whose clearance covers what it holds, never one brought in from an export, and an opening that
+//   is allowed is written to the activity record (#14).
 // Usage: SULLAM_DEMO_FAST=1 node --import tsx scripts/clearance-check.mts
 import { bootKit } from './kit.mts';
 
 const k = await bootKit();
-const { app, check, login } = k;
+const { app, check, login, raw } = k;
 const S = await import('../server/agent/store.ts');
-const { all } = await import('../server/db.ts');
-const { getUserById } = await import('../server/auth.ts');
+const { all, run } = await import('../server/db.ts');
+const { getUserById, upsertUser } = await import('../server/auth.ts');
 const { asClass, cleared, highestClass, viewedOnce } = await import('../server/agent/clearance.ts');
 const { publish, registerTopicGuard, registerTopicView } = await import('../server/events.ts');
 
@@ -89,6 +96,29 @@ const job = (threadId: string | null, dataClass: string, extra: any = {}) => S.i
   check('another person, or another thing, is written', lines().length === 2 && all<any>("SELECT 1 FROM ledger WHERE action = 'check.viewed'").length === 3);
 }
 
+/** A live stream as one person hears it: `read` waits until the text so far passes a test, or gives up. */
+const open = async (user: string, topics: string) => {
+  const ctl = new AbortController();
+  const res = await app.fetch(new Request(`http://x/api/events?topics=${topics}`, { headers: { cookie: await login(user) }, signal: ctl.signal }));
+  const reader = res.body!.getReader();
+  let said = '';
+  let reading: ReturnType<typeof reader.read> | null = null;
+  const read = async (until: (s: string) => boolean, ms = 3000) => {
+    for (const end = Date.now() + ms; !until(said) && Date.now() < end; ) {
+      reading ||= reader.read();
+      const r = await Promise.race([reading, new Promise<null>((ok) => setTimeout(() => ok(null), 50))]);
+      if (!r) continue;
+      reading = null;
+      if (r.done) break;
+      said += new TextDecoder().decode(r.value);
+    }
+    return said;
+  };
+  await read((s) => /event: ready/.test(s));
+  const topicsNow = (): string[] => JSON.parse(said.match(/event: ready\ndata: (.*)\n/)?.[1] || '{}').topics || [];
+  return { read, text: () => said, topics: topicsNow, close: () => (ctl.abort(), reader.cancel().catch(() => {})) };
+};
+
 // ---- a live stream asks again for every event ---------------------------------------------------------------
 {
   // A made-up topic: anyone may listen; what each listener is sent is decided event by event.
@@ -99,26 +129,6 @@ const job = (threadId: string | null, dataClass: string, extra: any = {}) => S.i
       ? null // nothing to say about this listener: every event as it is
       : (ev) => (closed ? null : ev.data?.secret ? { ...ev, data: { ...ev.data, secret: undefined, words: 'held back' } } : ev),
   );
-  const open = async (user: string, topics: string) => {
-    const ctl = new AbortController();
-    const res = await app.fetch(new Request(`http://x/api/events?topics=${topics}`, { headers: { cookie: await login(user) }, signal: ctl.signal }));
-    const reader = res.body!.getReader();
-    let said = '';
-    let reading: ReturnType<typeof reader.read> | null = null;
-    const read = async (until: (s: string) => boolean, ms = 3000) => {
-      for (const end = Date.now() + ms; !until(said) && Date.now() < end; ) {
-        reading ||= reader.read();
-        const r = await Promise.race([reading, new Promise<null>((ok) => setTimeout(() => ok(null), 50))]);
-        if (!r) continue;
-        reading = null;
-        if (r.done) break;
-        said += new TextDecoder().decode(r.value);
-      }
-      return said;
-    };
-    await read((s) => /event: ready/.test(s));
-    return { read, text: () => said, close: () => (ctl.abort(), reader.cancel().catch(() => {})) };
-  };
   const sara = await open(SARA, 'check:one,check:plain');
   const aisha = await open(AISHA, 'check:one');
   publish('check:one', 'said', { words: 'first', n: 1 });
@@ -138,6 +148,235 @@ const job = (threadId: string | null, dataClass: string, extra: any = {}) => S.i
   check('a listener the view has nothing to say about still hears it', /after it closed/.test(aisha.text()));
   await sara.close();
   await aisha.close();
+}
+
+// ---- work that is not one's own ------------------------------------------------------------------------------
+{
+  const { publish } = await import('../server/events.ts');
+  const KHALID = 'u_khalid'; // head of the licensing section, owner of the licensing desk
+  // People for each way of seeing someone else's work, each at Internal and at Confidential clearance.
+  const person = (id: string, roles: string[], groups: string[], clearance: string) => upsertUser({ id, name: `Check ${id.slice(2)}`, email: `${id}@check.example`, roles, groups, clearance: clearance as any, source: 'local' }).id;
+  const WAYS: Record<string, { low: string; mid: string; top?: string }> = {
+    'a desk member': { low: person('u_member_low', ['officer'], [], 'internal'), mid: NOURA },
+    'someone in the desk’s group': { low: person('u_group_low', ['staff'], ['licensing'], 'internal'), mid: person('u_group_mid', ['staff'], ['licensing'], 'confidential') },
+    'an auditor': { low: person('u_audit_low', ['auditor'], [], 'internal'), mid: 'u_omar' },
+    'an approver': { low: person('u_approve_low', ['officer'], [], 'internal'), mid: person('u_approve_mid', ['officer'], [], 'confidential') },
+    'an administrator': { low: person('u_admin_low', ['admin'], [], 'internal'), mid: person('u_admin_mid', ['admin'], [], 'confidential'), top: AISHA },
+  };
+  // The made-up desk member joins the desk's list of members; the approvers get a step of each job to decide.
+  const desk = all<any>("SELECT * FROM desks WHERE id = 'licensing'")[0];
+  run("UPDATE desks SET members_json = ? WHERE id = 'licensing'", JSON.stringify([...JSON.parse(desk.members_json), 'u_member_low']));
+
+  const MARK = 'osprey-lantern';
+  const jobs: Record<string, string> = {};
+  for (const c of ['internal', 'confidential', 'secret']) {
+    const j = S.insertJob({ user_id: KHALID, desk_id: 'licensing', task_id: 'renewal-decision', title: `Renewal for ${MARK} (${c})`, prompt: `Decide the renewal of ${MARK}`, origin: 'desk', rung: 'draft', data_class: c } as any);
+    S.updateJob(j.id, { status: 'done', final_text: `The answer about ${MARK}.`, started_at: new Date().toISOString(), ended_at: new Date().toISOString() });
+    const step = S.insertStep({ jobId: j.id, kind: 'tool', title: `Read the file of ${MARK}`, status: 'done' });
+    for (const who of ['u_approve_low', 'u_approve_mid'])
+      S.insertApproval({ job_id: j.id, step_id: step.id, tool: 'send_reply', args: { text: MARK }, preview: `Send ${MARK}`, risk: 'external', reason: 'A person decides', assignee: `user:${who}`, desk_id: 'licensing', draft: null } as any);
+    jobs[c] = j.id;
+  }
+  const ROUTES = (id: string) => [`/api/jobs/${id}`, `/api/jobs/${id}/proof`, `/api/jobs/${id}/proof?format=md`, `/api/jobs/${id}/transcript`, `/api/reviews?job=${id}`];
+  const rank = ['internal', 'confidential', 'secret'];
+  const viewedBy = (who: string, id: string) => all<any>("SELECT * FROM ledger WHERE action = 'job.viewed' AND actor = ? AND subject = ?", who, id);
+
+  // The owner reads all three, and nothing is written about it.
+  {
+    const got = await Promise.all(rank.flatMap((c) => ROUTES(jobs[c]).map((p) => raw(KHALID, 'GET', p))));
+    check('the owner opens their own work at every class', got.every((r) => r.status === 200), got.map((r) => r.status));
+    check('and the owner reading it is not recorded', rank.every((c) => !viewedBy(KHALID, jobs[c]).length));
+  }
+
+  for (const [way, who] of Object.entries(WAYS)) {
+    const tries: [string, number][] = [[who.low, 0], [who.mid, 1], ...(who.top ? ([[who.top, 2]] as [string, number][]) : [])];
+    for (const [id, cleared] of tries) {
+      const label = `${way} cleared to ${rank[cleared]}`;
+      for (const [n, c] of rank.entries()) {
+        const res = await Promise.all(ROUTES(jobs[c]).map((p) => raw(id, 'GET', p)));
+        // The transcript stays with administrators and auditors, as before; everything else follows the one rule.
+        const reads = res.filter((_, i) => !ROUTES(jobs[c])[i].endsWith('/transcript'));
+        if (n <= cleared) {
+          check(`${label} opens ${c} work`, reads.every((r) => r.status === 200), res.map((r) => r.status));
+          check(`${label}: opening ${c} work is written to the activity record, once, without its title`, viewedBy(id, jobs[c]).length === 1 && !JSON.stringify(viewedBy(id, jobs[c])).includes(MARK), viewedBy(id, jobs[c]));
+        } else {
+          check(`${label} is refused ${c} work on every route`, res.every((r) => r.status === 403 || r.status === 404), res.map((r) => r.status));
+          check(`${label} is shown none of the ${c} work`, res.every((r) => !r.text.includes(MARK)), res.find((r) => r.text.includes(MARK))?.text.slice(0, 200));
+          check(`${label}: nothing is recorded as read`, !viewedBy(id, jobs[c]).length);
+        }
+      }
+      // The lists and search name only work the person may open.
+      const lists = await Promise.all(['/api/jobs?scope=desk&desk=licensing&limit=200', '/api/jobs?scope=history&limit=300', `/api/search?q=${MARK}&limit=50`].map((p) => raw(id, 'GET', p)));
+      const named = rank.filter((c) => lists.some((r) => r.text.includes(jobs[c])));
+      const above = rank.slice(cleared + 1);
+      check(`${label}: lists and search leave out work above that`, above.every((c) => !named.includes(c)), named);
+      if (way !== 'an approver') check(`${label}: and still list what they may open`, rank.slice(0, cleared + 1).every((c) => named.includes(c)), named);
+      // The live stream of a piece of work follows the same rule when it opens.
+      const live = await open(id, rank.map((c) => `job:${jobs[c]}`).join(','));
+      check(`${label}: the live stream takes only the work they may open`, rank.every((c, n) => live.topics().includes(`job:${jobs[c]}`) === n <= cleared), live.topics());
+      await live.close();
+    }
+  }
+
+  // Someone with no reason to see the work gets "not found", whatever their clearance.
+  {
+    const res = await Promise.all(ROUTES(jobs.internal).map((p) => raw('u_mariam', 'GET', p)));
+    check('a person with no part in the work gets "not found"', res.every((r) => r.status === 404) && !viewedBy('u_mariam', jobs.internal).length, res.map((r) => r.status));
+  }
+
+  // Work that rises above a listener's clearance while they follow it: nothing more of it is sent.
+  {
+    const j = S.insertJob({ user_id: KHALID, desk_id: 'licensing', task_id: 'renewal-decision', title: 'Work that rises', prompt: 'Work that rises', origin: 'desk', rung: 'draft', data_class: 'internal' } as any);
+    const follower = await open('u_admin_low', `job:${j.id}`);
+    const owner = await open(KHALID, `job:${j.id}`);
+    check('an administrator cleared to Internal follows Internal work', follower.topics().includes(`job:${j.id}`));
+    publish(`job:${j.id}`, 'step.added', { n: 1, words: 'while it was internal' });
+    await follower.read((s) => /"n":1/.test(s));
+    S.updateJob(j.id, { data_class: 'secret' });
+    publish(`job:${j.id}`, 'step.added', { n: 2, words: 'after it read something secret' });
+    publish(`job:${j.id}`, 'step.added', { n: 3, words: 'and later still' });
+    await owner.read((s) => /"n":3/.test(s));
+    await follower.read((s) => /"n":3/.test(s), 400);
+    check('what was sent before the work rose arrived', /while it was internal/.test(follower.text()));
+    check('once it rises above their clearance, nothing more of it is sent', !/after it read something secret|and later still/.test(follower.text()), follower.text().slice(-300));
+    check('its owner still hears all of it', /after it read something secret/.test(owner.text()) && /and later still/.test(owner.text()));
+    await follower.close();
+    await owner.close();
+  }
+
+  // An administrator's list of everyone's waiting approvals leaves out steps of work above their clearance.
+  {
+    const low = await raw('u_admin_low', 'GET', '/api/approvals?status=pending');
+    const top = await raw(AISHA, 'GET', '/api/approvals?status=pending');
+    const jobsOf = (r: any) => new Set<string>((r.body?.approvals || []).map((a: any) => a.job_id));
+    check('an administrator’s list of waiting approvals leaves out work above their clearance', low.status === 200 && jobsOf(low).has(jobs.internal) && !jobsOf(low).has(jobs.confidential) && !jobsOf(low).has(jobs.secret), [...jobsOf(low)]);
+    check('an administrator cleared for it sees them all', jobsOf(top).has(jobs.internal) && jobsOf(top).has(jobs.confidential) && jobsOf(top).has(jobs.secret));
+    const mine = await raw('u_approve_low', 'GET', '/api/approvals?status=pending');
+    check('a step waiting for a person is still on that person’s own list', (mine.body?.approvals || []).length === 3, mine.body?.approvals?.length);
+  }
+}
+
+// ---- conversations that are not one's own (#14) ---------------------------------------------------------------
+{
+  const A = await import('../server/attachments/store.ts');
+  const KHALID = 'u_khalid';
+  const MARK = 'heron-quartz';
+  const rank = ['internal', 'confidential', 'secret'];
+  // The same administrators as above (made there): cleared to Internal, Confidential and Secret.
+  const ADMINS: [string, number][] = [['u_admin_low', 0], ['u_admin_mid', 1], [AISHA, 2]];
+  const threads: Record<string, string> = {};
+  const atts: Record<string, string> = {};
+  const attachment = (threadId: string, messageId: string, cls: string) => {
+    const a = A.insertAttachment({ user_id: KHALID, kind: 'text', name: `Notes on ${MARK}`, ext: '.txt', mime: 'text/plain', size: 40, sha256: `sha-${threadId}-${cls}`, path: null, url: null, final_url: null, title: null, doc_kind: 'text', chunks: [{ label: 'Part 1', text: `The notes on ${MARK}.` }], meta: null, classification: cls, library_doc: null } as any);
+    A.linkAttachment(a.id, threadId, messageId);
+    return a.id;
+  };
+  for (const c of rank) {
+    const t = S.createThread(KHALID, `Talk about ${MARK} (${c})`);
+    const j = S.insertJob({ user_id: KHALID, thread_id: t.id, title: 'Work', prompt: `Ask about ${MARK}`, origin: 'chat', rung: 'draft', data_class: c } as any);
+    S.updateJob(j.id, { status: 'done', final_text: `The answer about ${MARK}.` });
+    const q = S.addMessage({ threadId: t.id, role: 'user', content: `What about ${MARK}?`, jobId: j.id });
+    S.addMessage({ threadId: t.id, role: 'assistant', content: `The answer about ${MARK}.`, jobId: j.id });
+    threads[c] = t.id;
+    atts[c] = attachment(t.id, q.id, 'internal');
+  }
+  const ROUTES = (c: string) => [`/api/threads/${threads[c]}`, `/api/threads/${threads[c]}/sides`, `/api/threads/${threads[c]}/files`];
+  const viewedBy = (who: string, id: string) => all<any>("SELECT * FROM ledger WHERE action = 'thread.viewed' AND actor = ? AND subject = ?", who, id);
+
+  {
+    const got = await Promise.all(rank.flatMap((c) => [...ROUTES(c), `/api/attachments/${atts[c]}`].map((p) => raw(KHALID, 'GET', p))));
+    check('the owner opens their own conversations, and the files in them, at every class', got.every((r) => r.status === 200), got.map((r) => r.status));
+    check('and the owner reading them is not recorded', rank.every((c) => !viewedBy(KHALID, threads[c]).length));
+  }
+
+  for (const [id, clearedTo] of ADMINS) {
+    const label = `an administrator cleared to ${rank[clearedTo]}`;
+    // The live stream first: following a conversation is a reading of it too.
+    const live = await open(id, rank.map((c) => `thread:${threads[c]}`).join(','));
+    check(`${label}: the live stream takes only the conversations they may read`, rank.every((c, n) => live.topics().includes(`thread:${threads[c]}`) === n <= clearedTo), live.topics());
+    await live.close();
+    check(`${label}: following one live is written to the activity record`, rank.every((c, n) => viewedBy(id, threads[c]).length === (n <= clearedTo ? 1 : 0)), rank.map((c) => viewedBy(id, threads[c]).length));
+    for (const [n, c] of rank.entries()) {
+      const res = await Promise.all(ROUTES(c).map((p) => raw(id, 'GET', p)));
+      const att = await raw(id, 'GET', `/api/attachments/${atts[c]}`);
+      if (n <= clearedTo) {
+        check(`${label} opens a ${c} conversation, its side chats, its files and a file in it`, res.every((r) => r.status === 200) && att.status === 200, [...res.map((r) => r.status), att.status]);
+        const lines = viewedBy(id, threads[c]);
+        check(`${label}: the reading is one line in the activity record, naming whose and the class, never the title or what was said`, lines.length === 1 && !JSON.stringify(lines).includes(MARK) && lines[0].summary.includes(getUserById(KHALID)!.name) && lines[0].summary.includes(c[0].toUpperCase() + c.slice(1)), lines);
+      } else {
+        check(`${label} is refused a ${c} conversation on every route (403), and the file in it`, res.every((r) => r.status === 403) && att.status === 404, [...res.map((r) => r.status), att.status]);
+        check(`${label} is shown nothing of the ${c} conversation`, [...res, att].every((r) => !r.text.includes(MARK)), [...res, att].find((r) => r.text.includes(MARK))?.text.slice(0, 200));
+        check(`${label}: nothing is recorded as read`, !viewedBy(id, threads[c]).length);
+      }
+    }
+  }
+
+  // Changing or removing a file in someone else's conversation is refused, and is not written down as a reading.
+  {
+    const t = S.createThread(KHALID, 'Untouched');
+    const m = S.addMessage({ threadId: t.id, role: 'user', content: 'Hello' });
+    const att = attachment(t.id, m.id, 'internal');
+    const tries = await Promise.all([raw(AISHA, 'DELETE', `/api/attachments/${att}`), raw(AISHA, 'PATCH', `/api/attachments/${att}`, { classification: 'public' }), raw(AISHA, 'POST', `/api/attachments/${att}/to-library`, {})]);
+    check('an administrator cannot change or remove a file in another person’s conversation', tries.every((r) => r.status === 403 || r.status === 404) && !!A.getAttachment(att), tries.map((r) => r.status));
+    check('and trying is not recorded as reading the conversation', !viewedBy(AISHA, t.id).length);
+  }
+
+  // A file above the administrator's clearance stays closed in a conversation they may read.
+  {
+    const t = S.createThread(KHALID, 'A plain talk');
+    const m = S.addMessage({ threadId: t.id, role: 'user', content: 'See the file' });
+    const att = attachment(t.id, m.id, 'secret');
+    const r = await raw('u_admin_mid', 'GET', `/api/attachments/${att}`);
+    check('a Secret file in a conversation an administrator cleared to Confidential may read is not opened', r.status === 404 && !r.text.includes(MARK), r.status);
+  }
+
+  // A branch cut before the sensitive answer is Internal, but does not name the conversation it came from.
+  {
+    const t = S.createThread(KHALID, `Parent about ${MARK}`);
+    const j1 = S.insertJob({ user_id: KHALID, thread_id: t.id, title: 'Work', prompt: 'First', origin: 'chat', rung: 'draft', data_class: 'internal' } as any);
+    S.addMessage({ threadId: t.id, role: 'user', content: 'First', jobId: j1.id });
+    const a1 = S.addMessage({ threadId: t.id, role: 'assistant', content: 'First answer', jobId: j1.id });
+    S.insertJob({ user_id: KHALID, thread_id: t.id, title: 'Work', prompt: 'Second', origin: 'chat', rung: 'draft', data_class: 'secret' } as any);
+    const early = S.createThread(KHALID, 'A branch', null, { kind: 'branch', parentId: t.id, branchSeq: a1.seq });
+    S.copyMessages(t.id, early.id, a1.seq);
+    const r = await raw('u_admin_low', 'GET', `/api/threads/${early.id}`);
+    check('an administrator cleared to Internal opens an Internal branch of a Secret conversation without its parent', r.status === 200 && r.body?.parent === null && !r.text.includes(MARK), { status: r.status, parent: r.body?.parent });
+    const top = await raw(AISHA, 'GET', `/api/threads/${early.id}`);
+    check('one cleared for the parent sees which conversation it came from', top.body?.parent?.id === t.id, top.body?.parent);
+  }
+
+  // Nobody else opens it, whatever their clearance: an auditor, a colleague.
+  {
+    const res = await Promise.all(['u_omar', NOURA].flatMap((id) => ROUTES('internal').map((p) => raw(id, 'GET', p))));
+    check('someone who is not an administrator gets "not found"', res.every((r) => r.status === 404) && !viewedBy('u_omar', threads.internal).length && !viewedBy(NOURA, threads.internal).length, res.map((r) => r.status));
+  }
+
+  // A conversation brought in from another assistant's export stays its owner's alone.
+  {
+    const t = S.createThread(KHALID, 'Brought in');
+    run("UPDATE threads SET imported_from = 'chatgpt' WHERE id = ?", t.id);
+    const res = await Promise.all([`/api/threads/${t.id}`, `/api/threads/${t.id}/files`].map((p) => raw(AISHA, 'GET', p)));
+    check('an imported conversation is "not found" for an administrator cleared to Secret, and not recorded', res.every((r) => r.status === 404) && !viewedBy(AISHA, t.id).length, res.map((r) => r.status));
+  }
+
+  // A conversation that rises above a listener's clearance while they follow it: nothing more of it is sent.
+  {
+    const t = S.createThread(KHALID, 'Talk that rises');
+    S.insertJob({ user_id: KHALID, thread_id: t.id, title: 'Work', prompt: 'Work', origin: 'chat', rung: 'draft', data_class: 'internal' } as any);
+    const follower = await open('u_admin_low', `thread:${t.id}`);
+    const owner = await open(KHALID, `thread:${t.id}`);
+    check('an administrator cleared to Internal follows an Internal conversation', follower.topics().includes(`thread:${t.id}`));
+    publish(`thread:${t.id}`, 'message', { n: 1, words: 'while it was internal' });
+    await follower.read((s) => /"n":1/.test(s));
+    S.raiseThreadClass(t.id, 'secret');
+    publish(`thread:${t.id}`, 'message', { n: 2, words: 'after it rose' });
+    await owner.read((s) => /"n":2/.test(s));
+    await follower.read((s) => /"n":2/.test(s), 600);
+    check('what was sent before the conversation rose arrived', /while it was internal/.test(follower.text()));
+    check('once it rises above their clearance, nothing more of it is sent; its owner hears it', !/after it rose/.test(follower.text()) && /after it rose/.test(owner.text()), follower.text().slice(-300));
+    await follower.close();
+    await owner.close();
+  }
 }
 
 k.done('clearance-check');

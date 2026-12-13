@@ -8,7 +8,7 @@ import crypto from 'node:crypto';
 import { Hono, type Context } from 'hono';
 import { deleteCookie, getCookie, setCookie } from 'hono/cookie';
 import type { Feature } from '../feature.ts';
-import { createSession, getUserById, requireUser, type AppEnv } from '../auth.ts';
+import { createSession, getActiveUser, getUserById, requireUser, type AppEnv } from '../auth.ts';
 import { all, get, getSetting, now, registerMigration, run, uid } from '../db.ts';
 import { publish } from '../events.ts';
 import { record } from '../ledger.ts';
@@ -67,6 +67,22 @@ function revoke(d: Device, by: { id: string; name: string }, why: string) {
   dropDeviceSubs(d.id);
   record({ actor: by.id, actorType: 'user', action: 'phone.revoked', subject: d.id, summary: `${by.name} ${why} “${d.name}”.` });
   publish(`user:${d.user_id}`, 'phone.changed');
+}
+
+/**
+ * Every phone one person paired, when their access ends (server/admin/access.ts): the device credentials stop
+ * working and their notifications stop. The caller ends the sessions and writes the record.
+ */
+export function revokePhonesOf(userId: string): number {
+  const rows = all<Device>('SELECT * FROM phone_devices WHERE user_id = ? AND revoked_at IS NULL', userId);
+  for (const d of rows) {
+    run('UPDATE phone_devices SET revoked_at = ? WHERE id = ?', now(), d.id);
+    run('DELETE FROM sessions WHERE device_id = ?', d.id);
+    dropDeviceSubs(d.id);
+  }
+  if (pairing?.userId === userId) pairing = null;
+  if (rows.length) publish(`user:${userId}`, 'phone.changed');
+  return rows.length;
 }
 
 const router = new Hono<AppEnv>();
@@ -166,7 +182,7 @@ router.post('/pair', async (c) => {
   }
   pairing = null; // single use
   clearTries(TRIES_KEY);
-  const user = getUserById(p.userId);
+  const user = getActiveUser(p.userId);
   if (!user) return c.json(REFUSED, 403);
   const id = uid('ph_');
   const secret = crypto.randomBytes(32).toString('base64url');
@@ -212,7 +228,7 @@ router.post('/session', (c) => {
     record({ actor: 'system', actorType: 'system', action: 'phone.refused', subject: d.id, summary: `“${d.name}” was refused: it arrived from another Tailscale account.` });
     return refuse();
   }
-  const user = getUserById(d.user_id);
+  const user = getActiveUser(d.user_id);
   if (!user) return refuse();
   run('DELETE FROM sessions WHERE device_id = ? AND expires_at < ?', d.id, now());
   run('UPDATE phone_devices SET last_seen = ? WHERE id = ?', now(), d.id);

@@ -5,8 +5,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 import crypto from 'node:crypto';
 import { config, classRank, type DataClass } from '../config.ts';
-import { can, type User } from '../policy.ts';
-import { get } from '../db.ts';
+import type { User } from '../policy.ts';
 import { record } from '../ledger.ts';
 import { imageSize, MIME, noTextReason, parseFile } from '../kb/ingest.ts';
 import { docById, docTitle, MD_KINDS, resolveDoc, userMaySee } from '../kb/store.ts';
@@ -16,6 +15,8 @@ import { isLocalHost } from '../integrations/egress.ts';
 import type { Citation } from '../agent/tools.ts';
 import { fetchLink, extFor, LinkError } from './fetchLink.ts';
 import * as A from './store.ts';
+import { getThread } from '../agent/store.ts';
+import { noteThreadViewed, threadAccess } from '../agent/threadAccess.ts';
 
 export const MAX_FILE = 25 * 1024 * 1024;
 export const MAX_PASTE = 200_000;
@@ -108,7 +109,7 @@ async function readParts(file: string, buf: Buffer, u: User) {
   let parts: A.Part[] = parsed.chunks
     .filter((c) => c.searchable !== false && c.text.trim())
     .map((c) => ({ label: c.label, heading: c.heading ?? null, section: c.section ?? null, page: c.page ?? null, text: c.text }));
-  if (!parts.length) throw new AttachError(noTextReason(parsed.kind));
+  if (!parts.length) throw new AttachError(noTextReason(parsed.kind, parsed.meta.ocr));
   const meta: Record<string, any> = slimMeta(parsed.meta);
   let used = 0;
   const kept: A.Part[] = [];
@@ -285,15 +286,19 @@ export function addLibrary(u: User, docId: string) {
 // ---- access ------------------------------------------------------------------------------------
 
 /**
- * The owner always; an administrator only once it is part of a conversation (to review that conversation),
- * and not in a conversation the person brought in from another assistant's export, which is theirs alone.
+ * The owner always; an administrator only once it is part of a conversation they may read (threadAccess: their
+ * clearance covers the conversation and the file, and not a conversation brought in from another assistant's
+ * export), and the reading is written to the activity record as a reading of that conversation.
  */
-export function attachmentFor(u: User, id: string) {
+export function attachmentFor(u: User, id: string, opts: { read?: boolean } = {}) {
   const a = A.getAttachment(id);
   if (!a) return undefined;
   if (a.user_id === u.id) return a;
-  if (a.thread_id && can(u, 'admin') && !get('SELECT 1 FROM threads WHERE id = ? AND imported_from IS NOT NULL', a.thread_id)) return a;
-  return undefined;
+  const t = a.thread_id ? getThread(a.thread_id) : undefined;
+  if (!t || threadAccess(u, t) !== 'view' || classRank(a.classification || 'internal') > classRank(u.clearance)) return undefined;
+  // Changing or removing it is the owner's alone (those routes say so); only a reading is written down.
+  if (opts.read !== false) noteThreadViewed(u, t);
+  return a;
 }
 
 /** Checks the attachments named on a new message: the person's own, ready, and not sent in another conversation. */
@@ -454,6 +459,7 @@ export function attachmentBrief(a: A.AttachmentRow) {
       duration: m.duration ?? null,
       machineRead: m.ocr?.engine || m.speech?.engine || null,
       truncated: !!m.truncated || !!m.speech?.truncated,
+      unread: unreadOf(m),
     },
     previewUrl: a.path || originalOf(a) ? `/api/attachments/${a.id}/file` : a.library_doc ? `/api/library/file/${a.library_doc}` : null,
     href: a.library_doc ? `#/library/doc/${a.library_doc}` : null,
@@ -532,6 +538,56 @@ export function citationFor(a: A.AttachmentRow, p: ReadPart): Citation {
   };
 }
 
+/** Page numbers the way a reader writes them: "7", "4, 5 and 9", "31–40". */
+export function pageList(ps: number[]) {
+  const s = [...new Set(ps)].sort((a, b) => a - b);
+  const out: string[] = [];
+  for (let i = 0; i < s.length; ) {
+    let j = i;
+    while (j + 1 < s.length && s[j + 1] === s[j] + 1) j++;
+    if (j - i >= 2) out.push(`${s[i]}–${s[j]}`);
+    else for (let n = i; n <= j; n++) out.push(String(s[n]));
+    i = j + 1;
+  }
+  return out.length > 1 ? `${out.slice(0, -1).join(', ')} and ${out[out.length - 1]}` : out.join('');
+}
+
+/**
+ * What text recognition did not manage, in the words the model reads with the attachment: pages over the
+ * page limit, pages that failed, pages that were hard to read, scans left unread because recognition is
+ * off, and a picture whose text could not be read. Empty when everything was read.
+ */
+export function ocrFacts(m: Record<string, any>): string {
+  const o = m?.ocr;
+  if (!o) return '';
+  if (typeof o.failed === 'string') return 'the text in this picture could not be read';
+  const pages = (ps: number[]) => `${ps.length === 1 ? 'page' : 'pages'} ${pageList(ps)}`;
+  const was = (ps: number[]) => (ps.length === 1 ? 'was' : 'were');
+  const bits: string[] = [];
+  const notRead: number[] = Array.isArray(o.notRead) ? o.notRead : [];
+  if (notRead.length) bits.push(o.off ? `${pages(notRead)} ${notRead.length === 1 ? 'is a scan and was' : 'are scans and were'} not read (text recognition is switched off)` : `${pages(notRead)} ${was(notRead)} not read (over the page limit)`);
+  const failed: number[] = Array.isArray(o.failed) ? o.failed.map((f: any) => f.page) : [];
+  if (failed.length) bits.push(`${pages(failed)} could not be read`);
+  const low: number[] = Array.isArray(o.lowConfidence) ? o.lowConfidence : [];
+  if (low.length) bits.push(`${pages(low)} ${was(low)} hard to read`);
+  return bits.join('; ');
+}
+
+/** The same facts as ocrFacts, for the attachment chip to word in the reader's language. Null when everything was read. */
+function unreadOf(m: Record<string, any>): { notRead: number[]; failed: number[]; hard: number[]; off: boolean; picture: boolean } | null {
+  const o = m?.ocr;
+  if (!o) return null;
+  const picture = typeof o.failed === 'string';
+  const out = {
+    notRead: Array.isArray(o.notRead) ? (o.notRead as number[]) : [],
+    failed: Array.isArray(o.failed) ? o.failed.map((f: any) => Number(f.page)) : [],
+    hard: Array.isArray(o.lowConfidence) ? (o.lowConfidence as number[]) : [],
+    off: !!o.off,
+    picture,
+  };
+  return picture || out.notRead.length || out.failed.length || out.hard.length ? out : null;
+}
+
 const KIND_WORD: Record<string, string> = { pdf: 'PDF', docx: 'Word document', odt: 'OpenDocument text', rtf: 'rich text', html: 'web page', eml: 'email', json: 'JSON', pptx: 'slide deck', csv: 'table', xlsx: 'spreadsheet', vtt: 'transcript', md: 'text', txt: 'text', image: 'image', audio: 'recording', video: 'video recording' };
 
 function describe(a: A.AttachmentRow) {
@@ -546,6 +602,9 @@ function describe(a: A.AttachmentRow) {
   if (m.duration) bits.push(`${Math.floor(m.duration / 60)}:${String(Math.round(m.duration % 60)).padStart(2, '0')} long`);
   // Tell the model which text a machine read, so it treats names and numbers in it with care.
   if (m.ocr?.engine) bits.push(`text read by ${m.ocr.engine}${m.ocr.confidence != null ? `, ${m.ocr.confidence}% sure` : ''}`);
+  // And which pages it did not read, so "not in the document" is never said of a page nobody read.
+  const unread = ocrFacts(m);
+  if (unread) bits.push(unread);
   if (m.speech?.engine) bits.push(`transcribed by ${m.speech.engine}${m.speech.truncated ? ', only the first part' : ''}`);
   if (a.final_url) bits.push(`from ${a.final_url}`);
   if (a.library_doc) bits.push('from the Library');
