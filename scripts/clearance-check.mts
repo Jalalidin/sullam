@@ -1023,6 +1023,26 @@ const open = async (user: string, topics: string) => {
     run(MADE_CLASS_BACKFILL);
     check('a file made earlier in Confidential work is raised to Confidential', A.getAttachment(old.id)!.classification === 'confidential' && A.getAttachment(old.id)!.meta?.inherited === 'confidential', A.getAttachment(old.id));
     check('one made in Internal work is left as it was', A.getAttachment(kept.id)!.classification === 'internal');
+
+    // Its Library copy, filed for everyone before the rule while the file still read Internal, takes the file's class
+    // too; a copy of a file made in Internal work, and one filed from the person's own upload, are left as they were.
+    const own = A.insertAttachment({ user_id: NOURA, kind: 'file', name: 'mine.md', ext: '.md', mime: 'text/markdown', size: 10, sha256: 'mine', path: null, url: null, final_url: null, title: null, doc_kind: 'md', chunks: [], meta: {}, classification: 'confidential', library_doc: null } as any);
+    const copy = (id: string, from: string) =>
+      run(
+        "INSERT INTO kb_documents (id, family, title, collection, kind, classification, acl_json, source, meta_json, created_by, created_at) VALUES (?, ?, ?, 'Guides', 'md', 'internal', '[\"all\"]', 'upload', ?, ?, ?)",
+        id, id, `Copy of ${from}`, JSON.stringify({ source: { attachment: from } }), NOURA, new Date().toISOString(),
+      );
+    copy('doc_copy_old', old.id);
+    copy('doc_copy_kept', kept.id);
+    copy('doc_copy_own', own.id);
+    const { LIBRARY_COPY_BACKFILL } = await import('../server/attachments/service.ts');
+    run(LIBRARY_COPY_BACKFILL);
+    (await import('../server/kb/store.ts')).invalidate();
+    const cls = (id: string) => all<any>('SELECT classification FROM kb_documents WHERE id = ?', id)[0]?.classification;
+    check('a Library copy filed earlier from that file is raised to Confidential', cls('doc_copy_old') === 'confidential', cls('doc_copy_old'));
+    const sara = await raw(SARA, 'GET', '/api/library/file/doc_copy_old');
+    check('… so someone cleared only to Internal no longer opens it', sara.status === 404, sara.status);
+    check('a copy of a file made in Internal work, and one of the person’s own file, are left as they were', cls('doc_copy_kept') === 'internal' && cls('doc_copy_own') === 'internal', [cls('doc_copy_kept'), cls('doc_copy_own')]);
   }
 }
 
