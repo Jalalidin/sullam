@@ -6,7 +6,7 @@ import './briefing.css';
 import { useEffect, useRef, useState } from 'react';
 import { api, useApi, useEvents } from '../../lib/api.ts';
 import { useI18n } from '../../lib/i18n.tsx';
-import { Link, navigate } from '../../lib/router.tsx';
+import { askNow, Link, navigate } from '../../lib/router.tsx';
 import { refreshSummary } from '../../lib/summary.ts';
 import { useSession } from '../../lib/session.tsx';
 import { scrollBehavior } from '../../lib/viewport.ts';
@@ -251,7 +251,7 @@ export function Briefing({ compact }: { compact?: boolean } = {}) {
   const discuss = (f: FindingCard) => {
     const ev = f.evidence.map((e) => tx(e.label)).join(', ');
     const text = lang === 'ar' ? `لاحظ سُلّم: ${tx(f.title)}. ${tx(f.why)}${ev ? ` (${ev})` : ''}. ما الذي تقترحه؟` : `Sullam noticed: ${tx(f.title)}. ${tx(f.why)}${ev ? ` (${ev})` : ''}. What do you suggest?`;
-    navigate(`/?prompt=${encodeURIComponent(text)}&send=1`);
+    askNow(text);
   };
   // Takes the person to a card and moves the focus into it (to its Approve button, when that can be pressed),
   // so the card that looks selected is the one ⌘↵ acts on. Focus already inside the card (a letter being
