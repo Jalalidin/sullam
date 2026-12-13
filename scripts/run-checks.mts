@@ -92,6 +92,7 @@ const STEPS: Step[] = [
   check('calendar-check'),
   check('systems-check'),
   check('systems-reconnect-check'),
+  check('system-risk-check'),
   check('outbound-read-check'),
   check('error-outside-check'),
   check('stop-approval-check'),

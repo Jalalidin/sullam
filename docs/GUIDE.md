@@ -437,8 +437,16 @@ is the first of the two ways in; the second, building a new system on Sullam as 
 
 1. **Connect** (Admin → Connected systems → Connect a system). Give the address of the system's API
    description (OpenAPI 3 or Swagger 2, as a link or pasted text). Sullam lists the operations it
-   found, sorted into "can read" and "can prepare changes" by HTTP method, and the administrator
-   switches on only the ones Sullam may use. The key is stored encrypted on this server and is never
+   found, each with what it is taken to do (reads, changes data, reaches people outside) and why: a
+   GET reads unless its name says it changes something (cancel, delete, approve, send, pay…), any
+   other method changes. The administrator can change that for each operation, now or later on the
+   connection, and each change is written to the Ledger with the old and new value. A description
+   may mark an operation with `x-sullam-risk: read | write | external`. It may always make an
+   operation stricter; a description the administrator pasted may also make it looser, but one
+   fetched from a link only suggests that, and the operation counts as a change until the
+   administrator accepts it. "May only read" keeps every operation that changes off, and Sullam
+   gets no tool for it until it is lifted. The administrator switches on only the operations Sullam
+   may use. The key is stored encrypted on this server and is never
    shown to a model. It is only ever sent to the address it was typed for (scheme, host and port).
    Connecting a description with the same name again replaces the connection only after the
    administrator confirms it, with the address it has now shown beside the new one; if the address
