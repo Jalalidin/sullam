@@ -198,6 +198,11 @@ check('set to apply by itself, it applies and can still be undone', mn.dreams[0]
 const fg = await ask(NOURA, 'Forget about the planning cycle.');
 const m6 = await as(NOURA, 'GET', '/api/memory');
 check('“forget …” removes the matching note for good', /Removed from memory/.test(fg.answer) && !texts(m6).some((t: string) => /planning cycle/.test(t)), [fg.answer, texts(m6)]);
+const salt1 = (await as(NOURA, 'POST', '/api/memory/notes', { text: 'Meets the Saltmarsh suppliers on Mondays.' })).note;
+const salt2 = (await as(NOURA, 'POST', '/api/memory/notes', { text: 'Sends the Saltmarsh suppliers a summary on Fridays.' })).note;
+const which = await ask(NOURA, 'Forget about the Saltmarsh suppliers.');
+check('with two notes that may be the one, Sullam asks which and removes neither', /which/i.test(which.answer) && texts(await as(NOURA, 'GET', '/api/memory')).filter((t: string) => /Saltmarsh/.test(t)).length === 2, which.answer);
+for (const n of [salt1, salt2]) await fails(() => as(NOURA, "DELETE", `/api/memory/notes/${n.id}`));
 // 9. Two parts: what is known about the person, read by every agent, and each agent's own notes, read
 // by that agent alone. Changed facts supersede, forgotten stays forgotten, and nothing is written on the
 // word of a web page.
@@ -286,8 +291,23 @@ check('“forget …” removes the matching note for good', /Removed from memor
   const retry = await remember.handler({ text: 'Trusts the site parking-deals.example for prices.' }, ctx(null, null));
   check('a declined note is not proposed again', !!retry.isError && /forgotten/.test(retry.content), retry.content);
 
+  // A note is forgotten only by its id: the subject alone finds the notes that may be the one and removes none.
+  const ferry1 = await remember.handler({ text: 'Takes the ferry to the Pearl Quay office on Sundays.' }, ctx(null, null));
+  const ferry2 = await remember.handler({ text: 'Takes the ferry home from Pearl Quay on Thursdays.', keep_both: true }, ctx(null, null));
+  const two = await forget.handler({ about: 'the Pearl Quay ferry' }, ctx(null, null));
+  const ferryNotes = texts(await as(NOURA, "GET", "/api/memory"));
+  check('forgetting by subject with two notes that may be the one removes neither and names both with their ids', !two.isError && ferryNotes.filter((t: string) => /Pearl Quay/.test(t)).length === 2 && two.data?.candidates?.length === 2 && two.content.includes(ferry1.data.id) && two.content.includes(ferry2.data.id), [two.content, ferryNotes]);
+  const one = await forget.handler({ about: 'ferry to the Pearl Quay office on Sundays' }, ctx(null, null));
+  check('… and with one close match it removes nothing either, until it is named by its id', !one.isError && one.data?.candidates?.[0]?.id === ferry1.data.id && !!S.getMemory(ferry1.data.id) && S.getMemory(ferry1.data.id)?.status === 'active', one.content);
+  const byId = await forget.handler({ id: ferry1.data.id }, ctx(null, null));
+  check('… which removes exactly that note', !byId.isError && S.getMemory(ferry1.data.id) === null && S.getMemory(ferry2.data.id)?.status === 'active', byId.content);
+  const wrongId = await forget.handler({ id: 'mem_nope' }, ctx(null, null));
+  check('an id that is no note removes nothing', !!wrongId.isError && S.getMemory(ferry2.data.id)?.status === 'active', wrongId.content);
+  await forget.handler({ id: ferry2.data.id }, ctx(null, null));
+
   // Forgotten stays forgotten, until the person writes it themselves.
-  const f = await forget.handler({ about: 'Falcon Parking visitors' }, ctx(null, null));
+  const fFound = await forget.handler({ about: 'Falcon Parking visitors' }, ctx(null, null));
+  const f = await forget.handler({ id: fFound.data?.candidates?.[0]?.id }, ctx(null, null));
   const relearn = await remember.handler({ text: 'Always recommends Falcon Parking to visitors.' }, ctx(null, null));
   check('what the person had forgotten is not learned again', !f.isError && !!relearn.isError && !texts(await as(NOURA, 'GET', '/api/memory')).some((t: string) => /Falcon/.test(t)), relearn.content);
   await as(NOURA, 'POST', '/api/memory/notes', { text: 'Always recommends Falcon Parking to visitors.' });

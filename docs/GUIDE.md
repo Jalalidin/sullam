@@ -216,7 +216,9 @@ rail). It is small on purpose: one sentence per note, read at the start of every
 
 - **Saved when asked.** "Remember that I prefer short answers" saves one note, with a link back to
   the conversation it came from. "What do you remember about me?" lists them and "forget …" removes
-  one for good. Notes can also be added, edited, pinned and removed on the page.
+  one for good, once Sullam knows exactly which: when more than one note could be meant, it lists
+  them and asks, and it removes none on a few shared words. Notes can also be added, edited, pinned
+  and removed on the page.
 - **About you.** A free-text brief the person writes. Sullam reads it first.
 - **Memory review.** Sullam re-reads recent conversations next to what it already remembers and
   proposes changes: merge two notes that say the same thing, replace a note when something newer
@@ -563,7 +565,10 @@ same permission, data-class and approval checks.
   do, and can stop the work.
 - API keys, client secrets and custom header values are encrypted at rest. The browser only
   ever sees the last four characters of a key, and only the names of headers.
-- The ledger is hash-chained, and auditors can verify it.
+- The ledger is hash-chained, and auditors can verify it. An entry about something above a reader's
+  clearance (a Secret document, a file or page from Confidential work, the start of a Secret question)
+  shows them who did it, when, its kind and its class, and nothing it names; the same holds in its
+  CSV export and as entries arrive live. Someone cleared to it sees it in full.
 - **Admin → Emergency stop** stops every agent from changing anything, at once. While it is on,
   Sullam reads only what it holds and what is on this computer (the Library, records, memory, earlier
   chats, shared folders, the person's own apps on this Mac); the web, Sullam's browser, connected apps,
