@@ -137,6 +137,33 @@ const zipText = async (buf: Buffer, name: string) => (await JSZip.loadAsync(buf)
   const wb2 = fromTable instanceof MakeError ? '' : await zipText(fromTable.buf, 'xl/workbook.xml');
   check('a Markdown table becomes a sheet named after its heading', /name="Staff"/.test(wb2), fromTable instanceof MakeError ? fromTable.message : wb2);
 
+  {
+    const { parseFile } = await import('../server/kb/ingest.ts');
+    const { extractXlsx } = await import('../server/kb/formats.ts');
+    const input = { title: 'Fixture data' };
+    const semi = '\uFEFFService;Fee;Note\r\n"Local; service";12;"says ""hi"", then\r\nleaves"\r\nOther;10;Plain';
+    const imported = await parseFile('regional.csv', Buffer.from(semi), input);
+    check('semicolon CSV imports the header, escaped quotes and a multiline cell',
+      JSON.stringify(imported.meta.columns) === JSON.stringify(['Service', 'Fee', 'Note'])
+      && JSON.stringify(imported.meta.rows[0]) === JSON.stringify(['Local; service', '12', 'says "hi", then\r\nleaves']),
+      imported.meta);
+    const cells = await parseFile('tab-export.csv', Buffer.from('Service\tFee\nLocal\t12'), input);
+    check('tab-separated CSV imports as two columns', JSON.stringify(cells.meta.columns) === JSON.stringify(['Service', 'Fee']), cells.meta);
+    const ordinary = await parseFile('plain.csv', Buffer.from('Service,Note\nLocal,"keep;this|whole"'), input);
+    check('quoted semicolons and pipes do not change a comma CSV', ordinary.meta.rows[0]?.[1] === 'keep;this|whole', ordinary.meta);
+    const explicit = await parseFile('explicit.tsv', Buffer.from('Service;Fee\tNote\nLocal;12\tPlain'), input);
+    check('explicit TSV still uses tabs', explicit.meta.columns[0] === 'Service;Fee' && explicit.meta.columns[1] === 'Note', explicit.meta);
+    const decimal = await parseFile('decimals.csv', Buffer.from('Service;Fee\nLocal;12,50\nOther;15,25'), input);
+    check('decimal commas stay inside cells in a semicolon CSV',
+      JSON.stringify(decimal.meta.rows) === JSON.stringify([['Local', '12,50'], ['Other', '15,25']]), decimal.meta);
+    const ambiguous = await parseFile('ambiguous.csv', Buffer.from('A,B;C\nx,y;z'), input);
+    check('tied delimiter evidence keeps the comma default', JSON.stringify(ambiguous.meta.columns) === JSON.stringify(['A', 'B;C']), ambiguous.meta);
+    const regionalBook = await make({ name: 'regional.xlsx', content: 'الاسم;المبلغ\nبند;100\nآخر;200' });
+    const regionalRows = regionalBook instanceof MakeError ? [] : (await extractXlsx(regionalBook.buf))[0].rows;
+    check('semicolon text makes real columns in an Excel workbook',
+      JSON.stringify(regionalRows) === JSON.stringify([['الاسم', 'المبلغ'], ['بند', '100'], ['آخر', '200']]), regionalRows);
+  }
+
   const csv = await make({ name: 'people.csv', sheets: [{ rows: [['Name', 'Note'], ['Sara', 'says "hi", then leaves'], ['سارة', 'x']] }] });
   const csvText = csv instanceof MakeError ? '' : csv.buf.toString('utf8');
   check('a CSV quotes what needs quoting and starts with a mark Excel reads as UTF-8 when not plain English', csvText.startsWith('﻿') && csvText.includes('"says ""hi"", then leaves"'), csvText);

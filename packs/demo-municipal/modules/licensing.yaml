@@ -26,8 +26,8 @@ entities:
           - { id: new, en: New licence, ar: رخصة جديدة }
           - { id: renewal, en: Renewal, ar: تجديد }
           - { id: amendment, en: Amendment, ar: تعديل }
-      - { id: business_name, type: text, label: { en: Business name (English), ar: الاسم التجاري (بالإنجليزية) }, required: true }
-      - { id: business_name_ar, type: text, label: { en: Business name (Arabic), ar: الاسم التجاري (بالعربية) }, required: true }
+      - { id: business_name, type: text, label: { en: Business name (English), ar: الاسم التجاري (بالإنجليزية) }, required: true, outside: true }
+      - { id: business_name_ar, type: text, label: { en: Business name (Arabic), ar: الاسم التجاري (بالعربية) }, required: true, outside: true }
       - id: activity
         type: select
         label: { en: Activity, ar: النشاط }
@@ -41,7 +41,7 @@ entities:
           - { id: clinic, en: Clinic, ar: عيادة }
           - { id: warehouse, en: Warehouse, ar: مستودع }
           - { id: food_truck, en: Food truck, ar: عربة طعام متنقلة }
-      - { id: applicant_name, type: text, label: { en: Applicant, ar: اسم مقدم الطلب }, required: true }
+      - { id: applicant_name, type: text, label: { en: Applicant, ar: اسم مقدم الطلب }, required: true, outside: true }
       - { id: applicant_age, type: number, label: { en: Applicant age, ar: عمر مقدم الطلب } }
       - { id: applicant_email, type: email, label: { en: Applicant email, ar: البريد الإلكتروني لمقدم الطلب } }
       - id: district

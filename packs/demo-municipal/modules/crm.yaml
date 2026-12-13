@@ -14,6 +14,7 @@ entities:
     subtitleField: sector
     keywords: [company, account, شركة, شركات]
     classification: internal
+    outside: false # the organisation's own records of companies and people it deals with
     acl: [group:investment, role:admin, role:auditor]
     fields:
       - { id: name, type: text, label: { en: Company name, ar: اسم الشركة }, required: true }
@@ -61,6 +62,7 @@ entities:
     subtitleField: title
     keywords: [contact, جهة اتصال]
     classification: internal
+    outside: false # the organisation's own records of companies and people it deals with
     acl: [group:investment, role:admin, role:auditor]
     fields:
       - { id: name, type: text, label: { en: Name, ar: الاسم }, required: true }
@@ -85,6 +87,7 @@ entities:
     subtitleField: stage
     keywords: [opportunity, deal, investor, pipeline, فرصة, فرص, مستثمر, صفقة]
     classification: internal
+    outside: false # the organisation's own records of companies and people it deals with
     acl: [group:investment, role:admin, role:auditor]
     fields:
       - { id: name, type: text, label: { en: Opportunity, ar: الفرصة }, required: true }
