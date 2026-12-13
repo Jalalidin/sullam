@@ -67,7 +67,9 @@ async function prepare(input: ImageIn, forModel: boolean): Promise<{ png: Buffer
   if (!w || !h) throw new OcrError('The image could not be read.');
   const long = Math.max(w, h);
   const target = forModel ? Math.min(long, MODEL_LONG_SIDE) : long < 1000 ? Math.min(long * 2, 2000) : Math.min(long, OCR_LONG_SIDE);
-  if (target !== long) img = img.resize(w >= h ? { width: target } : { height: target }, { kernel: 'lanczos3' });
+  // One options object: sharp reads a second argument as the height, so passing options there threw
+  // for every image that needed resizing (under 1,000 px or over 3,508 px on its long side).
+  if (target !== long) img = img.resize({ ...(w >= h ? { width: target } : { height: target }), kernel: 'lanczos3' });
   img = img.flatten({ background: '#ffffff' }).grayscale();
   const { data, info } = await img.png({ compressionLevel: 3 }).toBuffer({ resolveWithObject: true });
   return { png: data, width: info.width, height: info.height };
@@ -240,6 +242,46 @@ export async function pageImages(pdf: any, pageNumber: number): Promise<Exclude<
   page.cleanup();
   // Biggest first: on a scanned page that is the page itself.
   return out.sort((a, b) => b.width * b.height - a.width * a.height);
+}
+
+/**
+ * How much of a PDF page its largest image covers, from 0 to 1, read from the drawing operations (no
+ * image is decoded). A scanned page is one image the size of the page, even when a scanner or document
+ * system has also put a line of real text on it (a footer, a stamped reference number, "Page 1 of 4").
+ */
+export async function imageCoverage(pdf: any, pageNumber: number): Promise<number> {
+  const { getResolvedPDFJS } = await import('unpdf');
+  const { OPS } = (await getResolvedPDFJS()) as any;
+  const page = await pdf.getPage(pageNumber);
+  try {
+    const [x0, y0, x1, y1] = page.view || [0, 0, 0, 0];
+    const pageArea = Math.abs((x1 - x0) * (y1 - y0));
+    if (!pageArea) return 0;
+    const ops = await page.getOperatorList();
+    type M = [number, number, number, number, number, number];
+    const times = (m: M, n: M): M => [m[0] * n[0] + m[2] * n[1], m[1] * n[0] + m[3] * n[1], m[0] * n[2] + m[2] * n[3], m[1] * n[2] + m[3] * n[3], m[0] * n[4] + m[2] * n[5] + m[4], m[1] * n[4] + m[3] * n[5] + m[5]];
+    let ctm: M = [1, 0, 0, 1, 0, 0];
+    const stack: M[] = [];
+    let best = 0;
+    for (let i = 0; i < ops.fnArray.length; i++) {
+      const fn = ops.fnArray[i];
+      const args = ops.argsArray[i];
+      if (fn === OPS.save) stack.push(ctm);
+      else if (fn === OPS.restore) ctm = stack.pop() || [1, 0, 0, 1, 0, 0];
+      else if (fn === OPS.transform) ctm = times(ctm, args as M);
+      else if (fn === OPS.paintFormXObjectBegin) {
+        stack.push(ctm);
+        if (Array.isArray(args?.[0]) && args[0].length === 6) ctm = times(ctm, args[0] as M);
+      } else if (fn === OPS.paintFormXObjectEnd) ctm = stack.pop() || [1, 0, 0, 1, 0, 0];
+      else if (fn === OPS.paintImageXObject || fn === OPS.paintInlineImageXObject || fn === OPS.paintImageMaskXObject) {
+        // An image fills the unit square, so the area it covers is the determinant of the current matrix.
+        best = Math.max(best, Math.min(1, Math.abs(ctm[0] * ctm[3] - ctm[1] * ctm[2]) / pageArea));
+      }
+    }
+    return best;
+  } finally {
+    page.cleanup();
+  }
 }
 
 function toGray(img: any, mask: boolean, ImageKind: any): Exclude<ImageIn, Buffer> | null {

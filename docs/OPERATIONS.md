@@ -81,6 +81,27 @@ sent, what it would have sent without the saver, and what the vendor reported as
   `SULLAM_SECRET=base64:<content of .secret.key>`: the same key, so nothing needs entering again. Each
   start checks that the key opens what is stored and stops with a plain message if it does not.
 
+## Getting back in
+
+For when the only administrator forgot their password, or the identity provider is down while
+`SULLAM_AUTH_MODE=oidc` keeps password sign-in closed. Run these on the server, in the Sullam folder,
+with the same settings Sullam starts with (`SULLAM_DATA_DIR`, `SULLAM_CONFIG`). Sullam can be running
+or stopped. With Docker, put `docker compose exec sullam` in front.
+
+```bash
+npm run admin -- list                         # who is here, and which ways of signing in are open
+npm run admin -- reset-password <email>       # a temporary password; they choose their own at next sign-in
+npm run admin -- create-admin <email> [name]  # a new platform admin with a temporary password
+npm run admin -- enable <email>               # switch a person who was switched off on again
+npm run admin -- unlock <email>               # end the wait after too many wrong passwords
+npm run admin -- disable-sso                  # turn single sign-on off, which opens password sign-in
+```
+
+It opens the database and nothing else, and writes each change to the ledger as made at the server.
+It refuses to run while a restore is waiting for the next start, and on a data folder that this
+version of Sullam has not opened yet. Single sign-on keeps its settings when turned off this way: turn
+it on again in Admin → Sign-in once the provider answers.
+
 ## Known gaps
 
 - A personal account's address is checked when it is saved, not on every call, so a DNS name

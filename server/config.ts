@@ -88,6 +88,8 @@ export interface SullamConfig {
   readonly linkAllow: string[];
   /** Sites allowed to show Sullam in a panel inside their own pages (SULLAM_EMBED_ORIGINS). */
   readonly embedOrigins: string[];
+  /** Proxies in front of Sullam whose X-Forwarded-For is believed (SULLAM_TRUSTED_PROXIES): addresses, or "loopback". */
+  readonly trustedProxies: string[];
   /** Pins one text embedding model (SULLAM_EMBED_MODEL); null: the first one found. */
   readonly embedModel: string | null;
   /** Text recognition or speech-to-text switched off regardless of Admin (SULLAM_OCR=off, SULLAM_SPEECH=off). */
@@ -129,15 +131,66 @@ export const rootDir = ROOT;
 // Sullam's own version, read from package.json: what the health check, About and connected tools report.
 export const APP_VERSION: string = JSON.parse(fs.readFileSync(path.join(ROOT, 'package.json'), 'utf8')).version;
 
+// ---- what was wrong with the settings ------------------------------------------------------------
+/**
+ * Settings Sullam does not start with (checkConfig, at the start of boot): a safety setting with a value it
+ * does not know, a config file that SULLAM_CONFIG names but that is not there, or a file it cannot read.
+ * Before, each of these ran on a default, and for several settings that was the most open one.
+ */
+export const configProblems: string[] = [];
+/** Settings it starts with all the same, said at start: a key it does not read, an unknown value for a setting that is not a safety one. */
+export const configWarnings: string[] = [];
+/** The config file read, or null when there was none (defaults and the environment only). */
+export let configFileRead: string | null = null;
+
 function loadFile(): Partial<any> {
-  const file = process.env.SULLAM_CONFIG || path.join(ROOT, 'sullam.config.yaml');
-  if (!fs.existsSync(file)) return {};
-  return YAML.parse(fs.readFileSync(file, 'utf8')) || {};
+  const named = process.env.SULLAM_CONFIG;
+  const file = named || path.join(ROOT, 'sullam.config.yaml');
+  if (!fs.existsSync(file)) {
+    // Without SULLAM_CONFIG a missing file is the normal case. Named and missing is a typing slip in the path.
+    if (named) configProblems.push(`SULLAM_CONFIG points at ${file}, which does not exist.`);
+    return {};
+  }
+  let parsed: any;
+  try {
+    parsed = YAML.parse(fs.readFileSync(file, 'utf8'));
+  } catch (e: any) {
+    const at = e?.linePos?.[0];
+    const why = String(e?.message || e).split('\n')[0].replace(/ at line \d+, column \d+:?$/, '');
+    configProblems.push(`The config file ${file} could not be read${at ? ` (line ${at.line}, column ${at.col})` : ''}: ${why}`);
+    return {};
+  }
+  if (parsed == null) return ((configFileRead = file), {});
+  if (typeof parsed !== 'object' || Array.isArray(parsed)) {
+    configProblems.push(`The config file ${file} holds no settings: each line should be a name and a value, as in sullam.config.example.yaml.`);
+    return {};
+  }
+  configFileRead = file;
+  return parsed;
 }
 
 const raw = loadFile();
 const env = process.env;
-const oneOf = <T extends string>(v: any, allowed: T[], fallback: T): T => (allowed.includes(v) ? v : fallback);
+/** A setting's value as written, compared without regard to case, spaces around it, or _ for - (local_only is local-only). */
+const fold = (v: string) => v.trim().toLowerCase().replace(/[\s_]+/g, '-');
+/**
+ * A setting with a fixed set of values, from the environment or else the file. A safety setting given a value
+ * that is none of them stops the start (configProblems), naming the setting and the values it takes: falling back
+ * would have run SULLAM_EGRESS=localonly with the outside connection open. Any other setting warns and uses its
+ * default. Not given (or given empty) is the default, as before.
+ */
+function choice<T extends string, F extends T | null>(envKey: string, fileKey: string, fileValue: any, allowed: readonly T[], fallback: F, safety: boolean): T | F {
+  const fromEnv = given(env[envKey]);
+  const v = fromEnv ? env[envKey] : fileValue;
+  if (!given(v)) return fallback;
+  const hit = ['string', 'number', 'boolean'].includes(typeof v) ? allowed.find((a) => a === fold(String(v))) : undefined;
+  if (hit) return hit;
+  const where = fromEnv ? envKey : `${fileKey} in the config file`;
+  const shown = typeof v === 'string' ? `"${v}"` : JSON.stringify(v);
+  if (safety) configProblems.push(`${where} is ${shown}, which is not one of: ${allowed.join(', ')}. A safety setting is not guessed at: Sullam starts once it is one of these.`);
+  else configWarnings.push(`${where} is ${shown}, which is not one of: ${allowed.join(', ')}; using ${fallback ?? 'the default'}.`);
+  return fallback;
+}
 const count = (v: any, fallback: number) => (v != null && v !== '' && Number.isInteger(Number(v)) && Number(v) >= 0 ? Number(v) : fallback);
 const flag = (envValue: string | undefined, fileValue: any, fallback: boolean) =>
   envValue != null && envValue !== '' ? !/^(0|false|no|off)$/i.test(envValue) : typeof fileValue === 'boolean' ? fileValue : fallback;
@@ -191,12 +244,12 @@ export const config: SullamConfig = {
   packDir: path.resolve(ROOT, env.SULLAM_PACK_DIR || raw.packDir || 'packs/starter'),
   packExplicit: !!(env.SULLAM_PACK_DIR || raw.packDir),
   modelsDir: path.resolve(ROOT, env.SULLAM_MODELS_DIR || raw.modelsDir || 'models'),
-  auth: { mode: oneOf(env.SULLAM_AUTH_MODE || raw.auth?.mode, ['auto', 'password', 'demo', 'oidc', 'both'], 'auto') },
+  auth: { mode: choice('SULLAM_AUTH_MODE', 'auth.mode', raw.auth?.mode, ['auto', 'password', 'demo', 'oidc', 'both'], 'auto', true) },
   bootstrapModels: raw.bootstrapModels !== false,
-  egress: (env.SULLAM_EGRESS || raw.egress || 'open') as any,
+  egress: choice('SULLAM_EGRESS', 'egress', raw.egress, ['open', 'local-only'], 'open', true),
   proactivity: {
-    mode: oneOf(env.SULLAM_PROACTIVITY || raw.proactivity?.mode, ['off', 'suggest', 'autonomous'], 'autonomous'),
-    cap: oneOf(env.SULLAM_PROACTIVITY_CAP || raw.proactivity?.cap, ['suggest', 'draft'], 'draft'),
+    mode: choice('SULLAM_PROACTIVITY', 'proactivity.mode', raw.proactivity?.mode, ['off', 'suggest', 'autonomous'], 'autonomous', true),
+    cap: choice('SULLAM_PROACTIVITY_CAP', 'proactivity.cap', raw.proactivity?.cap, ['suggest', 'draft'], 'draft', true),
     capNote: {
       en: raw.proactivity?.capNote?.en || 'Sending on its own is off for this installation; a person sends',
       ar: raw.proactivity?.capNote?.ar || 'الإرسال التلقائي متوقف في هذا التثبيت؛ يرسل شخص',
@@ -221,17 +274,17 @@ export const config: SullamConfig = {
     waitDays: count(env.SULLAM_WAIT_DAYS ?? raw.agentLoop?.waitDays, 14),
     loopGuard: flag(env.SULLAM_LOOP_GUARD, raw.agentLoop?.loopGuard, true),
     eventLog: flag(env.SULLAM_EVENT_LOG, raw.agentLoop?.eventLog, true),
-    keepTranscripts: (['all', 'internal', 'none'] as const).find((k) => k === (env.SULLAM_KEEP_TRANSCRIPTS || raw.agentLoop?.keepTranscripts)) || 'internal',
+    keepTranscripts: choice('SULLAM_KEEP_TRANSCRIPTS', 'agentLoop.keepTranscripts', raw.agentLoop?.keepTranscripts, ['all', 'internal', 'none'], 'internal', true),
     compactAt: Math.min(0.8, Math.max(0, Number(env.SULLAM_COMPACT_AT ?? raw.agentLoop?.compactAt ?? 0.5) || 0)),
     flushBeforeCompact: flag(env.SULLAM_FLUSH_BEFORE_COMPACT, raw.agentLoop?.flushBeforeCompact, true),
     // Helpers that work side by side on independent parts of one request (stage 3C): how many at once. 0 switches them off.
     helpers: Math.min(6, count(env.SULLAM_HELPERS ?? raw.agentLoop?.helpers, 3)),
     // Two tiers of tools (stage 6F): 'tail' lists the browser, agent management, scheduling, proposals,
     // connectors and outside agents one line each; 'full' lists everything outside a short core set.
-    toolTiers: oneOf(env.SULLAM_TOOL_TIERS || raw.agentLoop?.toolTiers, ['off', 'tail', 'full'], 'full'),
+    toolTiers: choice('SULLAM_TOOL_TIERS', 'agentLoop.toolTiers', raw.agentLoop?.toolTiers, ['off', 'tail', 'full'], 'full', false),
     // The most a person's own level may be (server/agent/level.ts): 'act' lets them choose "Act and report" for
     // their own chats and tasks, 'draft' never. Left out: a personal workspace may, a team's may not.
-    actCeiling: (['draft', 'act'] as const).find((k) => k === (env.SULLAM_ACT_CEILING || raw.agentLoop?.actCeiling)) || null,
+    actCeiling: choice('SULLAM_ACT_CEILING', 'agentLoop.actCeiling', raw.agentLoop?.actCeiling, ['draft', 'act'] as const, null, true),
   },
   agents: {
     allowLocal: flag(env.SULLAM_LOCAL_AGENTS, raw.agents?.allowLocal, true),
@@ -264,6 +317,9 @@ export const config: SullamConfig = {
   get embedOrigins() {
     return list(env.SULLAM_EMBED_ORIGINS, raw.embedOrigins);
   },
+  get trustedProxies() {
+    return list(env.SULLAM_TRUSTED_PROXIES, raw.trustedProxies);
+  },
   get embedModel() {
     return text(env.SULLAM_EMBED_MODEL, raw.embedModel);
   },
@@ -282,8 +338,57 @@ export const config: SullamConfig = {
     keep: Math.max(1, Math.min(60, Number(env.SULLAM_BACKUPS_KEEP ?? raw.backups?.keep ?? 7) || 7)),
   },
   desktop: flag(env.SULLAM_DESKTOP, undefined, false),
-  demoDates: oneOf(env.SULLAM_DEMO_DATES || raw.demoDates, ['follow', 'fixed'], 'follow'),
+  demoDates: choice('SULLAM_DEMO_DATES', 'demoDates', raw.demoDates, ['follow', 'fixed'], 'follow', false),
 };
+
+// Keys the file may hold, by group: what this file reads. A key not among them is a typing slip (agentloop:,
+// actceiling:) that would otherwise leave its setting on the default without a word.
+const FILE_KEYS: Record<string, string[]> = {
+  '': ['tenant', 'server', 'dataDir', 'packDir', 'modelsDir', 'auth', 'bootstrapModels', 'egress', 'proactivity', 'followUps', 'voiceFetch', 'agentLoop', 'agents', 'memory', 'mcp', 'egressAllow', 'personalHosts', 'linkAllow', 'embedOrigins', 'trustedProxies', 'embedModel', 'reading', 'maxUploadMb', 'maxChatImportMb', 'backups', 'demoDates'],
+  tenant: ['id', 'name', 'name_ar'],
+  server: ['port', 'host', 'publicUrl'],
+  auth: ['mode'],
+  proactivity: ['mode', 'cap', 'capNote', 'selfImprove'],
+  voiceFetch: ['auto', 'delayMs', 'minFreeGb'],
+  agentLoop: ['tokenSaver', 'maxJobsPerPerson', 'maxModelCalls', 'maxTurns', 'taskTurns', 'actTurns', 'waitDays', 'loopGuard', 'eventLog', 'keepTranscripts', 'compactAt', 'flushBeforeCompact', 'helpers', 'toolTiers', 'actCeiling'],
+  agents: ['allowLocal', 'local'],
+  memory: ['byMeaning'],
+  mcp: ['sdk', 'local'],
+  reading: ['ocr', 'speech'],
+  backups: ['on', 'keep'],
+};
+for (const [group, keys] of Object.entries(FILE_KEYS)) {
+  const obj = group ? raw[group] : raw;
+  if (!obj || typeof obj !== 'object' || Array.isArray(obj)) continue;
+  for (const k of Object.keys(obj)) {
+    if (keys.includes(k)) continue;
+    const near = keys.find((x) => x.toLowerCase() === k.toLowerCase());
+    configWarnings.push(`"${group ? `${group}.${k}` : k}" in the config file is not a setting Sullam reads, so it does nothing${near ? `; did you mean "${group ? `${group}.${near}` : near}"?` : '.'}`);
+  }
+}
+
+/** Thrown at start when a setting cannot be read (configProblems). Its message names each one. */
+export class ConfigError extends Error {}
+
+/** At the start of boot: says each warning, and stops when a setting cannot be read, naming every one. */
+export function checkConfig(log = true) {
+  if (log) for (const w of configWarnings) console.warn(`[sullam] warning: ${w}`);
+  if (!configProblems.length) return;
+  throw new ConfigError(`Sullam did not start. ${configProblems.length === 1 ? 'A setting needs' : 'These settings need'} fixing first:\n${configProblems.map((p) => `  - ${p}`).join('\n')}`);
+}
+
+/** One line at start with the settings in effect that decide how open Sullam is (no secret values). */
+export function settingsLine() {
+  const p = config.proactivity;
+  return [
+    configFileRead ? `config file ${configFileRead}` : 'no config file (defaults and environment)',
+    `data folder ${config.dataDir}`,
+    `egress ${config.egress}`,
+    `initiative up to ${p.mode}${p.mode === 'autonomous' ? ` (on its own at most: ${p.cap})` : ''}`,
+    `own level at most ${config.agentLoop.actCeiling ?? 'the workspace default'}`,
+    `sign-in ${config.auth.mode}`,
+  ].join(' · ');
+}
 if (config.desktop) {
   const declared = new Set(config.agents.local.map((a) => a.id));
   config.agents.local.push(...thisComputerAgents().filter((a) => !declared.has(a.id)));

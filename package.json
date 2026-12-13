@@ -21,6 +21,7 @@
     "dev": "concurrently -k -n api,web -c cyan,yellow \"node --watch --import tsx server/index.ts\" \"vite\"",
     "build": "vite build && node scripts/precompress.mjs",
     "start": "node --import tsx server/index.ts",
+    "admin": "node --import tsx server/admin/cli.ts",
     "serve": "npm run build && npm start",
     "models:fetch": "node --import tsx scripts/fetch-models.ts",
     "models:facts": "node --import tsx scripts/fetch-model-facts.ts",

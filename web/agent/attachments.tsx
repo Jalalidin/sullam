@@ -35,6 +35,20 @@ const isImage = (a?: { docKind?: string | null } | null) => a?.docKind === 'imag
 const arCount = (n: number, num: (n: number) => string, one: string, two: string, few: string, many: string) => (n === 1 ? one : n === 2 ? two : n <= 10 ? `${num(n)} ${few}` : `${num(n)} ${many}`);
 
 /** "PDF · 12 pages", "Spreadsheet · 2 sheets · 140 rows", "example.com · Web page". */
+/** Page numbers with runs shortened: "4, 5, 9" and "31–40". */
+function pageRanges(ps: number[], num: (n: number) => string, ar: boolean) {
+  const s = [...new Set(ps)].sort((a, b) => a - b);
+  const out: string[] = [];
+  for (let i = 0; i < s.length; ) {
+    let j = i;
+    while (j + 1 < s.length && s[j + 1] === s[j] + 1) j++;
+    if (j - i >= 2) out.push(`${num(s[i])}–${num(s[j])}`);
+    else for (let n = i; n <= j; n++) out.push(num(s[n]));
+    i = j + 1;
+  }
+  return out.join(ar ? '، ' : ', ');
+}
+
 export function useAttText() {
   const { t, tx, num, lang } = useI18n();
   /** `compact` drops the kind word when the tile and the name already say it (the chat-box tray is narrow). */
@@ -53,6 +67,15 @@ export function useAttText() {
     if (a.kind === 'text') bits.push(word);
     if (bits.length < 2 && a.size && a.kind === 'file') bits.push(fileSize(a.size, lang));
     if (compact && a.kind === 'file' && bits.length > 1) bits.splice(bits.indexOf(word), 1);
+    // What text recognition did not read, in the Library page's words, so nobody takes a sample for the whole file.
+    const u = s.unread;
+    if (u) {
+      const list = (ps: number[]) => pageRanges(ps, num, lang === 'ar');
+      if (u.picture) bits.push(t('The text in this picture could not be read', 'تعذرت قراءة النص في هذه الصورة'));
+      if (u.notRead.length) bits.push(u.off ? t(`Not read (text recognition is off): ${list(u.notRead)}`, `لم تُقرأ (التعرف على النص متوقف): ${list(u.notRead)}`) : t(`Not read (over the page limit): ${list(u.notRead)}`, `لم تُقرأ (تجاوزت حد الصفحات): ${list(u.notRead)}`));
+      if (u.failed.length) bits.push(t(`Could not be read: ${list(u.failed)}`, `تعذرت قراءتها: ${list(u.failed)}`));
+      if (u.hard.length) bits.push(t(`Hard to read: page ${list(u.hard)}`, `صعبة القراءة: الصفحة ${list(u.hard)}`));
+    }
     return bits.join(' · ');
   };
 }

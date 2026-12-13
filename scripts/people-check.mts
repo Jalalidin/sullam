@@ -1,0 +1,212 @@
+// People, sign-in and admin rights: the rules every route about a person shares.
+//   - who may act on whom: the actor's clearance is at least the target's (mayActOn, refuseActOn);
+//   - who is still here: a removed person keeps a name for the record and nothing else (getActiveUser);
+//   - ending a person's access in one place (endAccess, removePerson): sessions, phones, notifications, the
+//     Telegram link, API tokens, the workflows they published and Sullam's own work for them;
+//   - which computer a request came from, believing a proxy's word only for a proxy the installation names;
+//   - wrong tries counted before the check and kept in the database (reserveTry).
+// Usage: SULLAM_DEMO_FAST=1 node --import tsx scripts/people-check.mts
+import { bootKit } from './kit.mts';
+
+const k = await bootKit();
+const { check, raw, login } = k;
+const { all, get, run, uid, now, getSetting, setSetting } = await import('../server/db.ts');
+const { seal } = await import('../server/config.ts');
+const { mayActOn, getActiveUser, getUserById, isActive, endSessions, onSessionsEnded, clientAddress, newApiToken, upsertUser } = await import('../server/auth.ts');
+const { refuseActOn, endAccess, endedWords, removePerson } = await import('../server/admin/access.ts');
+const { reserveTry, blockedFor, failed, clearTries } = await import('../server/signin.ts');
+const Rt = await import('../server/routines/store.ts');
+const Res = await import('../server/resident/store.ts');
+const { keepSub, subsOf } = await import('../server/push/store.ts');
+
+const count = (sql: string, ...p: any[]) => Number(get<any>(sql, ...p)?.n || 0);
+
+// ---- who may act on whom ---------------------------------------------------------------------------
+{
+  const at = (clearance: string) => ({ clearance, name: 'Someone' });
+  check('equal clearance may act', mayActOn(at('internal'), at('internal')) && mayActOn(at('secret'), at('secret')));
+  check('higher clearance may act on lower', mayActOn(at('secret'), at('internal')) && mayActOn(at('confidential'), at('public')));
+  check('lower clearance may not act on higher', !mayActOn(at('internal'), at('confidential')) && !mayActOn(at('internal'), at('secret')) && !mayActOn(at('confidential'), at('secret')));
+  check('the same rule for a data class', mayActOn(at('confidential'), 'confidential') && !mayActOn(at('internal'), 'secret'));
+  check('an unknown target class counts as the highest', !mayActOn(at('confidential'), 'top-secret') && mayActOn(at('secret'), 'top-secret') && !mayActOn(at('confidential'), null));
+  check('an unknown or missing clearance may act on nothing', !mayActOn(at('made-up'), 'public') && !mayActOn(null, 'public') && !mayActOn({}, 'public'));
+  check('no refusal when the rule passes', refuseActOn(at('secret') as any, at('internal') as any) === null);
+  const no = refuseActOn(at('internal') as any, { clearance: 'secret', name: 'Huda Example' } as any);
+  check('the refusal names the person, both clearances and who can do it, in English', !!no && /Huda Example/.test(no.error) && /Secret/.test(no.error) && /Internal/.test(no.error) && /Ask an administrator cleared to Secret/.test(no.error), no);
+  check('…and in Arabic', !!no && /Huda Example/.test(no.error_ar) && /سري للغاية/.test(no.error_ar) && /داخلي/.test(no.error_ar), no);
+  const data = refuseActOn(at('internal') as any, 'confidential');
+  check('the refusal for data names the class in both languages', !!data && /Confidential/.test(data.error) && /سري/.test(data.error_ar), data);
+}
+
+// ---- which computer a request came from ----------------------------------------------------------------
+{
+  check('no connection (a check, the app itself) is "local"', clientAddress(undefined, '203.0.113.9', []) === 'local');
+  check('the connection\'s own address is the client', clientAddress('198.51.100.7', undefined, []) === '198.51.100.7');
+  check('a forwarded address is not believed from just anyone', clientAddress('198.51.100.7', '203.0.113.9', []) === '198.51.100.7' && clientAddress('198.51.100.7', '203.0.113.9', ['10.0.0.1']) === '198.51.100.7');
+  check('…but is from a proxy the installation names', clientAddress('10.0.0.1', '203.0.113.9', ['10.0.0.1']) === '203.0.113.9');
+  check('"loopback" names a proxy on this computer, IPv4-in-IPv6 included', clientAddress('127.0.0.1', '203.0.113.9', ['loopback']) === '203.0.113.9' && clientAddress('::ffff:127.0.0.1', '203.0.113.9', ['loopback']) === '203.0.113.9' && clientAddress('::1', '203.0.113.9', ['loopback']) === '203.0.113.9');
+  check('the address is read from the right: what the client wrote first is ignored', clientAddress('10.0.0.1', '192.0.2.50, 203.0.113.9', ['10.0.0.1']) === '203.0.113.9');
+  check('…past a second trusted proxy', clientAddress('10.0.0.1', '203.0.113.9, 10.0.0.2', ['10.0.0.1', '10.0.0.2']) === '203.0.113.9');
+  check('a trusted proxy that passes nothing usable counts as the client itself', clientAddress('10.0.0.1', '', ['10.0.0.1']) === '10.0.0.1' && clientAddress('10.0.0.1', '<script>', ['10.0.0.1']) === '10.0.0.1');
+}
+
+// ---- wrong tries: counted before the check, kept in the database ------------------------------------------
+{
+  const slow = () => new Promise<boolean>((r) => setTimeout(() => r(false), 30));
+  // Sixty wrong tries sent together: each takes its slot before its check starts.
+  let checked = 0;
+  const together = await Promise.all(
+    Array.from({ length: 60 }, async () => {
+      const slot = reserveTry([{ key: 't:together' }]);
+      if (slot.wait) return 'refused';
+      checked++;
+      slot.done(await slow());
+      return 'checked';
+    }),
+  );
+  check('sixty wrong tries sent together: five are checked, the rest refused', checked === 5 && together.filter((x) => x === 'refused').length === 55, { checked });
+  const after = reserveTry([{ key: 't:together' }]);
+  check('…and the next try waits about a minute, right answer or not', after.wait > 50_000 && after.wait <= 60_000, after.wait);
+  check('the count is in the database, so a restart keeps it', count("SELECT n FROM signin_tries WHERE key = 't:together'") === 5);
+
+  // One at a time: four wrong, then a right one forgives.
+  for (let i = 0; i < 4; i++) reserveTry([{ key: 't:forgive' }]).done(false);
+  const fifth = reserveTry([{ key: 't:forgive' }]);
+  check('four wrong tries leave a fifth', fifth.wait === 0);
+  fifth.done(true);
+  check('a right answer forgets the wrong ones', count("SELECT COUNT(*) AS n FROM signin_tries WHERE key = 't:forgive'") === 0 && reserveTry([{ key: 't:forgive' }]).wait === 0);
+  clearTries('t:forgive');
+
+  // Two keys for one try: the account's own count is forgiven by a right answer, the client's is only not added to.
+  for (let i = 0; i < 3; i++) reserveTry([{ key: 't:acct' }, { key: 't:client', max: 20, forgive: false }]).done(false);
+  reserveTry([{ key: 't:acct' }, { key: 't:client', max: 20, forgive: false }]).done(true);
+  check('a count across accounts is kept when one account signs in', count("SELECT COUNT(*) AS n FROM signin_tries WHERE key = 't:acct'") === 0 && count("SELECT n FROM signin_tries WHERE key = 't:client'") === 3);
+  // A wait under any key refuses the try, and nothing is counted while waiting.
+  for (let i = 0; i < 17; i++) reserveTry([{ key: `t:acct${i}` }, { key: 't:client', max: 20, forgive: false }]).done(false);
+  const spray = reserveTry([{ key: 't:another' }, { key: 't:client', max: 20, forgive: false }]);
+  check('twenty wrong tries from one client across many accounts: the next waits', spray.wait > 0 && count("SELECT n FROM signin_tries WHERE key = 't:client'") === 20, spray.wait);
+  check('…and a refused try is not counted anywhere', count("SELECT COUNT(*) AS n FROM signin_tries WHERE key = 't:another'") === 0);
+
+  // The wait: one minute at the limit, doubling with each further wrong try, to fifteen minutes.
+  const waits: number[] = [];
+  for (let i = 0; i < 11; i++) {
+    run("UPDATE signin_tries SET until = ? WHERE key = 't:grow'", Date.now() - 1); // as if the wait were over
+    const s = reserveTry([{ key: 't:grow' }]);
+    s.done(false);
+    waits.push(Math.round((Number(get<any>("SELECT until FROM signin_tries WHERE key = 't:grow'")?.until || 0) - Date.now()) / 60_000));
+  }
+  check('the wait is 1 minute at five wrong tries, doubles, and stops at 15', waits.slice(0, 4).every((w) => w <= 0) && waits.slice(4).join(',') === '1,2,4,8,15,15,15', waits);
+  // Once the wait is over, one try at a time.
+  run("UPDATE signin_tries SET until = ? WHERE key = 't:grow'", Date.now() - 1);
+  const one = reserveTry([{ key: 't:grow' }]);
+  const two = reserveTry([{ key: 't:grow' }]);
+  check('after a wait, tries go one at a time', one.wait === 0 && two.wait > 0);
+  one.done(false);
+  const started = (() => {
+    for (let i = 0; i < 4; i++) reserveTry([{ key: 't:start' }]).done(false);
+    return reserveTry([{ key: 't:start' }]).done(false);
+  })();
+  check('the try that starts a wait says so, once', started.join() === 't:start' && reserveTry([{ key: 't:start' }]).wait > 0, started);
+  // Forgotten a quarter of an hour after the last wrong try.
+  run("UPDATE signin_tries SET last_at = ?, until = 0 WHERE key = 't:acct0'", Date.now() - 16 * 60_000);
+  check('wrong tries are forgotten after fifteen quiet minutes', reserveTry([{ key: 't:acct0' }]).wait === 0 && count("SELECT COUNT(*) AS n FROM signin_tries WHERE key = 't:acct0'") === 0);
+  // The older calls share the same counts.
+  for (let i = 0; i < 5; i++) failed('t:old');
+  check('blockedFor and failed count in the same place', blockedFor('t:old') > 50_000 && reserveTry([{ key: 't:old' }]).wait > 0);
+  clearTries('t:old');
+  check('…and clearTries clears it', blockedFor('t:old') === 0);
+  run("DELETE FROM signin_tries WHERE key LIKE 't:%'");
+}
+
+// ---- who is still here, and ending a person's access ----------------------------------------------------
+const admin = getUserById('u_khalid') || (all<any>("SELECT id FROM users WHERE roles_json LIKE '%\"admin\"%'")[0] && getUserById(all<any>("SELECT id FROM users WHERE roles_json LIKE '%\"admin\"%'")[0].id))!;
+const person = (name: string, clearance = 'confidential') => upsertUser({ name, email: `${uid('p')}@example.org`, roles: ['desk_owner'], groups: ['licensing'], clearance: clearance as any, source: 'local' });
+/** One of everything that lets a person in or acts for them. */
+function give(u: { id: string }) {
+  const sid = uid('s_');
+  run('INSERT INTO sessions (id, user_id, created_at, expires_at, via) VALUES (?,?,?,?,?)', sid, u.id, now(), new Date(Date.now() + 3600_000).toISOString(), 'password');
+  run('INSERT INTO sessions (id, user_id, created_at, expires_at, via) VALUES (?,?,?,?,?)', uid('s_'), u.id, now(), new Date(Date.now() + 3600_000).toISOString(), 'password');
+  const device = uid('ph_');
+  run('INSERT INTO phone_devices (id, user_id, name, kind, secret_hash, created_at) VALUES (?,?,?,?,?,?)', device, u.id, 'Phone', 'browser', 'not-a-real-hash', now());
+  run('INSERT INTO sessions (id, user_id, created_at, expires_at, via, device_id) VALUES (?,?,?,?,?,?)', uid('s_'), u.id, now(), new Date(Date.now() + 3600_000).toISOString(), 'phone', device);
+  keepSub(u.id, device, { endpoint: `https://push.example.org/${uid()}`, p256dh: 'k', auth: 'a' } as any);
+  setSetting(`resident.telegram.${u.id}`, { token: seal('123:made-up'), bot: { id: 1, username: 'example_bot' }, chatId: 555, connectedAt: now() });
+  newApiToken(u.id, 'A program', ['api']);
+  run('INSERT INTO user_secrets (user_id, password_hash, set_at, set_by) VALUES (?,?,?,?)', u.id, 'scrypt$1$1$1$AAAA$AAAA', now(), u.id);
+  const live = Rt.insertRoutine({ id: uid('rt_'), name: { en: 'Weekly reminder', ar: 'تذكير أسبوعي' }, desk_id: null, owner: u.id, status: 'live', trigger: { type: 'webhook' }, check: [], steps: [], faces: [], source: 'user', published_by: u.id, published_at: now() } as any).id;
+  const draft = Rt.insertRoutine({ id: uid('rt_'), name: { en: 'A draft', ar: 'مسودة' }, desk_id: null, owner: u.id, status: 'draft', trigger: { type: 'manual' }, check: [], steps: [], faces: [], source: 'user', published_by: null, published_at: null } as any).id;
+  const hook = Rt.rotateHookToken(live);
+  const goal = Res.insertGoal({ userId: u.id, title: 'Morning summary', brief: 'Summarise what is new.', when: { kind: 'daily', at: '07:30' } as any });
+  return { sid, device, live, draft, hook, goal: goal.id };
+}
+const has = (u: { id: string }) => ({
+  sessions: count('SELECT COUNT(*) AS n FROM sessions WHERE user_id = ?', u.id),
+  phones: count('SELECT COUNT(*) AS n FROM phone_devices WHERE user_id = ? AND revoked_at IS NULL', u.id),
+  subs: subsOf(u.id).length,
+  telegram: !!getSetting(`resident.telegram.${u.id}`, null),
+  tokens: count('SELECT COUNT(*) AS n FROM api_tokens WHERE user_id = ?', u.id),
+  password: count('SELECT COUNT(*) AS n FROM user_secrets WHERE user_id = ?', u.id),
+});
+
+{
+  // Signing someone out everywhere: every way of being signed in, and nothing that works for them.
+  const u = person('Salma Example');
+  const mine = give(u);
+  const told: [string, string | null][] = [];
+  onSessionsEnded((id, keep) => void told.push([id, keep]));
+  const ended = endAccess(u.id, { reach: 'signout' });
+  const left = has(u);
+  check('signing out everywhere ends sessions, phones, notifications and the Telegram link', left.sessions === 0 && left.phones === 0 && left.subs === 0 && !left.telegram, left);
+  check('…says what it ended', ended.sessions === 2 && ended.phones === 1 && ended.telegram === true, ended);
+  check('…tells whoever holds something open for them', told.some(([id, keep]) => id === u.id && keep === null), told);
+  check('…and leaves their tokens, password, workflows and goals alone', left.tokens === 1 && left.password === 1 && Rt.getRoutine(mine.live)?.status === 'live' && Res.getGoal(mine.goal)?.status === 'on' && Rt.tokenMatches(mine.live, mine.hook));
+
+  // Their own "sign out everywhere else" keeps the session they are using.
+  const keep = uid('s_');
+  run('INSERT INTO sessions (id, user_id, created_at, expires_at, via) VALUES (?,?,?,?,?)', keep, u.id, now(), new Date(Date.now() + 3600_000).toISOString(), 'password');
+  run('INSERT INTO sessions (id, user_id, created_at, expires_at, via) VALUES (?,?,?,?,?)', uid('s_'), u.id, now(), new Date(Date.now() + 3600_000).toISOString(), 'password');
+  check('ending all but one session keeps that one', endSessions(u.id, keep) === 1 && !!get('SELECT 1 FROM sessions WHERE id = ?', keep) && has(u).sessions === 1);
+}
+
+{
+  // Leaving: that, and what acts for them.
+  const u = person('Rashid Example');
+  const mine = give(u);
+  const ended = endAccess(u.id, { reach: 'leave' });
+  const left = has(u);
+  check('leaving ends every way in and their API tokens', left.sessions === 0 && left.phones === 0 && left.subs === 0 && !left.telegram && left.tokens === 0, left);
+  check('…pauses the workflows they published, and only those', Rt.getRoutine(mine.live)?.status === 'paused' && Rt.getRoutine(mine.draft)?.status === 'draft' && ended.workflows.length === 1 && ended.workflows[0].name === 'Weekly reminder', ended.workflows);
+  check('…and the workflow\'s old web address secret no longer matches', !Rt.tokenMatches(mine.live, mine.hook) && !!Rt.hookToken(mine.live));
+  check('…switches off Sullam\'s own work for them', Res.isPaused(u.id) && Res.getGoal(mine.goal)?.status === 'off' && ended.goals === 1 && !Res.liveGoals().some((g: any) => g.user_id === u.id));
+  check('the summary for the record lists each thing once', /2 sessions/.test(endedWords(ended)) && /1 paired phone/.test(endedWords(ended)) && /the Telegram link/.test(endedWords(ended)) && /1 API token/.test(endedWords(ended)) && /1 live workflow paused \(“Weekly reminder”\)/.test(endedWords(ended)) && /1 goal switched off/.test(endedWords(ended)), endedWords(ended));
+  check('…and is empty when nothing was ended', endedWords(endAccess(u.id, { reach: 'leave' })) === '');
+  check('a person whose access ended this way is still a person here', isActive(get('SELECT * FROM users WHERE id = ?', u.id)) && !!getActiveUser(u.id) && has(u).password === 1);
+}
+
+{
+  // Removing a person: leaving for good.
+  const u = person('Dana Example', 'secret');
+  const mine = give(u);
+  run('UPDATE users SET external_id = ? WHERE id = ?', 'https://id.example.org|dana', u.id);
+  const before = count("SELECT COUNT(*) AS n FROM ledger WHERE action = 'identity.user.removed'");
+  removePerson(u, admin);
+  const row = get<any>('SELECT * FROM users WHERE id = ?', u.id);
+  const left = has(u);
+  check('a removed person has no way in left', left.sessions === 0 && left.phones === 0 && left.subs === 0 && !left.telegram && left.tokens === 0 && left.password === 0, left);
+  check('…no role, no group, the lowest clearance, and a free email', row.source === 'removed' && row.roles_json === '[]' && row.groups_json === '[]' && row.clearance === 'public' && row.email === null, row);
+  check('…their single sign-on link stays on the row, so that identity is still known as removed', row.external_id === 'https://id.example.org|dana');
+  check('…their workflows are paused and their goals off', Rt.getRoutine(mine.live)?.status === 'paused' && Res.getGoal(mine.goal)?.status === 'off');
+  check('they keep a name for the record', getUserById(u.id)?.name === 'Dana Example');
+  check('…but are not an active person', !isActive(row) && getActiveUser(u.id) === undefined && getActiveUser('u_nobody') === undefined);
+  const lines = all<any>("SELECT * FROM ledger WHERE action = 'identity.user.removed' AND subject = ?", u.id);
+  check('one line in the record says who removed them and what was ended', lines.length === 1 && count("SELECT COUNT(*) AS n FROM ledger WHERE action = 'identity.user.removed'") === before + 1 && lines[0].actor === admin.id && /removed Dana Example/.test(lines[0].summary) && /Weekly reminder/.test(lines[0].summary) && /2 sessions/.test(lines[0].summary), lines.map((l) => l.summary));
+}
+
+// The page still works for everyone else.
+{
+  await login('u_noura');
+  const me = await raw('u_noura', 'GET', '/api/me');
+  check('someone else is still signed in', me.status === 200 && me.body?.user?.id === 'u_noura', me.status);
+}
+
+k.done('people-check');

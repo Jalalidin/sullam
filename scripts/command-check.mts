@@ -126,7 +126,12 @@ k.check('“Always allow” is never offered for rm, shells or senders', out3.as
 const PY = '/usr/bin/python3';
 const R = await import('../server/mac/running.ts');
 const { config } = await import('../server/config.ts');
-const { spawn: spawnProc } = await import('node:child_process');
+const { spawn: spawnProc, spawnSync: runProc } = await import('node:child_process');
+// Apple's python3 is a small program that looks the real one up and keeps what it found in a file of its own
+// in the Mac's temporary folder. On a Mac where it has never run (a new CI machine), its first run has to write
+// that file, which the command box does not let a command do, so the commands below never started there. Run
+// it once here, outside the box, the way anyone who uses python on their Mac already has.
+runProc(PY, ['-c', 'pass'], { stdio: 'ignore', timeout: 60_000 });
 const crypto = await import('node:crypto');
 const alive = (pid: number) => {
   try {

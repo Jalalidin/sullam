@@ -1,7 +1,8 @@
 // "Always allow": what the person chose to stop being asked about. Kept per person as a list of tool
 // names (only tools marked remember, such as run_code or one connector tool) and ladder rows ("@change_files",
 // "@connectors"). Settings → Permissions shows the ladder, "What Sullam may do on its own".
-import { getSetting, setSetting, setSettingIf, settingRev } from '../db.ts';
+import { all, getSetting, setSetting, setSettingIf, settingRev } from '../db.ts';
+import { classRank, type DataClass } from '../config.ts';
 import { macLevel } from '../mac/level.ts';
 import { getTool, type Place } from './tools.ts';
 
@@ -67,11 +68,14 @@ export function allowedByLevelOnly(userId: string, tool: string) {
 }
 
 export function isAlwaysAllowed(userId: string, tool: string, place?: Place | null) {
+  const row = rungOf(tool);
+  // Sending outside always asks. That comes first: a grant given while the tool was rated lower (a connector
+  // whose risk an administrator raised since) does not cover it now (#434).
+  if (row && FIXED[row] === 'ask') return false;
   const list = alwaysAllowed(userId);
   if (list.includes(tool)) return true;
-  const row = rungOf(tool);
   if (row && !FIXED[row] && (list.includes(`@${row}`) || freeRow(userId, row))) return true;
-  if (!place || (row && FIXED[row] === 'ask')) return false;
+  if (!place) return false;
   return list.some((k) => {
     const m = k.match(/^([^#]+)#(site|folder|command|app):(.+)$/);
     return !!m && (m[1] === tool || m[1] === alwaysKey(tool) || (!!row && m[1] === `@${row}`)) && m[2] === place.kind && covers(place.kind, m[3], place.value);
@@ -109,6 +113,42 @@ export function orgRule(tool: string, place?: Place | null): OrgRule | null {
 export function setAlwaysAllowed(userId: string, tool: string, on: boolean) {
   const now = alwaysAllowed(userId).filter((t) => t !== tool);
   setSetting(key(userId), on ? [...now, tool] : now);
+}
+
+// ---- when what a grant was given for changes (#434) -------------------------------------------------------
+// A grant is the person's answer to the tool and the access they had when they gave it. When an administrator
+// raises a connector's risk, or narrows what a person may do, the grants given before are taken away: the person
+// is asked again, on the card, and may give them again where the card still offers it.
+
+/** The tool a stored grant is for: the name before any "#place" (a ladder row starts with "@"). */
+const grantTool = (k: string) => k.split('#')[0];
+
+/** Takes these tools' "Always allow" from everyone, for one place too. Returns the people who had one. */
+export function dropGrantsFor(tools: Iterable<string>): string[] {
+  const names = new Set(tools);
+  if (!names.size) return [];
+  const people: string[] = [];
+  for (const { key: k } of all<{ key: string }>("SELECT key FROM settings WHERE key LIKE 'tools.always.%'")) {
+    const userId = k.slice('tools.always.'.length);
+    const before = alwaysAllowed(userId);
+    const after = before.filter((g) => !names.has(grantTool(g)));
+    if (after.length === before.length) continue;
+    setSetting(k, after);
+    people.push(userId);
+  }
+  return people;
+}
+
+/** Takes away every "Always allow" a person gave, their ladder rows included. Returns how many there were. */
+export function clearGrants(userId: string): number {
+  const n = alwaysAllowed(userId).length;
+  if (n) setSetting(key(userId), []);
+  return n;
+}
+
+/** Whether a change of roles or clearance takes anything away: a role dropped, or a lower clearance. */
+export function narrowed(before: { roles: string[]; clearance: DataClass | string }, after: { roles: string[]; clearance: DataClass | string }) {
+  return before.roles.some((r) => !after.roles.includes(r)) || classRank(after.clearance) < classRank(before.clearance);
 }
 
 /** Reading tools the person asked to be asked about first (today: searching the web). */

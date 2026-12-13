@@ -699,7 +699,10 @@ function ServerForm({ existing, preset, local, onSaved }: { existing?: ServerVie
     try {
       const body = bodyOf({ kind, name: name.trim(), command: command.trim(), env: objOf(env), url: url.trim(), token: token.trim(), headers: objOf(headers), risk });
       if (existing && stdio && !command.trim()) delete body.command;
-      const r = existing ? await api<{ server: ServerView }>(`integrations/servers/${existing.id}`, { method: 'PUT', body }) : await api<{ server: ServerView }>('integrations/servers', { body });
+      const r = existing ? await api<{ server: ServerView; grantsTakenFrom?: number }>(`integrations/servers/${existing.id}`, { method: 'PUT', body }) : await api<{ server: ServerView; grantsTakenFrom?: number }>('integrations/servers', { body });
+      // A higher risk took back the "Always allow" people had given its tools: say how many will be asked again.
+      const taken = r.grantsTakenFrom || 0;
+      if (taken) toast(t(`${enN(taken, 'person', 'people')} had “Always allow” on its tools. Sullam will ask them again.`, `سُحب «السماح دائمًا» على أدواته ممن منحوه (العدد: ${num(taken)})، وسيسألهم سُلّم من جديد.`), { ms: 8000 });
       if (andConnect) {
         const c = await api<{ ok: boolean; server: ServerView }>(`integrations/servers/${r.server.id}/connect`, { body: {} });
         if (!c.ok) {

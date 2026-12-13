@@ -548,6 +548,16 @@ export function ChatPage({ id, variant = 'page', agent }: { id: string; variant?
         </div>
       );
     }
+    // An administrator whose clearance does not cover what the conversation holds: trying again will not help.
+    if (error?.status === 403) {
+      return (
+        <div className="page narrow">
+          <Empty icon="lock" title={t('This conversation is above your clearance', 'هذه المحادثة فوق مستوى اطلاعك')} action={<Link to="/" className="btn">{t('Start a new one', 'ابدأ محادثة جديدة')}</Link>}>
+            {error.text}
+          </Empty>
+        </div>
+      );
+    }
     const offline = !error?.status;
     return (
       <div className="page narrow">

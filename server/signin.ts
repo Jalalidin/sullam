@@ -10,7 +10,7 @@ import type { Context, Hono } from 'hono';
 import { config, rootDir, DATA_CLASSES } from './config.ts';
 import { resetAll } from './lifecycle.ts';
 import { get, run, now, tx, registerMigration, getSetting, setSetting } from './db.ts';
-import { createSession, getUserById, listPeople, upsertUser, requireUser, type AppEnv } from './auth.ts';
+import { createSession, getActiveUser, getUserById, isActive, listPeople, upsertUser, requireUser, type AppEnv } from './auth.ts';
 import { record } from './ledger.ts';
 import { isService, type User } from './policy.ts';
 import { isDemo } from './demoFlag.ts';
@@ -70,19 +70,22 @@ export { isDemo };
 /**
  * personas: choose a sample person, no password. Only on a demonstration, and only when the server
  *   answers on this computer alone, unless the installation says SULLAM_AUTH_MODE=demo (or both).
- * password: email and password for accounts created here.
+ * password: email and password for accounts created here. SULLAM_AUTH_MODE=oidc closes it while single sign-on
+ *   is on, and only then (#415): before single sign-on is set up, and after it is turned off (in Settings, or by
+ *   `npm run admin -- disable-sso` when the provider is down), an account with a password can still get in.
  */
 export function signInWays() {
   const mode = config.auth.mode;
   const personas = mode === 'demo' || mode === 'both' || (mode === 'auto' && isDemo() && (LOOPBACK || config.desktop));
-  return { personas, password: mode !== 'oidc' && mode !== 'demo', demo: isDemo() };
+  const ssoOn = !!getSetting<{ enabled?: boolean }>('sso_public', {})?.enabled;
+  return { personas, password: mode !== 'demo' && (mode !== 'oidc' || !ssoOn), demo: isDemo() };
 }
 
 const person = (u: any) => ({ id: u.id, name: u.name, name_ar: u.name_ar, email: u.email, title: u.title, title_ar: u.title_ar, roles: u.roles || [], clearance: u.clearance, locale: u.locale });
 
 /** People who may sign in by choosing their name: sample people on a demonstration, and on the desktop app the owner who set no password. */
 export function openAccounts() {
-  const people = listPeople().filter((u) => u.source !== 'oidc');
+  const people = listPeople().filter((u) => u.source !== 'oidc' && isActive(u));
   if (signInWays().personas) return people.map(person);
   if (config.desktop) return people.filter((u) => !hasPassword(u.id)).map(person);
   return [];
@@ -132,28 +135,114 @@ const sameText = (a: string, b: string) => {
   return x.length === y.length && crypto.timingSafeEqual(x, y);
 };
 
-// ---- too many wrong passwords ---------------------------------------------------------
+// ---- too many wrong tries ---------------------------------------------------------------------
+// One counter for everything guessed at: passwords, the setup code, phone pairing codes and device
+// credentials (server/phone). Counts are kept in the database, so a restart does not hand out fresh tries.
+//
+// A try is counted before the slow check, not after it (reserveTry): tries that arrive together each take
+// a slot first, so sending them at once gets no more guesses than sending them one by one. Each try is
+// counted under several keys, as its caller chooses: this account from this client, this client whatever
+// the account, this account whatever the client.
+registerMigration('300_signin_tries', `CREATE TABLE signin_tries (key TEXT PRIMARY KEY, n INTEGER NOT NULL, last_at INTEGER NOT NULL, until INTEGER NOT NULL DEFAULT 0);`);
 
-// Shared with phone pairing (server/phone), which counts wrong codes the same way.
-const tries = new Map<string, { n: number; until: number }>();
 const WINDOW = 15 * 60_000;
-export const clearTries = (key: string) => void tries.delete(key);
-export function blockedFor(key: string) {
-  const t = tries.get(key);
-  if (!t) return 0;
-  if (t.until < Date.now() - WINDOW) {
-    tries.delete(key);
-    return 0;
+const MAX_TRIES = 5;
+/** After the last allowed wrong try: wait 1 minute; each further wrong try doubles it, up to 15 minutes. */
+const lockFor = (over: number) => Math.min(WINDOW, 60_000 * 2 ** Math.max(0, over));
+/** How long a refused try is told to wait when the tries ahead of it are still being checked. */
+const BUSY_WAIT = 2000;
+
+type Tries = { n: number; last_at: number; until: number };
+// Tries being checked right now, per key. In memory: a check does not outlive the process.
+const checking = new Map<string, number>();
+
+function triesOf(key: string): Tries | null {
+  const t = get<Tries>('SELECT n, last_at, until FROM signin_tries WHERE key = ?', key);
+  if (!t) return null;
+  // Forgotten a quarter of an hour after the last wrong try, or after the wait it led to.
+  if (Math.max(t.last_at, t.until) < Date.now() - WINDOW) {
+    run('DELETE FROM signin_tries WHERE key = ?', key);
+    return null;
   }
-  return t.n >= 5 ? Math.max(0, t.until - Date.now()) : 0;
+  return t;
+}
+
+let sweptAt = 0;
+function countWrong(key: string, max: number, lock: (over: number) => number) {
+  const at = Date.now();
+  const n = (triesOf(key)?.n || 0) + 1;
+  const until = n >= max ? at + lock(n - max) : 0;
+  run('INSERT INTO signin_tries (key, n, last_at, until) VALUES (?,?,?,?) ON CONFLICT(key) DO UPDATE SET n = excluded.n, last_at = excluded.last_at, until = excluded.until', key, n, at, until);
+  // Keys nobody came back to are cleared now and then, so guessing at many names cannot fill the table.
+  if (at - sweptAt > 60_000) {
+    sweptAt = at;
+    run('DELETE FROM signin_tries WHERE last_at < ? AND until < ?', at - WINDOW, at - WINDOW);
+  }
+  return { n, until, started: n === max };
+}
+
+export interface TryRule {
+  key: string;
+  /** Wrong tries allowed before a wait (default 5). */
+  max?: number;
+  /** The wait once `max` is reached, in milliseconds, given how many wrong tries came after it (default: 1 minute, doubling to 15). */
+  lock?: (over: number) => number;
+  /** A right answer forgets the wrong ones under this key (an account's own count); false for a count across accounts. */
+  forgive?: boolean;
+}
+
+export interface TrySlot {
+  /** Milliseconds to wait before trying again; 0 when the try may go ahead. */
+  wait: number;
+  /** Call once the check is done: `ok` forgives or counts the try. Returns the keys whose wait started with this try. */
+  done: (ok: boolean) => string[];
+}
+
+/**
+ * Takes a slot for one try under every rule, before the check is made. When any rule says wait, nothing is
+ * taken and `wait` says how long. Otherwise make the check, then call `done`.
+ */
+export function reserveTry(rules: TryRule[]): TrySlot {
+  const at = Date.now();
+  let wait = 0;
+  for (const r of rules) {
+    const max = r.max ?? MAX_TRIES;
+    const t = triesOf(r.key);
+    const busy = checking.get(r.key) || 0;
+    if (t && t.until > at) wait = Math.max(wait, t.until - at);
+    // Below the limit: as many at once as there are tries left. At it, once the wait is over: one at a time.
+    else if (busy >= Math.max(1, max - (t?.n || 0))) wait = Math.max(wait, BUSY_WAIT);
+  }
+  if (wait) return { wait, done: () => [] };
+  for (const r of rules) checking.set(r.key, (checking.get(r.key) || 0) + 1);
+  let settled = false;
+  return {
+    wait: 0,
+    done(ok) {
+      if (settled) return [];
+      settled = true;
+      const started: string[] = [];
+      for (const r of rules) {
+        const left = (checking.get(r.key) || 1) - 1;
+        if (left > 0) checking.set(r.key, left);
+        else checking.delete(r.key);
+        if (ok) {
+          if (r.forgive !== false) run('DELETE FROM signin_tries WHERE key = ?', r.key);
+        } else if (countWrong(r.key, r.max ?? MAX_TRIES, r.lock ?? lockFor).started) started.push(r.key);
+      }
+      return started;
+    },
+  };
+}
+
+// The older three calls, for a check that is instant (a pairing code compared in memory): ask, then count.
+export const clearTries = (key: string) => void run('DELETE FROM signin_tries WHERE key = ?', key);
+export function blockedFor(key: string) {
+  const t = triesOf(key);
+  return t && t.n >= MAX_TRIES ? Math.max(0, t.until - Date.now()) : 0;
 }
 export function failed(key: string) {
-  const t = tries.get(key) || { n: 0, until: 0 };
-  t.n += 1;
-  // 5 wrong tries: wait 1 minute; each further try doubles it, up to 15 minutes.
-  t.until = Date.now() + (t.n >= 5 ? Math.min(WINDOW, 60_000 * 2 ** (t.n - 5)) : 0);
-  tries.set(key, t);
-  if (tries.size > 5000) for (const [k, v] of tries) if (v.until < Date.now() - WINDOW) tries.delete(k);
+  countWrong(key, MAX_TRIES, lockFor);
 }
 
 const str = (v: any, max = 200) => (typeof v === 'string' ? v.trim().slice(0, max) : '');
@@ -203,7 +292,9 @@ export function registerSignIn(api: Hono<AppEnv>) {
       failed(email);
       return c.json({ error: 'That email and password do not match.' }, 401);
     }
-    tries.delete(email);
+    clearTries(email);
+    // Said only after the right password, so it tells nobody else whether the account exists (#414).
+    if (!getActiveUser(u.id)) return c.json({ error: 'This account is switched off. Ask your administrator.', error_ar: 'هذا الحساب موقوف. تواصلوا مع المسؤول.' }, 403);
     createSession(c, u.id, 'password');
     record({ actor: u.id, actorType: 'user', action: 'session.started', subject: u.id, summary: `${u.name} signed in.` });
     return c.json({ user: u, mustChangePassword: mustChangePassword(u.id) });

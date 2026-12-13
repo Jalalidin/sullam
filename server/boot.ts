@@ -1,7 +1,7 @@
 // Builds the app without listening on a port: registers features, migrates, seeds an empty
 // database and mounts routes. index.ts serves it; tests call boot() and use app.fetch().
 import { app, api } from './app.ts';
-import { config, rootDir } from './config.ts';
+import { checkConfig, config, rootDir } from './config.ts';
 import { setupNeeded, setupCodeRequired, setupCode, signInWays, isDemo } from './signin.ts';
 import fs from 'node:fs';
 import path from 'node:path';
@@ -84,6 +84,8 @@ export const bootTimes = () => ({ ...times });
 
 export function boot(opts: { quiet?: boolean } = {}) {
   booted ||= (async () => {
+    // A setting Sullam cannot read stops it here, before anything is opened or changed (server/config.ts).
+    checkConfig(!opts.quiet);
     let last = performance.now();
     const lap = (step: string) => {
       const t = performance.now();
