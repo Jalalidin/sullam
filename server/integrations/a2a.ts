@@ -161,7 +161,18 @@ async function sendMessage(auth: TokenAuth, params: any, d: Dialect) {
   }
   let r;
   try {
-    r = await handOff({ user: auth.user, prompt: text, deskId, threadId: message?.contextId || null, origin: 'a2a', tokenName: auth.token.name, tokenId: auth.token.id, waitMs: immediate ? 0 : WAIT_MS });
+    r = await handOff({
+      user: auth.user,
+      prompt: text,
+      deskId,
+      threadId: message?.contextId || null,
+      origin: 'a2a',
+      tokenName: auth.token.name,
+      tokenId: auth.token.id,
+      waitMs: immediate ? 0 : WAIT_MS,
+      requestKey: message?.messageId,
+      requestKeyName: 'messageId',
+    });
   } catch (e) {
     if (e instanceof HandoffError) throw new A2aError(-32602, e.message, e.data);
     throw e;
@@ -172,8 +183,10 @@ async function sendMessage(auth: TokenAuth, params: any, d: Dialect) {
     action: 'integrations.a2a.message',
     subject: r.jobId,
     jobId: r.jobId,
-    summary: `Outside agent (token "${auth.token.name}") sent Sullam a task as ${auth.user.name}.`,
-    data: { via: 'a2a', token: auth.token.name, tokenId: auth.token.id, deskId, dialect: d },
+    summary: r.repeat
+      ? `Outside agent (token "${auth.token.name}") sent the same message again (messageId ${r.requestKey}); no new work was started.`
+      : `Outside agent (token "${auth.token.name}") sent Sullam a task as ${auth.user.name}.`,
+    data: { via: 'a2a', token: auth.token.name, tokenId: auth.token.id, deskId, dialect: d, ...(r.requestKey ? { messageId: r.requestKey } : {}), ...(r.repeat ? { repeatOf: r.jobId } : {}) },
   });
   const v = ownJob(r.jobId, auth.user, auth.token.id);
   if (!v) throw new A2aError(-32603, 'The job started but could not be read back.');
