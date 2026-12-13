@@ -4,6 +4,7 @@
 // from the internet.
 //   node --import tsx scripts/voice-ready-check.mts
 import { execFileSync } from 'node:child_process';
+import crypto from 'node:crypto';
 import fs from 'node:fs';
 import http from 'node:http';
 import os from 'node:os';
@@ -67,10 +68,17 @@ for (const m of VOICE_MODELS) {
   else fs.writeFileSync(path.join(files, nameOf(m.url)), 'x');
 }
 makeArchive(VOICE_MODELS.find((m) => m.id === 'pocket')!, true);
+// The download takes a file only with the SHA-256 it expects (#583). These are not the models, so their hashes
+// are named here; a stand-in may do that, the real addresses may not.
+const shaOfServed = (name: string) => crypto.createHash('sha256').update(fs.readFileSync(path.join(files, name))).digest('hex');
+const hashes: Record<string, string> = Object.fromEntries(VOICE_MODELS.map((m) => [nameOf(m.url), shaOfServed(nameOf(m.url))]));
+const nameHashes = (h: Record<string, string>) => (process.env.SULLAM_VOICE_MODELS_SHA256 = JSON.stringify(h));
+nameHashes(hashes);
 
 const asked: string[] = [];
 let failPocketOnce = true;
 let evilPocket = false;
+let changedPocket = false;
 const pocketFile = nameOf(VOICE_MODELS.find((m) => m.id === 'pocket')!.url);
 const server = http.createServer((req, res) => {
   const name = decodeURIComponent((req.url || '/').slice(1));
@@ -82,7 +90,10 @@ const server = http.createServer((req, res) => {
   }
   const file = path.join(files, (name === pocketFile && evilPocket ? 'evil-' : '') + name);
   if (!fs.existsSync(file)) return void res.writeHead(404).end();
-  res.writeHead(200, { 'content-type': 'application/octet-stream' }).end(fs.readFileSync(file));
+  const body = fs.readFileSync(file);
+  // One byte changed in the middle of the file, as a mirror or a man in the middle might.
+  if (name === pocketFile && changedPocket) body[body.length >> 1] ^= 1;
+  res.writeHead(200, { 'content-type': 'application/octet-stream' }).end(body);
 });
 await new Promise<void>((r) => server.listen(0, '127.0.0.1', () => r()));
 const port = (server.address() as any).port;
@@ -168,11 +179,23 @@ if (!hasWhisper) {
   config.voiceFetch.minFreeGb = minFree;
 
   // ---- an archive with a path that leaves its folder is refused --------------------------------------------
+  // Its hash named as if it were the expected file, so the path check is what refuses it.
   evilPocket = true;
+  nameHashes({ ...hashes, [pocketFile]: shaOfServed(`evil-${pocketFile}`) });
   await call('POST', '/api/voice/models/download', {}, admin);
   await until(() => !downloadState().running);
   check('an archive with a path that leaves its folder is refused', /leaves its folder/.test(downloadState().error || '') && !voiceModelDirs() && !fs.existsSync(path.join(data, 'models', 'voice', 'outside.txt')) && !fs.existsSync(path.join(data, 'models', 'outside.txt')), downloadState());
   evilPocket = false;
+  nameHashes(hashes);
+
+  // ---- a file with one byte changed is refused before it is unpacked, and named (#583) -----------------------
+  changedPocket = true;
+  await call('POST', '/api/voice/models/download', {}, admin);
+  await until(() => !downloadState().running);
+  const pocketDir = path.join(data, 'models', 'voice', VOICE_MODELS.find((m) => m.id === 'pocket')!.folder);
+  const changedErr = downloadState().error || '';
+  check('a voice model with one byte changed is refused, named, and nothing of it is unpacked', /does not match/.test(changedErr) && changedErr.includes(pocketFile) && !voiceModelDirs() && !fs.existsSync(path.join(pocketDir, VOICE_MODELS.find((m) => m.id === 'pocket')!.inner)), { error: changedErr, dirs: voiceModelDirs() });
+  changedPocket = false;
 
   // ---- Gemini or Grok chosen without a key; and no speech model at all ----------------------------------------
   await call('PUT', '/api/voice', { engine: 'gemini' }, admin);
