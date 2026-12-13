@@ -5,8 +5,9 @@ import { isActive, listUsers } from '../auth.ts';
 import { registerAttentionSource } from '../agent/attention.ts';
 import { registerActorNamer } from '../modules/registry.ts';
 import './store.ts';
-import { defaultAgent, journalBrief } from './agents.ts';
+import { defaultAgent, getAgent, journalBrief } from './agents.ts';
 import { setAgentResolver, setChatAgentResolver } from '../agent/api.ts';
+import { setJournalReader } from '../agent/prompt.ts';
 import { chatAs, runSettled } from './agent-chat.ts';
 import { onSettled } from './worker.ts';
 import { registerResidentTools } from './tools.ts';
@@ -48,6 +49,8 @@ export const feature: Feature = {
     registerResidentTools();
     registerAgentTools();
     registerMissionTools();
+    // A run reads its agent's journal at its own class (agent/prompt.ts).
+    setJournalReader((id, at, clearance) => (getAgent(id) ? journalBrief(id, at, clearance) : null));
     setAgentResolver((userId) => {
       const a = defaultAgent(userId);
       return { id: a.id, name: a.name, instructions: a.instructions, journal: journalBrief(a.id) };

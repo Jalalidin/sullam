@@ -44,6 +44,7 @@ import { reachToday } from './reach.ts';
 import { subsOf } from '../push/store.ts';
 import { ownBlocked } from '../usage/store.ts';
 import { config } from '../config.ts';
+import { ownCleared } from '../agent/clearance.ts';
 
 export const residentRouter = new Hono<AppEnv>();
 residentRouter.use('*', requireUser);
@@ -403,13 +404,15 @@ residentRouter.get('/agents/:id/chat', (c) => {
 residentRouter.get('/agents/:id/journal', (c) => {
   const a = myAgent(c);
   if (!a) return c.json({ error: 'Assistant not found' }, 404);
-  return c.json({ entries: listEntries(a.id, Math.min(200, Number(c.req.query('limit') || 60))).map(entryView) });
+  // Lines from work above the person's clearance (they may have been cleared lower since) are left out, and kept.
+  const u = c.get('user');
+  return c.json({ entries: listEntries(a.id, Math.min(200, Number(c.req.query('limit') || 60))).filter((e) => ownCleared(u, e.data_class)).map(entryView) });
 });
 
 /** The person closes an open item in an agent's journal. */
 residentRouter.post('/journal/:id/close', (c) => {
   const e = getEntry(c.req.param('id'));
-  if (!e || e.user_id !== c.get('user').id) return c.json({ error: 'Not found' }, 404);
+  if (!e || e.user_id !== c.get('user').id || !ownCleared(c.get('user'), e.data_class)) return c.json({ error: 'Not found' }, 404);
   closeEntry(e.id);
   return c.json({ ok: true });
 });
@@ -417,7 +420,7 @@ residentRouter.post('/journal/:id/close', (c) => {
 /** A line written after outside reading waits for the person: Keep makes it part of the journal, Drop removes it. */
 residentRouter.post('/journal/:id/keep', (c) => {
   const e = getEntry(c.req.param('id'));
-  if (!e || e.user_id !== c.get('user').id || e.status !== 'pending') return c.json({ error: 'Not found' }, 404);
+  if (!e || e.user_id !== c.get('user').id || e.status !== 'pending' || !ownCleared(c.get('user'), e.data_class)) return c.json({ error: 'Not found' }, 404);
   try {
     keepEntry(e.id);
   } catch (err) {
@@ -428,7 +431,7 @@ residentRouter.post('/journal/:id/keep', (c) => {
 });
 residentRouter.post('/journal/:id/drop', (c) => {
   const e = getEntry(c.req.param('id'));
-  if (!e || e.user_id !== c.get('user').id || !dropEntry(e.id)) return c.json({ error: 'Not found' }, 404);
+  if (!e || e.user_id !== c.get('user').id || !ownCleared(c.get('user'), e.data_class) || !dropEntry(e.id)) return c.json({ error: 'Not found' }, 404);
   return c.json({ ok: true });
 });
 
