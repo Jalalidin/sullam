@@ -34,9 +34,13 @@ const alive = (pid: number) => {
     return true; // no /proc (macOS, Windows): the signal reached it, so it runs
   }
 };
-/** Waits up to two seconds for a process to be gone; true when it is. */
+/**
+ * Waits up to ten seconds for a process to be gone; true when it is. One that goes at once is seen at once. Two
+ * seconds was not always enough on a busy CI machine: twice a process sent SIGKILL was still listed two seconds
+ * on, though the same cases pass every time on a quiet one (#984).
+ */
 const gone = async (pid: number) => {
-  for (let i = 0; i < 40 && alive(pid); i++) await new Promise((r) => setTimeout(r, 50));
+  for (let i = 0; i < 200 && alive(pid); i++) await new Promise((r) => setTimeout(r, 50));
   return !alive(pid);
 };
 
@@ -96,7 +100,11 @@ if (!onWindows) {
 // 5. When the runner itself is stopped, the checks still running are stopped with it (stopAll, on exit).
 if (!onWindows) {
   const h = hang({}, 0);
-  await new Promise((r) => setTimeout(r, 500));
+  // Stopped once it has started its child (it writes the child's id first), not after a fixed half second,
+  // which a busy machine can spend before the check has even started.
+  const pidFile = path.join(dir, `pid-${n}`);
+  for (let i = 0; i < 200 && !fs.existsSync(pidFile); i++) await new Promise((r) => setTimeout(r, 50));
+  await new Promise((r) => setTimeout(r, 100));
   stopAll();
   const r = await h.ran;
   check('stopping the runner stops a check that is still running', !r.timedOut && r.code !== 0 && (await gone(h.pid())), r);

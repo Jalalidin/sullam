@@ -117,6 +117,25 @@ const led = all<any>(`SELECT summary, data_json FROM ledger WHERE action = 'agen
 check('the ledger records the agreement with package and version', led.length === 1 && led[0].summary.includes(reg.claude.adapter!.version), led);
 const tested = await as(ADMIN, 'POST', `/api/agents/${id}/test`, {});
 check('after agreeing, Test starts it (npx with the pinned package)', tested.data?.ok === true && tested.data.message.includes(spec), tested.data);
+// With SULLAM_EGRESS=local-only, npx would reach npm on the internet: nothing is started, even after the admin
+// agreed, and the reason says so; an agent installed on the computer still starts (issue 584).
+{
+  const was = C.config.egress;
+  const marker = path.join(tmp, 'npx-ran');
+  fs.writeFileSync(path.join(bin, 'npx'), `#!/bin/sh\ntouch "${marker}"\nexec "${process.execPath}" "${fake}" "$@"\n`);
+  (C.config as any).egress = 'local-only';
+  const closed = await as(ADMIN, 'POST', `/api/agents/${id}/test`, {});
+  check('on a local-only installation, Test refuses to download the agent, though an admin agreed', closed.data?.ok === false && /local-only/.test(closed.data.message) && !fs.existsSync(marker), closed.data);
+  const closedGuard = R.blockedReason((await import('../server/agents/store.ts')).getAgent(id)!, { user: { id: ADMIN, roles: ['admin'] } as any, deskId: null });
+  check('and the tool is held back with the same reason', /local-only/.test(closedGuard || ''), closedGuard);
+  let threw = '';
+  await A.runAcp(claude!, { task: '', cwd: path.join(tmp, 'work'), timeoutMs: 5_000, probeOnly: true }).catch((e) => (threw = (e as Error).message));
+  check('and the adapter itself starts nothing', /local-only/.test(threw) && !fs.existsSync(marker), threw);
+  const installed = await A.runAcp(hermes!, { task: '', cwd: path.join(tmp, 'work'), timeoutMs: 10_000, probeOnly: true }).then(() => true, () => false);
+  check('an agent installed on the computer still starts', installed);
+  (C.config as any).egress = was;
+  wrap('npx');
+}
 const list = await as(ADMIN, 'GET', '/api/agents');
 const row = list.data?.local?.find((x: any) => x.id === 'this-computer-claude');
 check('the list shows the download and that it was found on this computer', row?.download?.version === reg.claude.adapter!.version && row.thisComputer === true && row.unpinned === false, row);

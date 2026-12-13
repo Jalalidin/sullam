@@ -6,7 +6,7 @@ import { spawn, type ChildProcess } from 'node:child_process';
 import fs from 'node:fs';
 import { FriendlyError } from '../providers/http.ts';
 import type { LocalAgentDecl } from '../config.ts';
-import { APP_VERSION } from '../config.ts';
+import { APP_VERSION, config } from '../config.ts';
 
 /** The agent answered that it is not signed in. */
 class NotSignedIn extends FriendlyError {}
@@ -133,6 +133,8 @@ export function readUsage(into: AcpUsage, u: any) {
 }
 
 export async function runAcp(decl: LocalAgentDecl, o: AcpOptions): Promise<AcpResult> {
+  // The last word before anything starts: npx on a local-only installation would reach npm on the internet.
+  if (decl.download && config.egress === 'local-only') throw new Error(`${decl.name} would be downloaded from npm, and this installation is local-only. Install it on this computer first.`);
   fs.mkdirSync(o.cwd, { recursive: true });
   let child: ChildProcess;
   try {

@@ -17,7 +17,8 @@ export interface Template {
 
 let cache: { at: number; list: Template[] } | null = null;
 
-function messageSection(md: string) {
+/** The letter text of a template file: its third section ("## 3 …"), or the whole file without its title. */
+export function messageSection(md: string) {
   const lines = md.replace(/\r/g, '').split('\n');
   const start = lines.findIndex((l) => /^##\s*3\b/.test(l));
   if (start < 0) return lines.filter((l) => !/^#\s/.test(l)).join('\n').trim();

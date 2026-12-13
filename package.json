@@ -85,5 +85,34 @@
   },
   "overrides": {
     "sharp": "^0.35.5"
+  },
+  "allowScripts": {
+    "@electron/asar": false,
+    "@electron/fuses": false,
+    "@electron/notarize": false,
+    "@electron/osx-sign": false,
+    "@electron/packager": false,
+    "@electron/universal": false,
+    "@electron/windows-sign": false,
+    "@malept/cross-spawn-promise": false,
+    "dingbat-to-unicode": false,
+    "dompurify": false,
+    "esbuild": false,
+    "eventsource": false,
+    "flora-colossus": false,
+    "fsevents": false,
+    "galactus": false,
+    "imapflow": false,
+    "ip-address": false,
+    "isbinaryfile": false,
+    "libbase64": false,
+    "libmime": false,
+    "libqp": false,
+    "mammoth": false,
+    "nodemailer": false,
+    "onnxruntime-node": false,
+    "pino-abstract-transport": false,
+    "protobufjs": false,
+    "tesseract.js": false
   }
 }

@@ -275,9 +275,13 @@ registerAdapter({
   const from = sent.length;
   const job = (await raw(ME, 'POST', '/api/chat', { prompt: '[X:lapse] change the secret record' })).body;
   const ap = await until(() => A.listApprovals("status = 'pending' AND job_id = ?", job.jobId)[0], 'the hidden approval');
-  const msg = await until(() => sent.slice(from).find((x) => x.chat_id === 555 && /Needs your OK|يحتاج موافقتك/.test(x.text)), 'the hidden approval on Telegram');
+  // The message for this request, found by the request's own id on its buttons: the last round's request
+  // (the same record, by the same tool) can reach Telegram a moment later on a busy machine, and its message,
+  // made before Hide details was on, would otherwise be read as this one (#984).
+  const ownButtons = (x: any) => (x.reply_markup?.inline_keyboard || []).flat().some((b: any) => String(b.callback_data || '').startsWith(`ap:${ap.id}:`));
+  const msg = await until(() => sent.slice(from).find((x) => x.chat_id === 555 && ownButtons(x)), 'the hidden approval on Telegram').catch(() => ({ text: '(no message for this request)' }) as any);
   const buttons = (msg.reply_markup?.inline_keyboard || []).flat().map((b: any) => b.callback_data);
-  check('with Hide details, Telegram shows the fixed line, not the request', !/secret record|night-record/.test(msg.text) && /Open Sullam|افتح سُلّم/.test(msg.text), msg.text);
+  check('with Hide details, Telegram shows the fixed line, not the request', /Needs your OK|يحتاج موافقتك/.test(msg.text) && !/secret record|night-record/.test(msg.text) && /Open Sullam|افتح سُلّم/.test(msg.text), msg.text);
   check('and offers no Approve for a request it did not show, only Decline', !buttons.includes(`ap:${ap.id}:y`) && buttons.includes(`ap:${ap.id}:n`), buttons);
   const banner = await until(() => banners.find((b) => /Needs your OK|يحتاج موافقتك/.test(b.body)), 'the hidden approval’s banner');
   check('the Mac’s banner is told the same fixed line', !!banner && banner.title === 'Sullam' && !/secret record|night-record/.test(`${banner.title} ${banner.body}`), banner);

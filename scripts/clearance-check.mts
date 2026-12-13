@@ -662,7 +662,9 @@ const open = async (user: string, topics: string) => {
   A.linkAttachment(made.id, top.t.id, top.m.id);
   const meeting = (await raw(LOW, 'POST', '/api/meetings', { title: `Tender ${MARK}`, consent: true })).body?.meeting;
   S.raiseThreadClass(meeting.id, 'secret');
-  run('UPDATE meetings SET summary = ? WHERE id = ?', `Agreed ${MARK} at 4.2 million.`, meeting.id);
+  // Its start keeps its minute but is set to a second and milliseconds that read "54.285": the listing below
+  // must be judged by what it says, not by every "4.2" in its text, a time stamp's included (#984).
+  run("UPDATE meetings SET summary = ?, started_at = substr(started_at, 1, 17) || '54.285Z' WHERE id = ?", `Agreed ${MARK} at 4.2 million.`, meeting.id);
   const before = await raw(LOW, 'GET', `/api/threads/${top.t.id}`);
   check('a person cleared to Secret opens their Secret conversation', before.status === 200, before.status);
   const lowered = await raw(AISHA, 'PATCH', `/api/admin/users/${LOW}`, { clearance: 'internal' });
@@ -695,7 +697,7 @@ const open = async (user: string, topics: string) => {
   check('a Secret meeting of theirs does not open', mtg.status === 403 && !JSON.stringify(mtg.body).includes(MARK), mtg);
   const mtgs = ((await raw(LOW, 'GET', '/api/meetings')).body?.meetings || []) as any[];
   const mrow = mtgs.find((x) => x.id === meeting.id);
-  check('… and is listed by its class alone, with nothing of what was said or agreed', !!mrow && !JSON.stringify(mrow).includes(MARK) && !JSON.stringify(mrow).includes('4.2'), mrow);
+  check('… and is listed by its class alone, with nothing of what was said or agreed', !!mrow && !JSON.stringify(mrow).includes(MARK) && !JSON.stringify(mrow).includes('4.2 million'), mrow);
   const admin = await raw(AISHA, 'GET', `/api/threads/${top.t.id}`);
   check('an administrator cleared to Secret still reads it', admin.status === 200 && JSON.stringify(admin.body).includes(MARK), admin.status);
 }
