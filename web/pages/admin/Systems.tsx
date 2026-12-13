@@ -361,7 +361,7 @@ function SystemCard({ s, reload }: { s: System; reload: () => void }) {
               {s.secret.name && <span className="mono tiny" dir="ltr"> {s.secret.name}</span>}
             </span>
           )}
-          <label className="row gap-4" title={t('The most sensitive material a live call may send. Work or a record above it is refused before anything is sent; above Internal, Sullam asks every time.', 'أكثر المواد حساسية التي يجوز أن يرسلها استدعاء فعلي. يُرفض العمل أو السجل الأعلى منها قبل إرسال أي شيء، وفوق «داخلي» يسأل سُلّم في كل مرة.')}>
+          <label className="row gap-4" title={t('The most sensitive material a live call may send. Work or a record above it is refused before anything is sent; in anything beyond everyday work, Sullam asks every time.', 'أكثر المواد حساسية التي يجوز أن يرسلها استدعاء فعلي. يُرفض العمل أو السجل الأعلى منها قبل إرسال أي شيء، وفي كل ما يتجاوز العمل اليومي يسأل سُلّم في كل مرة.')}>
             <Icon name="shield" size={13} />
             <span className="nowrap">{t('Cleared for', 'مسموح له بـ')}</span>
             <select className="select admin-select" value={s.maxClass || 'internal'} onChange={(e) => clear(e.target.value as DataClass)} aria-label={t('Cleared for', 'مسموح له بـ')}>

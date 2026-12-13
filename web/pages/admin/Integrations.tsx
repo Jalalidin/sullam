@@ -872,8 +872,8 @@ function ServerForm({ existing, preset, local, onSaved }: { existing?: ServerVie
           <ClassPicker value={maxClass} onChange={setMaxClass} ceiling="confidential" ceilingWhy={t('Secret material never leaves Sullam through an integration.', 'المواد السرية للغاية لا تغادر سُلّم عبر أي تكامل.')} />
           <span className="hint">
             {t(
-              'The most sensitive material Sullam may send it. In more sensitive work its tools are refused before anything is sent; above Internal, Sullam asks every time.',
-              'أكثر المواد حساسية التي يجوز لسُلّم إرسالها إليه. في العمل الأكثر حساسية تُرفض أدواته قبل إرسال أي شيء، وفوق «داخلي» يسأل سُلّم في كل مرة.',
+              'The most sensitive material Sullam may send it. In more sensitive work its tools are refused before anything is sent; in anything beyond everyday work, Sullam asks every time.',
+              'أكثر المواد حساسية التي يجوز لسُلّم إرسالها إليه. في العمل الأكثر حساسية تُرفض أدواته قبل إرسال أي شيء، وفي كل ما يتجاوز العمل اليومي يسأل سُلّم في كل مرة.',
             )}
           </span>
         </div>
