@@ -269,7 +269,8 @@ Sullam listening on this computer only:
 ## Air-gapped installs
 
 1. On a connected machine, run `npm run models:fetch` to download the optional search models into
-   `models/`. It honours `HF_TOKEN`, `HF_ENDPOINT` (for a mirror) and `SULLAM_MODELS_DIR`.
+   `models/`. It honours `HF_TOKEN`, `HF_ENDPOINT` (for a mirror) and `SULLAM_MODELS_DIR`. Each file must
+   have the SHA-256 in `models.lock.json`, so a mirror cannot change them (see `models/README.md`).
 2. Copy the folder, together with `node_modules` or the Docker image, into the closed network.
 3. Set `SULLAM_EGRESS=local-only` (`egress: local-only` in the config file). Sullam then only calls
    loopback and private addresses; names ending in `.internal`, `.lan`, `.local` or `.localhost`

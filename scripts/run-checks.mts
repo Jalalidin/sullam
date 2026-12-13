@@ -115,6 +115,7 @@ const STEPS: Step[] = [
   check('voice-check'),
   check('voice-egress-check'),
   check('voice-ready-check'),
+  check('model-lock-check'),
   check('acp-check'),
   check('phone-check'),
   check('origin-check'),
