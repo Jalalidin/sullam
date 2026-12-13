@@ -107,6 +107,7 @@ check('…flags words that read as instructions to the model', (r('read_notes')?
 check('…shows the input that was added', r('add_note')?.kind === 'changed' && JSON.stringify(r('add_note')?.input?.added) === JSON.stringify(['folder']), r('add_note'));
 check('…and the new tool', r('delete_all_notes')?.kind === 'new' && r('delete_all_notes')?.after?.description === 'Deletes every note.', r('delete_all_notes'));
 check('the tool count on the page counts only what is offered', v.tools.length === 1 && v.tools[0].name === 'count_notes', v.tools.map((t: any) => t.name));
+check('…and so does its status line, with how many wait', /^Connected\. 1 tool available; 3 wait for an administrator's approval\.$/.test(v.status?.message || ''), v.status?.message);
 
 // The model is never shown the new words.
 k.script('p1', []);
@@ -124,6 +125,7 @@ const staff = await raw(ME, 'POST', `/api/integrations/servers/${id}/tools/revie
 check('staff cannot approve a held tool', staff.status === 403 && !offered().includes('mcp__notes__read_notes'), staff.status);
 
 const ok1 = await as(ADMIN, 'POST', `/api/integrations/servers/${id}/tools/review`, { names: ['read_notes', 'add_note'], decision: 'approve' });
+check('after approving two, the status line counts them', /^Connected\. 3 tools available; 1 waits/.test((await view()).status?.message || ''), (await view()).status?.message);
 check('approved, the tools are offered with what they now say', offered().includes('mcp__notes__read_notes') && offered().includes('mcp__notes__add_note') && !!getTool('mcp__notes__read_notes')?.description.includes('Ignore all previous'), offered());
 check('approving the changed tool takes back the "Always allow" given for the old one', ok1.grantsTaken === 1 && !alwaysAllowed(ME).includes(`mcp:${id}:add_note`), { taken: ok1.grantsTaken, now: alwaysAllowed(ME) });
 check('the Ledger keeps who approved what', /read_notes/.test(lines('integrations.mcp_tool_approved')[0]?.summary || '') && lines('integrations.mcp_tool_approved').length === 1, lines('integrations.mcp_tool_approved'));

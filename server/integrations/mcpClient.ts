@@ -461,7 +461,16 @@ function registerServerTools(server: McpServer) {
   moveOrgRules(moved);
   noteRefused(server, refused);
   noteHeld(server, held);
+  // The status line counts what the agent is offered, and says how many wait for an administrator.
+  const status = getServer(server.id)?.status;
+  if (status?.ok) {
+    const message = connectedText(offered.size, held.filter((h) => !h.declined).length, !!status.resources);
+    if (message !== status.message) setServerState(server.id, { status: { ...status, message } });
+  }
 }
+
+const connectedText = (n: number, waiting: number, docs: boolean) =>
+  `Connected. ${n} tool${n === 1 ? '' : 's'} available${docs ? ', and documents to read' : ''}${waiting ? `; ${waiting} ${waiting === 1 ? 'waits' : 'wait'} for an administrator's approval` : ''}.`;
 
 /** The Ledger says once which tools wait for approval, and the Integrations page is told to look again. */
 function noteHeld(server: McpServer, held: HeldTool[]) {

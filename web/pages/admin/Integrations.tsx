@@ -630,8 +630,8 @@ function HeldTools({ s, onDone }: { s: ServerView; onDone: () => void }) {
         {waiting === 0
           ? t('Tools you declined stay off until the server changes them again.', 'تبقى الأدوات التي رفضتها متوقفة حتى يغيّرها الخادم مجددًا.')
           : waiting === 1
-            ? t(`One tool waits for your approval: ${s.name} changed or added it after you last said yes to its tools. Sullam does not offer it to the agent until you approve it.`, `أداة واحدة بانتظار موافقتك: غيّرها ${s.name} أو أضافها بعد الموافقة على أدواته. لا يعرضها سُلّم على الوكيل حتى توافق عليها.`)
-            : t(`${waiting} tools wait for your approval: ${s.name} changed or added them after you last said yes to its tools. Sullam does not offer them to the agent until you approve them.`, `${num(waiting)} أدوات بانتظار موافقتك: غيّرها ${s.name} أو أضافها بعد الموافقة على أدواته. لا يعرضها سُلّم على الوكيل حتى توافق عليها.`)}
+            ? t(`One tool waits for your approval: ${s.name} changed or added it after you last said yes to its tools. Sullam does not offer it to the agent until you approve it.`, `أداة واحدة بانتظار موافقتك: غيّرها ${s.name} أو أضافها بعد آخر مرة وافقت فيها على أدواته. لا يعرضها سُلّم على الوكيل حتى توافق عليها.`)
+            : t(`${waiting} tools wait for your approval: ${s.name} changed or added them after you last said yes to its tools. Sullam does not offer them to the agent until you approve them.`, `${num(waiting)} أدوات بانتظار موافقتك: غيّرها ${s.name} أو أضافها بعد آخر مرة وافقت فيها على أدواته. لا يعرضها سُلّم على الوكيل حتى توافق عليها.`)}
       </div>
       {held.map((h) => (
         <HeldTool key={h.name} h={h} busy={busy} decide={decide} />
