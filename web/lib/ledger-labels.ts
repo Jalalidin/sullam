@@ -119,6 +119,7 @@ const FAMILY: [string, Words][] = [
   ['meeting.', { en: 'Meeting', ar: 'اجتماع' }],
   ['phone.', { en: 'Phone', ar: 'الهاتف' }],
   ['push.', { en: 'Notifications', ar: 'الإشعارات' }],
+  ['reach.telegram.pair_cancelled', { en: 'Telegram pairing cancelled', ar: 'أُلغي ربط تيليجرام' }],
   ['reach.', { en: 'Telegram', ar: 'تيليجرام' }],
   ['upkeep.', { en: 'Upkeep', ar: 'الصيانة' }],
   ['usage.', { en: 'Daily limits', ar: 'الحدود اليومية' }],

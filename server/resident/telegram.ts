@@ -15,7 +15,7 @@ import { startJob } from '../agent/api.ts';
 import { decideApproval, BusyError } from '../agent/harness.ts';
 import { answerAndTell } from '../agent/tell.ts';
 import * as A from '../agent/store.ts';
-import { keepRef, onPush, refsOf, type NoticeRow } from '../notify.ts';
+import { keepRef, notify, onPush, refsOf, type NoticeRow } from '../notify.ts';
 import { hasPushSubs } from '../push/store.ts';
 import { all, get } from '../db.ts';
 import { pause } from './router.ts';
@@ -34,13 +34,22 @@ const POLL_SECONDS = () => Math.max(0, Number(process.env.SULLAM_TELEGRAM_POLL_S
 const TOKEN = /^\d{5,}:[A-Za-z0-9_-]{30,}$/;
 const LIMIT = 4000; // Telegram allows 4096 characters a message
 const PAIR_MINUTES = 10;
+/** Wrong codes a pairing window takes before the code is cancelled, as for the phone's own pairing. */
+export const PAIR_TRIES = 5;
+/** The code as sent against the code on the page, in the same time whatever matches. */
+const sameCode = (sent: string, code: string) => sent.length === code.length && crypto.timingSafeEqual(Buffer.from(sent), Buffer.from(code));
 
 interface Stored {
   token: string; // sealed
   bot: { id: number; username: string; name: string };
   chatId?: number | null;
   chatName?: string | null;
-  pair?: { code: string; until: string } | null;
+  /** Who sent the code: their Telegram id, name and username, and when (issue 185). */
+  chatUser?: { id: number; name: string; username: string | null; at: string } | null;
+  /** wrong: codes sent that were not this one. */
+  pair?: { code: string; until: string; wrong?: number } | null;
+  /** When a code was cancelled after too many wrong ones; a new code must be asked for on the computer. */
+  pairCancelled?: string | null;
   offset?: number;
   threadId?: string | null;
   forward?: boolean;
@@ -118,8 +127,11 @@ export function reachView(userId: string) {
       name: s.bot.name,
       paired: !!s.chatId,
       chatName: s.chatName || null,
+      chatUsername: (s.chatId && s.chatUser?.username) || null,
+      pairedAt: (s.chatId && s.chatUser?.at) || null,
       pairCode: s.chatId ? null : pairing?.code || null,
       pairUntil: s.chatId ? null : pairing?.until || null,
+      pairCancelled: !s.chatId && !pairing ? s.pairCancelled || null : null,
       forward: s.forward !== false,
       connectedAt: s.connectedAt,
       listening: pollers.has(userId),
@@ -150,7 +162,7 @@ export async function connectTelegram(userId: string, raw: string) {
 export function newPairCode(userId: string) {
   const s = load(userId);
   if (!s) throw new ReachError(404, T(userId, 'Connect a bot first', 'اربط بوتًا أولًا'));
-  save(userId, { ...s, chatId: null, chatName: null, pair: { code: newCode(), until: new Date(Date.now() + PAIR_MINUTES * 60_000).toISOString() } });
+  save(userId, { ...s, chatId: null, chatName: null, chatUser: null, pairCancelled: null, pair: { code: newCode(), until: new Date(Date.now() + PAIR_MINUTES * 60_000).toISOString() } });
   startPoller(userId);
   return reachView(userId);
 }
@@ -555,10 +567,47 @@ async function handle(userId: string, u: any) {
   // Pairing: the code from the page, sent from the person's own chat, while it is still valid.
   if (!s.chatId) {
     const code = text.replace(/^\/start\s*/, '').trim();
-    if (s.pair && code === s.pair.code && Date.parse(s.pair.until) > Date.now()) {
+    if (!s.pair || Date.parse(s.pair.until) <= Date.now() || !code) return;
+    if (!sameCode(code, s.pair.code)) {
+      // A wrong code counts; a greeting does not. At the fifth the code is cancelled, and only a new code
+      // asked for on the computer pairs anything: six digits cannot be guessed five at a time.
+      if (!/^\d+$/.test(code)) return;
+      const wrong = (s.pair.wrong || 0) + 1;
+      if (wrong < PAIR_TRIES) {
+        save(userId, { ...s, pair: { ...s.pair, wrong } }, true);
+        return;
+      }
+      save(userId, { ...s, pair: null, pairCancelled: new Date().toISOString() });
+      record({ actor: userId, actorType: 'system', action: 'reach.telegram.pair_cancelled', summary: `The code to pair a Telegram chat with @${s.bot.username} was cancelled after ${PAIR_TRIES} wrong codes`, data: { bot: s.bot.username, wrong } });
+      notify(`user:${userId}`, {
+        kind: 'info',
+        title: T(userId, 'Telegram pairing was cancelled', 'أُلغي ربط تيليجرام'),
+        body: T(userId, `${PAIR_TRIES} wrong codes were sent to @${s.bot.username}. Ask for a new code in Settings if you are still pairing.`, `أُرسلت ${PAIR_TRIES} رموز خاطئة إلى @${s.bot.username}. اطلب رمزًا جديدًا من الإعدادات إن كنت ما زلت تربط.`),
+        href: '#/agent?tab=phone',
+        push: true,
+      });
+      return;
+    }
+    {
       const name = [m.from?.first_name, m.from?.last_name].filter(Boolean).join(' ') || m.chat.username || 'Telegram';
-      save(userId, { ...s, chatId: m.chat.id, chatName: name, pair: null });
-      record({ actor: userId, actorType: 'user', action: 'reach.telegram.paired', summary: `Paired a Telegram chat with @${s.bot.username}` });
+      const username = m.from?.username || m.chat.username || null;
+      const at = new Date().toISOString();
+      save(userId, { ...s, chatId: m.chat.id, chatName: name, chatUser: { id: Number(m.from?.id ?? m.chat.id), name, username, at }, pair: null, pairCancelled: null });
+      record({
+        actor: userId,
+        actorType: 'user',
+        action: 'reach.telegram.paired',
+        summary: `Paired a Telegram chat with @${s.bot.username}: ${name}${username ? ` (@${username})` : ''}, Telegram id ${m.from?.id ?? m.chat.id}`,
+        data: { bot: s.bot.username, telegramId: m.from?.id ?? m.chat.id, name, username },
+      });
+      // The person hears of it wherever else they are, so a chat they did not pair is seen at once.
+      notify(`user:${userId}`, {
+        kind: 'info',
+        title: T(userId, 'A Telegram chat was connected', 'رُبطت محادثة على تيليجرام'),
+        body: T(userId, `${name}${username ? ` (@${username})` : ''} can now ask Sullam things and answer its requests through @${s.bot.username}. Not you? Disconnect it in Settings.`, `يستطيع ${name}${username ? ` (@${username})` : ''} الآن أن يسأل سُلّم ويجيب طلباته عبر @${s.bot.username}. لست أنت؟ افصله من الإعدادات.`),
+        href: '#/agent?tab=phone',
+        push: true,
+      });
       await call(token, 'sendMessage', { chat_id: m.chat.id, text: T(userId, 'Connected. Ask me anything here. /status shows what I am doing, /pause and /resume switch my own work off and on.', 'تم الاتصال. اسألني أي شيء هنا. ‎/status يعرض ما أفعله، و‎/pause و‎/resume يوقفان عملي الذاتي ويستأنفانه.') });
     }
     return;
