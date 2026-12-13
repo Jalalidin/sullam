@@ -230,6 +230,10 @@ rail). It is small on purpose: one sentence per note, read at the start of every
   words. Nothing changes until the person ticks what to keep and applies it, and an applied review
   can be undone. A review runs when asked, or overnight (02:00 to 05:00) after a day with new
   conversations. Overnight is a per-person setting: **Ask me** (default), **Apply**, or **Off**.
+  A review reads only the conversations and notes the person's clearance covers, and is sent to a
+  model at the highest class among them that a model allowed for the person may take. Anything above
+  that is left out, and the review says how many. A note it writes takes the highest class of the
+  notes and the conversation it came from, and its Ledger line records the class it was read at.
 - **Shared notes.** In a team installation an administrator keeps notes and a brief that every
   conversation reads ("We close the books on the 25th"). Personal notes are never visible to
   anyone else.
