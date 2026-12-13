@@ -579,6 +579,10 @@ const FORGET = /^\s*(?:please\s+)?forget\s+(?:that\s+|about\s+)?(.{3,})$/i;
 
 function planMemory(query: string, tools: ToolSpec[], done: Done[]): { name: string; args: any } | null {
   const has = (n: string) => tools.some((t) => t.name === n);
+  // Forgetting by subject finds the notes that may be the one; with exactly one, the built-in model names it
+  // by its id. With more, it asks the person which (composeMemory).
+  const found = done.length === 1 && done[0].name === 'forget_memory' && /^Nothing was removed yet/.test(done[0].content) ? [...done[0].content.matchAll(/\(id ([^)\s]+)\)/g)].map((m) => m[1]) : [];
+  if (found.length === 1 && has('forget_memory')) return { name: 'forget_memory', args: { id: found[0] } };
   if (done.some((d) => d.name === 'remember' || d.name === 'recall_memory' || d.name === 'forget_memory')) return null;
   const first = query.trim().split(/(?<=[.!?؟])\s+/)[0] || '';
   if (has('recall_memory') && RECALL.test(query)) return { name: 'recall_memory', args: {} };
@@ -594,7 +598,7 @@ function planMemory(query: string, tools: ToolSpec[], done: Done[]): { name: str
 }
 
 function composeMemory(done: Done[], ar: boolean): string | null {
-  const d = done.find((x) => x.name === 'remember' || x.name === 'recall_memory' || x.name === 'forget_memory');
+  const d = [...done].reverse().find((x) => x.name === 'remember' || x.name === 'recall_memory' || x.name === 'forget_memory');
   if (!d) return null;
   const quoted = d.content.match(/"([^"]+)"/)?.[1];
   if (d.name === 'remember') {
@@ -606,6 +610,10 @@ function composeMemory(done: Done[], ar: boolean): string | null {
         ? `حفظت هذا في الذاكرة: «${quoted}»\n\nفي الذاكرة أيضًا ملاحظة قريبة: «${beside}». احتفظت بالاثنتين. إن كانت الجديدة تحل محل القديمة، فغيّر أو احذف القديمة من [صفحة الذاكرة](#/memory).`
         : `I'll remember that: “${quoted}”\n\nMemory also has a related note: “${beside}”. Both are kept. If the new one replaces it, change or remove the old one under [Memory](#/memory).`;
     return ar ? `حفظت هذا في الذاكرة: «${quoted}»\n\nيمكنك رؤيته أو تغييره أو حذفه من [صفحة الذاكرة](#/memory).` : `I'll remember that: “${quoted}”\n\nYou can see, change or remove it under [Memory](#/memory).`;
+  }
+  if (d.name === 'forget_memory' && /^Nothing was removed yet/.test(d.content)) {
+    const notes = [...d.content.matchAll(/^- "([^"]+)"/gm)].map((m) => `- ${m[1]}`);
+    return [ar ? 'أيّ ملاحظة تقصد أن أنساها؟ لم أحذف شيئًا بعد:' : 'Which of these should I forget? Nothing is removed yet:', '', ...notes, '', ar ? 'قل أيّها، أو احذفها من [صفحة الذاكرة](#/memory).' : 'Say which one, or remove it on the [Memory page](#/memory).'].join('\n');
   }
   if (d.name === 'forget_memory') return quoted ? (ar ? `حذفته من الذاكرة: «${quoted}».` : `Removed from memory: “${quoted}”`) : ar ? 'لا توجد ملاحظة مطابقة في الذاكرة. لم يُحذف شيء.' : 'No note in memory matches that. Nothing was removed.';
   if (/^Memory is empty|^Nothing in memory/.test(d.content)) return ar ? 'الذاكرة فارغة. قل «تذكّر أنّ…» لأحفظ شيئًا.' : 'Memory is empty. Say “remember that …” and I will keep it.';
