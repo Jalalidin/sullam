@@ -17,7 +17,7 @@
 //    single sign-on link all stay, and nothing lets them in meanwhile (isActive in server/auth.ts).
 import { now, run } from '../db.ts';
 import { DATA_CLASSES, type DataClass } from '../config.ts';
-import { endSessions, mayActOn } from '../auth.ts';
+import { endSessions, getUserById, mayActOn } from '../auth.ts';
 import type { User } from '../policy.ts';
 import { record } from '../ledger.ts';
 import { publish } from '../events.ts';
@@ -27,8 +27,9 @@ import { dropSubsOf } from '../push/store.ts';
 import { forgetTelegram } from '../resident/telegram.ts';
 import * as Goals from '../resident/store.ts';
 import { syncSchedules } from '../resident/schedule.ts';
-import { listRoutineRows, rotateHookToken, saveRoutine } from '../routines/store.ts';
-import { refreshSchedules } from '../routines/engine.ts';
+import { deskMap, listRoutineRows, rotateHookToken, saveRoutine } from '../routines/store.ts';
+import { refreshSchedules, settleRunsOf } from '../routines/engine.ts';
+import { notify } from '../notify.ts';
 
 // ---- who may act on whom -----------------------------------------------------------------------
 
@@ -65,6 +66,10 @@ export interface AccessEnded {
   tokens: number;
   /** Workflows that were live under this person's authority and are now paused. */
   workflows: { id: string; name: string }[];
+  /** Their own runs that were waiting (a timer, a sign-off) and are now stopped. */
+  runs: number;
+  /** Sign-offs in other people's runs that waited for them and were passed on. */
+  signoffs: number;
   goals: number;
 }
 
@@ -76,7 +81,7 @@ export interface EndAccess {
 
 /** Ends the access (see the top of this file) and says what was ended. The caller writes the record. */
 export function endAccess(userId: string, o: EndAccess): AccessEnded {
-  const ended: AccessEnded = { sessions: 0, phones: 0, notifications: 0, telegram: false, tokens: 0, workflows: [], goals: 0 };
+  const ended: AccessEnded = { sessions: 0, phones: 0, notifications: 0, telegram: false, tokens: 0, workflows: [], runs: 0, signoffs: 0, goals: 0 };
 
   // Every way of being signed in.
   ended.phones = revokePhonesOf(userId);
@@ -89,20 +94,12 @@ export function endAccess(userId: string, o: EndAccess): AccessEnded {
   // What acts for them while they are away.
   ended.tokens = Number(run('DELETE FROM api_tokens WHERE user_id = ?', userId).changes);
 
-  // A live workflow acts under the authority of the person who published it. Paused, nothing starts it; its
-  // web address gets a new secret, so a copy of the old one starts nothing either once someone publishes it again.
-  for (const d of listRoutineRows()) {
-    if (d.owner !== userId) continue;
-    if (d.status === 'live') {
-      saveRoutine(d.id, { status: 'paused' }, false);
-      ended.workflows.push({ id: d.id, name: d.name?.en || d.id });
-    }
-    rotateHookToken(d.id);
-  }
-  if (ended.workflows.length) {
-    refreshSchedules();
-    for (const w of ended.workflows) publish('global', 'routines.changed', { id: w.id });
-  }
+  ended.workflows = pauseWorkflowsOf(userId);
+  // Nothing goes on in their name, and nothing waits for their answer. The person is marked as gone before
+  // this is called (removePerson, disablePerson), so their runs know they may not act.
+  const runs = settleRunsOf(userId);
+  ended.runs = runs.stopped;
+  ended.signoffs = runs.passedOn;
 
   // Sullam's own work for them: nothing starts on its own, and no goal keeps a clock or a watch.
   Goals.setPaused(userId, true);
@@ -116,6 +113,41 @@ export function endAccess(userId: string, o: EndAccess): AccessEnded {
   return ended;
 }
 
+/**
+ * A live workflow acts under the authority of the person who published it. Pauses every live one of theirs
+ * (nothing starts it) and gives each of their workflows a new web address secret, so a copy of the old one
+ * starts nothing once someone publishes it again. The desk's owner is told, so they can take it over.
+ */
+export function pauseWorkflowsOf(userId: string): { id: string; name: string }[] {
+  const paused: { id: string; name: string; desk: string | null }[] = [];
+  for (const d of listRoutineRows()) {
+    if (d.owner !== userId) continue;
+    if (d.status === 'live') {
+      saveRoutine(d.id, { status: 'paused' }, false);
+      paused.push({ id: d.id, name: d.name?.en || d.id, desk: d.desk_id });
+    }
+    rotateHookToken(d.id);
+  }
+  if (!paused.length) return [];
+  refreshSchedules();
+  for (const w of paused) publish('global', 'routines.changed', { id: w.id });
+  const who = getUserById(userId);
+  for (const w of paused) {
+    const tell = deskMap()[w.desk || '']?.owner;
+    if (!tell || tell === userId) continue;
+    const ar = getUserById(tell)?.locale === 'ar';
+    notify(tell, {
+      kind: 'info',
+      title: ar ? `أُوقف سير العمل مؤقتًا: ${w.name}` : `Workflow paused: ${w.name}`,
+      body: ar ? `كان يعمل بصلاحيات ${who?.name_ar || who?.name || ''}، ولم يعد ذلك ممكنًا. انشروه من جديد ليعمل بصلاحياتكم.` : `It acted under ${who?.name || 'its owner'}'s authority, which has ended. Publish it again to have it act under yours.`,
+      href: `#/routines/${w.id}`,
+      attention: true,
+      data: { routineId: w.id },
+    });
+  }
+  return paused.map(({ id, name }) => ({ id, name }));
+}
+
 /** What was ended, as a short list for the record ("2 sessions, 1 phone, the Telegram link"). Empty when nothing was. */
 export function endedWords(e: AccessEnded): string {
   const n = (count: number, one: string, many = `${one}s`) => (count ? `${count} ${count === 1 ? one : many}` : '');
@@ -126,6 +158,8 @@ export function endedWords(e: AccessEnded): string {
     e.telegram ? 'the Telegram link' : '',
     n(e.tokens, 'API token'),
     e.workflows.length ? `${n(e.workflows.length, 'live workflow')} paused (${e.workflows.map((w) => `“${w.name}”`).join(', ')})` : '',
+    n(e.runs, 'waiting run') && `${n(e.runs, 'waiting run')} stopped`,
+    n(e.signoffs, 'sign-off') && `${n(e.signoffs, 'sign-off')} passed on`,
     n(e.goals, 'goal') && `${n(e.goals, 'goal')} switched off`,
   ]
     .filter(Boolean)
@@ -137,11 +171,12 @@ export function endedWords(e: AccessEnded): string {
  * and nothing acts for them any more. Writes one line to the record listing what was ended.
  */
 export function removePerson(target: Pick<User, 'id' | 'name'>, by: Pick<User, 'id' | 'name'>): AccessEnded {
-  const ended = endAccess(target.id, { reach: 'leave' });
-  run('DELETE FROM user_secrets WHERE user_id = ?', target.id);
   // The row stays so past work still shows a name. Its email is free again; it holds no role, no group and
   // the lowest clearance, so even a path that forgot to ask whether the person is still here gives them nothing.
+  // Marked first, so everything endAccess stops already sees a person who has gone.
   run("UPDATE users SET source = 'removed', email = NULL, roles_json = '[]', groups_json = '[]', clearance = ? WHERE id = ?", DATA_CLASSES[0], target.id);
+  run('DELETE FROM user_secrets WHERE user_id = ?', target.id);
+  const ended = endAccess(target.id, { reach: 'leave' });
   const what = endedWords(ended);
   record({
     actor: by.id,

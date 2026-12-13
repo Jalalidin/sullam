@@ -9,9 +9,9 @@ import { Hono, type Context } from 'hono';
 import { config, DATA_CLASSES, classRank, APP_VERSION, type DataClass } from '../config.ts';
 import { all, get, run, now, getSetting, setSetting, hydrate } from '../db.ts';
 import { createSession, getUserById, otherActiveAdmins, upsertUser, requirePerm, type AppEnv } from '../auth.ts';
-import { disablePerson, enablePerson, endAccess, endedWords, refuseActOn, removePerson } from './access.ts';
+import { disablePerson, enablePerson, endAccess, endedWords, pauseWorkflowsOf, refuseActOn, removePerson } from './access.ts';
 import { hasPassword, isDemo, passwordProblem, setPassword, signInWays, switchPack, STARTER_PACK } from '../signin.ts';
-import { ROLE_INFO } from '../policy.ts';
+import { can, ROLE_INFO } from '../policy.ts';
 import { record, verifyChain } from '../ledger.ts';
 import { publish } from '../events.ts';
 import { notify } from '../notify.ts';
@@ -309,12 +309,17 @@ export function adminRoutes() {
       run('UPDATE users SET roles_json = ?, clearance = ? WHERE id = ?', JSON.stringify(roles), clearance, target.id);
       // Less access takes back the "Always allow" choices given with more (#434): the person is asked again.
       const grants = narrowed(target, { roles, clearance }) ? clearGrants(target.id) : 0;
+      // A workflow acts under its publisher's authority: once that right is gone, theirs pause until a desk owner publishes them again.
+      const publishes = (r: string[]) => can({ ...target, roles: r }, 'admin') || can({ ...target, roles: r }, 'routine.publish');
+      const paused = publishes(target.roles) && !publishes(roles) ? pauseWorkflowsOf(target.id) : [];
       const parts = [
         rolesChanged ? `roles ${target.roles.join(', ')} → ${roles.join(', ')}` : '',
         clearance !== target.clearance ? `clearance ${target.clearance} → ${clearance}` : '',
       ].filter(Boolean);
-      const taken = grants ? ` Their ${grants} "Always allow" ${grants === 1 ? 'choice was' : 'choices were'} taken back, so Sullam asks them again.` : '';
-      record({ actor: me.id, actorType: 'user', action: 'identity.user.updated', subject: target.id, summary: `${me.name} changed ${target.name}'s ${parts.join('; ')}.${taken}`, data: { before: { roles: target.roles, clearance: target.clearance }, after: { roles, clearance }, ...(grants ? { grantsTaken: grants } : {}) } });
+      const taken =
+        (grants ? ` Their ${grants} "Always allow" ${grants === 1 ? 'choice was' : 'choices were'} taken back, so Sullam asks them again.` : '') +
+        (paused.length ? ` ${paused.length === 1 ? 'Their live workflow was' : `Their ${paused.length} live workflows were`} paused (${paused.map((w) => `“${w.name}”`).join(', ')}), since they may no longer publish.` : '');
+      record({ actor: me.id, actorType: 'user', action: 'identity.user.updated', subject: target.id, summary: `${me.name} changed ${target.name}'s ${parts.join('; ')}.${taken}`, data: { before: { roles: target.roles, clearance: target.clearance }, after: { roles, clearance }, ...(grants ? { grantsTaken: grants } : {}), ...(paused.length ? { workflowsPaused: paused.map((w) => w.id) } : {}) } });
       notify(target.id, { kind: 'info', title: 'Your access in Sullam changed', body: `${parts.join('; ')}${grants ? `. Sullam will ask again before what you had set to "Always allow".` : ''}`, href: '#/' });
       publish(`user:${target.id}`, 'me.changed', { roles, clearance });
       return c.json({ user: userRow(hydrate(get('SELECT * FROM users WHERE id = ?', target.id))) });
