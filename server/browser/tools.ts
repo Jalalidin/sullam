@@ -80,7 +80,7 @@ const errText = (e: unknown) => (e instanceof Error ? e.message : String(e));
 /** At "Act and report" the second check may answer for these; the rest stay the person's own at every level. */
 const CHECKABLE = new Set<RiskyKind>(['send', 'upload', 'grant']);
 /** How strictly each kind is handled: paying is the person's own click; signing in and deleting always go to them; the rest may go to the second check. */
-const STRICT: Record<RiskyKind, number> = { pay: 3, signin: 2, delete: 2, upload: 1, grant: 1, send: 1 };
+const STRICT: Record<RiskyKind, number> = { pay: 3, signin: 2, delete: 2, access: 2, approve: 2, upload: 1, grant: 1, send: 1 };
 /** A button or link that opens a file picker says so: upload, attach, browse, choose a file. */
 const PICKS_FILE = /\b(upload|attach|browse)\b|\b(choose|select|add)\b.{0,20}\b(files?|documents?|cv|resume|résumé|photos?|images?|pictures?|attachments?)\b|رفع|إرفاق|اختر ملف|اختيار ملف|أضف ملف/i;
 /**

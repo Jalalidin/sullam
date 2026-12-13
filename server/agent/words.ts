@@ -5,9 +5,11 @@
 export type Said = { en: string; ar: string };
 /**
  * The kind of step the words name. At "Act and report" the second check may answer for send, upload and
- * grant (server/browser/tools.ts CHECKABLE, a mission's terms); pay, signin and delete stay the person's own.
+ * grant (accepting terms, letting an app in: server/browser/tools.ts CHECKABLE, a mission's terms). Pay,
+ * signin, delete, access (giving someone access: taking it away is signin) and approve (approving, merging,
+ * putting something live) stay the person's own.
  */
-export type RiskyKind = 'pay' | 'signin' | 'delete' | 'upload' | 'grant' | 'send';
+export type RiskyKind = 'pay' | 'signin' | 'delete' | 'upload' | 'grant' | 'access' | 'approve' | 'send';
 
 /** What a click, a key or a submit would do that always needs the person, and its kind. First match wins. */
 const RISKY: [RegExp, Said, RiskyKind][] = [
@@ -16,9 +18,9 @@ const RISKY: [RegExp, Said, RiskyKind][] = [
   [/\b(sign ?out|log ?out|revoke|disconnect|deactivate|turn off two|disable two)\b|تسجيل الخروج|خروج|إلغاء الربط|إبطال/i, { en: 'This would sign out or take access away.', ar: 'هذا سيسجّل الخروج أو يسحب صلاحية.' }, 'signin'],
   [/\b(delete|remove|erase|close (my )?account|cancel (my )?(account|subscription|order|booking|plan)|unsubscribe|discard|archive)\b|حذف|إزالة|إلغاء الاشتراك|إغلاق الحساب|أرشفة/i, { en: 'This would delete or cancel something.', ar: 'هذا سيحذف أو يلغي شيئًا.' }, 'delete'],
   [/\b(upload|attach( a)? file)\b|رفع|إرفاق ملف/i, { en: 'This would upload a file.', ar: 'هذا سيرفع ملفًا.' }, 'upload'],
-  [/\b(invite|add (a )?(member|people|user|collaborator)|transfer ownership|make (an )?(admin|owner)|change role|grant)\b|دعوة|إضافة عضو|نقل الملكية|مشرف/i, { en: 'This would give someone access.', ar: 'هذا سيمنح أحدًا صلاحية.' }, 'grant'],
+  [/\b(invite|add (a )?(member|people|user|collaborator)|transfer ownership|make (an )?(admin|owner)|change role|grant)\b|دعوة|إضافة عضو|نقل الملكية|مشرف/i, { en: 'This would give someone access.', ar: 'هذا سيمنح أحدًا صلاحية.' }, 'access'],
   [/\b(allow|authori[sz]e|accept( all)?|agree|give access|connect (my )?account|install)\b|السماح|منح|أوافق|موافق|قبول|تثبيت/i, { en: 'This would grant access or accept terms.', ar: 'هذا سيمنح صلاحية أو يقبل شروطًا.' }, 'grant'],
-  [/\b(approve|merge|deploy|release|go live|squash)\b|اعتماد|دمج|نشر الإصدار/i, { en: 'This would approve or merge something.', ar: 'هذا سيعتمد أو يدمج شيئًا.' }, 'send'],
+  [/\b(approve|merge|deploy|release|go live|squash)\b|اعتماد|دمج|نشر الإصدار/i, { en: 'This would approve or merge something.', ar: 'هذا سيعتمد أو يدمج شيئًا.' }, 'approve'],
   [/\b(send|submit|post|publish|share|reply|comment|book( now)?|reserve|confirm|apply|subscribe|save changes)\b|إرسال|أرسل|نشر|مشاركة|ردّ|تعليق|حجز|تأكيد|تقديم|اشترك|حفظ التغييرات/i, { en: 'This would send or submit something.', ar: 'هذا سيرسل أو يقدّم شيئًا.' }, 'send'],
 ];
 
