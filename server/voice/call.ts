@@ -40,7 +40,7 @@ import { requireUser, type AppEnv, getUserById } from '../auth.ts';
 import { classRank, config, type DataClass } from '../config.ts';
 import { getSetting, setSetting, uid } from '../db.ts';
 import { publish } from '../events.ts';
-import { assertEgress, egressCheck } from '../integrations/egress.ts';
+import { assertEgress, egressCheck, egressFetch } from '../integrations/egress.ts';
 import { record } from '../ledger.ts';
 import { can, type User } from '../policy.ts';
 import { listConnections, PERSONAL_CEILING, RESIDENCY_CEILING } from '../providers/store.ts';
@@ -184,7 +184,7 @@ async function xaiVoices(key: LiveKey | null): Promise<string[]> {
   if (xaiVoiceList && Date.now() - xaiVoiceList.at < 86_400_000) return xaiVoiceList.ids;
   try {
     assertEgress(key.base);
-    const res = await fetch(`${key.base}/v1/tts/voices`, { headers: { authorization: `Bearer ${key.key}` }, signal: AbortSignal.timeout(5_000) });
+    const res = await egressFetch(`${key.base}/v1/tts/voices`, { headers: { authorization: `Bearer ${key.key}` }, signal: AbortSignal.timeout(5_000) });
     const data: any = res.ok ? await res.json() : null;
     const ids = Array.isArray(data?.voices) ? data.voices.map((v: any) => String(v?.voice_id || '').toLowerCase()).filter((v: string) => /^[a-z0-9_-]{2,40}$/.test(v)) : [];
     if (ids.length) {
@@ -373,7 +373,7 @@ async function xaiToken(live: LiveKey) {
     throw new LiveError((e as Error).message);
   }
   try {
-    res = await fetch(`${live.base}/v1/realtime/client_secrets`, {
+    res = await egressFetch(`${live.base}/v1/realtime/client_secrets`, {
       method: 'POST',
       headers: { authorization: `Bearer ${live.key}`, 'content-type': 'application/json' },
       body: JSON.stringify({ expires_after: { seconds: 300 } }),
@@ -425,7 +425,7 @@ async function liveToken(live: LiveKey, setup: ReturnType<typeof liveSetup>) {
     throw new LiveError((e as Error).message);
   }
   const post = (body: unknown) =>
-    fetch(`${live.base}/v1beta/auth_tokens`, { method: 'POST', headers: { 'x-goog-api-key': live.key, 'content-type': 'application/json' }, body: JSON.stringify(body), signal: AbortSignal.timeout(15_000) });
+    egressFetch(`${live.base}/v1beta/auth_tokens`, { method: 'POST', headers: { 'x-goog-api-key': live.key, 'content-type': 'application/json' }, body: JSON.stringify(body), signal: AbortSignal.timeout(15_000) });
   let res: Response;
   try {
     res = await post({ ...times, bidiGenerateContentSetup: setup });

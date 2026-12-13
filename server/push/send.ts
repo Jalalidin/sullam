@@ -6,7 +6,7 @@ import crypto from 'node:crypto';
 import { SignJWT, importJWK } from 'jose';
 import { getSetting, setSetting } from '../db.ts';
 import { seal, unseal } from '../config.ts';
-import { assertEgress } from '../integrations/egress.ts';
+import { assertEgress, egressFetch } from '../integrations/egress.ts';
 
 const b64u = (b: Buffer | Uint8Array) => Buffer.from(b).toString('base64url');
 const unb64u = (s: string) => Buffer.from(s, 'base64url');
@@ -121,7 +121,7 @@ export async function sendPush(sub: Subscription, payload: object, opts: { ttl?:
   const { body } = encrypt(Buffer.from(JSON.stringify(payload)), sub.p256dh, sub.auth);
   const { authorization } = await vapidToken(sub.endpoint);
   try {
-    const res = await fetch(sub.endpoint, {
+    const res = await egressFetch(sub.endpoint, {
       method: 'POST',
       headers: { authorization, 'content-encoding': 'aes128gcm', 'content-type': 'application/octet-stream', ttl: String(opts.ttl ?? 24 * 3600), urgency: opts.urgency || 'normal' },
       body: new Uint8Array(body),

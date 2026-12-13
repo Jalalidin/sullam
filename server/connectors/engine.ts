@@ -12,7 +12,7 @@ import { actorBy, canWrite, createRecordAs, entityFor, resolveRecord, updateReco
 import { localToday } from '../modules/compute.ts';
 import crypto from 'node:crypto';
 import { unseal } from '../config.ts';
-import { assertEgress, EgressError } from '../integrations/egress.ts';
+import { assertEgress, EgressError, egressFetch } from '../integrations/egress.ts';
 import { callsFor, getConnector, insertCall, nextSeq } from './store.ts';
 import type { Bi } from '../modules/manifest.ts';
 import { originOf, type ConnectorDef, type InboundDef, type OperationDef, type SimCase, type Translate } from './types.ts';
@@ -117,7 +117,7 @@ async function live(def: ConnectorDef, op: OperationDef, vars: Record<string, an
     body = JSON.stringify(op.prune ? pruned(request ?? {}) : (request ?? {}));
     headers['content-type'] = 'application/json';
   }
-  const res = await fetch(target, { method: op.method, headers, body, redirect: 'error', signal: AbortSignal.timeout(LIVE_TIMEOUT_MS) });
+  const res = await egressFetch(target, { method: op.method, headers, body, redirect: 'error', signal: AbortSignal.timeout(LIVE_TIMEOUT_MS) });
   const text = (await res.text()).slice(0, MAX_RESPONSE_CHARS);
   let parsed: any;
   if ((res.headers.get('content-type') || '').includes('json')) {
