@@ -319,12 +319,12 @@ check('Sign out forgets the sign-in and disconnects', so.server.enabled === fals
 // 5b. A sign-in is used only while the person who made it may hold the connector.
 {
   const { run, now, uid } = await import('../server/db.ts');
-  const { upsertUser } = await import('../server/auth.ts');
+  const { upsertUser, sessionKey } = await import('../server/auth.ts');
   /** An administrator of their own, signed in to Sullam. */
   const newAdmin = (name: string) => {
     const u = upsertUser({ name, email: `${uid('a')}@example.org`, roles: ['admin'], groups: [], clearance: 'secret', source: 'local' });
     const sid = uid('s_');
-    run('INSERT INTO sessions (id, user_id, created_at, expires_at, via) VALUES (?,?,?,?,?)', sid, u.id, now(), new Date(Date.now() + 3600_000).toISOString(), 'password');
+    run('INSERT INTO sessions (id, user_id, created_at, expires_at, via) VALUES (?,?,?,?,?)', sessionKey(sid), u.id, now(), new Date(Date.now() + 3600_000).toISOString(), 'password');
     cookies[u.id] = `sullam_session=${sid}`;
     return u.id;
   };
