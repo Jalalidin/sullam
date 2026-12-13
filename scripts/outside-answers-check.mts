@@ -1,6 +1,7 @@
 // What outside agents are told. A failure inside Sullam is answered with a reference to quote, never its own
 // text (which goes to the server log with that reference), over A2A and MCP alike; and a task waiting for a
-// person in Sullam is "input required" in both A2A dialects, and can be listed as such.
+// person in Sullam is "input required" in both A2A dialects, and can be listed as such. /a2a is called only
+// with the a2a scope, and from a browser only from Sullam's own origin.
 import { bootKit } from './kit.mts';
 import { registerTool } from '../server/agent/tools.ts';
 
@@ -80,5 +81,27 @@ registerTool({
 const plain = await rpc('/mcp', { jsonrpc: '2.0', id: 9, method: 'tools/call', params: { name: 'oa_broken', arguments: {} } });
 const toolText = String(plain.body?.result?.content?.[0]?.text || '');
 check('a tool that fails inside Sullam tells the outside agent only that, with a reference', /^The tool failed: Internal error in Sullam \(reference [a-z0-9]{8}\)/.test(toolText) && !/srv|lookup\.ts|properties/.test(toolText), plain.body);
+
+// 4. Who may call /a2a (#203): only from Sullam's own origin when a browser calls, and only with the a2a scope.
+{
+  const only = async (scopes: string[]) => (await k.as(ADMIN, 'POST', '/api/integrations/tokens', { name: `Only ${scopes.join('+')}`, scopes, userId: ME })).token as string;
+  const mcpOnly = await only(['mcp']);
+  const a2aOnly = await only(['a2a']);
+  const call = async (path: string, token: string, headers: Record<string, string> = {}) => {
+    const r = await k.app.fetch(new Request(`http://x${path}`, { method: 'POST', headers: { 'content-type': 'application/json', accept: 'application/json, text/event-stream', authorization: `Bearer ${token}`, ...headers }, body: JSON.stringify({ jsonrpc: '2.0', id: 30, method: path === '/a2a' ? 'tasks/list' : 'tools/list', params: {} }) }));
+    return { status: r.status, body: (await r.json().catch(() => null)) as any };
+  };
+  const foreign = await call('/a2a', a2aOnly, { origin: 'https://partner.example' });
+  check('/a2a refuses a call from another site’s page (403)', foreign.status === 403 && /origin may not call Sullam/.test(foreign.body?.error?.message || ''), foreign);
+  const same = await call('/a2a', a2aOnly, { origin: 'http://x' });
+  const none = await call('/a2a', a2aOnly);
+  check('…and answers one from Sullam’s own origin, or with no origin (an agent, not a page)', same.status === 200 && none.status === 200, { same: same.status, none: none.status });
+  const mcpOnA2a = await call('/a2a', mcpOnly);
+  check('a token with only the mcp scope cannot use /a2a (401)', mcpOnA2a.status === 401 && /a2a scope/.test(mcpOnA2a.body?.error?.message || ''), mcpOnA2a);
+  const a2aOnMcp = await call('/mcp', a2aOnly);
+  check('…and one with only the a2a scope cannot use /mcp', a2aOnMcp.status === 401, a2aOnMcp.status);
+  const both = await call('/a2a', tok.token);
+  check('a token with both scopes uses /a2a', both.status === 200, both.status);
+}
 
 await k.done('outside-answers-check');
