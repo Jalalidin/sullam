@@ -9,10 +9,11 @@ import { Hono, type Context } from 'hono';
 import { getCookie, setCookie, deleteCookie } from 'hono/cookie';
 import { createRemoteJWKSet, customFetch, jwtVerify } from 'jose';
 import { config, DATA_CLASSES, classRank, type DataClass } from '../config.ts';
-import { get, run, now, J, P, getSetting, setSetting } from '../db.ts';
-import { createSession, getUserById, isActive, otherActiveAdmins, requirePerm, upsertUser, type AppEnv } from '../auth.ts';
+import { all, get, run, now, J, P, getSetting, setSetting } from '../db.ts';
+import { createSession, getUserById, isActive, mayActOn, otherActiveAdmins, requirePerm, upsertUser, type AppEnv } from '../auth.ts';
 import { notify } from '../notify.ts';
-import { ROLE_INFO } from '../policy.ts';
+import { ROLE_INFO, type User } from '../policy.ts';
+import { CLASS_INFO } from '../providers/catalog.ts';
 import { record } from '../ledger.ts';
 import { publish } from '../events.ts';
 import { assertEgress } from '../integrations/egress.ts';
@@ -183,7 +184,14 @@ export function mapGroups(c: Pick<OidcConfig, 'rules' | 'defaultRoles' | 'defaul
 
 // ---- admin settings ---------------------------------------------------------
 
-class BadRequest extends Error {}
+class BadRequest extends Error {
+  constructor(
+    message: string,
+    public ar?: string,
+  ) {
+    super(message);
+  }
+}
 const str = (v: any, max = 300) => (typeof v === 'string' ? v.trim().slice(0, max) : '');
 
 function readConfig(body: any, prev: OidcConfig): OidcConfig {
@@ -221,6 +229,53 @@ function readConfig(body: any, prev: OidcConfig): OidcConfig {
   return next;
 }
 
+// What single sign-on gives a person who signs in is held to the same limits as giving it by hand in
+// Admin → People: no clearance above the editor's own, and the platform admin role only from a platform
+// admin. Settings saved earlier by someone with more rights stay as they are; only what changes is checked.
+// Pointing sign-in at another provider (issuer or client id) decides who can become anyone here, so only a
+// platform admin with the highest clearance does it, and the other administrators are told.
+
+const TOP = DATA_CLASSES[DATA_CLASSES.length - 1];
+const label = (c: DataClass | string) => CLASS_INFO[c as DataClass]?.label || { en: String(c), ar: String(c) };
+
+/** Throws when `next` gives more than `me` may give, in a part that changed from `prev`. */
+function withinEditorsRights(me: User, prev: OidcConfig, next: OidcConfig) {
+  const mine = label(me.clearance);
+  const tooHigh = (c: DataClass) =>
+    new BadRequest(
+      `Single sign-on can give clearance up to your own (${mine.en}), not ${label(c).en}. Ask an administrator cleared to ${label(c).en}.`,
+      `يمنح الدخول الموحّد تصريحًا حتى مستوى تصريحكم («${mine.ar}»)، لا «${label(c).ar}». اطلبوا ذلك من مسؤول يحمل تصريح «${label(c).ar}».`,
+    );
+  if (next.defaultClearance !== prev.defaultClearance && !mayActOn(me, next.defaultClearance)) throw tooHigh(next.defaultClearance);
+  const before = new Map(prev.rules.map((r) => [r.group, r]));
+  for (const r of next.rules) {
+    const was = before.get(r.group);
+    if (r.clearance && r.clearance !== was?.clearance && !mayActOn(me, r.clearance)) throw tooHigh(r.clearance);
+    if (r.roles.includes('admin') && !was?.roles.includes('admin') && !me.roles.includes('admin'))
+      throw new BadRequest('Only a platform admin can give the platform admin role, here as in Admin → People.', 'لا يمنح دور مسؤول المنصة إلا مسؤولُ منصة، هنا كما في صفحة الأشخاص.');
+  }
+  const moved = (next.issuer !== prev.issuer && !!prev.issuer) || (next.clientId !== prev.clientId && !!prev.clientId);
+  if (moved && !(me.roles.includes('admin') && me.clearance === TOP))
+    throw new BadRequest(
+      `Only a platform admin cleared to ${label(TOP).en} can point single sign-on at another provider or client.`,
+      `لا يوجّه الدخول الموحّد إلى مزوّد أو عميل آخر إلا مسؤولُ منصة يحمل تصريح «${label(TOP).ar}».`,
+    );
+}
+
+/** Rules that now give more than before: a new admin role, or a higher clearance, for a group or by default. */
+function raised(prev: OidcConfig, next: OidcConfig) {
+  const before = new Map(prev.rules.map((r) => [r.group, r]));
+  const out: string[] = [];
+  if (classRank(next.defaultClearance) > classRank(prev.defaultClearance)) out.push(`default clearance ${prev.defaultClearance} → ${next.defaultClearance}`);
+  for (const r of next.rules) {
+    const was = before.get(r.group);
+    const more = r.roles.filter((x) => !was?.roles.includes(x));
+    if (more.length) out.push(`group "${r.group}" gives ${more.join(', ')}`);
+    if (r.clearance && classRank(r.clearance) > classRank(was?.clearance || DATA_CLASSES[0])) out.push(`group "${r.group}" gives clearance ${r.clearance}`);
+  }
+  return out;
+}
+
 function adminView() {
   const c = getOidc();
   return {
@@ -253,6 +308,8 @@ export function identityAdminRoutes() {
     const prev = getOidc();
     try {
       const next = readConfig(body, prev);
+      const u = c.get('user');
+      withinEditorsRights(u, prev, next);
       const secret = body.clearSecret ? null : str(body.clientSecret, 4000) || undefined;
       if (next.enabled && next.authMethod !== 'none' && !secret && (secret === null || !getKvSecret(KEY))) throw new BadRequest('Add the client secret, or choose "Public client (PKCE only)".');
       // Turning single sign-on on, or pointing it at another provider, first reads that provider (#415): a
@@ -264,7 +321,6 @@ export function identityAdminRoutes() {
       }
       setKv(KEY, next, secret);
       publishSsoPublic(next);
-      const u = c.get('user');
       const what = prev.enabled !== next.enabled ? (next.enabled ? 'Turned on' : 'Turned off') : 'Updated';
       record({
         actor: u.id,
@@ -274,12 +330,37 @@ export function identityAdminRoutes() {
         summary: `${what} single sign-on${next.issuer ? ` (${new URL(next.issuer).host})` : ''}${secret ? ', new client secret' : ''}; ${next.rules.length} group rules.`,
         data: { enabled: next.enabled, issuer: next.issuer, clientId: next.clientId, rules: next.rules.length, autoCreate: next.autoCreate },
       });
+      // Who can become whom: another provider, or rules that give more, is written down before and after, and
+      // every other administrator is told.
+      const moved = next.issuer !== prev.issuer || next.clientId !== prev.clientId;
+      const more = raised(prev, next);
+      if ((moved && (prev.issuer || prev.clientId)) || more.length) {
+        const changes = [...(next.issuer !== prev.issuer ? [`issuer ${prev.issuer || '(none)'} → ${next.issuer || '(none)'}`] : []), ...(next.clientId !== prev.clientId ? [`client id ${prev.clientId || '(none)'} → ${next.clientId || '(none)'}`] : []), ...more];
+        record({
+          actor: u.id,
+          actorType: 'user',
+          action: 'identity.sso.widened',
+          subject: 'oidc',
+          summary: `${u.name} changed who single sign-on lets in, and as what: ${changes.join('; ')}.`,
+          data: { before: { issuer: prev.issuer, clientId: prev.clientId, defaultClearance: prev.defaultClearance, rules: prev.rules }, after: { issuer: next.issuer, clientId: next.clientId, defaultClearance: next.defaultClearance, rules: next.rules } },
+        });
+        for (const a of all<any>("SELECT id, locale FROM users WHERE id != ? AND roles_json LIKE '%\"admin\"%' AND source != 'removed' AND disabled_at IS NULL", u.id)) {
+          const ar = a.locale === 'ar';
+          notify(a.id, {
+            kind: 'info',
+            title: ar ? `غيّر ${u.name_ar || u.name} إعدادات الدخول الموحّد` : `${u.name} changed single sign-on`,
+            body: changes.join('; '),
+            href: '#/settings/identity',
+            attention: true,
+          });
+        }
+      }
       publish('global', 'sso.changed', { enabled: ssoReady(next) });
       // With password sign-in closed while single sign-on is on, say how to get back in if the provider fails.
       const closesPasswords = ssoReady(next) && !prev.enabled && config.auth.mode === 'oidc';
       return c.json({ ...adminView(), ...(closesPasswords ? { recovery: RECOVERY } : {}) });
     } catch (e) {
-      return c.json({ error: plainError(e, undefined, 'sign-in settings') }, e instanceof BadRequest ? 400 : 500);
+      return c.json({ error: plainError(e, undefined, 'sign-in settings'), ...(e instanceof BadRequest && e.ar ? { error_ar: e.ar } : {}) }, e instanceof BadRequest ? 400 : 500);
     }
   });
 

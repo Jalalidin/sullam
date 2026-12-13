@@ -27,7 +27,7 @@ import { chatMandate } from './toolrun.ts';
 import { skillsFor } from '../skills/store.ts';
 import { get } from '../db.ts';
 import { getAttachment, threadAttachments } from '../attachments/store.ts';
-import { attachmentBrief } from '../attachments/service.ts';
+import { attachmentBrief, inheritedClass } from '../attachments/service.ts';
 import { applySkills } from '../skills/index.ts';
 import type { Effort } from './api.ts';
 import { fitEffort, isEffort } from '../providers/effort.ts';
@@ -142,10 +142,15 @@ router.get('/threads/:id', (c) => {
   // What shaped an answer names the person's notes and chats: only they see it (an administrator does not).
   const owner = t.user_id === u.id;
   const shownRows = owner ? rows : rows.map((m) => (m.meta?.used ? { ...m, meta: { ...m.meta, used: undefined } } : m));
-  // A file Sullam made is kept with the answer as it was then; where it was saved later is read fresh.
+  // A file Sullam made is kept with the answer as it was then; where it was saved later, and its class (the
+  // person may have marked it more or less sensitive since), are read fresh.
+  const fresh = (a: any) => {
+    const now = getAttachment(a.id);
+    return { ...a, saved: now?.meta?.savedShown || null, classification: now?.classification ?? a.classification, inherited: now ? inheritedClass(now) : (a.inherited ?? null) };
+  };
   const messages = shownRows.map((m) =>
     m.role === 'assistant' && m.attachments?.some((a: any) => a?.made)
-      ? { ...m, attachments: m.attachments.map((a: any) => (a?.made ? { ...a, saved: getAttachment(a.id)?.meta?.savedShown || null } : a)) }
+      ? { ...m, attachments: m.attachments.map((a: any) => (a?.made ? fresh(a) : a)) }
       : // An edited message links to the copy kept from before the edit, for as long as that copy exists.
         m.meta?.edited && !S.getThread(m.meta.edited.earlier)
         ? { ...m, meta: { ...m.meta, edited: { earlier: null } } }
