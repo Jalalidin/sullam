@@ -34,7 +34,9 @@ export const feature: Feature = {
       if (!web && !(auto && needsWeb(prompt) && fastSearch(user))) return null;
       const query = prompt.replace(/\s+/g, ' ').trim().slice(0, 300);
       if (!query) return null;
-      return { name: 'web_search', arguments: { query }, title: { en: `Searched the web before answering: “${query}”`, ar: `بحث في الويب قبل الإجابة: «${query}»` } };
+      // The words are set apart (first-strong isolate) so a question in the other language keeps its own order.
+      const words = `\u2068${query}\u2069`;
+      return { name: 'web_search', arguments: { query }, title: { en: `Searched the web before answering: “${words}”`, ar: `بحث في الويب قبل الإجابة: «${words}»` } };
     });
   },
 };

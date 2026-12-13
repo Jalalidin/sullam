@@ -357,7 +357,7 @@ let threadId = '';
   const opening = d.steps.find((s: any) => s.tool === 'web_search');
   check(
     'the step says Sullam searched before answering, with the words it sent, in English and Arabic',
-    opening?.title === 'Searched the web before answering: “[W:pre] What is the zorbite price today?”' && opening?.title_ar === 'بحث في الويب قبل الإجابة: «[W:pre] What is the zorbite price today?»',
+    opening?.title === 'Searched the web before answering: “\u2068[W:pre] What is the zorbite price today?\u2069”' && opening?.title_ar === 'بحث في الويب قبل الإجابة: «\u2068[W:pre] What is the zorbite price today?\u2069»',
     [opening?.title, opening?.title_ar],
   );
   await waitEnd((await chat('[W:plain] Tell me about zorbite in general')).jobId);
