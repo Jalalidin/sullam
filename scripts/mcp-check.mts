@@ -45,6 +45,8 @@ const ASKS: Record<string, any> = {
   two_fields: { mode: 'form', message: 'Name and date', requestedSchema: { type: 'object', properties: { name: { type: 'string' }, date: { type: 'string' } } } },
   open_link: { mode: 'url', message: 'Approve the payment on our page', url: 'https://pay.example.com/confirm/123', elicitationId: 'el-1' },
 };
+/** The issuer the stand-in sign-in server names on its way back (RFC 9207); null: it names none. */
+let issOut: string | null = null;
 const fake = http.createServer(async (req, res) => {
   const u = new URL(req.url || '/', base);
   if (u.pathname.startsWith('/.well-known/oauth-protected-resource')) return json(res, 200, { resource: `${base}/mcp`, authorization_servers: [base] });
@@ -66,7 +68,7 @@ const fake = http.createServer(async (req, res) => {
     if (q.get('client_id') !== 'cid-1' || q.get('code_challenge_method') !== 'S256' || !q.get('state')) return json(res, 400, { error: 'invalid_request' });
     const code = `code-${seen.authorize}`;
     codes.set(code, { challenge: q.get('code_challenge')!, redirect: q.get('redirect_uri')! });
-    res.writeHead(302, { location: `${q.get('redirect_uri')}?code=${code}&state=${encodeURIComponent(q.get('state')!)}` });
+    res.writeHead(302, { location: `${q.get('redirect_uri')}?code=${code}&state=${encodeURIComponent(q.get('state')!)}${issOut !== null ? `&iss=${encodeURIComponent(issOut)}` : ''}` });
     return res.end();
   }
   if (u.pathname === '/token' && req.method === 'POST') {
@@ -276,6 +278,32 @@ check('the ledger has the start and the sign-in, with no token', led.map((l) => 
 check('the handshake tried the newest standard, then the plain one', seen.discover >= 1 && seen.initialize >= 1, seen);
 const names = listTools().filter((t) => t.source === 'mcp').map((t) => t.name);
 check('its tools and two document tools join the registry', ['mcp__docs__echo', 'mcp__docs__documents', 'mcp__docs__read_document'].every((n) => names.includes(n)), names);
+
+// 2b. Who the return is from: an issuer that is not the server's own is refused before the code is used, and
+// the server's own words on a failed return are never shown or kept.
+{
+  const tokensBefore = seen.token;
+  issOut = 'https://other-signin.example';
+  const s2 = await as(ADMIN, 'POST', `/api/integrations/servers/${id}/signin`, {});
+  const hop2 = await fetch(s2.url, { redirect: 'manual' });
+  const back2 = new URL(hop2.headers.get('location')!);
+  const mixed = await raw(null, 'GET', `/oauth/mcp/callback${back2.search}`);
+  const led2 = all<any>(`SELECT summary FROM ledger WHERE subject = ? AND action = 'integrations.mcp_server.signin_failed' ORDER BY seq DESC LIMIT 1`, id)[0]?.summary || '';
+  check('a return naming another issuer is refused, and its code is not used', /did not finish/.test(mixed.text) && seen.token === tokensBefore, { text: mixed.text.slice(0, 300), tokens: seen.token });
+  check('…the page and the Ledger say so in words of Sullam’s own, without the issuer it named', /not from Docs’s own sign-in server/.test(mixed.text) && !/other-signin/.test(mixed.text) && /not from Docs’s own sign-in server/.test(led2) && !/other-signin/.test(led2), { led2, text: mixed.text.slice(0, 400) });
+  issOut = null;
+  const s3 = await as(ADMIN, 'POST', `/api/integrations/servers/${id}/signin`, {});
+  const st3 = new URL(s3.url).searchParams.get('state')!;
+  const said = await raw(null, 'GET', `/oauth/mcp/callback?error=access_denied&error_description=${encodeURIComponent('Call +971 4 000 0000 to unlock your account')}&state=${encodeURIComponent(st3)}`);
+  const led3 = all<any>(`SELECT summary, data_json FROM ledger WHERE subject = ? AND action = 'integrations.mcp_server.signin_failed' ORDER BY seq DESC LIMIT 1`, id)[0];
+  check('a failed return shows a fixed message, never the server’s own description, and the Ledger keeps none of it', /did not finish/.test(said.text) && !/unlock|000 0000/.test(said.text) && !!led3 && !/unlock|000 0000/.test(JSON.stringify(led3)), { text: said.text.slice(0, 400), led3 });
+  issOut = base;
+  const s4 = await as(ADMIN, 'POST', `/api/integrations/servers/${id}/signin`, {});
+  const hop4 = await fetch(s4.url, { redirect: 'manual' });
+  const right = await raw(null, 'GET', `/oauth/mcp/callback${new URL(hop4.headers.get('location')!).search}`);
+  check('a return naming the server’s own issuer signs in, as one naming none did', right.status === 200 && /Signed in to Docs/.test(right.text), right.text.slice(0, 300));
+  issOut = null;
+}
 
 // 3. Calls, documents and questions.
 const e = await use('mcp__docs__echo', { text: 'hi' });

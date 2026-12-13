@@ -4,7 +4,7 @@
 // checks the returned `state` itself. The person's browser comes back to /oauth/mcp/callback on this
 // server (on the Mac: 127.0.0.1, open without the launch token like the ChatGPT return page).
 import crypto from 'node:crypto';
-import { auth, type OAuthClientProvider, type FetchLike } from '@modelcontextprotocol/client';
+import { auth, IssuerMismatchError, type OAuthClientProvider, type FetchLike } from '@modelcontextprotocol/client';
 import { registerMigration, get, run, now, J, P } from '../db.ts';
 import { config, seal, unseal } from '../config.ts';
 import { publicBase } from './common.ts';
@@ -153,9 +153,13 @@ export function serverForState(state: string): string | null {
 }
 
 /** Finishes a sign-in with the code the browser brought back. The state is used once. */
-export async function finishSignIn(id: string, serverUrl: string, code: string, fetchFn: FetchLike, by: string | null) {
+/** The return named a sign-in server other than the connector's own (RFC 9207): nothing it carried is used or shown. */
+export const issuerMismatch = (e: unknown) => e instanceof IssuerMismatchError || (e as { mcpBrand?: unknown } | null)?.mcpBrand === 'mcp.IssuerMismatchError';
+
+/** `iss`: the issuer the return names, checked against the server's own before the code is redeemed. */
+export async function finishSignIn(id: string, serverUrl: string, code: string, fetchFn: FetchLike, by: string | null, iss?: string | null) {
   run('UPDATE mcp_auth SET state = NULL WHERE server_id = ?', id);
-  const r = await auth(new SullamOAuth(id), { serverUrl, authorizationCode: code, fetchFn });
+  const r = await auth(new SullamOAuth(id), { serverUrl, authorizationCode: code, fetchFn, ...(iss != null ? { iss } : {}) });
   if (r !== 'AUTHORIZED') throw new Error('The server did not accept the sign-in.');
   pendingUrls.delete(id);
   patch(id, { signed_in_by: by, signed_in_at: now(), verifier_sealed: null });
