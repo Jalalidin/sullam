@@ -5,8 +5,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 import crypto from 'node:crypto';
 import { config, classRank, type DataClass } from '../config.ts';
-import { can, type User } from '../policy.ts';
-import { get } from '../db.ts';
+import type { User } from '../policy.ts';
 import { record } from '../ledger.ts';
 import { imageSize, MIME, noTextReason, parseFile } from '../kb/ingest.ts';
 import { docById, docTitle, MD_KINDS, resolveDoc, userMaySee } from '../kb/store.ts';
@@ -16,6 +15,8 @@ import { isLocalHost } from '../integrations/egress.ts';
 import type { Citation } from '../agent/tools.ts';
 import { fetchLink, extFor, LinkError } from './fetchLink.ts';
 import * as A from './store.ts';
+import { getThread } from '../agent/store.ts';
+import { noteThreadViewed, threadAccess } from '../agent/threadAccess.ts';
 
 export const MAX_FILE = 25 * 1024 * 1024;
 export const MAX_PASTE = 200_000;
@@ -285,15 +286,19 @@ export function addLibrary(u: User, docId: string) {
 // ---- access ------------------------------------------------------------------------------------
 
 /**
- * The owner always; an administrator only once it is part of a conversation (to review that conversation),
- * and not in a conversation the person brought in from another assistant's export, which is theirs alone.
+ * The owner always; an administrator only once it is part of a conversation they may read (threadAccess: their
+ * clearance covers the conversation and the file, and not a conversation brought in from another assistant's
+ * export), and the reading is written to the activity record as a reading of that conversation.
  */
-export function attachmentFor(u: User, id: string) {
+export function attachmentFor(u: User, id: string, opts: { read?: boolean } = {}) {
   const a = A.getAttachment(id);
   if (!a) return undefined;
   if (a.user_id === u.id) return a;
-  if (a.thread_id && can(u, 'admin') && !get('SELECT 1 FROM threads WHERE id = ? AND imported_from IS NOT NULL', a.thread_id)) return a;
-  return undefined;
+  const t = a.thread_id ? getThread(a.thread_id) : undefined;
+  if (!t || threadAccess(u, t) !== 'view' || classRank(a.classification || 'internal') > classRank(u.clearance)) return undefined;
+  // Changing or removing it is the owner's alone (those routes say so); only a reading is written down.
+  if (opts.read !== false) noteThreadViewed(u, t);
+  return a;
 }
 
 /** Checks the attachments named on a new message: the person's own, ready, and not sent in another conversation. */

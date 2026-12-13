@@ -8,6 +8,7 @@ import { listLedger, record, verifyChain } from '../ledger.ts';
 import { alwaysAllowed, isAlwaysAllowed, ladderView, LADDER, orgRules, orgRulesRev, rungOf, setAlwaysAllowed, setLadder, setOrgRules, setOrgRulesIf, type LadderId, type OrgRule, MAC_ACTING } from './always.ts';
 import { listGrants } from '../folders/store.ts';
 import { startJob } from './api.ts';
+import { aboveClearance, mayReadThread, noteThreadViewed, threadAccess } from './threadAccess.ts';
 import { BusyError, canViewJob, decideApproval, jobAccess, jobBrief, jobSettled, noteJobViewed, stopJob, isLive, mayDecide, noteTap, partialText, partialThought, partialTurn, placeOf, queueFor, sendQueuedNow, suggestNext, withdrawQueued } from './harness.ts';
 import { activitySummary, myApprovals } from './attention.ts';
 import * as S from './store.ts';
@@ -109,11 +110,26 @@ router.get('/threads/search', (c) => {
   return c.json({ hits: hits.map((h) => ({ id: h.thread_id, title: h.title, kind: h.kind, updated_at: h.updated_at, imported_from: h.imported_from, snippet: h.snippets[0]?.text || '' })) });
 });
 
+/**
+ * A conversation, for reading. Its owner always; an administrator only when their clearance covers what it holds
+ * (threadAccess), and that reading is written to the activity record. What a person brought in from another
+ * assistant is theirs alone. Otherwise the answer to send.
+ */
+function readThread(c: any, id: string | undefined): { t: S.ThreadRow; res?: undefined } | { t?: undefined; res: Response } {
+  const u = c.get('user');
+  const t = id ? S.getThread(id) : undefined;
+  const access = t ? threadAccess(u, t) : null;
+  if (!t || !access) return { res: c.json({ error: 'Conversation not found' }, 404) };
+  if (access === 'class') return { res: c.json({ error: aboveClearance(u) }, 403) };
+  if (access === 'view') noteThreadViewed(u, t);
+  return { t };
+}
+
 router.get('/threads/:id', (c) => {
   const u = c.get('user');
-  const t = S.getThread(c.req.param('id'));
-  // What a person brought in from another assistant is theirs alone: an administrator does not open it here.
-  if (!t || (t.user_id !== u.id && (!can(u, 'admin') || !!t.imported_from))) return c.json({ error: 'Conversation not found' }, 404);
+  const r = readThread(c, c.req.param('id'));
+  if (r.res) return r.res;
+  const t = r.t;
   // Opened by its owner: what it holds now counts as read in the list.
   if (t.user_id === u.id && c.req.query('peek') !== '1' && S.markSeen(t.id)) publish(`user:${u.id}`, 'thread.seen', { id: t.id });
   // A long conversation comes a page at a time (stage 7A): the latest PAGE messages, or everything from
@@ -166,7 +182,7 @@ router.get('/threads/:id', (c) => {
   };
   return c.json({
     thread: t,
-    parent: parent && (parent.user_id === u.id || can(u, 'admin')) ? threadBrief(parent) : null,
+    parent: parent && mayReadThread(u, parent) ? threadBrief(parent) : null,
     sides: S.listSideThreads(t.id).map((x) => ({ id: x.id, title: x.title, updated_at: x.updated_at, last_status: x.last_status })),
     messages,
     from: rows[0]?.seq ?? null,
@@ -334,17 +350,17 @@ router.post('/threads/:id/branch', async (c) => {
 
 // The side chats opened about a conversation, newest first.
 router.get('/threads/:id/sides', (c) => {
-  const u = c.get('user');
-  const t = S.getThread(c.req.param('id'));
-  if (!t || (t.user_id !== u.id && (!can(u, 'admin') || !!t.imported_from))) return c.json({ error: 'Conversation not found' }, 404);
+  const r = readThread(c, c.req.param('id'));
+  if (r.res) return r.res;
+  const t = r.t;
   return c.json({ sides: S.listSideThreads(t.id).map((x) => ({ id: x.id, title: x.title, updated_at: x.updated_at, last_status: x.last_status })) });
 });
 
 // What a conversation has gathered: what the person attached (its parent's files too) and the sources its answers used.
 router.get('/threads/:id/files', (c) => {
-  const u = c.get('user');
-  const t = S.getThread(c.req.param('id'));
-  if (!t || (t.user_id !== u.id && (!can(u, 'admin') || !!t.imported_from))) return c.json({ error: 'Conversation not found' }, 404);
+  const r = readThread(c, c.req.param('id'));
+  if (r.res) return r.res;
+  const t = r.t;
   const attachments = threadAttachments(t.id)
     .filter((a) => a.user_id === t.user_id && !!a.message_id)
     .map(attachmentBrief)

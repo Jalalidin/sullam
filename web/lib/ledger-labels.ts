@@ -43,6 +43,7 @@ const EXACT: Record<string, Words> = {
   'processing.signed': { en: 'Privacy records signed off', ar: 'اعتماد سجلات الخصوصية' },
   'processing.exported': { en: 'Privacy records exported', ar: 'تصدير سجلات الخصوصية' },
   'thread.deleted': { en: 'A chat deleted', ar: 'حذف محادثة' },
+  'thread.viewed': { en: 'Someone else’s chat opened', ar: 'فتح محادثة شخص آخر' },
   'chats.imported': { en: 'Chats brought in from another assistant', ar: 'إحضار محادثات من مساعد آخر' },
   'chats.import_removed': { en: 'Brought-in chats removed', ar: 'إزالة محادثات مُحضَرة' },
   'chats.exported': { en: 'Chats downloaded', ar: 'تنزيل المحادثات' },
