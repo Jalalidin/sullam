@@ -803,6 +803,18 @@ const has = (u: { id: string }) => ({
   run('DELETE FROM api_tokens WHERE id IN (?, ?)', running.id, program.id);
 }
 
+// ---- a sign-in that arrived over https gets a Secure cookie (#199) ---------------------------------------------
+{
+  const cookieOf = async (url: string, headers: Record<string, string> = {}) => {
+    const r = await k.app.fetch(new Request(url, { method: 'POST', headers: { 'content-type': 'application/json', ...headers }, body: JSON.stringify({ userId: 'u_sara' }) }));
+    return r.headers.get('set-cookie') || '';
+  };
+  const direct = await cookieOf('https://sullam.example.test/api/auth/demo');
+  const proxied = await cookieOf('http://127.0.0.1/api/auth/demo', { 'x-forwarded-proto': 'https' });
+  const plain = await cookieOf('http://127.0.0.1/api/auth/demo');
+  check('a sign-in over https, straight or through a proxy that says so, gets a Secure cookie; one over plain http does not', /;\s*Secure/i.test(direct) && /;\s*Secure/i.test(proxied) && /sullam_session=/.test(plain) && !/;\s*Secure/i.test(plain), { direct, proxied, plain });
+}
+
 // ---- a person sees and ends the tokens that act as them (#202) -------------------------------------------------
 {
   const { tokenAuth } = await import('../server/integrations/store.ts');

@@ -6,7 +6,7 @@ import { Hono } from 'hono';
 import { requireUser, getUserById, type AppEnv } from '../auth.ts';
 import { can, principals, RUNG_LABEL, type Rung } from '../policy.ts';
 import { listLedger, record, verifyChain } from '../ledger.ts';
-import { alwaysAllowed, isAlwaysAllowed, ladderView, LADDER, orgRules, orgRulesRev, rungOf, setAlwaysAllowed, setLadder, setOrgRules, setOrgRulesIf, type LadderId, type OrgRule, grantTool, storedGrant } from './always.ts';
+import { alwaysAllowed, isAlwaysAllowed, ladderView, LADDER, orgNever, orgRules, orgRulesRev, rungOf, setAlwaysAllowed, setLadder, setOrgRules, setOrgRulesIf, switchedOff, type LadderId, type OrgRule, grantTool, storedGrant } from './always.ts';
 import { listGrants } from '../folders/store.ts';
 import { startJob } from './api.ts';
 import { aboveClearance, listedTitle, mayReadThread, noteThreadViewed, ownLocked, threadAccess } from './threadAccess.ts';
@@ -286,7 +286,9 @@ router.post('/messages/:id/rate', async (c) => {
 // written once. A tool counts when this workspace has it and the person has something for it to work on.
 router.get('/capabilities', (c) => {
   const u = c.get('user');
-  const usable = listTools((t) => (!t.available || t.available()) && (!t.usable || t.usable(u)));
+  const present = listTools((t) => (!t.available || t.available()) && (!t.usable || t.usable(u)));
+  // What the organisation says "never" to is off, and the row says so (#791).
+  const usable = present.filter((t) => !orgNever(t.name));
   const has = (n: string) => usable.some((t) => t.name === n);
   let model: { name: string; plan: boolean } | null = null;
   try {
@@ -317,6 +319,7 @@ router.get('/capabilities', (c) => {
       memory: has('remember'),
       reminders: has('set_reminder'),
     },
+    orgOff: switchedOff({ web: 'web_search', browser: 'browser_open', folders: 'list_folder', code: 'run_code', files: 'create_file', library: 'search_knowledge', memory: 'remember', reminders: 'set_reminder' }, (n) => present.some((t) => t.name === n)),
     connectors: servers,
     agents: outside,
     skills: skillsFor(u).filter((k) => k.enabled).map((k) => k.name).slice(0, 12),
