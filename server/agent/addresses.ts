@@ -16,6 +16,16 @@ CREATE INDEX known_addresses_thread ON known_addresses(thread_id, url);`,
 const URL_RE = /\bhttps?:\/\/[^\s"'<>()[\]{}`]+/gi;
 
 /** One form for an address: lower-case scheme and host, no "www.", no fragment, no trailing slash or punctuation. */
+/**
+ * The mail address in a sender or recipient written as "Name <address>": the last part in angle brackets,
+ * since a display name may itself hold an address in brackets ("CFO <a@b>" <c@d> is from c@d), as Mail on
+ * the Mac and the mail reader write it. Lower case; the whole text when there are no brackets.
+ */
+export function mailAddress(from: string): string {
+  const all = [...String(from || '').matchAll(/<([^<>]+)>/g)];
+  return (all.length ? all[all.length - 1][1] : String(from || '')).trim().toLowerCase();
+}
+
 export function addressKey(raw: string): string | null {
   const s = String(raw || '')
     .trim()
