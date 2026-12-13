@@ -18,6 +18,8 @@
 //   it was asked in; marking it lower asks why and is written to the activity record as a lowering; filing it
 //   into the Library keeps its class and, above Internal, files it for the person alone unless they choose.
 // Usage: SULLAM_DEMO_FAST=1 node --import tsx scripts/clearance-check.mts
+import fs from 'node:fs';
+import path from 'node:path';
 import { bootKit } from './kit.mts';
 
 const k = await bootKit();
@@ -330,6 +332,40 @@ const open = async (user: string, topics: string) => {
     const mine = await raw('u_approve_low', 'GET', '/api/approvals?status=pending');
     check('a step waiting for a person is still on that person’s own list', (mine.body?.approvals || []).length === 3, mine.body?.approvals?.length);
   }
+}
+
+// ---- what the Library's numbers are worked out from ----------------------------------------------------------
+// How well a passage covers a question, and the meaning score, weigh each word by how rare it is. Only documents
+// the person may see count towards that, so a document they may not see moves none of their numbers.
+{
+  const { ingest } = await import('../server/kb/ingest.ts');
+  const { invalidate } = await import('../server/kb/store.ts');
+  const { afterIngest } = await import('../server/kb/search.ts');
+  const dir = fs.mkdtempSync(path.join(k.dir, 'kb-stats-'));
+  const add = async (name: string, title: string, text: string, classification: any, acl: string[], by: string) => {
+    const file = path.join(dir, name);
+    fs.writeFileSync(file, text);
+    const d = await ingest({ title, collection: 'Check statistics', lang: 'en', classification, acl, source: 'upload', file, fileName: name, createdBy: by });
+    invalidate();
+    afterIngest();
+    return d;
+  };
+  await add('stats-note.txt', 'Statistics public note', 'Marrowfield is the public item.', 'public', [], SARA);
+  const look = async (u: string) => {
+    const r = await raw(u, 'POST', '/api/library/search', { q: 'quillonet marrowfield' });
+    const hit = (r.body?.results || []).find((x: any) => x.doc?.title === 'Statistics public note' || x.title === 'Statistics public note');
+    return { answered: r.body?.answered, coverage: hit?.why?.coverage, vector: hit?.why?.vector, found: !!hit, titles: (r.body?.results || []).map((x: any) => x.doc?.title || x.title) };
+  };
+  const before = await look(SARA);
+  const para = (n: number) => `Section ${n}. The quillonet register for the eastern yards lists every crane, its last inspection and the crew that signed it off. ` + 'Each entry is checked against the site diary before the weekly meeting, and any gap is sent back to the yard supervisor within two working days. '.repeat(3);
+  await add('stats-secret.txt', 'Statistics restricted register', Array.from({ length: 15 }, (_, i) => para(i + 1)).join('\n\n'), 'secret', [`user:${AISHA}`], AISHA);
+  const after = await look(SARA);
+  check('a Library search finds the visible passage', before.found && after.found, { before, after });
+  check('a document the person may not see does not change how well a visible passage covers their question, or whether it answers it', before.coverage === after.coverage && before.answered === after.answered, { before, after });
+  check('… nor its meaning score', before.vector === after.vector, { before: before.vector, after: after.vector });
+  check('… and is not among their results', !after.titles.includes('Statistics restricted register'), after.titles);
+  const aisha = await look(AISHA);
+  check('the person who may see it has it counted', aisha.titles.includes('Statistics restricted register') && aisha.coverage !== after.coverage, aisha);
 }
 
 // ---- a desk's reviews, edits, lessons and letters ------------------------------------------------------------
