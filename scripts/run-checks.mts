@@ -97,6 +97,7 @@ const STEPS: Step[] = [
   check('origin-check'),
   check('route-access-check'),
   check('people-check'),
+  check('setup-check'),
   check('identity-check'),
   check('clearance-check'),
   check('push-check'),
