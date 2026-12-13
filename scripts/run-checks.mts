@@ -116,6 +116,7 @@ const STEPS: Step[] = [
   check('mode-check', { mac: true }),
   check('meeting-check'),
   check('project-check'),
+  check('kb-answer-check'),
   check('backup-check'),
   check('import-check'),
   check('ocr-check'),
