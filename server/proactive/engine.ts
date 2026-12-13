@@ -100,7 +100,7 @@ export function runCheck(id: string, o: { dry?: boolean; today?: string; manual?
   }
   if (o.dry) return { check: id, ran: true, result };
   const created = store(row.def, result, s);
-  saveLastRun(id, { at, looked: result.looked, found: result.found.length, quiet: result.quiet.slice(0, 60) });
+  saveLastRun(id, { at, looked: result.looked, found: result.found.length, quiet: result.quiet.slice(0, 60), ...(result.cut ? { cut: result.cut } : {}) });
   return { check: id, ran: true, result, created };
 }
 
