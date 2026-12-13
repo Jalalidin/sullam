@@ -512,12 +512,16 @@ button.rev-cite:hover span { text-decoration: underline; text-underline-offset: 
 .doc-title { display: flex; justify-content: space-between; align-items: baseline; gap: 16px; flex-wrap: wrap; }
 .doc-title h1 { margin: 0; font: 650 var(--fs-display)/1.15 var(--display); letter-spacing: var(--display-track); color: var(--accent-text); }
 .doc-title h1[dir="rtl"] { font-family: "IBM Plex Sans Arabic", var(--display); letter-spacing: 0; }
-.doc-sheet.ar .doc-title { justify-content: flex-end; }
 .doc-meta { display: grid; grid-template-columns: repeat(3, 1fr); gap: 0; margin: 0; border: 1px solid var(--line); border-radius: var(--r-s); overflow: hidden; }
 .doc-meta > div { padding: 8px 12px; border-inline-end: 1px solid var(--line); }
 .doc-meta > div:last-child { border-inline-end: 0; }
 .doc-meta dt { font-size: var(--fs-small); color: var(--ink-3); }
 .doc-meta dd { margin: 2px 0 0; font-size: var(--fs-body); font-weight: 600; font-variant-numeric: tabular-nums; }
+.doc-sheet [lang="ar"] { font-family: "IBM Plex Sans Arabic", var(--body); }
+.doc-sep { color: var(--ink-3); }
+.doc-dates > span { display: block; }
+.doc-dates > .doc-draft { margin-block-start: 2px; font-size: var(--fs-small); font-weight: 500; color: var(--attention-ink); }
+.doc-reprint { margin: 0; display: flex; justify-content: space-between; flex-wrap: wrap; gap: 4px 16px; font-size: var(--fs-small); color: var(--ink-3); }
 .doc-body { display: grid; grid-template-columns: 1fr 1fr; gap: 28px; flex: 1; }
 .doc-sheet.en .doc-body, .doc-sheet.ar .doc-body { grid-template-columns: 1fr; }
 .doc-col { font-size: var(--fs-body); line-height: 1.6; min-inline-size: 0; }

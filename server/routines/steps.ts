@@ -296,12 +296,15 @@ function recipients(to: string | undefined, ctx: StepCtx, fallback: 'assignee' |
   return { users, note };
 }
 
-/** A template filled for a record exactly as a workflow would, before any desk lessons (used to test them). */
-export function templateLetter(template: string, rec: RecordRow, owner: User) {
+/**
+ * A template filled for a record exactly as a workflow would, before any desk lessons (used to test them).
+ * `at` dates it: a printed document's copies keep the date of its original (issue 740).
+ */
+export function templateLetter(template: string, rec: RecordRow, owner: User, at?: Date) {
   const tpl = getTemplate(template);
   if (!tpl) return null;
   const ent = entityFor(rec.module, rec.entity);
-  const vars = { en: messageVars(rec, ent, 'en', owner), ar: messageVars(rec, ent, 'ar', owner) };
+  const vars = { en: messageVars(rec, ent, 'en', owner, {}, at), ar: messageVars(rec, ent, 'ar', owner, {}, at) };
   const en = letterText(tpl.en || tpl.ar || '', vars.en, 'en');
   const ar = letterText(tpl.ar || tpl.en || '', vars.ar, 'ar');
   return { title: tpl.title, en: en.text, ar: ar.text, approver: (vars.en.approver_id as string | undefined) || null, awaitingApproval: en.pending || ar.pending };
@@ -344,7 +347,7 @@ export function letterText(text: string, vars: Record<string, any>, lang: Lang) 
 
 /** Values for {{placeholders}}: every field formatted for the reader, plus dates and names. Earlier steps'
  * answers (run variables) come first, so a field of the same name wins; bilingual ones read in `lang`. */
-function messageVars(rec: RecordRow | null, ent: EntityDef | undefined, lang: Lang, owner: User, runVars: Record<string, any> = {}) {
+function messageVars(rec: RecordRow | null, ent: EntityDef | undefined, lang: Lang, owner: User, runVars: Record<string, any> = {}, at = new Date()) {
   const out: Record<string, any> = {};
   for (const [k, v] of Object.entries(runVars)) out[k] = v && typeof v === 'object' && 'en' in v && typeof v.en === 'string' ? (lang === 'ar' && v.ar) || v.en : v;
   if (rec) {
@@ -369,9 +372,9 @@ function messageVars(rec: RecordRow | null, ent: EntityDef | undefined, lang: La
     const role = who.roles.map((r) => ROLE_INFO[r]).find(Boolean);
     out.approver_title = (lang === 'ar' ? who.title_ar || who.title : who.title) || (role ? role[lang] : '');
   }
-  out.date = longDate(new Date(), lang);
-  out.respond_by = longDate(addWorkingDays(new Date(), RESPOND_WORKING_DAYS), lang);
-  out.today = new Date().toISOString().slice(0, 10);
+  out.date = longDate(at, lang);
+  out.respond_by = longDate(addWorkingDays(at, RESPOND_WORKING_DAYS), lang);
+  out.today = at.toISOString().slice(0, 10);
   return out;
 }
 

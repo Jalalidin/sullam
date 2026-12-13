@@ -44,6 +44,8 @@ async function seedCore(pack: Pack) {
     ...(m.theme?.accent ? { accent: String(m.theme.accent).toLowerCase() } : {}),
     logoText: m.theme?.logoText || '',
     showPoweredBy: true,
+    // A bilingual letter's Arabic column: on the right unless the pack says left (issue 742).
+    letterArabicSide: m.theme?.letterArabicSide === 'left' ? 'left' : 'right',
   });
   setSetting('examples', examplesOf(m));
   setSetting('emergency_stop', { active: false });
