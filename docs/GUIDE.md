@@ -320,7 +320,9 @@ and how to grow this into a vector database.
   writes a short Python or JavaScript program and runs it on your computer in a closed box: no
   internet, it sees only its own folder, and it stops after a minute unless it asks for longer. It
   shows you the program first; **Always allow** stops the asking, and Settings → Tools and access
-  turns that back. What the program writes comes back as files under the answer.
+  turns that back. What the program writes comes back as files under the answer. In a conversation
+  that has read text from outside (a web page, a connected app), Sullam asks again even where you
+  chose Always allow, and the card says what was read.
 - **Connectors on this computer.** In the desktop app, **Settings → Connections → Add** takes a
   connector that runs on your computer (an MCP server started by a command such as `npx -y <package>`)
   or one on the web. Paste the JSON block from its instructions, or type the command and its

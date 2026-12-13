@@ -1786,6 +1786,7 @@ export async function startChatJob(input: StartJobInput): Promise<StartedJob> {
     mandate,
     background: input.background || task ? 1 : 0,
   });
+  for (const src of input.outside || []) markOutside(job, src);
   if (carry?.plan?.steps?.length) job = S.updateJob(job.id, { plan: { steps: carry.plan.steps, ...(carry.plan.doneWhen?.length ? { doneWhen: carry.plan.doneWhen } : {}) } });
   const history = threadHistory(thread.id, job.id);
   const skills = input.mandate?.skills?.map(({ id, slug, name, icon }) => ({ id, slug, name, icon }));

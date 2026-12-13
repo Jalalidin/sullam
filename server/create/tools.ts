@@ -46,7 +46,7 @@ export function registerCreateTools() {
       },
       required: ['name'],
     },
-    risk: 'read',
+    risk: 'own',
     source: 'core',
     preview: (a) => `Make ${String(a?.name || 'a file')}`,
     handler: async (args, ctx) => {

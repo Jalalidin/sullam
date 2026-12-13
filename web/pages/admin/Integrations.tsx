@@ -66,6 +66,15 @@ const PERSONAL_RISK_TEXT: RiskText = {
   write: { label: { en: 'Makes changes', ar: 'يُجري تغييرات' }, text: { en: 'Changes something on this computer or in your accounts. Asks you first.', ar: 'يغيّر شيئًا على هذا الجهاز أو في حساباتك، ويسألك أولًا.' }, tone: 'attention' },
   external: { label: { en: 'Sends outside', ar: 'يُرسل إلى الخارج' }, text: { en: 'Sends or posts something to other people. Asks you first.', ar: 'يرسل شيئًا أو ينشره لأشخاص آخرين، ويسألك أولًا.' }, tone: 'danger' },
 };
+/**
+ * A tool of Sullam's own that saves or starts something inside Sullam (a reminder, a file, a note). Shown in
+ * the list of what outside agents see; not a level an administrator can pick for a connector.
+ */
+const OWN_RISK: RiskText[string] = {
+  label: { en: 'Saves in Sullam', ar: 'يحفظ في سُلّم' },
+  text: { en: 'Saves or starts something inside Sullam itself, such as a reminder or a file. An outside agent cannot run it directly.', ar: 'يحفظ شيئًا داخل سُلّم نفسه أو يبدؤه، كتذكير أو ملف. لا يستطيع وكيل خارجي تشغيله مباشرة.' },
+  tone: 'info',
+};
 function useRiskText(): RiskText {
   const { me } = useSession();
   return me?.workspace?.kind === 'personal' ? PERSONAL_RISK_TEXT : RISK_TEXT;
@@ -502,9 +511,9 @@ export function Integrations() {
                             <Badge tone="accent" icon="badge-check">
                               {t('Sullam', 'سُلّم')}
                             </Badge>
-                          ) : riskText[x.risk] ? (
-                            <Badge tone={riskText[x.risk].tone} title={tx(riskText[x.risk].text)}>
-                              {tx(riskText[x.risk].label)}
+                          ) : x.risk === 'own' || riskText[x.risk] ? (
+                            <Badge tone={(x.risk === 'own' ? OWN_RISK : riskText[x.risk]).tone} title={tx((x.risk === 'own' ? OWN_RISK : riskText[x.risk]).text)}>
+                              {tx((x.risk === 'own' ? OWN_RISK : riskText[x.risk]).label)}
                             </Badge>
                           ) : (
                             <Badge>{x.risk}</Badge>

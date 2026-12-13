@@ -178,7 +178,7 @@ export function registerAgentTools() {
       },
       required: ['agent', 'request'],
     },
-    risk: 'read',
+    risk: 'own',
     source: 'core',
     preview: (a) => `Hand to ${clip(a?.agent, 40)}: ${clip(a?.title || a?.request, 70)}`,
     handler: async (args, ctx) => {

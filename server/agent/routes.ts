@@ -1,11 +1,12 @@
 // HTTP API for conversations, jobs, approvals and questions.
-import { outsideInThread, outsideSources } from './outside.ts';
+import { outsideSources } from './outside.ts';
+import { mayGrant } from './decisions.ts';
 import { plainError } from '../errors.ts';
 import { Hono } from 'hono';
 import { requireUser, getUserById, type AppEnv } from '../auth.ts';
 import { can, principals, RUNG_LABEL, type Rung } from '../policy.ts';
 import { listLedger, record, verifyChain } from '../ledger.ts';
-import { alwaysAllowed, isAlwaysAllowed, ladderView, LADDER, orgRules, orgRulesRev, rungOf, setAlwaysAllowed, setLadder, setOrgRules, setOrgRulesIf, type LadderId, type OrgRule, MAC_ACTING } from './always.ts';
+import { alwaysAllowed, isAlwaysAllowed, ladderView, LADDER, orgRules, orgRulesRev, rungOf, setAlwaysAllowed, setLadder, setOrgRules, setOrgRulesIf, type LadderId, type OrgRule, grantTool } from './always.ts';
 import { listGrants } from '../folders/store.ts';
 import { startJob } from './api.ts';
 import { BusyError, canViewJob, decideApproval, jobBrief, jobSettled, stopJob, isLive, mayDecide, noteTap, partialText, partialThought, partialTurn, placeOf, queueFor, sendQueuedNow, suggestNext, withdrawQueued } from './harness.ts';
@@ -49,13 +50,12 @@ const SCREEN_TOOLS = new Set(['screen_read', 'screen_act']);
  */
 /** The place an approval's action touches, when "Always allow" there can be offered (not for sending outside). */
 /** No standing grant is offered from a conversation that read outside text (stage 13). */
-const readOutsideText = (a: { job_id?: string; tool?: string }) => {
-  if (!a.tool || !MAC_ACTING.has(a.tool)) return false;
-  const j = a.job_id ? S.getJob(a.job_id) : null;
-  return !!j && outsideInThread(j.thread_id, j.id);
+const readOutsideText = (a: { job_id?: string; tool?: string }, kind: 'tool' | 'place' = 'tool') => {
+  const j = a.tool && a.job_id ? S.getJob(a.job_id) : null;
+  return !!j && !mayGrant(j, a.tool!, kind);
 };
 function offerPlace(u: any, a: { status: string; assignee: string; tool: string; args: any; job_id?: string }) {
-  if (a.status !== 'pending' || a.assignee !== `user:${u.id}` || rungOf(a.tool) === 'send_outside' || readOutsideText(a)) return null;
+  if (a.status !== 'pending' || a.assignee !== `user:${u.id}` || rungOf(a.tool) === 'send_outside' || readOutsideText(a, 'place')) return null;
   const p = placeOf(a.tool, a.args, u);
   return p && !isAlwaysAllowed(u.id, a.tool, p) ? p.label : null;
 }
@@ -674,7 +674,7 @@ const alwaysView = (userId: string) => ({
     .map((name) => {
       const [base, rest] = name.split('#');
       const m = rest?.match(/^(site|folder):(.+)$/);
-      const t = base.startsWith('@') ? null : getTool(base);
+      const t = base.startsWith('@') ? null : grantTool(base);
       const title = base.startsWith('@') ? ROW_TITLE[base.slice(1)] || { en: base, ar: base } : t?.title || { en: base, ar: base };
       return { name, title, source: t?.source || null, available: base.startsWith('@') || !!t, ...(m ? { place: placeLabel(userId, m[1], m[2]) } : {}) };
     }),

@@ -4,7 +4,8 @@
 // tool snapshot and the session opens (or the program starts) on first use.
 import crypto from 'node:crypto';
 import { config, APP_VERSION } from '../config.ts';
-import { registerTool, unregisterTools, type ToolContext, type ToolResult } from '../agent/tools.ts';
+import { listTools, registerTool, unregisterTools, type ToolContext, type ToolResult } from '../agent/tools.ts';
+import { adoptGrants } from '../agent/always.ts';
 import { cutText } from '../agent/text.ts';
 import { now } from '../db.ts';
 import type { Risk } from '../policy.ts';
@@ -223,6 +224,13 @@ export function localToolName(server: McpServer, remote: string) {
 }
 
 /**
+ * What "Always allow" for one of a server's tools is stored under: the server's id and the server's own
+ * name for the tool. The name the model sees is built from the server's display name, which another server
+ * can come to share; the id cannot be shared.
+ */
+export const grantFor = (server: Pick<McpServer, 'id'>, remote: string) => `mcp:${server.id}:${remote}`;
+
+/**
  * Risk of a remote tool. Servers outside the client's network always use the admin's setting,
  * because every call sends data out. A server on the client's own network may mark tools read-only.
  */
@@ -336,6 +344,8 @@ function registerServerTools(server: McpServer) {
       moduleId: `mcp:${server.id}`,
       // The person may stop being asked about one connector tool ("Always allow"); Settings lists them.
       remember: true,
+      // That permission is for this server's tool, whatever name it has here (server/agent/always.ts).
+      grant: grantFor(server, rt.name),
       preview: () => (local ? `Use ${label} with ${server.name}.` : `Use ${label} on ${server.name}${risk === 'read' ? '' : ' (outside Sullam)'}.`),
       handler: (args, ctx) => callRemote(server.id, rt.name, args, ctx),
     });
@@ -539,6 +549,8 @@ export function refreshServer(id: string) {
 export function startClient() {
   try {
     for (const s of listServers()) if (s.enabled) registerServerTools(s);
+    // Once: "Always allow" kept under a connector tool's name moves to that tool's server (always.ts).
+    adoptGrants(new Map(listTools((t) => t.source === 'mcp' && !!t.grant).map((t) => [t.name, t.grant!])));
   } catch {
     /* tables not ready */
   }
