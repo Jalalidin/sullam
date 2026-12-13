@@ -5,6 +5,7 @@ import { plainError } from '../errors.ts';
 import { Hono, type Context } from 'hono';
 import { config, DATA_CLASSES, classRank, type DataClass } from '../config.ts';
 import { getUserById, newApiToken, requirePerm, type AppEnv } from '../auth.ts';
+import { refuseAndRecord } from '../admin/access.ts';
 import { RUNG_LABEL, type Risk } from '../policy.ts';
 import { record } from '../ledger.ts';
 import { dropGrantsFor } from '../agent/always.ts';
@@ -208,6 +209,9 @@ export function integrationRoutes() {
       if (!scopes.length || scopes.some((s) => !TOKEN_SCOPES.includes(s))) throw new BadRequest('Scopes must be mcp and/or a2a.');
       const owner = getUserById(str(b.userId, 80) || me.id);
       if (!owner) throw new BadRequest('No such person.');
+      // A token acts as its person, so it is made only for someone the administrator may act on.
+      const above = refuseAndRecord(me, owner, 'create an API token acting as');
+      if (above) return c.json(above, 403);
       const { id, token } = newApiToken(owner.id, name, scopes);
       changed(me.id, 'integrations.token.created', id, `Created API token "${name}" acting as ${owner.name} (${scopes.join(', ')}).`, { owner: owner.id, scopes });
       return c.json({ id, token, token_shown_once: true, tokens: listTokens() });
