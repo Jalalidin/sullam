@@ -4,7 +4,7 @@
 import { useRef, useState, type ReactNode } from 'react';
 import { api, useApi, useEvents } from '../../lib/api.ts';
 import { useI18n, textLang } from '../../lib/i18n.tsx';
-import { Link, navigate } from '../../lib/router.tsx';
+import { askNow, Link, navigate } from '../../lib/router.tsx';
 import { openJob } from '../../shell/panel.ts';
 import { Avatar, Badge, Cls, CopyButton, Empty, Icon, Loading, RelTime, Spinner, closeSheet, confirmDialog, cx, openSheet, toast, toastError } from '../../ui/index.tsx';
 import { MatchCard } from './Import.tsx';
@@ -886,7 +886,7 @@ export function RecordPage({ id }: { id: string }) {
 
   const actions: ReactNode = (
     <>
-      <button className="btn primary" onClick={() => navigate(`/?prompt=${encodeURIComponent(prompt)}&send=1`)}>
+      <button className="btn primary" onClick={() => askNow(prompt)}>
         <Icon name="sparkles" />
         {t('Ask Sullam about this record', 'اسأل سُلّم عن هذا السجل')}
       </button>

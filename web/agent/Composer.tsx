@@ -10,7 +10,7 @@ import { useEffect, useImperativeHandle, useRef, useState, type ClipboardEvent, 
 import { contextNote } from '../lib/embed.ts';
 import { api, ApiError, hub, useApi, useEvents } from '../lib/api.ts';
 import { useI18n } from '../lib/i18n.tsx';
-import { navigate } from '../lib/router.tsx';
+import { navigate, sendDone } from '../lib/router.tsx';
 import { useSession } from '../lib/session.tsx';
 import { desktop, inQuick } from '../lib/desktop.ts';
 import { useWorkMode } from '../shell/workMode.ts';
@@ -617,11 +617,12 @@ export function Composer({
     return () => clearTimeout(timer);
   }, [stopping, externalBusy]);
 
-  // ?prompt=…&send=1 from starters and other pages.
+  // A request a click inside Sullam asked to send (askNow in lib/router.tsx), never one from the address alone.
   const sentOnce = useRef(false);
   useEffect(() => {
     if (autoSend && initial && !sentOnce.current && desks.data && models.data) {
       sentOnce.current = true;
+      sendDone();
       send(initial);
     }
     // eslint-disable-next-line react-hooks/exhaustive-deps

@@ -1,7 +1,7 @@
 // Sullam inside another system's page: a slim bar (what is on screen, a new question, close) and a
 // start view with one composer. Conversations use the same page as everywhere else.
 import { useI18n } from '../lib/i18n.tsx';
-import { navigate, useRoute } from '../lib/router.tsx';
+import { askNow, navigate, sendAsked, useRoute } from '../lib/router.tsx';
 import { closeEmbed, useEmbedContext } from '../lib/embed.ts';
 import { Icon, Mark } from '../ui/index.tsx';
 import { Composer } from '../agent/Composer.tsx';
@@ -64,10 +64,10 @@ function EmbedComposer({ ideas }: { ideas: string[] }) {
   const prompt = route.query.get('prompt');
   return (
     <>
-      <Composer key={prompt || 'embed'} talk={false} autoFocus initial={prompt || undefined} autoSend={route.query.get('send') === '1'} compact onSent={(r) => navigate(`/chat/${r.threadId}`, { replace: !!prompt })} />
+      <Composer key={prompt || 'embed'} talk={false} autoFocus initial={prompt || undefined} autoSend={sendAsked(prompt)} compact onSent={(r) => navigate(`/chat/${r.threadId}`, { replace: !!prompt })} />
       <div className="embed-ideas">
         {ideas.map((s) => (
-          <button key={s} className="home-pill" onClick={() => navigate(`/?prompt=${encodeURIComponent(s)}&send=1`)}>
+          <button key={s} className="home-pill" onClick={() => askNow(s)}>
             {s}
           </button>
         ))}
