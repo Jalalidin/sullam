@@ -7,11 +7,14 @@ import { get } from '../db.ts';
 import { publish, registerTopicGuard } from '../events.ts';
 import { record as ledger } from '../ledger.ts';
 import { isService } from '../policy.ts';
-import { setMemoryResolver } from '../agent/harness.ts';
+import { jobDataClass, setMemoryResolver } from '../agent/harness.ts';
+import type { ToolContext } from '../agent/tools.ts';
+import { className, highestClass, ownCleared } from '../agent/clearance.ts';
+import { classRank } from '../config.ts';
 import { registerTool } from '../agent/tools.ts';
 import { startDream } from './dream.ts';
 import { memoryRouter } from './routes.ts';
-import { KINDS, LIMITS, SHARED, alike, duplicateScore, countAgentNotes, countNotes, findNote, forgetNote, getPrefs, handleOf, insertNote, lastDream, listAgentNotes, listNotes, listPending, looksSecret, memoryBlock, notesAbout, openDream, ownersWithActivity, notesToRank, purgeRetired, relatedNotes, tidy, touchNote, wasForgotten, type Kind } from './store.ts';
+import { KINDS, LIMITS, SHARED, alike, duplicateScore, countAgentNotes, countNotes, findNote, forgetNote, getPrefs, handleOf, insertNote, lastDream, listAgentNotes, listNotes, listPending, looksSecret, memoryBlock, notesAbout, openDream, ownersWithActivity, notesToRank, purgeRetired, relatedNotes, tidy, touchNote, wasForgotten, type Kind, noteReadable, type Memory } from './store.ts';
 import { prepareHint, type MemoryHint } from './meaning.ts';
 import { refusalFor } from './special.ts';
 import { agentFor } from '../resident/agents.ts';
@@ -33,6 +36,14 @@ function writer(ctx: { user: { id: string }; jobId?: string | null; threadId?: s
   const unattended = !!ctx.jobId && get<{ origin: string }>('SELECT origin FROM jobs WHERE id = ?', ctx.jobId)?.origin === 'routine';
   return { agent, outside, proposes, unattended };
 }
+
+/** Which notes this work may read or name: at or below its class, within the person's clearance (noteReadable). */
+function readableHere(ctx: ToolContext) {
+  const at = jobDataClass(ctx);
+  return { at, ok: (m: Memory) => noteReadable(m, at, ctx.user.clearance) };
+}
+/** Said when a note is kept above Internal: where it will be read. */
+const keptAt = (c: string) => (c === 'internal' || c === 'public' ? '' : ` It is kept as ${className(c as any)}: only ${className(c as any)} work reads it.`);
 
 function registerMemoryTools() {
   registerTool({
@@ -65,7 +76,9 @@ function registerMemoryTools() {
       if (wasForgotten(ctx.user.id, text)) return { content: 'Not saved: the person had this forgotten. Do not save it again unless they ask you to now, in their own words; then they can add it on the Memory page.', isError: true };
       const { agent, outside, proposes, unattended } = writer(ctx);
       const own = args?.about === 'my_work';
-      const list = own ? listAgentNotes(ctx.user.id, agent.id) : listNotes(ctx.user.id);
+      // A note takes the class of the work that saves it; only notes this work may read are compared or named.
+      const { at, ok } = readableHere(ctx);
+      const list = (own ? listAgentNotes(ctx.user.id, agent.id) : listNotes(ctx.user.id)).filter(ok);
       const same = list.find((n) => duplicateScore(n.text, text) >= 0.8);
       if (same) {
         touchNote(same.id);
@@ -87,13 +100,18 @@ function registerMemoryTools() {
       // Kept beside a related note (keep_both): said in the result, so the person hears both are kept.
       const beside = near.length ? ` Kept beside a related note: "${near[0].text}".` : '';
       const kind = (KINDS as readonly string[]).includes(args?.kind) ? (args.kind as Kind) : undefined;
-      // Notes that must wait: they are kept, not read, until the person says yes on the Memory page.
-      if (outside || unattended || (proposes && !own)) {
+      const dataClass = highestClass([at, replaces ? list.find((n) => n.id === replaces)?.data_class : null]);
+      // Notes that must wait: they are kept, not read, until the person says yes on the Memory page. A note from
+      // work above Internal waits too, so the person sees what of that work goes into memory, and at which class.
+      const above = classRank(dataClass) > classRank('internal');
+      if (outside || unattended || above || (proposes && !own)) {
         if (listPending(ctx.user.id).length >= LIMITS.pending) return { content: 'Too many notes are already waiting for the person. Tell them to look at Memory, under "To review".', isError: true };
-        const m = insertNote({ userId: ctx.user.id, kind, text, source: 'agent', threadId: ctx.threadId, jobId: ctx.jobId, agentId: own ? agent.id : null, pending: true, proposedBy: agent.id, replaces });
+        const m = insertNote({ userId: ctx.user.id, kind, text, source: 'agent', threadId: ctx.threadId, jobId: ctx.jobId, agentId: own ? agent.id : null, pending: true, proposedBy: agent.id, replaces, dataClass });
         publish(`user:${ctx.user.id}`, 'memory.changed', { scope: 'personal' });
         return {
-          content: outside
+          content: above && !outside && !unattended
+            ? `Not saved yet: this work is ${className(dataClass)}, so the note waits for the person under Memory, "To review", marked ${className(dataClass)}: "${m.text}". Once kept, only ${className(dataClass)} work reads it. Tell them in one line that it is waiting there for their OK.`
+            : outside
             ? `Not saved yet: this conversation read outside content, so the note waits for the person under Memory, "To review": "${m.text}". Tell them in one line that it is waiting there for their OK.`
             : unattended
               ? `Not saved yet: this is a workflow's run and nobody is in the conversation, so the note waits for the person under Memory, "To review": "${m.text}". Mention it in your report.`
@@ -104,10 +122,10 @@ function registerMemoryTools() {
       }
       const full = own ? countAgentNotes(ctx.user.id, agent.id) >= LIMITS.agentNotes : countNotes(ctx.user.id) >= LIMITS.notes;
       if (full && !replaces) return { content: `Memory is full (${own ? LIMITS.agentNotes : LIMITS.notes} notes). Tell the person to forget some or run a memory review.`, isError: true };
-      const m = insertNote({ userId: ctx.user.id, kind, text, source: 'agent', threadId: ctx.threadId, jobId: ctx.jobId, agentId: own ? agent.id : null, replaces });
+      const m = insertNote({ userId: ctx.user.id, kind, text, source: 'agent', threadId: ctx.threadId, jobId: ctx.jobId, agentId: own ? agent.id : null, replaces, dataClass });
       ledger({ actor: ctx.user.id, actorType: 'agent', action: 'memory.saved', subject: m.id, jobId: ctx.jobId, summary: own ? `${agent.name} kept a note of its own.` : `Sullam saved a note to ${ctx.user.name}'s memory.`, data: { own, replaced: !!replaces } });
       publish(`user:${ctx.user.id}`, 'memory.changed', { scope: 'personal' });
-      return { content: `Saved to memory: "${m.text}"${replaces ? ' (it replaces the older note)' : ''}.${beside} ${own ? 'It is in your own notes.' : 'Tell the person in one short line that you will remember it.'}`, summary: m.text, data: { id: m.id, ...(near.length ? { beside: near[0].id } : {}) } };
+      return { content: `Saved to memory: "${m.text}"${replaces ? ' (it replaces the older note)' : ''}.${keptAt(dataClass)}${beside} ${own ? 'It is in your own notes.' : 'Tell the person in one short line that you will remember it.'}`, summary: m.text, data: { id: m.id, ...(near.length ? { beside: near[0].id } : {}) } };
     },
   });
 
@@ -124,12 +142,17 @@ function registerMemoryTools() {
       if (!getPrefs(ctx.user.id).enabled) return { content: OFF, isError: true };
       const q = String(args?.query || '').trim();
       const agent = agentOfJob(ctx.user.id, ctx.jobId);
-      const all = [...listNotes(ctx.user.id, 'shared'), ...listNotes(ctx.user.id), ...listAgentNotes(ctx.user.id, agent.id)];
+      // Only notes this work may read; those kept at a higher class than the work are counted, never shown.
+      const { ok } = readableHere(ctx);
+      const every = [...listNotes(ctx.user.id, 'shared'), ...listNotes(ctx.user.id), ...listAgentNotes(ctx.user.id, agent.id)];
+      const all = every.filter(ok);
+      const held = every.filter((n) => !ok(n) && ownCleared(ctx.user, n.data_class)).length;
+      const heldLine = held ? `\n(${held} more ${held === 1 ? 'note is' : 'notes are'} kept at a higher class than this work and not read here; the person sees ${held === 1 ? 'it' : 'them'} on the Memory page.)` : '';
       const hits = q ? notesAbout(all, q) : all;
       const list = hits.slice(0, 20);
-      if (!list.length) return { content: q ? `Nothing in memory about “${q}”.` : 'Memory is empty.', summary: 'Nothing found', data: { notes: [] } };
+      if (!list.length) return { content: (q ? `Nothing in memory about “${q}”.` : 'Memory is empty.') + heldLine, summary: 'Nothing found', data: { notes: [] } };
       const where = (n: (typeof list)[number]) => (n.scope === 'shared' ? 'shared' : n.agent_id ? 'your own notes' : 'about the person');
-      return { content: list.map((n) => `- ${n.text} (${where(n)}, saved ${n.created_at.slice(0, 10)}, id ${n.id})`).join('\n'), summary: `${list.length} ${list.length === 1 ? 'note' : 'notes'}`, data: { notes: list.map((n) => ({ id: n.id, text: n.text, scope: n.scope, own: !!n.agent_id })) } };
+      return { content: list.map((n) => `- ${n.text} (${where(n)}, saved ${n.created_at.slice(0, 10)}, id ${n.id})`).join('\n') + heldLine, summary: `${list.length} ${list.length === 1 ? 'note' : 'notes'}`, data: { notes: list.map((n) => ({ id: n.id, text: n.text, scope: n.scope, own: !!n.agent_id })) } };
     },
   });
 
@@ -144,7 +167,8 @@ function registerMemoryTools() {
     preview: (a) => `Forget: ${String(a?.about || a?.id || '').slice(0, 80)}`,
     handler: async (args, ctx) => {
       const agent = agentOfJob(ctx.user.id, ctx.jobId);
-      const mine = [...listNotes(ctx.user.id), ...listAgentNotes(ctx.user.id, agent.id)];
+      const { ok } = readableHere(ctx);
+      const mine = [...listNotes(ctx.user.id), ...listAgentNotes(ctx.user.id, agent.id)].filter(ok);
       const about = String(args?.about || '').trim();
       // Forgetting on the word of a page is as bad as remembering on it: with outside content read, the person does it themselves.
       const outside = outsideInThread(ctx.threadId, ctx.jobId);

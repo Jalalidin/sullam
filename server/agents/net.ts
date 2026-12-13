@@ -1,16 +1,16 @@
 // Outbound HTTP for outside agents: egress-checked, time-limited and size-capped, so a misbehaving
 // agent cannot hang a job or fill the server's memory. Tests swap the fetch for app.fetch.
-import { assertEgress } from '../integrations/egress.ts';
+import { assertEgress, egressFetch } from '../integrations/egress.ts';
 import { describeError, FriendlyError, pick } from '../providers/http.ts';
 
 export { pick };
 
 const MAX_BODY = 2_000_000;
 
-let fetchImpl: (url: string, init: RequestInit) => Promise<Response> = (u, i) => fetch(u, i);
+let fetchImpl: (url: string, init: RequestInit) => Promise<Response> = (u, i) => egressFetch(u, i);
 /** Tests only: route outside-agent calls somewhere else (e.g. this Sullam's own app.fetch). */
 export function setAgentFetch(f: ((url: string, init: RequestInit) => Promise<Response>) | null) {
-  fetchImpl = f || ((u, i) => fetch(u, i));
+  fetchImpl = f || ((u, i) => egressFetch(u, i));
 }
 
 /** Reads at most MAX_BODY bytes; a longer body is cut, never buffered whole. */

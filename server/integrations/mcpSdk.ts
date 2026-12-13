@@ -14,7 +14,7 @@ import { APP_VERSION } from '../config.ts';
 import type { ToolContext } from '../agent/tools.ts';
 import { approveInTool, askInTool, toolProgress } from '../agent/harness.ts';
 import { FriendlyError, describeError } from '../providers/http.ts';
-import { EgressError, assertEgress } from './egress.ts';
+import { EgressError, assertEgress, egressFetch } from './egress.ts';
 import { StdioConn } from './stdio.ts';
 import { SullamOAuth, pendingSignIn } from './mcpAuth.ts';
 import { serverEnv, serverToken, type McpServer, type RemoteTool } from './store.ts';
@@ -176,7 +176,7 @@ export const guardedFetch: FetchLike = async (url, init) => {
   let opts: RequestInit = { ...(init || {}), redirect: 'manual' };
   for (let hop = 0; ; hop++) {
     assertEgress(target);
-    const res = await fetch(target, opts);
+    const res = await egressFetch(target, opts);
     const loc = res.headers.get('location');
     if (res.status < 300 || res.status >= 400 || !loc || hop >= 3) return capReply(res, opts.body);
     await res.body?.cancel().catch(() => {});
