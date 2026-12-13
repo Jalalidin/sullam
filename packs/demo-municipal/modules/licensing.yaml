@@ -42,7 +42,7 @@ entities:
           - { id: warehouse, en: Warehouse, ar: مستودع }
           - { id: food_truck, en: Food truck, ar: عربة طعام متنقلة }
       - { id: applicant_name, type: text, label: { en: Applicant, ar: اسم مقدم الطلب }, required: true, outside: true }
-      - { id: applicant_age, type: number, label: { en: Applicant age, ar: عمر مقدم الطلب } }
+      - { id: applicant_age, type: number, label: { en: Applicant age, ar: عمر مقدم الطلب }, min: 16, max: 120 }
       - { id: applicant_email, type: email, label: { en: Applicant email, ar: البريد الإلكتروني لمقدم الطلب } }
       - id: district
         type: select
@@ -54,7 +54,7 @@ entities:
           - { id: al_nakheel, en: Al Nakheel, ar: النخيل }
           - { id: al_hadaba, en: Al Hadaba, ar: الهضبة }
           - { id: al_rimal, en: Al Rimal, ar: الرمال }
-      - { id: submitted_at, type: date, label: { en: Submitted on, ar: تاريخ التقديم }, required: true }
+      - { id: submitted_at, type: date, label: { en: Submitted on, ar: تاريخ التقديم }, required: true, max: today }
       - { id: lease_expiry, type: date, label: { en: Lease expiry, ar: تاريخ انتهاء عقد الإيجار } }
       - { id: has_site_plan, type: boolean, label: { en: Site plan attached, ar: مخطط الموقع مرفق } }
       - id: civil_defence_cert
@@ -72,7 +72,7 @@ entities:
           - { id: minor_issues, en: Minor issues, ar: ملاحظات بسيطة }
           - { id: fail, en: Fail, ar: غير مطابق }
           - { id: not_done, en: Not done, ar: لم يُجرَ }
-      - { id: fee_aed, type: money, currency: AED, label: { en: Fee, ar: الرسوم } }
+      - { id: fee_aed, type: money, currency: AED, label: { en: Fee, ar: الرسوم }, min: 0, max: 1000000 }
       - { id: fee_waiver_requested, type: boolean, label: { en: Fee waiver requested, ar: طلب إعفاء من الرسوم } }
       - id: waiver_reason
         type: select

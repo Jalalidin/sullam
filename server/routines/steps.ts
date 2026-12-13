@@ -663,7 +663,7 @@ export async function executeStep(s: Step, ctx: StepCtx): Promise<StepOutcome> {
       if (JSON.stringify(rec.data[s.field!] ?? null) === JSON.stringify(s.value ?? null)) return { status: ctx.dry ? 'would' : 'done', summary: { en: `${label('en')} is already ${to('en')}`, ar: `«${label('ar')}» قيمته «${to('ar')}» بالفعل` } };
       if (ctx.dry) {
         if (ent) {
-          const { errors } = validate(rec.module, ent, { [s.field!]: s.value }, true);
+          const { errors } = validate(rec.module, ent, { [s.field!]: s.value }, true, rec.data);
           if (errors.length) throw new StepError(`Would fail: ${errors[0].en}`, `ستفشل: ${errors[0].ar}`);
         }
         return would(`Would set ${label('en')} to ${to('en')} (now ${from('en')})`, `ستعيّن «${label('ar')}» إلى «${to('ar')}» (القيمة الحالية «${from('ar')}»)`);

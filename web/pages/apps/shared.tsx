@@ -32,6 +32,11 @@ export interface FieldDef {
   help?: Bi;
   editors?: string[]; // only these people change it by hand: "user:u_x", "group:g", "role:r"
   notice?: boolean; // a remark, shown on this record and the records that link to it
+  /** Limits the server holds every write to (issue 755); the form stops text at maxLength. */
+  min?: number | string;
+  max?: number | string;
+  maxLength?: number;
+  after?: string;
 }
 
 /** Whether a signed-in person may change a protected field by hand (the server checks again). */

@@ -257,6 +257,10 @@ entities:
       - { id: archive_ref, type: text, editors: [user:u_khalid, group:licensing] }
       - { id: remark, type: longtext, notice: true }                   # shown, never blocking
       - { id: question, type: longtext, outside: true }                # written by someone outside the organisation
+      - { id: fee, type: money, min: 0, max: 1000000 }                  # never negative, never a typo of 1e9
+      - { id: received_on, type: date, max: today }                    # not in the future
+      - { id: lease_ends, type: date, after: received_on }             # not before the day it was received
+      - { id: summary, type: text, maxLength: 140 }
     freeze: { status: [closed, reported] }      # figures stay as they were when the period closed
     flow:
       start: [draft]                            # a person creates a record only as Draft
@@ -273,6 +277,13 @@ entities:
 
 - **`unique`:** no two records in the list may hold the same non-empty value. A second one is refused
   with the value named.
+- **`min`, `max`, `maxLength`, `after`:** limits every write is held to, by a person, a workflow, an
+  import or the assistant, with the field and the limit named in English and Arabic. `min` and `max` are
+  numbers on number and money fields, and a day (`2026-01-01`) or `today` (Dubai time) on date fields.
+  `maxLength` counts characters; a text field without one takes 500 and a long text field 50,000.
+  `after` names another date field this one may not come before. A value already stored outside a
+  limit stays until that field is changed. Whatever the limits, a date must be a real day (31 February
+  is refused, not moved) and a value of only spaces counts as empty.
 - **`editors`:** only the named people, groups or roles change the field by hand (an archive
   correction by one designated user and a backup). Workflows and connected systems are not limited.
 - **`notice`:** a text field shown as a remark on the record and on every record that links to it (a
