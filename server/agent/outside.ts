@@ -46,7 +46,8 @@ export const silentReaders = () => listTools((t) => t.risk === 'read' && !saysWh
 
 /** Where a finished call's text came from, in a few words, or null when it brought in nothing from outside. */
 export function outsideOf(t: ToolDef, args: any, res: ToolResult): string | null {
-  if (res.isError) return null;
+  // A failure Sullam saw for itself brought nothing in. One that carries the source's own words did.
+  if (res.isError && !res.fromSource) return null;
   if (typeof t.outside === 'function') return t.outside(args, res);
   if (t.outside === false) return null;
   if (t.outside === true || OUTSIDE_SOURCES.has(t.source)) return t.title.en;
