@@ -3,6 +3,7 @@ import type { Feature } from '../feature.ts';
 import { registerSearchProvider } from '../search.ts';
 import { registerTopicGuard, registerTopicView } from '../events.ts';
 import { getUserById } from '../auth.ts';
+import { DATA_CLASSES } from '../config.ts';
 import { all } from '../db.ts';
 import { router } from './routes.ts';
 import { chatImportRouter } from './chat-import.ts';
@@ -11,7 +12,7 @@ import { registerHelperTool } from './helpers.ts';
 import { registerReadyTool } from './ready.ts';
 import { resetHarness, canViewJob, noteJobViewed, planResume, resumePlanned } from './harness.ts';
 import { getJob, getThread, searchMessages } from './store.ts';
-import { mayReadThread, noteThreadViewed } from './threadAccess.ts';
+import { mayReadThread, noteThreadViewed, ownLocked } from './threadAccess.ts';
 import './store.ts';
 
 // Live job and conversation events follow the same access rules as the REST endpoints.
@@ -46,7 +47,8 @@ registerTopicGuard('thread:', (u, id) => {
 // Asked again for every event: a conversation that rises above a listener's clearance while they follow it, or a
 // listener whose clearance or role changed, is sent nothing more. Its owner hears all of it.
 registerTopicView('thread:', (u, id) => {
-  if (getThread(id)?.user_id === u.id) return null;
+  // Its owner hears all of it, unless their clearance is lowered meanwhile below what it holds.
+  if (getThread(id)?.user_id === u.id && getUserById(u.id)?.clearance === DATA_CLASSES[DATA_CLASSES.length - 1]) return null;
   return (ev) => {
     const t = getThread(id);
     const user = getUserById(u.id);
@@ -63,13 +65,14 @@ registerSearchProvider('chats', (user, q, limit) => {
   const icon = (kind: string) => (kind === 'task' || kind === 'agent' ? 'bot' : kind === 'branch' ? 'git-branch' : kind === 'meeting' ? 'users' : 'message-square');
   // A meeting opens on its own page: the transcript beside the conversation.
   const href = (id: string, kind: string) => (kind === 'meeting' ? `#/meeting/${id}` : `#/chat/${id}`);
-  const found = rows.map((r) => ({ kind: 'chat' as const, id: r.id, title: r.title, subtitle: r.updated_at.slice(0, 10), href: href(r.id, r.kind), icon: icon(r.kind) }));
+  // A conversation that holds more than the person's clearance now covers is not found by its words or title.
+  const found = rows.filter((r) => !ownLocked(user, r.id)).map((r) => ({ kind: 'chat' as const, id: r.id, title: r.title, subtitle: r.updated_at.slice(0, 10), href: href(r.id, r.kind), icon: icon(r.kind) }));
   // Then conversations whose messages mention it, with the words around the match.
   if (q.trim().length >= 2 && found.length < limit) {
     const have = new Set(found.map((f) => f.id));
     for (const h of searchMessages(user.id, q, { limit, prefix: true })) {
       if (found.length >= limit) break;
-      if (have.has(h.thread_id)) continue;
+      if (have.has(h.thread_id) || ownLocked(user, h.thread_id)) continue;
       found.push({ kind: 'chat' as const, id: h.thread_id, title: h.title, subtitle: h.snippets[0]?.text || h.updated_at.slice(0, 10), href: href(h.thread_id, h.kind), icon: icon(h.kind) });
     }
   }

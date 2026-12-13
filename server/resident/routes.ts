@@ -6,6 +6,7 @@ import { requireUser, type AppEnv } from '../auth.ts';
 import { stopJob } from '../agent/harness.ts';
 import { approvalView } from '../agent/routes.ts';
 import * as A from '../agent/store.ts';
+import { ownLocked } from '../agent/threadAccess.ts';
 import { record } from '../ledger.ts';
 import * as R from './store.ts';
 import { pause, runNow, submit } from './router.ts';
@@ -110,7 +111,7 @@ residentRouter.get('/today', async (c) => {
   // An agent's run that repeats (a morning brief) is shown once, its newest.
   const titles = new Set<string>();
   const finished = A.listThreads(u.id, 60, ['chat', 'branch', 'task', 'agent'])
-    .filter((t) => t.unread > 0 && !busy.has(t.id) && !titles.has(t.title) && !!titles.add(t.title))
+    .filter((t) => t.unread > 0 && !busy.has(t.id) && !ownLocked(u, t.id) && !titles.has(t.title) && !!titles.add(t.title))
     .slice(0, 5)
     .map((t) => {
       const last = A.recentMessages(t.id, 1)[0];
