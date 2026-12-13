@@ -194,14 +194,16 @@ const grantBase = (k: string) => k.split('#')[0];
  * Takes these tools' "Always allow" from everyone, for one place too. Returns the people who had one. A tool
  * is named by its name or its identity (ToolDef.grant); a name is also taken as the identity it has now.
  */
-export function dropGrantsFor(tools: Iterable<string>): string[] {
+export function dropGrantsFor(tools: Iterable<string>, prefix?: string): string[] {
   const names = new Set([...tools].flatMap((t) => [t, grantId(t)]));
-  if (!names.size) return [];
+  if (!names.size && !prefix) return [];
+  // prefix: every identity that starts with it too (all of one server's tools, those it no longer lists included).
+  const hit = (g: string) => names.has(grantBase(g)) || (!!prefix && grantBase(g).startsWith(prefix));
   const people: string[] = [];
   for (const { key: k } of all<{ key: string }>("SELECT key FROM settings WHERE key LIKE 'tools.always.%'")) {
     const userId = k.slice('tools.always.'.length);
     const before = alwaysAllowed(userId);
-    const after = before.filter((g) => !names.has(grantBase(g)));
+    const after = before.filter((g) => !hit(g));
     if (after.length === before.length) continue;
     setSetting(k, after);
     people.push(userId);
