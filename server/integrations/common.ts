@@ -122,6 +122,9 @@ export async function handOff(input: {
       origin: input.origin,
       background: true,
       mandate: { rung: policy.rung, note: `Started by an outside agent via ${input.origin.toUpperCase()} (token "${input.tokenName}").` },
+      // The request is an outside agent's words: outside text from the first step, so no standing
+      // permission of the person's covers a step that needs an OK, and the card says who sent it.
+      outside: [`an outside agent (token "${input.tokenName}")`],
     });
   } catch (e) {
     throw new HandoffError((e as Error).message);
