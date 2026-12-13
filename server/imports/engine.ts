@@ -11,7 +11,7 @@ import { formatValue, getField, type Bi, type EntityDef } from '../modules/manif
 import { matches } from '../modules/dashboard-def.ts';
 import { localToday } from '../modules/compute.ts';
 import { deleteFile, saveFile } from '../modules/store.ts';
-import { ImportFileError, parseFile, type ParsedLine } from './parse.ts';
+import { encodingNote, ImportFileError, parseFile, type ParsedLine } from './parse.ts';
 import { dropStalePreviews, getImport, getRun, importsFor, insertRun, markCommitted, recentRuns } from './store.ts';
 import type { ImportDef, LineStatus, MatchRule } from './types.ts';
 
@@ -196,6 +196,7 @@ export async function preview(user: User, importId: string, file: { name: string
   const m = new Matcher(def, user);
   const outcomes = parsed.lines.map((l) => m.outcome(l));
   const counts = countOf(outcomes, parsed.skipped);
+  if (parsed.unreadable.length) counts.unreadable = parsed.unreadable.length;
   const saved = saveFile(file.name, file.type || 'text/csv', new Uint8Array(file.buf), user.id);
   const runId = insertRun({ import_id: def.id, file_name: file.name, file_id: saved.id, by: user.id, lines: parsed.lines, counts });
   return {
@@ -206,16 +207,27 @@ export async function preview(user: User, importId: string, file: { name: string
     preview: def.preview,
     amount: def.amount || null,
     typeField: def.typeField || null,
+    // How a text file was read, when it was not UTF-8, and the cells whose letters were lost (issue 788).
+    encoding: encodingNote(parsed.encoding),
+    unreadable: parsed.unreadable.slice(0, 20),
     lines: parsed.lines.slice(0, 1000).map((l, i) => ({ n: l.n, data: l.data, type: l.type, ...outcomes[i] })),
   };
 }
 
 // ---- commit --------------------------------------------------------------------------------------------
-export function commit(user: User, runId: string) {
+export function commit(user: User, runId: string, opts: { unreadable?: string } = {}) {
   const r = getRun(runId);
   if (!r) throw new ImportError('This preview has expired. Choose the file again.', 'انتهت صلاحية هذه المعاينة. اختر الملف مرة أخرى.', 404);
   if (r.status !== 'preview') throw new ImportError('This file was already imported.', 'استُورد هذا الملف من قبل.', 409);
   if (r.by !== user.id) throw new ImportError('Only the person who read the file can import it.', 'لا يستورد الملف إلا من قرأه.', 403);
+  // Cells whose letters were lost are imported only when the person says so, after seeing them in the preview.
+  const lost = Number(r.counts.unreadable) || 0;
+  if (lost && opts.unreadable !== 'import')
+    throw new ImportError(
+      `${lost === 1 ? '1 cell' : `${lost} cells`} of this file cannot be read, so nothing was imported. Save the file again as "CSV UTF-8", or import it as it is.`,
+      `${lost === 1 ? 'خلية واحدة' : lost === 2 ? 'خليتان' : `${lost} خلايا`} في هذا الملف لا تُقرأ، فلم يُستورد شيء. احفظ الملف مرة أخرى بصيغة «CSV UTF-8»، أو استورده كما هو.`,
+      409,
+    );
   const def = usable(getImport(r.import_id), user);
   const e = entityFor(def.module, def.entity)!;
   const lines = r.lines as ParsedLine[];
@@ -273,14 +285,15 @@ export function commit(user: User, runId: string) {
     }
   }
   const counts = countOf(outcomes, r.counts.ignored || 0);
+  if (lost) counts.unreadable = lost;
   markCommitted(r.id, counts);
   ledger({
     actor: user.id,
     actorType: 'user',
     action: 'import.committed',
     subject: r.id,
-    summary: `${user.name} imported ${created.length} ${e.plural.en.toLowerCase()} from ${r.file_name}: ${counts.matched} matched, ${counts.unmatched} waiting for a match, ${counts.skipped} not to match${counts.duplicate ? `, ${counts.duplicate} already imported` : ''}.`,
-    data: { import: def.id, file: r.file_name, fileId: r.file_id, counts, updated: [...new Set(updated)].length },
+    summary: `${user.name} imported ${created.length} ${e.plural.en.toLowerCase()} from ${r.file_name}: ${counts.matched} matched, ${counts.unmatched} waiting for a match, ${counts.skipped} not to match${counts.duplicate ? `, ${counts.duplicate} already imported` : ''}.${lost ? ` ${lost} ${lost === 1 ? 'cell' : 'cells'} could not be read and ${lost === 1 ? 'was' : 'were'} imported as ${lost === 1 ? 'it was' : 'they were'}, as ${user.name} chose.` : ''}`,
+    data: { import: def.id, file: r.file_name, fileId: r.file_id, counts, updated: [...new Set(updated)].length, ...(lost ? { unreadable: lost } : {}) },
   });
   return { runId: r.id, counts, created: created.length, updated: [...new Set(updated)].length, list: `/apps/${def.module}/${def.entity}` };
 }

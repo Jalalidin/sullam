@@ -82,8 +82,43 @@ export function parseCsv(text: string): FileRow[] {
 
 const norm = (s: string) => String(s || '').toLowerCase().replace(/[^\p{L}\p{N}]+/gu, '');
 
+// Bytes 0x80 to 0xFF of Windows-1256, the code page Excel on an Arabic Windows saves "CSV (comma delimited)" in.
+// Kept here rather than asked of the runtime, which may be built without the tables for it.
+const CP1256 =
+  '€پ‚ƒ„…†‡ˆ‰ٹ‹Œچژڈگ‘’“”•–—ک™ڑ›œ\u200c\u200dں\u00a0،¢£¤¥¦§¨©ھ«¬\u00ad®¯°±²³´µ¶·¸¹؛»¼½¾؟ہءآأؤإئابةتثجحخدذرزسشصض×طظعغـفقكàلâمنهوçèéêëىيîïًٌٍَôُِ÷ّùْûü\u200e\u200fے';
+export type TextEncodingId = 'utf-8' | 'utf-16le' | 'utf-16be' | 'windows-1256';
+
+/**
+ * A text file's characters. UTF-8 when the bytes are UTF-8 (a byte-order mark or not); UTF-16 when it starts with
+ * its mark (Excel's "Unicode text"); otherwise Windows-1256, which Excel on an Arabic Windows writes (issue 788).
+ */
+export function readText(buf: Buffer): { text: string; encoding: TextEncodingId } {
+  if (buf[0] === 0xff && buf[1] === 0xfe) return { text: new TextDecoder('utf-16le').decode(buf.subarray(2)), encoding: 'utf-16le' };
+  if (buf[0] === 0xfe && buf[1] === 0xff) return { text: new TextDecoder('utf-16be').decode(buf.subarray(2)), encoding: 'utf-16be' };
+  try {
+    return { text: new TextDecoder('utf-8', { fatal: true, ignoreBOM: false }).decode(buf), encoding: 'utf-8' };
+  } catch {
+    let text = '';
+    for (const b of buf) text += b < 0x80 ? String.fromCharCode(b) : CP1256[b - 0x80];
+    return { text, encoding: 'windows-1256' };
+  }
+}
+const ENCODING_NOTE: Partial<Record<TextEncodingId, { en: string; ar: string }>> = {
+  'windows-1256': {
+    en: 'Read as Windows-1256 Arabic, the way Excel on an Arabic Windows saves CSV files. Check a few names below.',
+    ar: 'قُرئ الملف بترميز Windows-1256 العربي، وهو ما يحفظ به Excel على Windows العربي ملفات CSV. تحقق من بعض الأسماء أدناه.',
+  },
+  'utf-16le': { en: 'Read as Unicode text (UTF-16), as Excel saves it.', ar: 'قُرئ الملف نصًا بترميز Unicode (UTF-16) كما يحفظه Excel.' },
+  'utf-16be': { en: 'Read as Unicode text (UTF-16).', ar: 'قُرئ الملف نصًا بترميز Unicode (UTF-16).' },
+};
+/** What the preview says about how a text file was read; nothing for UTF-8. */
+export const encodingNote = (id: TextEncodingId | null) => (id && ENCODING_NOTE[id] ? { id, ...ENCODING_NOTE[id]! } : null);
+
+/** A cell whose letters were lost: the replacement character, or a word of question marks ("???? ????"). */
+export const unreadableCell = (cell: string) => /\uFFFD/.test(cell) || /(^|\s)\?{2,}(?=\s|$)/.test(cell);
+
 /** The rows of a CSV or Excel file. For workbooks, the first sheet that has the header. */
-export async function readRows(def: ImportDef, name: string, buf: Buffer): Promise<{ rows: FileRow[]; xlsx: boolean }> {
+export async function readRows(def: ImportDef, name: string, buf: Buffer): Promise<{ rows: FileRow[]; xlsx: boolean; encoding: TextEncodingId | null }> {
   if (buf.byteLength > MAX_IMPORT_BYTES) throw new ImportFileError(`The file is larger than ${MAX_IMPORT_BYTES / 1024 / 1024} MB.`, `الملف أكبر من ${MAX_IMPORT_BYTES / 1024 / 1024} ميغابايت.`);
   const isXlsx = def.format === 'xlsx' || (def.format === 'auto' && (/\.xlsx$/i.test(name) || buf.subarray(0, 2).toString() === 'PK'));
   if (isXlsx) {
@@ -91,10 +126,11 @@ export async function readRows(def: ImportDef, name: string, buf: Buffer): Promi
       throw xlsxError(e);
     });
     const rows = sheets.find((s) => headerIndex(def, s.rows) >= 0)?.rows || sheets[0].rows;
-    return { rows: rows.map((cells, i) => ({ n: i + 1, cells })), xlsx: true };
+    return { rows: rows.map((cells, i) => ({ n: i + 1, cells })), xlsx: true, encoding: null };
   }
   if (/\.(xls|pdf|docx?)$/i.test(name)) throw new ImportFileError('Save the file as CSV or Excel (.xlsx) and try again.', 'احفظ الملف بصيغة CSV أو Excel (.xlsx) ثم حاول مرة أخرى.');
-  return { rows: parseCsv(buf.toString('utf8')), xlsx: false };
+  const { text, encoding } = readText(buf);
+  return { rows: parseCsv(text), xlsx: false, encoding };
 }
 
 export function headerIndex(def: ImportDef, rows: string[][]) {
@@ -218,8 +254,13 @@ export function parseNumber(s: string, decimal: Decimal = '.'): number | null | 
 }
 
 /** All lines of the file, read and sorted. Throws ImportFileError with a message people can act on. */
-export async function parseFile(def: ImportDef, name: string, buf: Buffer): Promise<{ lines: ParsedLine[]; skipped: number; headers: string[] }> {
-  const { rows, xlsx } = await readRows(def, name, buf);
+export async function parseFile(
+  def: ImportDef,
+  name: string,
+  buf: Buffer,
+): Promise<{ lines: ParsedLine[]; skipped: number; headers: string[]; encoding: TextEncodingId | null; unreadable: { row: number; column: string; value: string }[] }> {
+  const { rows, xlsx, encoding } = await readRows(def, name, buf);
+  const unreadable: { row: number; column: string; value: string }[] = [];
   const h = headerIndex(def, rows.map((r) => r.cells));
   if (h < 0)
     throw new ImportFileError(
@@ -248,6 +289,7 @@ export async function parseFile(def: ImportDef, name: string, buf: Buffer): Prom
     const { n, cells: row } = rows[r];
     const data: Record<string, any> = {};
     const raw: Record<string, string> = {};
+    const lost: { row: number; column: string; value: string }[] = [];
     for (const [field, c] of Object.entries(def.columns)) {
       const i = colOf[field];
       if (i == null) continue;
@@ -295,7 +337,10 @@ export async function parseFile(def: ImportDef, name: string, buf: Buffer): Prom
             `السطر ${n}: «${cell}» في العمود ${headers[i]} ليس تاريخًا بالصيغة ${c.date_format || def.dateFormat}.`,
           );
         data[field] = d;
-      } else data[field] = cell || null;
+      } else {
+        data[field] = cell || null;
+        if (cell && unreadableCell(cell)) lost.push({ row: n, column: headers[i], value: cell });
+      }
     }
     if (Object.values(data).every((v) => v == null)) continue;
     if (def.skip.some((s) => s.re.test(String(data[s.field] ?? '')))) {
@@ -313,6 +358,7 @@ export async function parseFile(def: ImportDef, name: string, buf: Buffer): Prom
     }
     if (def.typeField) data[def.typeField] = type;
     lines.push({ n, raw, data, type });
+    unreadable.push(...lost);
   }
-  return { lines, skipped, headers };
+  return { lines, skipped, headers, encoding, unreadable };
 }
