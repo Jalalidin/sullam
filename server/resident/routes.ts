@@ -19,7 +19,7 @@ import { CHAT_APPS, chatApps, type ChatApps } from './outside.ts';
 import { setSetting } from '../db.ts';
 import { isActive, listUsers } from '../auth.ts';
 import { TEMPLATES } from './templates.ts';
-import { AgentError, agentCap, archiveAgent, closeEntry, defaultAgent, dropEntry, getAgent, getEntry, keepEntry, insertAgent, listAgents, listEntries, listRoster, pauseAgent, updateAgent } from './agents.ts';
+import { AgentError, agentCap, archiveAgent, movedText, closeEntry, defaultAgent, dropEntry, getAgent, getEntry, keepEntry, insertAgent, listAgents, listEntries, listRoster, pauseAgent, updateAgent } from './agents.ts';
 import { agentView, entryView } from './status.ts';
 import { agentChat, renameAgentChat, runSetAside } from './agent-chat.ts';
 import { availableFor } from '../providers/service.ts';
@@ -206,11 +206,12 @@ residentRouter.post('/goals/:id/archive', (c) => {
   return c.json({ ok: true });
 });
 
-residentRouter.post('/goals/:id/run', (c) => {
+residentRouter.post('/goals/:id/run', async (c) => {
   const g = mine(c);
   if (!g) return c.json({ error: 'Goal not found' }, 404);
-  const r = runNow(g);
-  if ('skipped' in r) return c.json({ error: c.get('user').locale === 'ar' ? r.skipped.ar : r.skipped.en, note: r.skipped }, 409);
+  // A goal whose agent is paused runs only when the person chooses to run it as Sullam (#654).
+  const r = runNow(g, { asSullam: (await body(c)).asSullam === true });
+  if ('skipped' in r) return c.json({ error: c.get('user').locale === 'ar' ? r.skipped.ar : r.skipped.en, note: r.skipped, ...(r.paused ? { paused: r.paused } : {}) }, 409);
   return c.json({ ticket: ticketView(r.ticket) });
 });
 
@@ -375,16 +376,21 @@ residentRouter.post('/agents/:id/pause', async (c) => {
   return c.json({ agent: agentView(getAgent(a.id)!) });
 });
 
-/** The default agent stays; another one stops, and its goals go to the default. */
-residentRouter.post('/agents/:id/archive', (c) => {
+/**
+ * The default agent stays; another one stops (#654). Its goals keep its tool list and are paused, unless
+ * the person chose to move them to Sullam (`goals: 'move'`).
+ */
+residentRouter.post('/agents/:id/archive', async (c) => {
   const u = c.get('user');
   const a = myAgent(c);
   if (!a) return c.json({ error: 'Assistant not found' }, 404);
   if (a.is_default) return c.json({ error: 'Sullam stays. Change it instead.' }, 400);
-  archiveAgent(a.id);
-  record({ actor: u.id, actorType: 'user', action: 'agent.archived', subject: a.id, summary: `Archived the agent ${a.name}` });
+  const move = (await body(c)).goals === 'move';
+  const r = archiveAgent(a.id, { move });
+  const goals = r ? r.goals : [];
+  record({ actor: u.id, actorType: 'user', action: 'agent.archived', subject: a.id, summary: `Archived the agent ${a.name}${movedText(goals, move)}`, data: { goals: goals.map((g) => g.id), moved: move } });
   syncSchedules();
-  return c.json({ ok: true });
+  return c.json({ ok: true, goals });
 });
 
 /** The agent's own conversation, made with its greeting the first time it is opened. */

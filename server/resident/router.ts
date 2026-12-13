@@ -10,7 +10,7 @@ import type { Rung } from '../policy.ts';
 import { classRank, type DataClass } from '../config.ts';
 import { highestClass } from '../agent/clearance.ts';
 import * as R from './store.ts';
-import { agentFor, mandateAgent, narrowTools } from './agents.ts';
+import { agentFor, getAgent, mandateAgent, narrowTools } from './agents.ts';
 import { work } from './worker.ts';
 import { describeWhen } from './when.ts';
 import { getLong, longPartMinutes } from './long-store.ts';
@@ -63,8 +63,10 @@ export interface Submit {
   outside?: string[];
   /** The tools the work that handed it over may use, where it has a list: this work gets none outside them. */
   within?: string[] | null;
+  /** Run a goal whose agent is paused as the default agent, still within that agent's tools (#654). */
+  asSullam?: boolean;
 }
-export type Submitted = { ticket: TicketRow } | { skipped: Bi };
+export type Submitted = { ticket: TicketRow } | { skipped: Bi; paused?: { id: string; name: string } };
 
 export function submit(s: Submit): Submitted {
   // Nothing starts for someone who left (removed or switched off).
@@ -75,6 +77,10 @@ export function submit(s: Submit): Submitted {
   if (g) {
     if (g.user_id !== s.userId) return { skipped: { en: 'Not your goal', ar: 'ليس هدفك' } };
     if (g.status !== 'on' && !asked(s.source)) return { skipped: { en: 'This goal is off', ar: 'هذا الهدف متوقف' } };
+    // Its agent is paused: it does not quietly run as the default agent instead (#654).
+    const owner = pausedOwner(g);
+    if (owner && !s.asSullam)
+      return { skipped: { en: `${owner.name} is paused. Turn it on again, or run this goal as Sullam.`, ar: `${owner.name} متوقف مؤقتًا. شغّله مجددًا، أو شغّل هذا الهدف باسم سُلّم.` }, paused: { id: owner.id, name: owner.name } };
     // One ticket per goal at a time: a check that is still running is not started twice.
     if (R.openTicketFor(g.id)) return { skipped: { en: 'Already working on this', ar: 'يعمل على هذا بالفعل' } };
   }
@@ -95,7 +101,9 @@ function mandateFor(s: Submit): Mandate {
   const rung: Rung = lw?.mission?.level === 'act' ? 'act' : !asked(s.source) && getInitiative().mode === 'suggest' ? 'suggest' : 'draft';
   const { agent, tools: own } = mandateAgent(agentFor(s.userId, s.agentId ?? g?.agent_id), g?.tools ?? null);
   // Handed over by an assistant whose tools are limited: never wider than its own (#226).
-  const tools = narrowTools(own, s.within);
+  // Run as the default agent in place of a paused one, it keeps that one's tool list (#654).
+  const owner = s.asSullam && g ? pausedOwner(g) : undefined;
+  const tools = narrowTools(narrowTools(own, s.within), owner?.tools);
   return {
     v: 1,
     goal: (g?.brief || s.brief || '').trim(),
@@ -127,7 +135,13 @@ function highest(a?: DataClass, b?: DataClass): DataClass | undefined {
 }
 
 /** Runs a goal now, at the person's request. */
-export const runNow = (goal: GoalRow) => submit({ userId: goal.user_id, source: 'manual', goal, why: 'You asked to run it now' });
+export const runNow = (goal: GoalRow, o: { asSullam?: boolean } = {}) => submit({ userId: goal.user_id, source: 'manual', goal, why: 'You asked to run it now', asSullam: o.asSullam });
+
+/** The goal's own agent, when it is paused. */
+function pausedOwner(g: GoalRow) {
+  const a = g.agent_id ? getAgent(g.agent_id) : undefined;
+  return a && a.user_id === g.user_id && a.status === 'paused' ? a : undefined;
+}
 /** A goal's clock fired. */
 export const scheduled = (goal: GoalRow) => submit({ userId: goal.user_id, source: 'goal', goal, why: describeWhen(goal.when).en });
 
