@@ -401,6 +401,54 @@ const open = async (user: string, topics: string) => {
   check('its owner still sees her own work on it', ids(owner).includes(chat.id) && ids(owner).includes(worked.id), owner.body?.jobs);
 }
 
+// ---- what the activity record shows each reader ----------------------------------------------------------------
+// An entry about something above Internal is shown in full only to readers cleared to it; anyone else sees who,
+// when, the kind of entry and its class, and nothing it names: in the list, a search of it and the live stream.
+{
+  const A = await import('../server/attachments/store.ts');
+  const { record } = await import('../server/ledger.ts');
+  const MARK = 'oryxveil';
+  const LOW_AUDIT = 'u_audit_low'; // an auditor cleared to Internal (made above)
+  const LOW_ADMIN = 'u_admin_low'; // an administrator cleared to Internal (made above)
+  const form = new FormData();
+  form.set('file', new File([`# Plan\n\nThe ${MARK} plan covers the north quarter.\n`], `${MARK}-targets.md`, { type: 'text/markdown' }));
+  form.set('title', `${MARK} acquisition plan`);
+  form.set('collection', 'Guides');
+  form.set('acl', JSON.stringify(['all']));
+  form.set('classification', 'secret');
+  const upRes = await app.fetch(new Request('http://x/api/library/upload', { method: 'POST', headers: { cookie: await login(AISHA) }, body: form }));
+  check('an administrator cleared to Secret adds a Secret document to the Library', upRes.status === 200, await upRes.text());
+  // Secret work whose title is the start of its question, its started line, and a file it made.
+  const t = S.createThread(AISHA, 'Planning');
+  const j = S.insertJob({ user_id: AISHA, thread_id: t.id, title: `Which ${MARK} targets first?`, prompt: `Which ${MARK} targets first?`, origin: 'chat', rung: 'draft', data_class: 'secret' } as any);
+  record({ actor: AISHA, actorType: 'agent', action: 'job.started', subject: j.id, jobId: j.id, summary: `Aisha started: Which ${MARK} targets first?`, data: { origin: 'chat' } });
+  const made = A.insertAttachment({ user_id: AISHA, kind: 'file', name: `${MARK}-brief.md`, ext: '.md', mime: 'text/markdown', size: 20, sha256: 'ledger-made', path: null, url: null, final_url: null, title: null, doc_kind: 'text', chunks: [], meta: { made: true }, classification: 'secret', library_doc: null } as any);
+  record({ actor: 'sullam', actorType: 'agent', action: 'file.made', subject: made.id, jobId: j.id, summary: `Sullam made "${MARK}-brief.md" for Aisha`, data: { name: `${MARK}-brief.md` } });
+
+  const list = async (who: string, query = '') => ((await raw(who, 'GET', `/api/ledger?limit=100${query}`)).body?.entries || []) as any[];
+  for (const [who, label] of [[LOW_AUDIT, 'an auditor cleared to Internal'], [LOW_ADMIN, 'an administrator cleared to Internal'], ['u_omar', 'an auditor cleared to Confidential']] as const) {
+    const got = await list(who);
+    const doc = got.find((e) => e.action === 'library.document.added' && e.withheld);
+    check(`${label} reads no title, file name or question of Secret material in the record`, !JSON.stringify(got).includes(MARK), got.filter((e) => JSON.stringify(e).includes(MARK)).map((e) => e.summary));
+    check(`… and sees who added a Secret document, with its class`, !!doc && /added a Secret document/.test(doc.summary) && doc.data?.dataClass === 'secret' && !doc.subject, doc);
+    check(`… and that Secret work started`, got.some((e) => e.action === 'job.started' && e.withheld && /^Secret work started/.test(e.summary)));
+    const found = await list(who, `&q=${MARK}`);
+    check(`… and a search of the record finds nothing by those words`, found.length === 0, found.map((e) => e.summary));
+  }
+  const full = await list(AISHA);
+  check('an administrator cleared to Secret reads those entries in full', ['library.document.added', 'job.started', 'file.made'].every((a) => full.some((e) => e.action === a && !e.withheld && JSON.stringify(e).includes(MARK))));
+  // Live: an entry written while an Internal auditor follows the record reaches them withheld.
+  const follower = await open(LOW_AUDIT, 'ledger');
+  const watcher = await open(AISHA, 'ledger');
+  record({ actor: AISHA, actorType: 'agent', action: 'job.finished', subject: j.id, jobId: j.id, summary: `Finished: Which ${MARK} targets first?`, data: { dataClass: 'secret' } });
+  await watcher.read((x) => x.includes('job.finished'));
+  await follower.read((x) => x.includes('job.finished'));
+  check('an entry written while an Internal auditor follows the record reaches them without what it names', follower.text().includes('job.finished') && !follower.text().includes(MARK) && /Secret work finished/.test(follower.text()), follower.text().slice(-400));
+  check('… and in full to a reader cleared to it', watcher.text().includes(`Finished: Which ${MARK}`));
+  await follower.close();
+  await watcher.close();
+}
+
 // ---- conversations that are not one's own (#14) ---------------------------------------------------------------
 {
   const A = await import('../server/attachments/store.ts');

@@ -7,10 +7,11 @@ import { bodyLimit } from 'hono/body-limit';
 import { loadUser, requireUser, destroySession, getUserById, onSessionsEnded, sameOriginWrites, stillFor, type AppEnv } from './auth.ts';
 import { registerSignIn, signInInfo, signInWays, workspaceKind } from './signin.ts';
 import { examples } from './workspace.ts';
-import { subscribe, topicAllowed, topicView, registerTopicGuard } from './events.ts';
+import { subscribe, topicAllowed, topicView, registerTopicGuard, registerTopicView } from './events.ts';
 import { config, APP_VERSION } from './config.ts';
 import { get, getSetting, setSetting, uid } from './db.ts';
 import { listLedger, verifyChain, record } from './ledger.ts';
+import { entryFor } from './ledger-view.ts';
 import { can, canSee, ROLE_INFO, RUNG_LABEL } from './policy.ts';
 import { searchAll } from './search.ts';
 import { listNotifications, unreadCount, markRead } from './notify.ts';
@@ -288,9 +289,17 @@ api.post('/events/:id/topics', requireUser, async (c) => {
 });
 
 // ---- ledger ------------------------------------------------------------
-// Auditors and admins read the whole ledger; everyone else sees their own actions and their jobs.
+// Auditors and admins read the whole ledger; everyone else sees their own actions and their jobs. Each entry about
+// something above the reader's clearance is shown as a plain line naming its class (server/ledger-view.ts), here,
+// in what is downloaded from here, and live.
 const readsAll = (u: any) => can(u, 'ledger.read') || can(u, 'admin');
 registerTopicGuard('ledger', (u) => readsAll(u));
+registerTopicView('ledger', (u) => (ev) => {
+  const user = getUserById(u.id);
+  if (!user) return null;
+  const e = entryFor(user, ev.data);
+  return e === ev.data ? ev : { ...ev, data: e };
+});
 api.get('/ledger', requireUser, (c) => {
   const u = c.get('user');
   const q = c.req.query();
@@ -303,12 +312,16 @@ api.get('/ledger', requireUser, (c) => {
     if (!titles.has(id)) titles.set(id, get<{ title: string }>('SELECT title FROM jobs WHERE id = ?', id)?.title ?? null);
     return titles.get(id) ?? null;
   };
-  const named = (entries as any[]).map((e) => {
-    if (e.actor_type !== 'system' && !names.has(e.actor)) names.set(e.actor, getUserById(e.actor) || null);
-    const who = names.get(e.actor);
-    const title = e.job_id && String(e.action).startsWith('job.') ? titleOf(e.job_id) : null;
-    return { ...e, actor_name: who?.name || null, actor_name_ar: who?.name_ar || null, job_title: title && !String(e.summary).includes(title) ? title : null };
-  });
+  const memo = new Map();
+  const named = (entries as any[])
+    .map((e) => {
+      if (e.actor_type !== 'system' && !names.has(e.actor)) names.set(e.actor, getUserById(e.actor) || null);
+      const who = names.get(e.actor);
+      const title = e.job_id && String(e.action).startsWith('job.') ? titleOf(e.job_id) : null;
+      return entryFor(u, { ...e, actor_name: who?.name || null, actor_name_ar: who?.name_ar || null, job_title: title && !String(e.summary).includes(title) ? title : null }, memo);
+    })
+    // A search names no entry it matched only by what is withheld.
+    .filter((e) => !(q.q && e.withheld));
   return c.json({ entries: named, scope: all ? 'all' : 'mine', canExport: can(u, 'ledger.export') || can(u, 'admin') });
 });
 api.get('/ledger/verify', requireUser, (c) => c.json(verifyChain()));

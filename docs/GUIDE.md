@@ -471,7 +471,10 @@ same permission, data-class and approval checks.
   approver sees a preview and the evidence first.
 - API keys and client secrets are encrypted at rest. The browser only ever sees the last four
   characters.
-- The ledger is hash-chained, and auditors can verify it.
+- The ledger is hash-chained, and auditors can verify it. An entry about something above a reader's
+  clearance (a Secret document, a file or page from Confidential work, the start of a Secret question)
+  shows them who did it, when, its kind and its class, and nothing it names; the same holds in its
+  CSV export and as entries arrive live. Someone cleared to it sees it in full.
 - **Admin → Emergency stop** stops every agent from changing anything, at once. **Admin → Reset
   demo** restores the original pack before a new demo.
 - Every page carries a strict content policy, and every answer says no sniffing, no framing and no
