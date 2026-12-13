@@ -15,7 +15,9 @@ import { isLocalHost } from '../integrations/egress.ts';
 import type { Citation } from '../agent/tools.ts';
 import { fetchLink, extFor, LinkError } from './fetchLink.ts';
 import * as A from './store.ts';
-import { getThread } from '../agent/store.ts';
+import { getJob, getThread, threadClass } from '../agent/store.ts';
+import { asClass, className, highestClass } from '../agent/clearance.ts';
+import { registerMigration } from '../db.ts';
 import { noteThreadViewed, threadAccess } from '../agent/threadAccess.ts';
 
 export const MAX_FILE = 25 * 1024 * 1024;
@@ -63,6 +65,33 @@ function defaultClass(u: User): DataClass {
   return classRank(u.clearance) < classRank('internal') ? u.clearance : 'internal';
 }
 
+/**
+ * A file Sullam made is as sensitive as what the work that made it had read by then: the work's class and
+ * the class of the conversation it was asked in, never below the person's default. Labels on what was read
+ * follow what is made from it, so every later rule (who may open it, which model may read it, the Library)
+ * treats it as what it is.
+ */
+function madeClass(u: User, jobId: string | null): DataClass {
+  const job = jobId ? getJob(jobId) : undefined;
+  if (!job) return defaultClass(u);
+  const c = highestClass([job.data_class, threadClass(job.thread_id)]);
+  return classRank(c) > classRank(defaultClass(u)) ? c : defaultClass(u);
+}
+
+// Files made before this rule took the person's default: each now takes the class its work reached, when that
+// is higher. Registered here, after the stores of work and attachments, so both tables exist.
+export const MADE_CLASS_BACKFILL = `
+UPDATE attachments SET
+  classification = (SELECT j.data_class FROM jobs j WHERE j.id = json_extract(attachments.meta_json, '$.madeBy')),
+  meta_json = json_set(COALESCE(meta_json, '{}'), '$.inherited', (SELECT j.data_class FROM jobs j WHERE j.id = json_extract(attachments.meta_json, '$.madeBy')))
+WHERE json_extract(meta_json, '$.made') = 1 AND EXISTS (
+  SELECT 1 FROM jobs j WHERE j.id = json_extract(attachments.meta_json, '$.madeBy')
+    AND (CASE j.data_class WHEN 'secret' THEN 3 WHEN 'confidential' THEN 2 WHEN 'internal' THEN 1 ELSE 0 END)
+      > (CASE attachments.classification WHEN 'secret' THEN 3 WHEN 'confidential' THEN 2 WHEN 'internal' THEN 1 ELSE 0 END)
+);
+`;
+registerMigration('310_made_file_class', MADE_CLASS_BACKFILL);
+
 function cleanName(name: string) {
   const base = path.basename(String(name || '').replace(/\\/g, '/')).replace(/[\u0000-\u001f\u007f]/g, '').trim();
   return (base || 'file').slice(0, 140);
@@ -87,10 +116,10 @@ function slimMeta(meta: Record<string, any>) {
  * Parses a stored file into parts. An image's parts are only the text recognition found in it: a
  * model that can see looks at the image itself, and one that cannot reads that text instead.
  */
-async function readParts(file: string, buf: Buffer, u: User) {
+async function readParts(file: string, buf: Buffer, u: User, cls: DataClass = defaultClass(u)) {
   let parsed;
   // Scans and recordings are read only by engines approved for the attachment's data class.
-  const ctx = { title: '', classification: defaultClass(u), createdBy: u.id };
+  const ctx = { title: '', classification: cls, createdBy: u.id };
   try {
     // Part labels ("Slide 3", "Columns") follow the file's language, not the reader's. OCR and
     // transcripts are cached by content, so the second pass does not read the file again.
@@ -323,13 +352,38 @@ export function linkToMessage(rows: A.AttachmentRow[], threadId: string, message
   for (const a of rows) A.linkAttachment(a.id, threadId, messageId);
 }
 
-export function setAttachmentClass(u: User, a: A.AttachmentRow, c: DataClass) {
+/**
+ * The person marks their attachment as more or less sensitive, before it is sent. A file Sullam made may be
+ * raised freely; marking it below the class of the work it came from is a decision of its own: it needs a
+ * reason, and the activity record keeps it as a lowering.
+ */
+export function setAttachmentClass(u: User, a: A.AttachmentRow, c: DataClass, reason?: unknown) {
+  const ar = u.locale === 'ar';
   if (a.kind === 'library') throw new AttachError('A Library document keeps its own classification.', 400);
   if (classRank(c) > classRank(u.clearance)) throw new AttachError(`You cannot mark something above your own clearance (${u.clearance}).`, 403);
   if (a.message_id) throw new AttachError('This was already sent; its classification can no longer change.', 409);
+  const from = inheritedClass(a);
+  const lowering = !!from && classRank(c) < classRank(from);
+  const why = typeof reason === 'string' ? reason.trim().slice(0, 500) : '';
+  if (lowering && why.length < 4)
+    throw new AttachError(
+      ar
+        ? `صُنع هذا الملف من عمل مصنّف ${CLASS_AR_NAME[from!] || from}. اذكر سبب تصنيفه أدنى من ذلك.`
+        : `This file was made from work that was ${className(from)}. Say why it may be marked lower.`,
+      400,
+    );
   const row = A.setClassification(a.id, c);
-  record({ actor: u.id, actorType: 'user', action: 'attachment.classified', subject: a.id, summary: `${u.name} marked "${a.name}" as ${c}`, data: { from: a.classification, to: c } });
+  if (lowering)
+    record({ actor: u.id, actorType: 'user', action: 'attachment.lowered', subject: a.id, summary: `${u.name} lowered "${a.name}" from ${className(from)} to ${className(c)}: ${why}`, data: { from: a.classification, to: c, madeAs: from, reason: why } });
+  else record({ actor: u.id, actorType: 'user', action: 'attachment.classified', subject: a.id, summary: `${u.name} marked "${a.name}" as ${c}`, data: { from: a.classification, to: c } });
   return row;
+}
+const CLASS_AR_NAME: Record<string, string> = { public: 'عام', internal: 'داخلي', confidential: 'سري', secret: 'سري للغاية' };
+
+/** The class a file Sullam made took from its work, when it is above Internal; null for anything else. */
+export function inheritedClass(a: Pick<A.AttachmentRow, 'meta'>): DataClass | null {
+  const c = a.meta?.made && a.meta.inherited ? asClass(a.meta.inherited) : null;
+  return c && classRank(c) > classRank('internal') ? c : null;
 }
 
 /**
@@ -384,10 +438,11 @@ export async function addMade(u: User, f: { name: string; buf: Buffer; text: str
   const name = cleanName(f.name);
   if (f.buf.length > MAX_FILE) throw new AttachError(`Files must be ${MAX_FILE / 1024 / 1024} MB or smaller.`, 413);
   const ext = path.extname(name).toLowerCase();
+  const cls = madeClass(u, jobId);
   const stored = storeFile(u, name, ext, f.buf);
   let r: { docKind: string; parts: A.Part[]; meta: Record<string, any> };
   try {
-    r = await readParts(stored, f.buf, u);
+    r = await readParts(stored, f.buf, u, cls);
   } catch {
     const text = f.text.slice(0, MAX_CHARS);
     r = { docKind: ext.slice(1) || 'txt', parts: text.trim() ? [{ label: 'Text', heading: null, section: null, page: null, text }] : [], meta: { passages: text.trim() ? 1 : 0, chars: text.length } };
@@ -406,8 +461,8 @@ export async function addMade(u: User, f: { name: string; buf: Buffer; text: str
     title: null,
     doc_kind: r.docKind,
     chunks: r.parts,
-    meta: { ...r.meta, made: true, madeBy: jobId },
-    classification: defaultClass(u),
+    meta: { ...r.meta, made: true, madeBy: jobId, inherited: cls },
+    classification: cls,
     library_doc: null,
   });
   record({ actor: 'sullam', actorType: 'agent', action: 'file.made', subject: a.id, summary: `Sullam made "${name}" (${sizeText(a.size)}) for ${u.name}`, data: { name, size: a.size, sha256: a.sha256, jobId } });
@@ -442,6 +497,8 @@ export function attachmentBrief(a: A.AttachmentRow) {
     local: m.localShown || null,
     /** Sullam made it in the conversation (create_file). */
     made: !!m.made,
+    /** The class it took from the work that made it, when above Internal: marking it lower asks why. */
+    inherited: inheritedClass(a),
     /** Where it was saved in a shared folder, when it was ("Documents/Reports/plan.docx"). */
     saved: m.savedShown || null,
     classification: a.classification,
