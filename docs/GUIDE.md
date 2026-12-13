@@ -445,7 +445,12 @@ whole path (connect, ask, act with approval, schedule, embed, disconnect) agains
   (or with `SULLAM_MCP_LOCAL=1` or `mcp.local: true`), on connectors that run on the same computer. It also exposes its
   own tools to other agents (Bearer token).
 - **A2A server.** Sullam publishes an agent card so other agent systems can hand it work. That work
-  runs as a job for the token's owner, and is never passed on to another outside agent.
+  runs as a job for the token's owner, and is never passed on to another outside agent. It belongs to
+  the token that sent it: a `contextId` is accepted only for a conversation that token started (any
+  other, or an unknown one, is refused and nothing starts), `tasks/get` and MCP `job_status` find only
+  that token's work, and an answer stays in Sullam when anything in its conversation is above what
+  Sullam shares with outside agents. A follow-up that names a finished task is told to send a new
+  message with the same `contextId`.
 - **Outbound webhooks.** Off by default.
 
 Every tool call, whether made by a person, by Sullam's agent or by an outside agent, passes the
