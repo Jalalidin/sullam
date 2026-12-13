@@ -96,6 +96,8 @@ const STEPS: Step[] = [
   check('clearance-check'),
   check('push-check'),
   check('web-check'),
+  check('address-check', { env: {} }),
+  check('invisible-check', { env: {} }),
   check('folder-check'),
   check('mac-check'),
   check('mail-check'),

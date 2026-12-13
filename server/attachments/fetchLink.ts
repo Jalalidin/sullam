@@ -12,6 +12,7 @@ import path from 'node:path';
 import zlib from 'node:zlib';
 import type { Readable } from 'node:stream';
 import { egressCheck, isLocalHost } from '../integrations/egress.ts';
+import { ipKind } from '../integrations/ip.ts';
 import { config } from '../config.ts';
 
 export const LINK_MAX_BYTES = 15 * 1024 * 1024;
@@ -41,17 +42,14 @@ function allowList() {
 }
 export const allowedHost = (host: string) => allowList().some((a) => (a.startsWith('*.') ? host.endsWith(a.slice(1)) : host === a));
 
-/** Addresses a pasted link may never reach on its own: loopback, private, link-local, shared, unspecified, multicast. */
+/**
+ * Addresses a pasted link may never reach on its own: loopback, private, link-local, shared, unspecified,
+ * multicast, reserved, and any IPv6 address that carries one of those (or goes through a NAT64 gateway).
+ * The address is read into its bytes first (integrations/ip.ts), so every spelling of one is caught.
+ */
 export function blockedIp(ip: string) {
-  const v = net.isIP(ip);
-  if (!v) return false;
-  if (isLocalHost(ip)) return true;
-  if (v === 4) {
-    const [a] = ip.split('.').map(Number);
-    return a === 0 || a >= 224;
-  }
-  const s = ip.toLowerCase();
-  return s === '::' || s.startsWith('ff') || s.startsWith('::ffff:0.') || s.startsWith('64:ff9b:');
+  const kind = ipKind(ip);
+  return kind !== null && kind !== 'public';
 }
 
 /** Checks one address before any connection. Returns the parsed URL or throws LinkError. */
