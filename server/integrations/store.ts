@@ -2,6 +2,7 @@
 // API-token lookup for the root-mounted endpoints (/mcp, /a2a), which do not run loadUser.
 import crypto from 'node:crypto';
 import { registerMigration, all, get, run, now, uid, J, P } from '../db.ts';
+import { openHeaders, sealHeaders, sealStoredHeaders } from '../sealed-headers.ts';
 import { classRank, DATA_CLASSES, seal, unseal, type DataClass } from '../config.ts';
 import { getActiveUser } from '../auth.ts';
 import { getKv, setKv } from '../admin/store.ts';
@@ -33,6 +34,8 @@ ALTER TABLE mcp_servers ADD COLUMN env_sealed TEXT;
 // The most sensitive class a server may receive (an argument, a document address). Internal unless an
 // administrator raises it; work above it is refused before anything is sent (server/agent/toolrun.ts).
 registerMigration('318_mcp_server_max_class', `ALTER TABLE mcp_servers ADD COLUMN max_class TEXT DEFAULT 'internal';`);
+// Header values carry keys: kept sealed like the token (#131).
+registerMigration('seal_headers_mcp_servers', () => sealStoredHeaders('mcp_servers'));
 
 // ---- exposure policy ---------------------------------------------------------
 
@@ -159,7 +162,7 @@ function toServer(r: any): McpServer {
     command: r.command || '',
     args: P<string[]>(r.args_json, []) || [],
     envNames: Object.keys(sealedEnv(r.env_sealed)),
-    headers: P(r.headers_json, {}) || {},
+    headers: openHeaders(r.headers_json, {}),
     enabled: !!r.enabled,
     status: P(r.status_json, null),
     tools: P(r.tools_json, []) || [],
@@ -240,7 +243,7 @@ export function saveServer(s: {
       command,
       args,
       envSealed,
-      J(s.headers ?? P(prev.headers_json, {})),
+      sealHeaders(s.headers ?? openHeaders(prev.headers_json, {})),
       s.riskDefault || prev.risk_default,
       s.maxClass || prev.max_class || 'internal',
       sealed,
@@ -258,7 +261,7 @@ export function saveServer(s: {
       args,
       envSealed,
       sealed,
-      J(s.headers || {}),
+      sealHeaders(s.headers || {}),
       J([]),
       s.riskDefault || (transport === 'stdio' ? 'write' : 'external'),
       s.maxClass || 'internal',

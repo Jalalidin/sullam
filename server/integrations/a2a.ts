@@ -9,7 +9,7 @@ import { APP_VERSION } from '../config.ts';
 import { RUNG_LABEL } from '../policy.ts';
 import { record } from '../ledger.ts';
 import { getPolicy, tokenAuth, type TokenAuth } from './store.ts';
-import { handOff, HandoffError, isFinal, ownJob, packDesks, publicBase, tenantName, tokenJobs, type JobView } from './common.ts';
+import { handOff, HandoffError, internalError, isFinal, originOk, ownJob, packDesks, publicBase, tenantName, tokenJobs, type JobView } from './common.ts';
 
 export const A2A_VERSION = '1.0';
 const WAIT_MS = 25_000;
@@ -67,6 +67,9 @@ const STATE: Record<string, [string, string]> = {
   failed: ['TASK_STATE_FAILED', 'failed'],
   stopped: ['TASK_STATE_CANCELED', 'canceled'],
   queued: ['TASK_STATE_SUBMITTED', 'submitted'],
+  // A person inside Sullam must act (approve or answer); the calling agent cannot supply that input itself,
+  // so it can stop polling and tell its user to open Sullam.
+  waiting: ['TASK_STATE_INPUT_REQUIRED', 'input-required'],
 };
 const stateOf = (status: string, d: Dialect) => (STATE[status] || ['TASK_STATE_WORKING', 'working'])[d === 'v1' ? 0 : 1];
 
@@ -81,7 +84,6 @@ function statusNote(v: JobView): string | null {
   if (v.status === 'done' && v.withheld) return `Finished. The answer is classified ${v.dataClass}, above what Sullam shares with outside agents. Open it in Sullam: ${v.link}`;
   if (v.status === 'failed') return `The job failed${v.error ? `: ${v.error}` : '.'} ${v.link}`;
   if (v.status === 'stopped') return `Stopped in Sullam. ${v.link}`;
-  // A person inside Sullam must act; the calling agent cannot supply that input, so it stays "working".
   if (v.status === 'waiting') return `Waiting for a person in Sullam to approve or answer. Check again later, or open ${v.link}`;
   if (v.status !== 'done') return `Working in Sullam. ${v.link}`;
   return null;
@@ -175,7 +177,9 @@ export function a2aRoutes() {
   r.post('/', async (c) => {
     const policy = getPolicy();
     if (!policy.enabled || !policy.a2a) return c.json(rpcErr(null, -32004, 'A2A is switched off in Sullam.'), 403);
-    const auth = tokenAuth(c.req.header('authorization'), ['a2a', 'mcp']);
+    if (!originOk(c.req.header('origin'), c.req.url)) return c.json(rpcErr(null, -32600, 'This origin may not call Sullam.'), 403);
+    // Its own scope only (#203): a token made for MCP does not hand work in over A2A.
+    const auth = tokenAuth(c.req.header('authorization'), 'a2a');
     if (!auth) {
       c.header('WWW-Authenticate', 'Bearer realm="sullam", error="invalid_token"');
       return c.json(rpcErr(null, -32600, 'Use a Sullam API token with the a2a scope (Authorization: Bearer sk_sullam_…).'), 401);
@@ -240,7 +244,7 @@ export function a2aRoutes() {
       return c.json({ jsonrpc: '2.0', id, result });
     } catch (e) {
       if (e instanceof A2aError) return c.json(rpcErr(id, e.code, e.message));
-      return c.json(rpcErr(id, -32603, `Internal error: ${(e as Error).message}`));
+      return c.json(rpcErr(id, -32603, internalError(e, `a2a ${String(method).slice(0, 40)}`)));
     }
   });
   return r;
