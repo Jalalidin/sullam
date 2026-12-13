@@ -92,7 +92,7 @@ Each folder under `server/` that exports a `Feature` (`server/feature.ts`) owns 
 | The open web: `web_search` (fastest first: a search key, a model that searches over its API, a plan's own tool; the best three pages read in the same step; searched before the model starts when a question is about now) and `read_page` | `web/` |
 | Folders on this computer (desktop app): shared folders and the home folder, `list_folder`, `find_files`, `read_file`, `write_file`, `move_file`, `copy_file`, `trash_file`, path checks | `folders/` |
 | Making files: `create_file` (Word, Excel, Markdown, text, CSV, JSON, HTML, SVG) and `save_file` to a shared folder | `create/` (save in `folders/tools.ts`) |
-| Running code: `run_code` (Python, JavaScript) in the macOS sandbox, its work folders, "Always allow" | `code/`, `agent/always.ts` |
+| Running code: `run_code` (Python, JavaScript) in the macOS sandbox (deny by default: the interpreter, the system's libraries, its own folders and the work folder), its work folders, "Always allow" | `code/`, `agent/always.ts` |
 | Connectors (MCP): servers on the web and programs on this computer (started with a clean environment, stopped when idle) | `integrations/` (`mcpClient.ts`, `stdio.ts`) |
 | Voice: dictation into the message box, and the live call | `voice/` (page side: `web/voice/`) |
 | Meetings: consent, the live transcript (dictation pipeline, microphone plus shared computer sound), answers that read the transcript (`addThreadContext` in `agent/api.ts`), notes written at the end | `meetings/` (page: `web/pages/home/Meeting.tsx`) |

@@ -20,6 +20,10 @@ export interface Runtime {
   version: string;
   /** Folders the interpreter itself must be able to read (its install, its packages). */
   reads: string[];
+  /** Where the interpreter really runs from, when the one named hands over to it (Apple's python3 to the developer tools' Python). */
+  runs?: string[];
+  /** Folders read and nothing in them run: what the one named reads to hand over (Apple's python3 reads the developer tools). */
+  libs?: string[];
   /** Extra arguments before the script. */
   args: string[];
   env: Record<string, string>;
@@ -111,12 +115,20 @@ async function findPython(): Promise<Runtime | null> {
     .map((d) => path.join(d, 'python3'));
   const candidates = [process.env.SULLAM_PYTHON && process.env.SULLAM_PYTHON !== 'none' ? process.env.SULLAM_PYTHON : '', '/opt/homebrew/bin/python3', '/usr/local/bin/python3', ...fromPath].filter(Boolean);
   let bin = candidates.find(exists) || '';
-  if (!bin && exists('/usr/bin/python3') && (await run('/usr/bin/xcode-select', ['-p'], { PATH: '/usr/bin:/bin' }, 4000)).status === 0) bin = '/usr/bin/python3';
+  let libs: string[] = [];
+  if (!bin && exists('/usr/bin/python3')) {
+    const dev = await run('/usr/bin/xcode-select', ['-p'], { PATH: '/usr/bin:/bin' }, 4000);
+    if (dev.status === 0) {
+      bin = '/usr/bin/python3';
+      // The stub reads the developer tools' folder (libxcrun, the SDK settings) to find the Python it hands over to.
+      if (path.isAbsolute(dev.stdout.trim())) libs = [real(dev.stdout.trim())];
+    }
+  }
   if (!bin) return null;
   const want = ['numpy', 'pandas', 'matplotlib', 'openpyxl', 'scipy', 'PIL'];
   const r = await run(
     bin,
-    ['-I', '-c', `import sys, site, importlib.util as u\nprint(sys.version.split()[0])\nprint("\\n".join({sys.prefix, sys.base_prefix, *site.getsitepackages()}))\nprint("#" + ",".join(m for m in ${JSON.stringify(want)} if u.find_spec(m)))`],
+    ['-I', '-c', `import sys, site, importlib.util as u\nprint(sys.version.split()[0])\nprint("\\n".join({sys.prefix, sys.base_prefix, *site.getsitepackages()}))\nprint("#" + ",".join(m for m in ${JSON.stringify(want)} if u.find_spec(m)))\nprint("@" + sys.executable)`],
     { PATH: '/usr/bin:/bin' },
     15000,
   );
@@ -129,42 +141,75 @@ async function findPython(): Promise<Runtime | null> {
     .split(',')
     .filter(Boolean)
     .map((m) => (m === 'PIL' ? 'pillow' : m));
-  return { lang: 'python', bin, version: lines[0], reads, args: ['-I', '-B', '-u'], env: {}, packages };
+  const runs = lines.filter((l) => l.startsWith('@/')).map((l) => l.slice(1));
+  return { lang: 'python', bin, version: lines[0], reads, runs: [...runs, ...runs.map(real)], libs, args: ['-I', '-B', '-u'], env: {}, packages };
 }
 
 // ---- the box -----------------------------------------------------------------------------------
 
 const sb = (s: string) => `"${s.replace(/\\/g, '\\\\').replace(/"/g, '\\"')}"`;
 
-/** The sandbox profile: everything a short script needs, minus the network, other people's files and writing. */
+/** The folders above a path, each of which a program finding its own path looks up. */
 const ancestors = (p: string) => {
   const out: string[] = [];
   for (let d = path.dirname(p); d !== path.dirname(d); d = path.dirname(d)) out.push(d);
   return out;
 };
 
-export function profile(work: string, reads: string[]) {
+/** Folders too wide to start programs from: an interpreter reads its libraries there, it runs nothing else in them. */
+const WIDE = new Set(['/', '/usr', '/usr/local', '/opt', '/opt/homebrew', '/System', '/Library', '/private', '/bin', '/sbin', '/Applications', '/Users']);
+
+/**
+ * An interpreter from Homebrew, or one built against it (pyenv, asdf), loads libraries from Homebrew's
+ * packages (Node: libuv, OpenSSL, ICU; Python: OpenSSL, SQLite) and reads OpenSSL's settings: those
+ * folders are read, nothing in them is run.
+ */
+function libraryFolders() {
+  return ['/opt/homebrew', '/usr/local']
+    .filter((x) => ['Cellar', 'opt'].some((d) => fs.statSync(path.join(x, d), { throwIfNoEntry: false })?.isDirectory()))
+    .flatMap((x) => ['opt', 'Cellar', 'lib', 'share', 'Frameworks', 'etc/openssl@3', 'etc/openssl@4', 'etc/ca-certificates'].map((d) => `${x}/${d}`));
+}
+
+/**
+ * The sandbox profile for model-written code and skill scripts. Nothing is allowed that is not named here,
+ * as for the terminal below: the interpreter (and the programs of its own install, as a framework Python
+ * starting its app), the system's libraries, the interpreter's folders, the work folder, and two system
+ * services (who the user is, the system log). So no network, no other program on the Mac (the clipboard,
+ * `open`, AppleScript), no other app's services, and no file outside those folders, read or written.
+ * A file's details (its size, its date) can be read outside people's and Sullam's folders, as starting a
+ * program needs; what it holds cannot. `runs` are the interpreter's own paths; `libs` are read, never run.
+ */
+export function profile(work: string, reads: string[], runs: string[] = [], libs: string[] = []) {
   const home = real(os.homedir());
   const data = real(config.dataDir);
+  const open = [...new Set([...reads, ...libs, ...libraryFolders()])].filter((p) => p && p !== '/');
+  const own = [...new Set(reads)].filter((p) => p && !WIDE.has(p));
   // People's files, other disks, shared and per-person temporary folders, other apps' data and keychains.
   const hidden = [...new Set(['/Users', '/Volumes', home, data, '/private/var/root', '/private/tmp', '/private/var/tmp', '/private/var/folders', '/Library/Application Support', '/Library/Keychains', '/private/var/db/ConfigurationProfiles'])];
   return [
     '(version 1)',
-    '(allow default)',
-    '(deny network*)',
-    '(deny file-write*)',
-    // macOS gives a permission to the whole app, and a program run here is a child of it (stage 11): it may
-    // not ask other apps to do things, nor reach the calendar, reminders, contacts or the permission service.
-    '(deny appleevent-send)',
-    '(deny mach-lookup (global-name "com.apple.CalendarAgent") (global-name "com.apple.calaccessd") (global-name "com.apple.remindd") (global-name "com.apple.contactsd") (global-name "com.apple.AddressBook.ContactsAccountsService") (global-name "com.apple.tccd") (global-name "com.apple.tccd.system"))',
-    ...hidden.map((p) => `(deny file-read* (subpath ${sb(p)}))`),
-    // Later rules win: the interpreter's own install, then the work folder, stay open.
-    ...[...new Set(reads)].filter((p) => p && p !== '/').map((p) => `(allow file-read* (subpath ${sb(p)}))`),
-    `(allow file-read* file-write* (subpath ${sb(work)}))`,
+    '(deny default)',
+    '(allow process-fork)',
+    `(allow process-exec ${[...[...new Set(runs)].filter(Boolean).map((p) => `(literal ${sb(p)})`), ...own.map((p) => `(subpath ${sb(p)})`)].join(' ') || '(literal "/nonexistent")'})`,
+    '(allow signal (target same-sandbox))',
+    '(allow process-info* (target same-sandbox))',
+    '(allow sysctl-read)',
+    '(allow ipc-posix-sem)',
+    // Who the user is, and the system log. Not the clipboard, other apps, the calendar, contacts or the permission service.
+    '(allow mach-lookup (global-name "com.apple.system.opendirectoryd.libinfo") (global-name "com.apple.system.logger"))',
+    // What every program reads: the system's libraries, data and fonts, time zones, random numbers, the top folder's names.
+    '(allow file-read* (subpath "/usr/lib") (subpath "/usr/share") (subpath "/System/Library") (subpath "/Library/Fonts") (subpath "/System/Cryptexes") (subpath "/System/Volumes/Preboot/Cryptexes") (subpath "/private/var/db/timezone") (subpath "/private/var/db/dyld") (literal "/private/etc/localtime") (literal "/dev/null") (literal "/dev/zero") (literal "/dev/random") (literal "/dev/urandom") (literal "/dev/dtracehelper"))',
+    '(allow file-read-data (literal "/"))',
+    '(allow file-read-metadata)',
+    ...hidden.map((p) => `(deny file-read-metadata (subpath ${sb(p)}))`),
+    // Later rules win: the interpreter's own install and libraries, then the work folder, stay open. A file's
+    // details are named as well: after the rule above, the wildcard alone does not give them back.
+    ...open.map((p) => `(allow file-read* file-read-metadata (subpath ${sb(p)}))`),
+    `(allow file-read* file-read-metadata file-write* (subpath ${sb(work)}))`,
     // The folders on the way to it and to the interpreter can be looked up (not listed or read), as a program
     // finding its own path needs. The desktop app's own runtime stops at once without this when the app sits
     // under a home folder (found in the packed app on 15 Nov: killed before the first line ran).
-    ...[...new Set([work, ...reads].filter((p) => p && p !== '/').flatMap(ancestors))].map((p) => `(allow file-read-metadata (literal ${sb(p)}))`),
+    ...[...new Set([work, ...open].filter((p) => p && p !== '/').flatMap(ancestors))].map((p) => `(allow file-read-metadata (literal ${sb(p)}))`),
     '(allow file-write* (literal "/dev/null") (literal "/dev/stdout") (literal "/dev/stderr") (regex #"^/dev/tty"))',
     '',
   ].join('\n');
@@ -236,7 +281,7 @@ export async function runInBox(rt: Runtime, o: { work: string; script: string; t
   const tmp = path.join(work, '.tmp');
   fs.mkdirSync(tmp, { recursive: true });
   const prof = path.join(tmp, 'box.sb');
-  fs.writeFileSync(prof, profile(work, rt.reads));
+  fs.writeFileSync(prof, profile(work, rt.reads, [rt.bin, real(rt.bin), ...(rt.runs || [])], rt.libs || []));
   const lang =
     rt.lang === 'javascript'
       ? [...rt.args, ...(rt.args.includes('--permission') ? [`--allow-fs-read=${work}`, `--allow-fs-write=${work}`] : []), `--max-old-space-size=${o.memoryMb}`, '--disable-proto=delete', script, ...(o.argv || [])]
