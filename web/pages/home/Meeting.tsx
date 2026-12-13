@@ -8,7 +8,8 @@ import { api, useApi, useEvents } from '../../lib/api.ts';
 import { useI18n } from '../../lib/i18n.tsx';
 import { Link, navigate, setPageName } from '../../lib/router.tsx';
 import { useSession } from '../../lib/session.tsx';
-import { cx, Icon, Loading, Spinner, Badge, Seg, Empty, Elapsed, Dropdown, toast, confirmDialog, toastError } from '../../ui/index.tsx';
+import { cx, Icon, Loading, Spinner, Badge, Seg, Empty, Elapsed, Dropdown, Cls, toast, confirmDialog, toastError } from '../../ui/index.tsx';
+import type { DataClass } from '../../lib/types.ts';
 import { ChatPage } from './Chat.tsx';
 import { Listener } from '../../voice/listen.ts';
 import { MicError, openMic, shareComputerSound, canShareComputerSound, type Mic } from '../../voice/capture.ts';
@@ -40,6 +41,7 @@ interface Meeting {
   startedAt: string;
   endedAt: string | null;
   computerSound: boolean;
+  dataClass: DataClass;
   summary: string;
   decisions: string[];
   actions: ActionItem[];
@@ -50,6 +52,12 @@ interface Meeting {
   lines?: Line[];
   lineCount?: number;
 }
+
+// A meeting is at least Internal, and never above the person's own clearance.
+const MEETING_CLASSES: DataClass[] = ['internal', 'confidential', 'secret'];
+const CLASS_WORD: Record<string, [string, string]> = { internal: ['Internal', 'داخلي'], confidential: ['Confidential', 'سري'], secret: ['Secret', 'سري للغاية'] };
+const classWord = (c: string, t: T) => t(...(CLASS_WORD[c] || [c, c]));
+const mayChoose = (clearance: string | undefined) => MEETING_CLASSES.filter((c) => MEETING_CLASSES.indexOf(c) <= Math.max(0, MEETING_CLASSES.indexOf((clearance || 'internal') as DataClass)));
 
 // The computer's sound shared on the start screen goes with the person to the meeting page.
 let handoff: { id: string; sound: MediaStream | null } | null = null;
@@ -64,7 +72,11 @@ function StartMeeting() {
   const [title, setTitle] = useState('');
   const [told, setTold] = useState(false);
   const [sound, setSound] = useState(false);
+  const [cls, setCls] = useState<DataClass>('internal');
   const [busy, setBusy] = useState(false);
+  const me = useSession().me;
+  // One person's own assistant shows no classification scheme here; the meeting page can still raise it.
+  const classes = me?.workspace?.kind === 'personal' ? [] : mayChoose(me?.user?.clearance);
   const speech = useApi<{ ok: boolean; reason?: string }>('dictate');
   const voice = useApi<{ name?: string }>('voice');
   const recent = useApi<{ meetings: Meeting[] }>('meetings');
@@ -90,7 +102,7 @@ function StartMeeting() {
       }
     }
     try {
-      const r = await api<{ meeting: Meeting }>('meetings', { body: { title: title.trim(), consent: true, computerSound: !!shared } });
+      const r = await api<{ meeting: Meeting }>('meetings', { body: { title: title.trim(), consent: true, computerSound: !!shared, dataClass: cls } });
       handoff = { id: r.meeting.id, sound: shared };
       navigate(`/meeting/${r.meeting.id}`);
     } catch (e) {
@@ -123,6 +135,17 @@ function StartMeeting() {
           <span>{t('Name', 'الاسم')}</span>
           <input className="input" value={title} onChange={(e) => setTitle(e.target.value)} placeholder={t('Weekly planning (optional)', 'تخطيط الأسبوع (اختياري)')} maxLength={120} autoFocus />
         </label>
+        {classes.length > 1 && (
+          <div className="mt-field">
+            <span id="mt-class-label">{t('Class', 'التصنيف')}</span>
+            <div role="group" aria-labelledby="mt-class-label">
+              <Seg value={cls} onChange={setCls} options={classes.map((c) => ({ id: c, label: classWord(c, t) }))} />
+            </div>
+            <span className="muted small">
+              {t('Only models allowed to see this class hear it, write its notes and answer in it. It can be raised later, not lowered.', 'لا يسمعه ولا يكتب ملاحظاته ولا يجيب فيه إلا نموذج مسموح له بهذا التصنيف. يمكن رفعه لاحقًا لا خفضه.')}
+            </span>
+          </div>
+        )}
         {noSpeech && (
           <div className="mt-note" role="status">
             <Icon name="info" size={16} />
@@ -164,6 +187,7 @@ function StartMeeting() {
               <span className="grow ellipsis" dir="auto">
                 {m.title}
               </span>
+              <Cls c={m.dataClass} />
               {m.status === 'live' && <Badge tone="ok">{t('Open', 'جارٍ')}</Badge>}
               <span className="muted small">{dateTime(m.startedAt)}</span>
             </Link>
@@ -179,7 +203,8 @@ type Hearing = 'off' | 'starting' | 'on';
 
 function MeetingRoom({ id }: { id: string }) {
   const { t, duration } = useI18n();
-  const personal = useSession().me?.workspace?.kind === 'personal';
+  const me = useSession().me;
+  const personal = me?.workspace?.kind === 'personal';
   const { data, error, status, loading, reload, setData } = useApi<{ meeting: Meeting }>(`meetings/${id}`);
   const voice = useApi<{ name?: string }>('voice');
   const m = data?.meeting;
@@ -270,9 +295,18 @@ function MeetingRoom({ id }: { id: string }) {
       toast(message, { tone: 'danger', action: settings === true ? { label: t('Open settings', 'فتح الإعدادات'), onClick: openReadingSettings } : settings || undefined });
     };
     // The speech model loads before the first words, so nothing said at the start is lost.
-    const ready = await api<{ ok: boolean; reason?: string; error?: string }>('dictate/ready', { method: 'POST' }).catch((e) => ({ ok: false, reason: 'failed', error: errorText(e) }));
+    // The speech is as sensitive as the meeting: only a speech model approved for its class hears it.
+    const ready = await api<{ ok: boolean; reason?: string; error?: string }>(`dictate/ready?thread=${encodeURIComponent(id)}`, { method: 'POST' }).catch((e) => ({ ok: false, reason: 'failed', error: errorText(e) }));
     if (r.stopped) return sound?.getTracks().forEach((tr) => tr.stop());
     if (!ready.ok) {
+      if (ready.reason === 'none' && m && m.dataClass !== 'internal')
+        return quit(
+          t(
+            `No speech model allowed to hear ${classWord(m.dataClass, t)} meetings is set up. Type lines into the transcript, or ask an administrator to add one that runs on this computer.`,
+            `لا يوجد نموذج كلام مسموح له بسماع اجتماعات «${classWord(m.dataClass, t)}». اكتب الأسطر في النص، أو اطلب من المسؤول إضافة نموذج يعمل على هذا الجهاز.`,
+          ),
+          true,
+        );
       const [msg, settings] = unavailable(ready.reason, t);
       return quit(ready.reason === 'failed' && ready.error ? ready.error : msg, settings);
     }
@@ -291,7 +325,7 @@ function MeetingRoom({ id }: { id: string }) {
         r.failedAt = Date.now();
         toast(message, { tone: 'danger' });
       },
-    });
+    }, () => id);
     try {
       r.mic = await openMic((s) => r.listener.feed(s), { extra: sound });
       if (r.stopped) return r.mic.stop();
@@ -365,6 +399,25 @@ function MeetingRoom({ id }: { id: string }) {
     } catch (e) {
       toastError(e);
       void reload(true);
+    }
+  };
+
+  // The class goes up only: every later question, what is heard and the notes follow it.
+  const raise = async (c: DataClass) => {
+    const ok = await confirmDialog({
+      title: t(`Make this meeting ${classWord(c, t)}?`, `جعل هذا الاجتماع «${classWord(c, t)}»؟`),
+      body: t(
+        'From now on only models allowed to see it hear the meeting, write its notes and answer in it. It cannot be lowered again.',
+        'من الآن لا يسمع الاجتماع ولا يكتب ملاحظاته ولا يجيب فيه إلا نموذج مسموح له بهذا التصنيف، ولا يمكن خفضه بعد ذلك.',
+      ),
+      confirm: t('Raise it', 'ارفعه'),
+    });
+    if (!ok) return;
+    try {
+      const r = await api<{ meeting: Meeting }>(`meetings/${id}`, { method: 'PATCH', body: { dataClass: c } });
+      patch(r.meeting);
+    } catch (e) {
+      toastError(e);
     }
   };
 
@@ -463,6 +516,7 @@ function MeetingRoom({ id }: { id: string }) {
             keepTitle.current = false;
           }}
         />
+        <ClassMenu c={m.dataClass} quiet={personal && m.dataClass === 'internal'} up={mayChoose(me?.user?.clearance).filter((x) => MEETING_CLASSES.indexOf(x) > MEETING_CLASSES.indexOf(m.dataClass))} onRaise={(c) => void raise(c)} />
         {/* The live region holds the state word only; the clock beside it would be read out every second. */}
         <span className="mt-when muted small">
           <span role="status">
@@ -565,7 +619,7 @@ function MeetingRoom({ id }: { id: string }) {
                 {m.wrapError && m.wrap !== 'writing' && (
                   <div className="mt-note">
                     <Icon name="info" size={16} />
-                    <span className="grow">{wrapErrorText(m.wrapError, t)}</span>
+                    <span className="grow">{wrapErrorText(m.wrapError, t, m.dataClass)}</span>
                     {lines.length > 0 && (
                       <button className="btn sm" onClick={() => void writeNotes()}>
                         {t('Try again', 'حاول مجددًا')}
@@ -662,7 +716,42 @@ function MeetingRoom({ id }: { id: string }) {
 // ---- pieces -------------------------------------------------------------------------------------
 type T = (en: string, ar: string) => string;
 
-function wrapErrorText(msg: string, t: T) {
+/** The meeting's class; a menu to raise it when the person may. */
+function ClassMenu({ c, up, quiet, onRaise }: { c: DataClass; up: DataClass[]; quiet?: boolean; onRaise: (c: DataClass) => void }) {
+  const { t } = useI18n();
+  if (!up.length)
+    return (
+      <span className="mt-class">
+        <Cls c={c} />
+      </span>
+    );
+  return (
+    <span className="mt-class">
+      <Dropdown
+      trigger={(open, toggle) =>
+        quiet ? (
+          <button className={cx('btn icon sm ghost', open && 'on')} onClick={toggle} aria-expanded={open} aria-label={t('Limit which models may hear this meeting', 'حدّد النماذج التي يجوز لها سماع هذا الاجتماع')} title={t('Limit which models may hear this meeting', 'حدّد النماذج التي يجوز لها سماع هذا الاجتماع')}>
+            <Icon name="shield" />
+          </button>
+        ) : (
+          <button className={cx('btn sm ghost', open && 'on')} onClick={toggle} aria-expanded={open} aria-label={t(`Class: ${classWord(c, t)}. Raise it`, `التصنيف: ${classWord(c, t)}. ارفعه`)}>
+            <Cls c={c} always />
+            <Icon name="chevron-down" size={14} />
+          </button>
+        )
+      }
+      items={up.map((x) => ({ label: t(`Raise to ${classWord(x, t)}`, `رفع إلى «${classWord(x, t)}»`), icon: <Icon name="lock" />, onClick: () => onRaise(x) }))}
+      />
+    </span>
+  );
+}
+
+function wrapErrorText(msg: string, t: T, c: DataClass) {
+  if (msg.startsWith('No model is approved for'))
+    return t(
+      `No model allowed to see ${classWord(c, t)} meetings is set up, so the transcript was not sent. Write the notes yourself, or ask an administrator to connect a model that runs on this computer or in the country.`,
+      `لا يوجد نموذج مسموح له باجتماعات «${classWord(c, t)}»، لذلك لم يُرسَل النص. اكتب الملاحظات بنفسك، أو اطلب من المسؤول ربط نموذج يعمل على هذا الجهاز أو داخل الدولة.`,
+    );
   if (msg.startsWith('Nothing was heard')) return t('Nothing was heard, so there are no notes to write.', 'لم يُسمع شيء، لذلك لا توجد ملاحظات.');
   if (msg.startsWith('Writing the notes stopped')) return t('Writing the notes stopped when Sullam closed. Try again.', 'توقفت كتابة الملاحظات عند إغلاق سُلّم. حاول مجددًا.');
   if (msg.startsWith('The model did not return notes')) return t('The model did not return notes. Try again, or write them yourself.', 'لم يُرجع النموذج ملاحظات. حاول مجددًا أو اكتبها بنفسك.');

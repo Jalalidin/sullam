@@ -4,7 +4,7 @@
 import fs from 'node:fs';
 import path from 'node:path';
 import crypto from 'node:crypto';
-import { config, classRank, type DataClass } from '../config.ts';
+import { config, classRank, DATA_CLASSES, type DataClass } from '../config.ts';
 import type { User } from '../policy.ts';
 import { record } from '../ledger.ts';
 import { imageSize, MIME, noTextReason, parseFile } from '../kb/ingest.ts';
@@ -168,8 +168,31 @@ function remember(u: User, a: A.AttachmentRow, how: string, byAgent: boolean | s
   });
 }
 
-/** local: Sullam read the file from a folder the person shared (kept in meta.localPath). */
-export async function addFile(u: User, f: { name: string; type?: string; buf: Buffer }, local?: { path: string; shown: string; mtime: number }) {
+/**
+ * The class a file is read at: the class the person gave it (Internal unless they chose), and never below the
+ * conversation it is attached in, so a scan or a recording goes only to recognition engines allowed that class.
+ */
+export function readClass(u: User, chosen: DataClass, threadId?: string | null): DataClass {
+  const t = threadId ? getThread(threadId) : undefined;
+  return t && t.user_id === u.id ? highestClass([chosen, threadClass(t.id)], chosen) : chosen;
+}
+
+/** The class a person gives a file as they attach it: one of the classes, never above their clearance. */
+export function chosenClass(u: User, v: unknown): DataClass {
+  if (v == null || v === '') return defaultClass(u);
+  if (!DATA_CLASSES.includes(v as DataClass)) throw new AttachError(`classification must be one of ${DATA_CLASSES.join(', ')}`, 400);
+  if (classRank(v as DataClass) > classRank(u.clearance)) throw new AttachError(`You cannot mark something above your own clearance (${u.clearance}).`, 403);
+  return v as DataClass;
+}
+
+/**
+ * local: Sullam read the file from a folder the person shared (kept in meta.localPath).
+ * opts.classification: the class the person gave it as they attached it; opts.readAt: the class to read it at
+ * (readClass), when that is higher.
+ */
+export async function addFile(u: User, f: { name: string; type?: string; buf: Buffer }, local?: { path: string; shown: string; mtime: number }, opts: { classification?: DataClass; readAt?: DataClass } = {}) {
+  const cls = opts.classification ?? defaultClass(u);
+  const readAt = opts.readAt && classRank(opts.readAt) > classRank(cls) ? opts.readAt : cls;
   const name = cleanName(f.name);
   if (f.buf.length > MAX_FILE) throw new AttachError(`Files must be ${MAX_FILE / 1024 / 1024} MB or smaller.`, 413);
   if (!f.buf.length) throw new AttachError('This file is empty.', 400);
@@ -177,11 +200,12 @@ export async function addFile(u: User, f: { name: string; type?: string; buf: Bu
   const stored = storeFile(u, name, ext, f.buf);
   let r;
   try {
-    r = await readParts(stored, f.buf, u);
+    r = await readParts(stored, f.buf, u, readAt);
   } catch (e) {
     fs.rmSync(stored, { force: true });
     throw e;
   }
+  r.meta.readAt = readAt;
   // A file from the person's own folders is not kept twice (round 15): its text stays with the
   // conversation and the file itself opens from where it is (fileOf), while it is unchanged.
   if (local) fs.rmSync(stored, { force: true });
@@ -201,7 +225,7 @@ export async function addFile(u: User, f: { name: string; type?: string; buf: Bu
     doc_kind: r.docKind,
     chunks: r.parts,
     meta: local ? { ...r.meta, localPath: local.path, localShown: local.shown, localMtime: local.mtime } : r.meta,
-    classification: defaultClass(u),
+    classification: cls,
     library_doc: null,
   });
   remember(u, a, local ? `${local.shown} (${sizeText(a.size)})` : `"${name}" (${sizeText(a.size)})`, local ? 'folder.file_read' : false);
@@ -304,7 +328,8 @@ export function addLibrary(u: User, docId: string) {
     title: docTitle(d),
     doc_kind: d.kind,
     chunks: null,
-    meta: { ...slimMeta(d.meta || {}), passages: d.meta?.passages, version: d.version, collection: d.collection },
+    // source: where a Library document filed from a link or a chat came from, so it still counts as outside text here.
+    meta: { ...slimMeta(d.meta || {}), passages: d.meta?.passages, version: d.version, collection: d.collection, ...(d.meta?.source ? { source: d.meta.source } : {}) },
     classification: d.classification,
     library_doc: d.id,
   });
@@ -358,7 +383,7 @@ export function linkToMessage(rows: A.AttachmentRow[], threadId: string, message
  * raised freely; marking it below the class of the work it came from is a decision of its own: it needs a
  * reason, and the activity record keeps it as a lowering.
  */
-export function setAttachmentClass(u: User, a: A.AttachmentRow, c: DataClass, reason?: unknown) {
+export async function setAttachmentClass(u: User, a: A.AttachmentRow, c: DataClass, reason?: unknown) {
   const ar = u.locale === 'ar';
   if (a.kind === 'library') throw new AttachError('A Library document keeps its own classification.', 400);
   if (classRank(c) > classRank(u.clearance)) throw new AttachError(`You cannot mark something above your own clearance (${u.clearance}).`, 403);
@@ -373,6 +398,9 @@ export function setAttachmentClass(u: User, a: A.AttachmentRow, c: DataClass, re
         : `This file was made from work that was ${className(from)}. Say why it may be marked lower.`,
       400,
     );
+  // A scan or a recording read by engines for a lower class is read again by engines allowed the new one; when
+  // none may, what was read before is not kept: the file goes without its text.
+  if (recognised(a) && classRank(c) > classRank(readAtOf(a))) await readAgain(u, a, c);
   const row = A.setClassification(a.id, c);
   if (lowering)
     record({ actor: u.id, actorType: 'user', action: 'attachment.lowered', subject: a.id, summary: `${u.name} lowered "${a.name}" from ${className(from)} to ${className(c)}: ${why}`, data: { from: a.classification, to: c, madeAs: from, reason: why } });
@@ -380,6 +408,28 @@ export function setAttachmentClass(u: User, a: A.AttachmentRow, c: DataClass, re
   return row;
 }
 const CLASS_AR_NAME: Record<string, string> = { public: 'عام', internal: 'داخلي', confidential: 'سري', secret: 'سري للغاية' };
+
+/** Whether what was read from it came from a recognition engine (text in a scan, speech in a recording). */
+const recognised = (a: A.AttachmentRow) => !!(a.meta?.ocr || a.meta?.speech);
+/** The class it was read at: kept since files were read at their class, else the class it was attached as. */
+const readAtOf = (a: A.AttachmentRow): DataClass => asClass(a.meta?.readAt || a.classification || 'internal');
+
+async function readAgain(u: User, a: A.AttachmentRow, c: DataClass) {
+  const file = fileOf(a);
+  const buf = file && fs.existsSync(file) ? fs.readFileSync(file) : null;
+  let r: Awaited<ReturnType<typeof readParts>> | null = null;
+  if (buf)
+    try {
+      r = await readParts(file!, buf, u, c);
+    } catch {
+      r = null;
+    }
+  const keep = { ...(a.meta || {}) };
+  delete keep.ocr;
+  delete keep.speech;
+  if (r) A.setParts(a.id, r.docKind, r.parts, { ...keep, ...r.meta, readAt: c });
+  else A.setParts(a.id, a.doc_kind || 'text', [], { ...keep, readAt: c, unread: true });
+}
 
 /** The class a file Sullam made took from its work, when it is above Internal; null for anything else. */
 export function inheritedClass(a: Pick<A.AttachmentRow, 'meta'>): DataClass | null {
