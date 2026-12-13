@@ -11,6 +11,7 @@ import { all, getSetting, run, setSetting, uid } from '../db.ts';
 import { pushOut, type NoticeRow, type NotifyInput, type Reach } from '../notify.ts';
 import { getPrefs, type Prefs } from './prefs.ts';
 import { localOf } from './when.ts';
+import { logDecision } from './events.ts';
 
 /** Kinds that ask the person to decide or answer: never held back by the day's number. */
 export const NEEDS = new Set(['approval', 'question', 'agent.long']);
@@ -50,12 +51,19 @@ export function awakeDeadline(p: Prefs, from: Date, hours: number): Date {
 }
 
 // ---- the rule ---------------------------------------------------------------------------------------
-export function decide(userId: string, n: NotifyInput, wants: boolean, at = new Date()): Reach {
-  if (!wants) return 'silent';
+/** Why a notification went, waited or stayed in the bell. Kept on the notification (push_reason). */
+export type ReachReason = 'unwanted' | 'quiet' | 'asked' | 'needs' | 'within' | 'cap' | 'read' | 'summary' | 'gone' | 'after_quiet';
+/** The rule, with its reason. */
+export function judge(userId: string, n: NotifyInput, wants: boolean, at = new Date()): { reach: Reach; reason: ReachReason } {
+  if (!wants) return { reach: 'silent', reason: 'unwanted' };
   const p = getPrefs(userId);
-  if (inQuiet(p, at) && !n.asked) return 'hold';
-  if (!NEEDS.has(n.kind) && !n.asked && !takePush(userId, at)) return 'silent';
-  return 'now';
+  if (inQuiet(p, at) && !n.asked) return { reach: 'hold', reason: 'quiet' };
+  if (n.asked) return { reach: 'now', reason: 'asked' };
+  if (NEEDS.has(n.kind)) return { reach: 'now', reason: 'needs' };
+  return takePush(userId, at) ? { reach: 'now', reason: 'within' } : { reach: 'silent', reason: 'cap' };
+}
+export function decide(userId: string, n: NotifyInput, wants: boolean, at = new Date()): Reach {
+  return judge(userId, n, wants, at).reach;
 }
 
 // ---- when quiet hours end -------------------------------------------------------------------------------
@@ -71,48 +79,50 @@ export function flush(at = new Date()) {
   let sent = 0;
   for (const [userId, rows] of byUser) {
     if (!getUserById(userId)) {
-      run("UPDATE notifications SET push_state = 'dropped' WHERE user_id = ? AND push_state = 'held'", userId);
+      run("UPDATE notifications SET push_state = 'dropped', push_reason = 'gone' WHERE user_id = ? AND push_state = 'held'", userId);
       continue;
     }
     if (inQuiet(getPrefs(userId), at)) continue;
-    const set = (id: string, state: string) => run('UPDATE notifications SET push_state = ? WHERE id = ?', state, id);
+    const set = (id: string, state: string, reason: ReachReason) => run('UPDATE notifications SET push_state = ?, push_reason = ? WHERE id = ?', state, reason, id);
     const unread = rows.filter((r) => !r.read_at);
-    for (const r of rows) if (r.read_at) set(r.id, 'dropped');
+    for (const r of rows) if (r.read_at) set(r.id, 'dropped', 'read');
     const needs = unread.filter((r) => NEEDS.has(r.kind));
     const rest = unread.filter((r) => !NEEDS.has(r.kind));
     for (const r of needs) {
-      set(r.id, 'sent');
+      set(r.id, 'sent', 'after_quiet');
       pushOut(rowOf(r));
       sent++;
     }
     if (rest.length <= ONE_BY_ONE) {
       for (const r of rest) {
         if (!takePush(userId, at)) {
-          set(r.id, 'dropped');
+          set(r.id, 'dropped', 'cap');
           continue;
         }
-        set(r.id, 'sent');
+        set(r.id, 'sent', 'after_quiet');
         pushOut(rowOf(r));
         sent++;
       }
+    } else if (!takePush(userId, at)) {
+      // The day's number is reached: the summary does not go, and each item says so.
+      for (const r of rest) set(r.id, 'dropped', 'cap');
+      logDecision({ userId, kind: 'reach', decision: 'dropped', reason: 'cap', data: { summary: true, held: rest.map((r) => r.id) }, at: at.toISOString() });
     } else {
-      for (const r of rest) set(r.id, 'sent');
-      if (takePush(userId, at)) {
-        const lines = rest.slice(0, 5).map((r) => `• ${r.title}`);
-        const more = rest.length - lines.length;
-        pushOut({
-          id: uid('push_'),
-          user_id: userId,
-          kind: 'summary',
-          title: Tx(userId, `${rest.length} things while it was quiet`, `${rest.length} أمور خلال ساعات الهدوء`),
-          body: `${lines.join('\n')}${more > 0 ? Tx(userId, `\n…and ${more} more in Sullam`, `\n…و${more} غيرها في سُلّم`) : ''}`,
-          href: '#/activity',
-          attention: false,
-          data: { held: rest.map((r) => r.id) },
-          created_at: at.toISOString(),
-        });
-        sent++;
-      }
+      for (const r of rest) set(r.id, 'sent', 'summary');
+      const lines = rest.slice(0, 5).map((r) => `• ${r.title}`);
+      const more = rest.length - lines.length;
+      pushOut({
+        id: uid('push_'),
+        user_id: userId,
+        kind: 'summary',
+        title: Tx(userId, `${rest.length} things while it was quiet`, `${rest.length} أمور خلال ساعات الهدوء`),
+        body: `${lines.join('\n')}${more > 0 ? Tx(userId, `\n…and ${more} more in Sullam`, `\n…و${more} غيرها في سُلّم`) : ''}`,
+        href: '#/activity',
+        attention: false,
+        data: { held: rest.map((r) => r.id) },
+        created_at: at.toISOString(),
+      });
+      sent++;
     }
   }
   return sent;

@@ -663,37 +663,44 @@ export function ApprovalCard({ a, onDone }: { a: Approval; onDone?: () => void }
                 {t('Edit first', 'عدّل أولًا')}
               </button>
             )}
-            {a.place && !onPhone() && !edit.editing && (
+            {a.place && !a.personDoes && !onPhone() && !edit.editing && (
               <button type="button" className="btn sm" disabled={!!busy} onClick={() => decide('approve', 'place')} title={t(`Do not ask again for this ${a.place.en}. Anywhere else Sullam still asks.`, `لا تسأل مجددًا عن هذا ${a.place.ar}. ويسأل سُلّم في أي مكان آخر.`)}>
                 {busy === 'always' ? <Spinner /> : <Icon name="check-check" />}
                 {t(`Always allow ${a.place.en}`, `اسمح دائمًا ${a.place.ar}`)}
               </button>
             )}
-            {a.remember && !a.place && !onPhone() && !edit.editing && (
+            {a.remember && !a.place && !a.personDoes && !onPhone() && !edit.editing && (
               <button type="button" className="btn sm" disabled={!!busy} onClick={() => decide('approve', true)} title={a.tool === 'run_code' ? t('Do not ask again before running code. You can change this in Settings → Permissions.', 'لا تسأل مجددًا قبل تشغيل الشيفرة. يمكنك تغيير ذلك من الإعدادات ← الأذونات.') : /^(write|move|save)_file$/.test(a.tool) ? t('Do not ask again before changing files in folders you shared. You can change this in Settings → Permissions.', 'لا تسأل مجددًا قبل تغيير الملفات في المجلدات التي شاركتها. يمكنك تغيير ذلك من الإعدادات ← الأذونات.') : t('Do not ask again before this tool. You can change this in Settings → Permissions.', 'لا تسأل مجددًا قبل هذه الأداة. يمكنك تغيير ذلك من الإعدادات ← الأذونات.')}>
                 {busy === 'always' ? <Spinner /> : <Icon name="check-check" />}
                 {t('Always allow this', 'اسمح بهذا دائمًا')}
               </button>
             )}
             {a.canTakeOver && !edit.editing && (
-              <button type="button" className="btn sm" disabled={!!busy} onClick={() => decide('takeover')} title={t('Sullam’s browser window opens for you to do this step yourself. Sullam does not see what you type.', 'تُفتح لك نافذة متصفح سُلّم لتنفّذ هذه الخطوة بنفسك، ولا يرى سُلّم ما تكتبه.')}>
+              <button type="button" className={a.personDoes ? 'btn sm primary' : 'btn sm'} disabled={!!busy} onClick={() => decide('takeover')} title={t('Sullam’s browser window opens for you to do this step yourself. Sullam does not see what you type.', 'تُفتح لك نافذة متصفح سُلّم لتنفّذ هذه الخطوة بنفسك، ولا يرى سُلّم ما تكتبه.')}>
                 {busy === 'takeover' ? <Spinner /> : <Icon name="hand" />}
                 {t('I’ll do it myself', 'سأفعلها بنفسي')}
               </button>
             )}
-            <button type="button" className="btn sm primary" disabled={!!busy || edit.empty} onClick={() => decide('approve')}>
-              {busy === 'approve' ? <Spinner /> : <Icon name="check" />}
-              {edit.changed ? t('Approve edited version', 'اعتماد النسخة المعدّلة') : (a.remember || a.place) && !onPhone() ? t('Allow once', 'السماح مرة واحدة') : t('Approve', 'موافقة')}
-            </button>
+            {/* Paying is the person's own click (round 19): there is no Approve, only "I'll do it myself" or Decline. */}
+            {!a.personDoes && (
+              <button type="button" className="btn sm primary" disabled={!!busy || edit.empty} onClick={() => decide('approve')}>
+                {busy === 'approve' ? <Spinner /> : <Icon name="check" />}
+                {edit.changed ? t('Approve edited version', 'اعتماد النسخة المعدّلة') : (a.remember || a.place) && !onPhone() ? t('Allow once', 'السماح مرة واحدة') : t('Approve', 'موافقة')}
+              </button>
+            )}
           </div>
           {/* What the yes covers, said plainly. */}
           <div className="ag-scope tiny">
             <span className="muted">
               <Icon name="shield-check" size={12} />
-              {similar ? t('This approval also covers similar actions in this job.', 'تشمل هذه الموافقة الإجراءات المماثلة في هذه المهمة أيضًا.') : t('This approval covers only what is shown here.', 'تشمل هذه الموافقة ما يظهر هنا فقط.')}
+              {a.personDoes
+                ? t('This last step is yours. Sullam never presses it, even with your OK.', 'هذه الخطوة الأخيرة لك. لا يضغطها سُلّم أبدًا، حتى بموافقتك.')
+                : similar
+                  ? t('This approval also covers similar actions in this job.', 'تشمل هذه الموافقة الإجراءات المماثلة في هذه المهمة أيضًا.')
+                  : t('This approval covers only what is shown here.', 'تشمل هذه الموافقة ما يظهر هنا فقط.')}
             </span>
-            {/* Adding or changing an agent is asked each time: one yes never covers the next one. */}
-            {!EACH_TIME.has(a.tool) && (
+            {/* Adding or changing an agent, and every send or step that reaches outside, is asked each time: one yes never covers the next one. */}
+            {a.similar !== false && !a.personDoes && !EACH_TIME.has(a.tool) && (
               <label className="check">
                 <input type="checkbox" checked={similar} onChange={(e) => setSimilar(e.target.checked)} />
                 {t('Also allow similar actions in this job', 'السماح أيضًا بالإجراءات المماثلة في هذه المهمة')}

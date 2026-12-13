@@ -14,7 +14,7 @@ import * as S from './store.ts';
 import { changedWords, withEdits, type Draft, type DraftEdits } from '../drafts.ts';
 import { MAC_ACTING, allowedByLevelOnly, asksFirst, isAlwaysAllowed, orgRule } from './always.ts';
 import { knownAddress, noteAddresses } from './addresses.ts';
-import { PERSON_ONLY, reachesOutside, refusedText, rungNow, underCheck } from './rules.ts';
+import { PERSON_ONLY, reachesOutside, refusedText, rungNow, similarCovers, underCheck } from './rules.ts';
 import { countSent, missionOf, parkFor, parkedText, sentToday, siteAllowed, stepKind, termsLines } from './missions.ts';
 import { allowedBefore, checkTripped, secondCheck } from './reviewer.ts';
 import { argsObject, argsProblem } from './validate.ts';
@@ -493,11 +493,12 @@ export async function runTool(rt: Runtime, call: ToolCall, callId: string | null
     const strict = tainted && (MAC_ACTING.has(t.name) || allowedByLevelOnly(rt.job.user_id, t.name));
     const always = allowedAlways && !strict;
     if (allowedAlways && strict) d = { ...d, reason: `This conversation read outside text (${outsideFrom.slice(0, 3).join(', ')}), so Sullam asks before this even though you allowed it always.` };
-    // A tool that decides per call (ToolDef.asks) is asked each time: "similar actions" does not cover a second agent.
+    // "Similar actions" never covers a tool that decides per call (a second agent), nor a send or anything
+    // else that reaches outside (similarCovers): those are asked, or checked, every time.
     // Asked of the person unless something below already answers it.
     let ask = true;
     let reason = d.reason;
-    if (rt.autoApprove.has(t.name) && !t.asks && !orgAsks && !strict) {
+    if (rt.autoApprove.has(t.name) && similarCovers(t) && !orgAsks && !strict) {
       editStep(rt, st.id, { detail: 'Approved earlier for similar actions in this job' });
       ask = false;
     } else if (always) {
@@ -530,14 +531,27 @@ export async function runTool(rt: Runtime, call: ToolCall, callId: string | null
     }
     // A mission at "Act and report" does not wait for the person: the step is written down for them and the
     // work goes on (server/agent/missions.ts).
+    // A step only the person may do (paying): no OK lets Sullam do it (round 19).
+    const theirs = t.personDoes?.(args) || null;
     if (ask && mission && checked) {
       const site = typeof args?.site === 'string' ? args.site : place?.kind === 'site' ? place.value : null;
       parkFor(mission, { what: preview || t.title.en, why: reason, site, jobId: rt.job.id });
       editStep(rt, st.id, { status: 'denied', detail: `Left for you: ${reason}` });
       return { content: parkedText(reason), isError: true };
     }
+    if (theirs && ask && !t.takeOver?.can(rt.job.id)) {
+      // No window to hand it over in: the step is refused, with where the person can do it themselves.
+      const where = typeof args?.site === 'string' && args.site ? args.site : place?.kind === 'site' ? place.value : 'the website';
+      editStep(rt, st.id, { status: 'denied', detail: `Left for you: ${theirs}` });
+      return { content: `Not done: ${theirs} Sullam cannot show its window here. Tell the person to open ${where} and do this step themselves; carry on with the rest.`, isError: true };
+    }
+    if (theirs && !ask) {
+      // Nothing above may answer for it (an earlier yes, a standing permission): it is the person's.
+      editStep(rt, st.id, { status: 'denied', detail: `Left for you: ${theirs}` });
+      return { content: `Not done: ${theirs} Ask them to do it themselves.`, isError: true };
+    }
     if (ask) {
-      const res = await requestApproval(rt, st.id, t, args, preview || t.title.en, reason, approverFor(rt, t), draft, own && own.en === reason ? own.ar : null);
+      const res = await requestApproval(rt, st.id, t, args, preview || t.title.en, theirs ? `${reason} ${theirs}` : reason, approverFor(rt, t), draft, own && own.en === reason ? own.ar : null);
       const by = getUserById(res.by)?.name || res.by;
       if (res.lapsed) {
         editStep(rt, st.id, { status: 'denied', detail: `Nobody answered within ${res.lapsed} hours` });
@@ -546,11 +560,15 @@ export async function runTool(rt: Runtime, call: ToolCall, callId: string | null
       if (res.status === 'taken' && t.takeOver) {
         takenBy = by;
         editStep(rt, st.id, { status: 'running', detail: `${by} is doing this step themselves` });
+      } else if (theirs) {
+        // Approve is refused for such a step; anything else is not done.
+        editStep(rt, st.id, { status: 'denied', detail: `Left for you: ${theirs}` });
+        return { content: `Not done: ${theirs} ${res.status === 'rejected' ? `${by} declined it.` : 'Ask them to do it themselves.'}`, isError: true };
       } else if (res.status !== 'approved') {
         editStep(rt, st.id, { status: 'denied', detail: `Rejected by ${by}${res.note ? `: ${res.note}` : ''}` });
         return { content: `${by} rejected this action${res.note ? ` with the note: "${res.note}"` : ''}. Do not try it again; tell the person what was not done.`, isError: true };
       }
-      if (res.applySimilar && !t.asks) rt.autoApprove.add(t.name);
+      if (res.applySimilar && similarCovers(t)) rt.autoApprove.add(t.name);
       edits = res.edits || {};
       const changed = Object.keys(edits);
       editStep(rt, st.id, { status: 'running', detail: changed.length ? `Approved by ${by} · edited ${changedWords(changed)}` : `Approved by ${by}` });

@@ -65,10 +65,11 @@ const A = await import('../server/agent/store.ts');
 const R = await import('../server/resident/store.ts');
 const { scheduled, runNow, CAP } = await import('../server/resident/router.ts');
 const { sweep, resetWatchdog } = await import('../server/resident/watchdog.ts');
-const { check: look } = await import('../server/resident/watchers.ts');
+const { check: look, tick: watchTick } = await import('../server/resident/watchers.ts');
+const EV = await import('../server/resident/events.ts');
 const { nothingToReport } = await import('../server/resident/worker.ts');
 const { addGrant } = await import('../server/folders/store.ts');
-const { all, setSetting } = await import('../server/db.ts');
+const { all, run, setSetting } = await import('../server/db.ts');
 const { getTool } = await import('../server/agent/tools.ts');
 const { config } = await import('../server/config.ts');
 const { saveAlias } = await import('../server/providers/store.ts');
@@ -437,7 +438,37 @@ let approveTicket: any;
   const m = await look(gm);
   check('new mail starts a ticket with only the new message', m.news === 1 && R.getTicket(m.ticket!)!.mandate.found === 'From the director: please review the budget by Sunday', { m, found: m.ticket && R.getTicket(m.ticket)!.mandate.found });
   check('it says what it found, in words', /1 new item in Inbox/.test(R.getTicket(m.ticket!)!.mandate.why));
-  await ended(m.ticket!);
+  const mt = await ended(m.ticket!);
+  check('a conversation a watch started is marked as having read outside text', all<any>('SELECT source FROM outside_marks WHERE job_id = ?', mt.job_id).some((x) => /watch/.test(x.source)), all<any>('SELECT * FROM outside_marks WHERE job_id = ?', mt.job_id));
+  check('what the watch found was kept, and marked worked when the run ended', EV.eventsOfTicket(m.ticket!).length === 1 && EV.eventsOfTicket(m.ticket!)[0].status === 'worked', EV.eventsOfTicket(m.ticket!));
+
+  // Round 19: nothing a watch finds is lost. Found while paused, it waits, and is worked on after.
+  await raw(ME, 'POST', '/api/resident/pause', { on: true });
+  fs.writeFileSync(path.join(dir, 'april.txt'), 'found while paused');
+  const p1 = await look(gf);
+  const kept = EV.waiting(gf.id);
+  check('found while paused: no run starts, and the file waits with the reason', p1.news === 1 && !p1.ticket && kept.length === 1 && /april\.txt/.test(kept[0].text) && /paused/i.test(kept[0].wait_reason || ''), { p1, kept });
+  check('the decision log says what was found and why it waits', EV.decisions(ME, { subject: gf.id }).some((d) => d.decision === 'waiting' && /paused/i.test(d.reason || '')), EV.decisions(ME, { subject: gf.id }).slice(0, 3));
+  const quiet = await look(gf);
+  check('the next look while paused finds nothing new, and the file still waits', quiet.news === 0 && EV.waiting(gf.id).length === 1, quiet);
+  await raw(ME, 'POST', '/api/resident/pause', { on: false });
+  await watchTick();
+  const resumed = R.openTicketFor(gf.id) || R.lastTicketFor(gf.id);
+  check('after Resume, the next tick works on what waited', !!resumed && /April|april\.txt/.test(resumed.mandate.found || '') && !EV.waiting(gf.id).length, resumed?.mandate);
+  if (resumed) await ended(resumed.id);
+
+  // Written down but never offered (as when Sullam stops between the two): the next tick offers it.
+  EV.found({ userId: ME, goalId: gf.id, source: 'folder', key: 'file:may.txt', text: 'New: Reports/may.txt' });
+  await watchTick();
+  const picked = R.openTicketFor(gf.id) || R.lastTicketFor(gf.id);
+  check('an item written down but never offered is offered on the next tick', !!picked && /may\.txt/.test(picked.mandate.found || ''), picked?.mandate);
+  if (picked) await ended(picked.id);
+
+  // The same item forty times is one item, counted forty times.
+  for (let i = 0; i < 40; i++) EV.found({ userId: ME, goalId: gm.id, source: 'tool', key: 'id:repeat-1', text: 'The same message' });
+  const rep = all<any>("SELECT count FROM resident_events WHERE goal_id = ? AND key = 'id:repeat-1'", gm.id);
+  check('the same item forty times is one item, counted forty times', rep.length === 1 && rep[0].count === 40, rep);
+  run("UPDATE resident_events SET status = 'worked' WHERE goal_id = ? AND key = 'id:repeat-1'", gm.id);
 }
 
 // 9. Reach on the phone: a bot the person made, paired by a code, nobody else listened to.
@@ -1227,6 +1258,22 @@ let approveTicket: any;
   check('hidden, it stays hidden for them', (await raw(ME, 'GET', '/api/setup/status')).body.showMine === false);
   setSetting(`setup.mine.dismissed.${ME}`, false);
   setSetting('workspace', was);
+}
+
+// Round 19: the time zone is read again while Sullam runs, and the schedules follow it.
+{
+  const W = await import('../server/resident/when.ts');
+  const { checkZone, nextFire } = await import('../server/resident/schedule.ts');
+  const was = process.env.TZ;
+  const zone = W.TIME_ZONE === 'Pacific/Auckland' ? 'Asia/Tokyo' : 'Pacific/Auckland';
+  const daily = R.liveGoals().find((g) => g.when.kind === 'daily' || g.when.kind === 'weekdays');
+  const before = daily ? nextFire(daily.id) : null;
+  process.env.TZ = zone;
+  const moved = checkZone();
+  check('a new time zone is picked up while Sullam runs, and each clock is made again in it', moved && W.TIME_ZONE === zone && W.localOf(new Date()).time === new Intl.DateTimeFormat('en-GB', { timeZone: zone, hour: '2-digit', minute: '2-digit', hourCycle: 'h23' }).format(new Date()) && (!daily || nextFire(daily.id) !== before), { moved, tz: W.TIME_ZONE, before, after: daily && nextFire(daily.id) });
+  if (was === undefined) delete process.env.TZ;
+  else process.env.TZ = was;
+  checkZone();
 }
 
 // Tidy: the approval from part 7 is still waiting; stop it so nothing runs on.

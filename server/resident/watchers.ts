@@ -2,6 +2,10 @@
 // person shared; a tool watcher calls a reading tool (a connection's mail, calendar or anything else that
 // only reads). Each compares what it sees with last time and asks the router for a ticket when something
 // is new. The first look only notes what is there: what existed before the goal is not news.
+//
+// What a look finds is written down (events.ts) in the same transaction as what it saw, and only then is
+// work asked for. When the router refuses (paused, today's limit, already working on it), the items wait
+// with the reason and are offered again on the next tick: nothing a watch found is lost (round 19).
 import crypto from 'node:crypto';
 import path from 'node:path';
 import { getUserById } from '../auth.ts';
@@ -12,6 +16,14 @@ import * as R from './store.ts';
 import { submit } from './router.ts';
 import type { GoalRow, Watch } from './types.ts';
 import { underPressure } from './upkeep.ts';
+import { tx } from '../db.ts';
+import * as E from './events.ts';
+import { onSettled } from './worker.ts';
+
+// A run on what a watch found has ended: its items are marked worked, failed, or waiting again.
+onSettled((t) => {
+  if (t.source === 'watch') E.settleTicket(t);
+});
 
 const MAX_FILES = 5000;
 const MAX_ITEMS = 500;
@@ -20,10 +32,12 @@ const clip = (s: string, n: number) => (s.length > n ? `${s.slice(0, n - 1)}…`
 const hash = (s: string) => crypto.createHash('sha256').update(s).digest('hex').slice(0, 16);
 
 export interface Seen {
-  news: string[]; // what is new, one line each, for the worker to read
+  news: { key: string; text: string }[]; // what is new, one line each, for the worker to read
   state: unknown; // what to compare with next time
   label: string; // "Reports", "Inbox (Mail)"
 }
+/** Items handed to one piece of work at most; the rest wait for the next. */
+const PER_TICKET = 40;
 
 // ---- folders -------------------------------------------------------------------------------------------
 function lookFolder(g: GoalRow, w: Extract<Watch, { kind: 'folder' }>, before: Record<string, string> | null): Seen {
@@ -44,10 +58,10 @@ function lookFolder(g: GoalRow, w: Extract<Watch, { kind: 'folder' }>, before: R
   );
   const label = w.sub ? `${grant.name}/${w.sub}` : grant.name;
   if (!before) return { news: [], state: files, label };
-  const news: string[] = [];
+  const news: Seen['news'] = [];
   for (const [rel, sig] of Object.entries(files)) {
-    if (!(rel in before)) news.push(`New: ${label}/${rel}`);
-    else if (before[rel] !== sig) news.push(`Changed: ${label}/${rel}`);
+    if (!(rel in before)) news.push({ key: `file:${rel}`, text: `New: ${label}/${rel}` });
+    else if (before[rel] !== sig) news.push({ key: `file:${rel}`, text: `Changed: ${label}/${rel}` });
   }
   return { news, state: files, label };
 }
@@ -101,7 +115,7 @@ async function lookTool(g: GoalRow, w: Extract<Watch, { kind: 'tool' }>, before:
   const label = w.label || def.title.en;
   if (!before) return { news: [], state: keys, label };
   const had = new Set(before);
-  const news = items.filter((_, i) => !had.has(keys[i])).map((x) => clip(x.replace(/\s+/g, ' '), 400));
+  const news = items.flatMap((x, i) => (had.has(keys[i]) ? [] : [{ key: keys[i], text: clip(x.replace(/\s+/g, ' '), 400) }]));
   // Keep what was seen before too, so an item that drops off one answer and comes back is not news again.
   return { news, state: [...new Set([...keys, ...before])].slice(0, MAX_ITEMS * 2), label };
 }
@@ -109,28 +123,62 @@ async function lookTool(g: GoalRow, w: Extract<Watch, { kind: 'tool' }>, before:
 // ---- running them --------------------------------------------------------------------------------------
 const busy = new Set<string>();
 
-/** Looks once at what a goal watches; asks for a ticket when something is new. */
+/** Looks once at what a goal watches; writes down what is new, then offers it for work. */
 export async function check(g: GoalRow): Promise<{ news: number; error?: string; ticket?: string }> {
   const w = g.watch;
   if (!w || busy.has(g.id)) return { news: 0 };
   busy.add(g.id);
+  let n = 0;
   try {
     const prev = R.watchState(g.id);
     const before = prev?.state ?? null;
-    const seen = w.kind === 'folder' ? lookFolder(g, w, before) : await lookTool(g, w, before);
-    R.saveWatchState(g.id, seen.state, null);
-    if (!seen.news.length) return { news: 0 };
-    const n = seen.news.length;
-    const why = w.kind === 'folder' ? `${n} new or changed file${n === 1 ? '' : 's'} in ${seen.label}` : `${n} new item${n === 1 ? '' : 's'} in ${seen.label}`;
-    const r = submit({ userId: g.user_id, source: 'watch', goal: g, why, found: seen.news.slice(0, 40).join('\n') + (n > 40 ? `\n… and ${n - 40} more` : '') });
-    return { news: n, ticket: 'ticket' in r ? r.ticket.id : undefined };
-  } catch (e) {
-    const msg = (e as Error).message;
-    R.watchFailed(g.id, msg);
-    return { news: 0, error: msg };
+    let seen: Seen;
+    try {
+      seen = w.kind === 'folder' ? lookFolder(g, w, before) : await lookTool(g, w, before);
+    } catch (e) {
+      const msg = (e as Error).message;
+      R.watchFailed(g.id, msg);
+      // The same failure every few minutes is one line in the log, not one per look.
+      if (prev?.error !== msg.slice(0, 300)) E.logDecision({ userId: g.user_id, kind: 'look', subject: g.id, decision: 'failed', reason: msg.slice(0, 300), data: { label: g.title } });
+      return { news: 0, error: msg };
+    }
+    n = seen.news.length;
+    // What is new and what was seen, together: if anything after this fails, the items are still there.
+    tx(() => {
+      for (const item of seen.news) E.found({ userId: g.user_id, goalId: g.id, source: w.kind, key: item.key, text: item.text });
+      R.saveWatchState(g.id, seen.state, null);
+    });
+    if (n) E.logDecision({ userId: g.user_id, kind: 'look', subject: g.id, decision: 'found', reason: `${n} new in ${seen.label}`, data: { count: n, label: seen.label } });
+    const r = offer(g, seen.label);
+    return { news: n, ...(r ? { ticket: r } : {}) };
   } finally {
     busy.delete(g.id);
   }
+}
+
+/** Asks for work on what a goal's watch found and nothing has yet. Refused, the items wait with the reason. */
+export function offer(g: GoalRow, label?: string): string | undefined {
+  const w = g.watch;
+  if (!w) return undefined;
+  try {
+    const items = E.waiting(g.id);
+    if (!items.length) return undefined;
+    const take = items.slice(0, PER_TICKET);
+    const more = items.length - take.length;
+    const where = label || (w.kind === 'tool' ? w.label : w.sub) || (w.kind === 'folder' ? 'the folder' : 'the connection');
+    const n = take.length;
+    const why = w.kind === 'folder' ? `${n} new or changed file${n === 1 ? '' : 's'} in ${where}` : `${n} new item${n === 1 ? '' : 's'} in ${where}`;
+    const found = take.map((e) => e.text).join('\n') + (more > 0 ? `\n… and ${more} more, waiting for the next run` : '');
+    const r = submit({ userId: g.user_id, source: 'watch', goal: g, why, found });
+    if ('ticket' in r) {
+      E.queue(take.map((e) => e.id), r.ticket.id);
+      return r.ticket.id;
+    }
+    if (E.hold(take.map((e) => e.id), r.skipped.en)) E.logDecision({ userId: g.user_id, kind: 'look', subject: g.id, decision: 'waiting', reason: r.skipped.en, data: { count: items.length } });
+  } catch (e) {
+    console.warn('[agent] offer', (e as Error).message);
+  }
+  return undefined;
 }
 
 const due = (g: GoalRow, at: number) => {
@@ -144,9 +192,10 @@ export async function tick(at = Date.now()) {
   // Memory is over its limit: watches wait for the next tick.
   if (underPressure()) return;
   for (const g of R.liveGoals()) {
-    if (!g.watch || !due(g, at)) continue;
-    if (R.isPaused(g.user_id)) continue;
-    await check(g);
+    if (!g.watch || R.isPaused(g.user_id)) continue;
+    if (due(g, at)) await check(g);
+    // Not due for a look, but items wait from before (paused, today's limit, a run still going): offer them.
+    else if (!busy.has(g.id) && !R.openTicketFor(g.id) && E.hasWaiting(g.id)) offer(g);
   }
 }
 

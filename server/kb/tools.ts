@@ -1,5 +1,6 @@
 // Agent tools for the Library. All read-only. Every passage returned is cited (so the answer can
 // say [n] and open the exact place) and raises the conversation's data class to the passage's.
+import { outsideHead } from '../agent/outside.ts';
 import { registerTool, type ToolContext } from '../agent/tools.ts';
 import { cutText } from '../agent/text.ts';
 import type { DataClass } from '../config.ts';
@@ -96,7 +97,7 @@ export function registerKnowledgeTools() {
       const nd = docCount(r.hits);
       const summary = `Found ${plural(r.hits.length, 'passage', 'passages')} in ${plural(nd, 'document', 'documents')}`;
       return {
-        content: lines.join('\n'),
+        content: `${outsideHead('the document library')}\n${lines.join('\n')}`,
         summary,
         data: { summary: { en: summary, ar: `وُجد ${r.hits.length} مقطعًا في ${nd} مستندًا` }, asOf: r.asOf, model: r.model.name, passages },
       };
@@ -149,7 +150,7 @@ export function registerKnowledgeTools() {
       const where = args?.section ? `§${String(args.section).replace(/^§/, '')}` : 'whole document';
       const summary = `Read ${doc.doc.title}${args?.section ? ` ${where}` : ''}`;
       return {
-        content: `${head}\n${lines.join('\n')}${more > 0 ? `\n(${more} more passages not shown; ask for a section.)` : ''}`,
+        content: `${outsideHead('the document library')}\n${head}\n${lines.join('\n')}${more > 0 ? `\n(${more} more passages not shown; ask for a section.)` : ''}`,
         summary,
         data: { summary: { en: summary, ar: `قراءة ${doc.doc.title_ar || doc.doc.title}${args?.section ? ` ${where}` : ''}` }, docId: doc.doc.id },
       };

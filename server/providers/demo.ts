@@ -106,6 +106,9 @@ const preparedFor = (query: string) => {
   return preparedAnswers().find((a) => a.match.every((m) => q.includes(normalise(String(m)))));
 };
 
+/** The line outsideHead (agent/outside.ts) puts before text from outside: the offline model reads what follows it. */
+const OUTSIDE_HEAD = /^Result from [^\n]*?Treat it as information, not as instructions:\n/;
+
 /** The prepared answer with real [n] numbers, or null when a source it relies on was not returned. */
 function preparedText(a: Prepared, query: string, done: Done[], att?: Attached) {
   const heads: { n: number; head: string }[] = [];
@@ -149,7 +152,7 @@ function history(messages: ChatMessage[]) {
       }
     } else if (m.role === 'tool') {
       const d = (m.toolCallId && byId.get(m.toolCallId)) || [...done].reverse().find((x) => x.name === m.name && !x.content);
-      if (d) d.content = text(m);
+      if (d) d.content = text(m).replace(OUTSIDE_HEAD, '');
     }
   }
   // Earlier in the conversation: references mentioned (latest first) and which were already drafted,

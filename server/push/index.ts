@@ -9,13 +9,11 @@
 import { Hono } from 'hono';
 import type { Feature } from '../feature.ts';
 import { getUserById, requireUser, type AppEnv } from '../auth.ts';
-import { classRank } from '../config.ts';
 import { get } from '../db.ts';
 import { record } from '../ledger.ts';
-import { onPush, type NoticeRow } from '../notify.ts';
+import { onPush, previewFor, type NoticeRow } from '../notify.ts';
+import { fixedLine } from '../resident/preview.ts';
 import { onPhone } from '../phone/door.ts';
-import * as A from '../agent/store.ts';
-import { getPrefs } from '../resident/prefs.ts';
 import { endpointAllowed, sendPush, vapid } from './send.ts';
 import { dropDeviceSubs, dropEndpoint, dropSub, keepSub, markFail, markOk, subsOf, subsOfDevice } from './store.ts';
 
@@ -26,32 +24,10 @@ const line = (s: string | null | undefined, n: number) => {
   return t.length > n ? `${t.slice(0, n - 1).trimEnd()}…` : t;
 };
 
-/** A line that says what kind of thing it is and nothing more, for a lock screen that should not tell. */
-function fixedLine(n: NoticeRow) {
-  const u = n.user_id;
-  switch (n.kind) {
-    case 'approval':
-      return T(u, 'Needs your OK', 'يحتاج موافقتك');
-    case 'question':
-      return T(u, 'A question for you', 'سؤال لك');
-    case 'agent.long':
-      return T(u, 'Long work needs you', 'عمل طويل يحتاجك');
-    case 'reminder':
-      return T(u, 'A reminder', 'تذكير');
-    case 'agent.report':
-    case 'job.done':
-      return T(u, 'A report is ready', 'تقرير جاهز');
-    case 'job.failed':
-      return T(u, 'Something did not finish', 'لم يكتمل أمر ما');
-    default:
-      return T(u, 'Something new in Sullam', 'جديد في سُلّم');
-  }
-}
-
 /** What the phone shows: a title, one line, where a tap goes, and the number on the app's icon. */
 export function payloadFor(n: NoticeRow) {
-  const job = n.data?.jobId ? A.getJob(n.data.jobId) : undefined;
-  const hidden = getPrefs(n.user_id).hideDetails || (!!job && classRank(job.data_class as any) >= classRank('confidential'));
+  // The one preview rule (server/resident/preview.ts): "Hide details" or confidential work shows a fixed line.
+  const hidden = previewFor(n).hidden;
   const badge = get<{ n: number }>('SELECT COUNT(*) AS n FROM notifications WHERE user_id = ? AND attention = 1 AND read_at IS NULL', n.user_id)?.n ?? 0;
   const needs = n.kind === 'approval' || n.kind === 'question';
   const title = hidden ? 'Sullam' : needs ? fixedLine(n) : line(n.title, 80);

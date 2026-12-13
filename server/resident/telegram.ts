@@ -3,6 +3,7 @@
 // From then on: a message to the bot is a question to Sullam, answered in the same chat; the agent's
 // reports, approvals and questions come to the phone, with buttons for approve, decline and the answers.
 // Everything else that reaches the bot is ignored. Telegram carries these messages, so the page says so.
+import { getTool } from '../agent/tools.ts';
 import crypto from 'node:crypto';
 import { getSetting, setSetting } from '../db.ts';
 import { seal, unseal } from '../config.ts';
@@ -13,7 +14,8 @@ import { startJob } from '../agent/api.ts';
 import { decideApproval, BusyError } from '../agent/harness.ts';
 import { answerAndTell } from '../agent/tell.ts';
 import * as A from '../agent/store.ts';
-import { keepRef, onPush, refsOf, type NoticeRow } from '../notify.ts';
+import { keepRef, onPush, refsOf, type NoticeRow, previewFor } from '../notify.ts';
+import { fixedLine } from './preview.ts';
 import { hasPushSubs } from '../push/store.ts';
 import { get } from '../db.ts';
 import { pause } from './router.ts';
@@ -172,14 +174,32 @@ const waits = (userId: string, iso?: string | null) => (iso ? `\n\n${T(userId, `
 export function phoneMessage(n: NoticeRow): { text: string; buttons?: Button[][] } | null {
   const u = n.user_id;
   const plain = `${n.title}${n.body ? `\n\n${n.body}` : ''}`;
+  // "Hide details" or confidential work: the same fixed line as a lock screen (preview.ts). A request is
+  // not shown, so it cannot be approved here, only declined; a question is answered in Sullam (round 19).
+  if (previewFor(n).hidden) {
+    const open = T(u, 'Open Sullam to see it.', 'افتح سُلّم لرؤيته.');
+    if (n.kind === 'approval') {
+      const ap = n.data?.approvalId ? A.getApproval(n.data.approvalId) : undefined;
+      if (!ap || ap.status !== 'pending') return null;
+      return { text: `${fixedLine(n)}\n\n${open}${waits(u, ap.lapses_at)}`, buttons: [[{ text: T(u, 'Decline', 'رفض'), data: `ap:${ap.id}:n` }]] };
+    }
+    if (n.kind === 'question') {
+      const q = n.data?.questionId ? A.getQuestion(n.data.questionId) : undefined;
+      if (!q || q.status !== 'pending') return null;
+      return { text: `${fixedLine(n)}\n\n${open}${waits(u, q.lapses_at)}` };
+    }
+    return { text: `${fixedLine(n)}\n\n${open}` };
+  }
   switch (n.kind) {
     case 'approval': {
       const ap = n.data?.approvalId ? A.getApproval(n.data.approvalId) : undefined;
       if (!ap || ap.status !== 'pending') return null;
       // Switching something on is the Mac's to say yes to (phone/door.ts); here it can only be declined.
-      const macOnly = MAC_ONLY_TOOLS.has(ap.tool);
+      // Paying is the person's own click (round 19): there is nothing to approve, only to decline.
+      const theirs = getTool(ap.tool)?.personDoes?.(ap.args) || null;
+      const macOnly = MAC_ONLY_TOOLS.has(ap.tool) || !!theirs;
       return {
-        text: `${T(u, 'Needs your OK', 'يحتاج موافقتك')}\n\n${ap.preview}${ap.reason ? `\n\n${ap.reason}` : ''}${macOnly ? `\n\n${T(u, 'To say yes, open Sullam on your Mac.', 'للموافقة، افتح سُلّم على جهاز Mac.')}` : ''}${waits(u, ap.lapses_at)}`,
+        text: `${T(u, 'Needs your OK', 'يحتاج موافقتك')}\n\n${ap.preview}${ap.reason ? `\n\n${ap.reason}` : ''}${theirs ? `\n\n${T(u, 'This last step is yours: open Sullam on your Mac to do it yourself.', 'هذه الخطوة الأخيرة لك: افتح سُلّم على جهاز Mac لتفعلها بنفسك.')}` : macOnly ? `\n\n${T(u, 'To say yes, open Sullam on your Mac.', 'للموافقة، افتح سُلّم على جهاز Mac.')}` : ''}${waits(u, ap.lapses_at)}`,
         buttons: [[...(macOnly ? [] : [{ text: T(u, 'Approve', 'موافقة'), data: `ap:${ap.id}:y` }]), { text: T(u, 'Decline', 'رفض'), data: `ap:${ap.id}:n` }]],
       };
     }

@@ -72,15 +72,24 @@ function jobLine(jobId: string) {
   return ids;
 }
 
-/** What the person wrote in this conversation, without the context Sullam adds to a request. */
+/**
+ * What the person wrote in this conversation, without the context Sullam adds to a request. Never what a
+ * routine, an agent or another program sent in their place (meta.from), as the second check reads it
+ * (reviewer.ts personWords). For an agent's own work, only the goal's words: its request also carries what
+ * a watch found (a mail, a page), and an address named there is not one the person asked for (round 19).
+ */
 function personWrote(threadId: string | null | undefined, jobId: string | null | undefined) {
   const texts: string[] = [];
   if (threadId) {
     const ids = threadLine(threadId);
     // Text brought in from another assistant's export was not written to Sullam: its addresses are not the person's ask.
-    for (const r of all<{ content: string | null }>(`SELECT content FROM messages WHERE role = 'user' AND thread_id IN (${ids.map(() => '?').join(',')}) AND (meta_json IS NULL OR json_extract(meta_json, '$.imported') IS NULL)`, ...ids)) texts.push(r.content || '');
+    for (const r of all<{ content: string | null }>(`SELECT content FROM messages WHERE role = 'user' AND thread_id IN (${ids.map(() => '?').join(',')}) AND (meta_json IS NULL OR (json_extract(meta_json, '$.imported') IS NULL AND json_extract(meta_json, '$.from') IS NULL))`, ...ids)) texts.push(r.content || '');
   }
-  for (const id of jobId ? jobLine(jobId) : []) texts.push(String((S.getJob(id) as any)?.prompt || ''));
+  for (const id of jobId ? jobLine(jobId) : []) {
+    const j = S.getJob(id) as any;
+    if (!j || j.origin === 'helper') continue;
+    texts.push(j.origin === 'agent' ? String(j.mandate?.goal || '') : String(j.prompt || ''));
+  }
   return texts.map((t) => t.split('<request-context>')[0]).join('\n');
 }
 

@@ -31,6 +31,13 @@ const OUTSIDE_TOOLS = new Set(['mac_script']);
 /** Whether a step leaves the person's own space, whatever its risk says. */
 export const reachesOutside = (t: Pick<ToolDef, 'name' | 'risk' | 'source'>) => t.risk === 'external' || (t.risk === 'write' && (OUTSIDE_SOURCES.has(t.source) || OUTSIDE_TOOLS.has(t.name)));
 
+/**
+ * Whether "Also allow similar actions in this job" may cover a tool (round 19). Never for a step that sends
+ * or reaches outside, or that policy asks about every time: one yes is one send, and the second check still
+ * looks at every outside step. Never for a tool that decides per call (ToolDef.asks) either.
+ */
+export const similarCovers = (t: Pick<ToolDef, 'name' | 'risk' | 'source' | 'alwaysApprove' | 'asks'> | undefined) => !!t && !t.asks && !t.alwaysApprove && !reachesOutside(t);
+
 /** Work whose "Act and report" came from the person's own level, not from a desk's record. */
 export const underCheck = (rt: Pick<Runtime, 'rung' | 'desk'>) => rt.rung === 'act' && !rt.desk;
 

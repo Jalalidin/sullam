@@ -185,8 +185,11 @@ export function registerResidentTools() {
       const text = String(args?.text || '').trim();
       if (text.length < 3) return { content: 'Give the line as one short sentence.', isError: true };
       const due = args?.due && !Number.isNaN(Date.parse(String(args.due))) ? new Date(String(args.due)).toISOString() : null;
+      // Read back at the start of the next run: a line written after outside text says so, so it is read as a
+      // note made then, not as the person's instruction (round 19).
+      const marked = readOutside(ctx.jobId) ? `[written after reading outside text] ${text}` : text;
       try {
-        const e = addEntry({ userId: ctx.user.id, agentId: ag.id, kind: action as 'note' | 'promise' | 'open', text, threadId: ctx.threadId, ticketId: ctx.jobId ? ticketForJob(ctx.jobId)?.id : null, dueAt: due });
+        const e = addEntry({ userId: ctx.user.id, agentId: ag.id, kind: action as 'note' | 'promise' | 'open', text: marked, threadId: ctx.threadId, ticketId: ctx.jobId ? ticketForJob(ctx.jobId)?.id : null, dueAt: due });
         return { content: `Kept in ${ag.name}'s journal (id ${e.id}).`, summary: e.text, data: { id: e.id } };
       } catch (err) {
         if (err instanceof AgentError) return { content: err.message, isError: true };

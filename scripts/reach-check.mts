@@ -106,6 +106,7 @@ const hm = (ms: number) => localOf(new Date(Date.now() + ms)).time;
 const quietNow = { quiet: { on: true, from: hm(-3_600_000), to: hm(3_600_000) } };
 const HOUR = 3_600_000;
 const state = (id: string) => get<{ push_state: string | null }>('SELECT push_state FROM notifications WHERE id = ?', id)?.push_state ?? null;
+const reason = (id: string) => get<{ push_reason: string | null }>('SELECT push_reason FROM notifications WHERE id = ?', id)?.push_reason ?? null;
 const pushed: any[] = [];
 subscribe([`user:${ME}`], (ev) => ev.type === 'notification.push' && pushed.push(ev.data));
 
@@ -163,6 +164,9 @@ registerAdapter({
   check('outside quiet hours reports reach out until the day’s number, then stay in the bell', out[0].push && out[1].push && !out[2].push && state(out[2].id) === 'dropped' && pushesToday(ME) === 2, out.map((r) => [r.push, state(r.id)]));
   const [ap2] = notify(`user:${ME}`, { kind: 'question', title: 'A question', attention: true });
   check('a request still reaches out past the day’s number', ap2.push === true && pushesToday(ME) === 2);
+  // Round 19: each one says why it went, waited or stayed in the bell.
+  check('a dropped push says why: the day’s number', reason(out[2].id) === 'cap' && reason(out[0].id) === 'within', [reason(out[0].id), reason(out[2].id)]);
+  check('and so does the rest: quiet hours, asked for, needs an answer, not meant to reach out', reason(rep.id) === 'quiet' && reason(mine.id) === 'asked' && reason(ap2.id) === 'needs' && reason(info.id) === null, [reason(rep.id), reason(mine.id), reason(ap2.id), reason(info.id)]);
   check('quiet hours run across midnight', inQuiet({ quiet: { on: true, from: '22:00', to: '07:00' } } as any, localToDate(`${localOf(new Date()).date}T23:30`)!) && !inQuiet({ quiet: { on: true, from: '22:00', to: '07:00' } } as any, localToDate(`${localOf(new Date()).date}T07:00`)!));
   for (const r of [rep, ap, desk]) markRead(ME, r.id);
 }
@@ -181,11 +185,20 @@ registerAdapter({
   // flush() counts everyone's; another demo person may still be in their own quiet hours (before 07:00), so only this person's pushes are counted.
   flush(new Date(Date.now() + 2 * HOUR));
   check('when quiet hours end, three or fewer go out one by one', pushed.length === 3 && pushed.map((p) => p.title).sort().join('|') === ['Approve: at night', 'Night report 1', 'Night report 2'].sort().join('|') && held.every((r) => state(r.id) === 'sent'), pushed.map((p) => p.title));
-  check('one read meanwhile is not sent later', state(readMeanwhile.id) === 'dropped' && !pushed.some((p) => p.id === readMeanwhile.id));
+  check('one read meanwhile is not sent later', state(readMeanwhile.id) === 'dropped' && reason(readMeanwhile.id) === 'read' && !pushed.some((p) => p.id === readMeanwhile.id));
   const many = [1, 2, 3, 4, 5].map((i) => notify(`user:${ME}`, { kind: 'agent.report', title: `Overnight ${i}`, push: true })[0]);
   pushed.length = 0;
   flush(new Date(Date.now() + 2 * HOUR));
-  check('more than three go out as one summary', pushed.length === 1 && pushed[0].kind === 'summary' && /5/.test(pushed[0].title) && /Overnight 1/.test(pushed[0].body) && many.every((r) => state(r.id) === 'sent'), pushed);
+  check('more than three go out as one summary', pushed.length === 1 && pushed[0].kind === 'summary' && /5/.test(pushed[0].title) && /Overnight 1/.test(pushed[0].body) && many.every((r) => state(r.id) === 'sent' && reason(r.id) === 'summary'), pushed);
+  // A summary that cannot go (the day's number is reached) leaves each item dropped, with the reason, and a line in the log.
+  await prefs({ ...quietNow, dailyCap: 1 });
+  setSetting(`resident.pushes.${ME}`, { day: localOf(new Date(Date.now() + 2 * HOUR)).date, n: 1 });
+  const capped = [1, 2, 3, 4].map((i) => notify(`user:${ME}`, { kind: 'agent.report', title: `Late ${i}`, push: true })[0]);
+  pushed.length = 0;
+  flush(new Date(Date.now() + 2 * HOUR));
+  const { decisions } = await import('../server/resident/events.ts');
+  check('a summary over the day’s number does not go, and each item says why', pushed.length === 0 && capped.every((r) => state(r.id) === 'dropped' && reason(r.id) === 'cap') && decisions(ME, { kind: 'reach' }).some((d) => d.decision === 'dropped' && d.reason === 'cap'), capped.map((r) => [state(r.id), reason(r.id)]));
+  await prefs({ dailyCap: 12 });
   await prefs({ quiet: { on: false } });
 }
 
@@ -250,6 +263,26 @@ registerAdapter({
   const ap2 = await until(() => A.listApprovals("status = 'pending' AND job_id = ?", t2.jobId)[0], 'a request that waits');
   check('"Until answered": a request does not lapse', !ap2.lapses_at);
   await raw(ME, 'POST', `/api/jobs/${t2.jobId}/stop`);
+}
+
+// Round 19: one preview rule for every channel. With "Hide details", Telegram and the Mac's banner show the
+// same fixed line as a lock screen, and a request that was not shown cannot be approved from the phone.
+{
+  await prefs({ hideDetails: true, lapseHours: 12 });
+  const banners: any[] = [];
+  const off = subscribe([`user:${ME}`], (ev) => (ev.type === 'notification' || ev.type === 'notification.push') && ev.data?.push !== false && ev.data?.preview && banners.push(ev.data));
+  const from = sent.length;
+  const job = (await raw(ME, 'POST', '/api/chat', { prompt: '[X:lapse] change the secret record' })).body;
+  const ap = await until(() => A.listApprovals("status = 'pending' AND job_id = ?", job.jobId)[0], 'the hidden approval');
+  const msg = await until(() => sent.slice(from).find((x) => x.chat_id === 555 && /Needs your OK|يحتاج موافقتك/.test(x.text)), 'the hidden approval on Telegram');
+  const buttons = (msg.reply_markup?.inline_keyboard || []).flat().map((b: any) => b.callback_data);
+  check('with Hide details, Telegram shows the fixed line, not the request', !/secret record|night-record/.test(msg.text) && /Open Sullam|افتح سُلّم/.test(msg.text), msg.text);
+  check('and offers no Approve for a request it did not show, only Decline', !buttons.includes(`ap:${ap.id}:y`) && buttons.includes(`ap:${ap.id}:n`), buttons);
+  const banner = banners.find((b) => b.kind === 'approval');
+  check('the Mac’s banner is told the same fixed line', !!banner && banner.preview.hidden === true && banner.preview.title === 'Sullam' && !/night-record/.test(banner.preview.body), banner?.preview);
+  off?.();
+  await raw(ME, 'POST', `/api/jobs/${job.jobId}/stop`);
+  await prefs({ hideDetails: false, lapseHours: 0 });
 }
 
 // 6. The settings page reads the rule's state.

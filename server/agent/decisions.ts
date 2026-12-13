@@ -39,6 +39,9 @@ export function decideApproval(user: User, id: string, decision: 'approve' | 're
     const row = S.decideApprovalRow(id, 'expired', null, 'The job is no longer running.');
     return { approval: row };
   }
+  // A step only the person may do (paying): an OK does not let Sullam do it (round 19).
+  const theirs = getTool(ap.tool)?.personDoes?.(ap.args) || null;
+  if (decision === 'approve' && theirs) return { error: `${theirs} Choose “I'll do it myself”, or decline.`, status: 409 as const };
   // "I'll do it myself" (stage 9A): only the person whose work it is, on a step that can be handed over now.
   if (decision === 'takeover' && (rt.job.user_id !== user.id || !getTool(ap.tool)?.takeOver?.can(ap.job_id))) return { error: 'This step cannot be handed to you here.', status: 400 as const };
   const row = S.decideApprovalRow(id, decision === 'approve' ? 'approved' : decision === 'takeover' ? 'taken' : 'rejected', user.id, note, applySimilar, edits);

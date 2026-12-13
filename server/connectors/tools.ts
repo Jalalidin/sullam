@@ -1,5 +1,6 @@
 // Operations marked agent: true become tools: system_<connector>_<operation>. Their risk decides
 // whether Sullam may call them on its own or a person approves first, as for every other tool.
+import { outsideHead } from '../agent/outside.ts';
 import { registerTool, unregisterTools } from '../agent/tools.ts';
 import { entityFor } from '../modules/registry.ts';
 import { callOperation, ConnectorError } from './engine.ts';
@@ -40,7 +41,7 @@ export function registerConnectorTools() {
             if (!r.ok) return { content: String(r.error || '').startsWith(`${def.name.en} refused`) ? String(r.error) : `${def.name.en} refused: ${r.error}`, summary: `${def.name.en}: failed`, isError: true, data: r };
             // A system connected from its API description answers with real data, so the model gets more of it.
             const answer = JSON.stringify(r.response).slice(0, def.source === 'user' ? 6000 : 1200);
-            return { content: `${def.name.en} answered${r.mode === 'simulate' ? ' (simulated)' : ''}: ${answer}${r.saved.length ? `. Saved on ${r.record?.title}: ${r.saved.join(', ')}.` : ''}`, summary: `${def.name.en}: ${op.name.en}${r.record ? ` · ${r.record.title}` : ''}`, data: r };
+            return { content: `${outsideHead(def.name.en)}\n${def.name.en} answered${r.mode === 'simulate' ? ' (simulated)' : ''}: ${answer}${r.saved.length ? `. Saved on ${r.record?.title}: ${r.saved.join(', ')}.` : ''}`, summary: `${def.name.en}: ${op.name.en}${r.record ? ` · ${r.record.title}` : ''}`, data: r };
           } catch (e) {
             if (e instanceof ConnectorError) return { content: e.message, summary: e.message, isError: true };
             throw e;

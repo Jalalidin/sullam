@@ -21,6 +21,9 @@ CREATE INDEX notifications_user ON notifications(user_id, read_at);
 // push_state: sent (it reached out), held (waiting for quiet hours to end), dropped (read or over the
 // day's number before it could go). refs_json: what each channel sent, so it can be changed later.
 registerMigration('137_reach_notices', 'ALTER TABLE notifications ADD COLUMN push_state TEXT; ALTER TABLE notifications ADD COLUMN refs_json TEXT;');
+// push_reason: why it went, waited or stayed in the bell (round 19): asked, needs, within, cap, quiet,
+// night, read, summary, gone. So "why didn't you tell me?" has an answer.
+registerMigration('271_reach_reason', 'ALTER TABLE notifications ADD COLUMN push_reason TEXT;');
 
 export interface NotifyInput {
   kind: string; // approval | question | job.done | job.failed | routine | lesson | rung | digest | info
@@ -47,23 +50,45 @@ export interface NoticeRow {
   created_at: string;
 }
 export type Reach = 'now' | 'hold' | 'silent';
-type Rule = (userId: string, n: NotifyInput, wants: boolean, at: Date) => Reach;
+/** The rule's answer, with its reason when it gives one. */
+export type Reached = Reach | { reach: Reach; reason: string };
+type Rule = (userId: string, n: NotifyInput, wants: boolean, at: Date) => Reached;
+const reachOf = (r: Reached): { reach: Reach; reason: string | null } => (typeof r === 'string' ? { reach: r, reason: null } : r);
 let rule: Rule | null = null;
 /** The rule that decides whether a notification reaches out now, later, or stays in the bell. */
 export const setReachRule = (r: Rule) => void (rule = r);
+/** What a channel outside Sullam may show: the words, or a fixed line when they stay inside (round 19). */
+export interface Preview {
+  title: string;
+  body: string;
+  hidden: boolean;
+}
+let previewer: ((row: NoticeRow) => Preview) | null = null;
+/** The one rule for what leaves Sullam's own screen (server/resident/preview.ts). */
+export const setPreviewRule = (p: (row: NoticeRow) => Preview) => void (previewer = p);
+export function previewFor(row: NoticeRow): Preview {
+  try {
+    if (previewer) return previewer(row);
+  } catch (e) {
+    // When the rule cannot be read, nothing is told: a fixed line.
+    console.warn('[notify] preview', (e as Error).message);
+    return { title: 'Sullam', body: '', hidden: true };
+  }
+  return { title: row.title, body: row.body ?? '', hidden: false };
+}
 type Channel = (row: NoticeRow) => void | Promise<void>;
 const channels: Channel[] = [];
 /** A way of reaching the person (Telegram, the phone's notifications). Called for what goes out. */
 export const onPush = (fn: Channel) => void channels.push(fn);
 /** Hands a notification to every channel. The Mac's own banner hears the event instead. */
 export function pushOut(row: NoticeRow) {
-  publish(`user:${row.user_id}`, 'notification.push', row);
+  publish(`user:${row.user_id}`, 'notification.push', { ...row, preview: previewFor(row) });
   for (const fn of channels) Promise.resolve(fn(row)).catch((e) => console.warn('[notify] channel', (e as Error).message));
 }
 /** Something that only reaches out and has no row in the bell (a summary of what waited). */
 export function pushOnly(userId: string, n: NotifyInput) {
   const at = new Date();
-  const reach = rule ? rule(userId, { ...n, push: true }, true, at) : 'now';
+  const { reach } = reachOf(rule ? rule(userId, { ...n, push: true }, true, at) : 'now');
   if (reach !== 'now') return false;
   pushOut({ id: uid('push_'), user_id: userId, kind: n.kind, title: n.title, body: n.body ?? null, href: n.href ?? null, attention: !!n.attention, data: n.data ?? null, created_at: at.toISOString() });
   return true;
@@ -103,10 +128,10 @@ export function notify(target: string | string[], n: NotifyInput) {
   const wants = n.push ?? !!n.attention;
   const created = ids.map((userId) => {
     const id = uid('ntf_');
-    const reach: Reach = !wants ? 'silent' : rule ? rule(userId, n, wants, when) : 'now';
+    const { reach, reason } = reachOf(!wants ? 'silent' : rule ? rule(userId, n, wants, when) : 'now');
     const state = reach === 'now' ? 'sent' : reach === 'hold' ? 'held' : wants ? 'dropped' : null;
     run(
-      'INSERT INTO notifications (id, user_id, kind, title, body, href, attention, data_json, created_at, push_state) VALUES (?,?,?,?,?,?,?,?,?,?)',
+      'INSERT INTO notifications (id, user_id, kind, title, body, href, attention, data_json, created_at, push_state, push_reason) VALUES (?,?,?,?,?,?,?,?,?,?,?)',
       id,
       userId,
       n.kind,
@@ -117,10 +142,12 @@ export function notify(target: string | string[], n: NotifyInput) {
       J(n.data ?? null),
       at,
       state,
+      wants ? reason : null,
     );
     const { asked: _asked, ...rest } = n;
     const row = { id, user_id: userId, ...rest, attention: !!n.attention, created_at: at, read_at: null, push: reach === 'now', held: reach === 'hold' };
-    publish(`user:${userId}`, 'notification', row);
+    // What the Mac's banner may show of it, when it reaches out.
+    publish(`user:${userId}`, 'notification', reach === 'now' ? { ...row, preview: previewFor(row as NoticeRow) } : row);
     if (reach === 'now') for (const fn of channels) Promise.resolve(fn(row as NoticeRow)).catch((e) => console.warn('[notify] channel', (e as Error).message));
     return row;
   });

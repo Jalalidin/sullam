@@ -168,6 +168,12 @@ export interface ToolDef {
    * person and returns what the tool would have returned.
    */
   takeOver?: { can(jobId: string): boolean; run(args: any, ctx: ToolContext): Promise<ToolResult> };
+  /**
+   * A step only the person may do, even with their OK (round 19: paying). When it gives a reason, the card
+   * offers "I'll do it myself" or Decline, never Approve; an approval is refused; with no window to hand it
+   * over, the step is refused with the address; in a mission it is set aside for the person.
+   */
+  personDoes?: (args: any) => string | null;
   handler: (args: any, ctx: ToolContext) => Promise<ToolResult>;
 }
 

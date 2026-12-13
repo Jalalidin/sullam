@@ -165,7 +165,8 @@ export function Shell() {
     if (ev.type !== 'notification' && ev.type !== 'notification.push') return;
     const n = ev.data || {};
     // The one rule (server/resident/reach.ts) said it reaches out now, or something that waited goes out now.
-    if (desktop && (ev.type === 'notification.push' || n.push === true)) desktop.notify({ id: n.id, title: n.title, body: n.body, href: typeof n.href === 'string' ? n.href.replace(/^#/, '') : undefined });
+    // The banner shows what the server's preview rule allows: with "Hide details", a fixed line (round 19).
+    if (desktop && (ev.type === 'notification.push' || n.push === true)) desktop.notify({ id: n.id, title: n.preview?.title ?? n.title, body: n.preview ? n.preview.body : n.body, href: typeof n.href === 'string' ? n.href.replace(/^#/, '') : undefined });
     if (ev.type === 'notification' && (n.kind === 'reminder' || n.kind === 'brief') && document.hasFocus()) toast(`${n.title}: ${String(n.body || '').split('\n')[0]}`);
   });
   const hidden = drawer || sideCollapsed;

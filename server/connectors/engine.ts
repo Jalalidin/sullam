@@ -2,6 +2,7 @@
 // workflow can be shown end to end before the real system is connected; live calls pass the egress
 // check, carry the secret from the environment and time out. Either way the call is logged, the
 // ledger says who called what for which record, and values from the answer can be saved on it.
+import { maskSecrets } from '../secrets.ts';
 import { plainError } from '../errors.ts';
 import { getRecord, listRecords, type RecordRow } from '../records.ts';
 import { getUserById } from '../auth.ts';
@@ -114,7 +115,7 @@ async function live(def: ConnectorDef, op: OperationDef, vars: Record<string, an
       parsed = { text };
     }
   } else parsed = /^\s*</.test(text) ? xmlLeaves(text) : { text };
-  if (!res.ok) throw new ConnectorError(`${def.name.en} answered ${res.status} ${res.statusText}${parsed?.message || parsed?.detail || parsed?.title ? `: ${parsed.message || parsed.detail || parsed.title}` : ''}.`, 502);
+  if (!res.ok) throw new ConnectorError(maskSecrets(`${def.name.en} answered ${res.status} ${res.statusText}${parsed?.message || parsed?.detail || parsed?.title ? `: ${String(parsed.message || parsed.detail || parsed.title).slice(0, 300)}` : ''}.`), 502);
   return unwrapped(def, parsed);
 }
 /** Values nobody gave stay out of the request, so the system applies its own defaults. */
@@ -123,7 +124,7 @@ const pruned = (o: any) => (o && typeof o === 'object' && !Array.isArray(o) ? Ob
 function unwrapped(def: ConnectorDef, parsed: any) {
   const env = def.envelope;
   if (!env || !parsed || typeof parsed !== 'object' || Array.isArray(parsed)) return parsed;
-  if (env.ok && parsed[env.ok] === false) throw new ConnectorError(`${def.name.en} refused: ${String(parsed[env.message || 'message'] || 'no reason given')}`, 502);
+  if (env.ok && parsed[env.ok] === false) throw new ConnectorError(maskSecrets(`${def.name.en} refused: ${String(parsed[env.message || 'message'] || 'no reason given').slice(0, 300)}`), 502);
   return env.data && env.data in parsed ? parsed[env.data] : parsed;
 }
 

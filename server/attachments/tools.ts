@@ -1,4 +1,5 @@
 // The agent's way back to attachments from earlier messages in the same conversation.
+import { outsideHead } from '../agent/outside.ts';
 import { registerTool } from '../agent/tools.ts';
 import type { DataClass } from '../config.ts';
 import { citationFor, partsOf, pickParts } from './service.ts';
@@ -52,7 +53,7 @@ export function registerAttachmentTools() {
       }
       const summary = `Read ${shown} ${shown === 1 ? 'part' : 'parts'} of ${chosen.length === 1 ? chosen[0].name : `${chosen.length} attachments`}`;
       return {
-        content: lines.join('\n') || 'No parts matched.',
+        content: lines.length ? `${outsideHead('an attached file')}\n${lines.join('\n')}` : 'No parts matched.',
         summary,
         data: { summary: { en: summary, ar: `قراءة ${shown} من أجزاء ${chosen.length === 1 ? chosen[0].name : `${chosen.length} مرفقات`}` } },
       };

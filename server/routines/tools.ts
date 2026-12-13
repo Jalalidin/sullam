@@ -4,6 +4,7 @@
 // or edited there, runs with that person's access and never does more than suggest: anything that
 // would change a system still waits for their approval.
 import { registerTool } from '../agent/tools.ts';
+import { readOutside } from '../agent/outside.ts';
 import { workingWeek } from '../calendar.ts';
 import { record as ledger } from '../ledger.ts';
 import { publish } from '../events.ts';
@@ -66,6 +67,17 @@ export function registerRoutineTools() {
       required: ['title', 'schedule', 'instructions'],
     },
     risk: 'write',
+    // Work that runs by itself later, on instructions written now: after outside text (a mail, a page) the
+    // instructions could be someone else's, so it is asked every time then, as set_reminder and create_agent
+    // are (round 19). At "Act and report" with nothing read from outside, it is set up as before.
+    asks: (_a, ctx) =>
+      readOutside(ctx.jobId)
+        ? 'This conversation read outside text, so Sullam asks before it sets up a task that runs by itself.'
+        : ctx.acting
+          ? null
+          : 'Setting up a task that runs by itself is your decision.',
+    // At "Act and report", the second check may answer in the person's place, from their own words.
+    check: (_a, ctx) => !!ctx.acting,
     source: 'core',
     preview: (a) => `Set up “${String(a?.title || 'a task')}” to run ${describeCron(cronFrom(String(a?.schedule || '')) || '', 'en', workingWeek().weekend).replace(/^./, (c) => c.toLowerCase())}: ${String(a?.instructions || '').slice(0, 200)}`,
     handler: async (args, ctx) => {
