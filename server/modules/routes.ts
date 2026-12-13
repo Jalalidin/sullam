@@ -37,7 +37,7 @@ import {
   type Actor,
 } from './registry.ts';
 import { listNotes, listOutbox, saveFile, getFile, saveDraft, getDraft, markDraftInstalled, setSamples, type ModuleRow } from './store.ts';
-import { draftManifest } from './builder.ts';
+import { BriefClassError, briefClass, draftManifest } from './builder.ts';
 import { computeDashboard, sourceResolver } from './dashboard.ts';
 import { actionShape, runCustomAction, customToolName } from './tools.ts';
 import { seedInstall } from './seeding.ts';
@@ -121,11 +121,12 @@ modulesRouter.post('/draft', async (c) => {
   const user = c.get('user');
   const body = await c.req.json().catch(() => ({}));
   try {
-    const d = await draftManifest(String(body.prompt || ''));
+    // Drafted only by a model allowed the brief's class (briefClass).
+    const d = await draftManifest(String(body.prompt || ''), briefClass(user, body.dataClass, String(body.prompt || '')));
     const id = saveDraft(String(body.prompt || ''), d.manifest, { model: d.model, samples: d.samples, notes: d.notes, preset: d.preset }, user.id);
     return c.json({ draftId: id, manifest: d.manifest, model: d.model, notes: d.notes, samples: Object.fromEntries(Object.entries(d.samples).map(([k, v]) => [k, v.length])), tools: toolNamesFor(d.manifest) });
   } catch (e) {
-    return fail(c, e);
+    return fail(c, e, e instanceof BriefClassError ? e.status : 400);
   }
 });
 
