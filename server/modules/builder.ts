@@ -2,6 +2,10 @@
 // installing. With a connected model the model writes the JSON; with the built-in demo model (or
 // none) keyword rules in English and Arabic draft it. The same presets fill the Apps catalogue.
 import { route, complete, RouteError } from '../providers/router.ts';
+import { classRank, DATA_CLASSES, type DataClass } from '../config.ts';
+import { className, highestClass } from '../agent/clearance.ts';
+import { findInPersonText, sensitiveSettings } from '../sensitive.ts';
+import type { User } from '../policy.ts';
 import { normalizeManifest, slug, type Bi, type Manifest } from './manifest.ts';
 import { getModule } from './registry.ts';
 
@@ -556,9 +560,37 @@ export function pickModel(dataClass: 'public' | 'internal' | 'confidential' | 's
     const d = route({ purpose: 'draft', dataClass });
     return { d, info: { kind: d.connection.kind === 'demo' ? 'demo' : 'model', name: d.alias.name, reason: d.reason } as ModelInfo };
   } catch (e) {
-    const reason = e instanceof RouteError ? 'No model is connected for drafting.' : (e as Error).message;
+    // Nothing is sent: Sullam's own rules draft it on this server.
+    const reason =
+      e instanceof RouteError
+        ? dataClass === 'internal' || dataClass === 'public'
+          ? 'No model is connected for drafting.'
+          : `No model is allowed ${className(dataClass)} material, so nothing was sent; built-in rules drafted this.`
+        : (e as Error).message;
     return { d: null, info: { kind: 'rules', name: 'Built-in rules', reason } as ModelInfo };
   }
+}
+
+export class BriefClassError extends Error {
+  constructor(
+    message: string,
+    public status: 400 | 403,
+  ) {
+    super(message);
+  }
+}
+
+/**
+ * The class a designer's brief is drafted at (a workflow's, an app's): the class the person gives it, Internal
+ * unless they choose, never above their clearance; raised when the brief holds personal data the organisation
+ * marks sensitive (server/sensitive.ts), as a typed message is. Only a model allowed that class reads it.
+ */
+export function briefClass(u: Pick<User, 'clearance'>, chosen: unknown, text: string): DataClass {
+  if (chosen != null && chosen !== '' && !DATA_CLASSES.includes(chosen as DataClass)) throw new BriefClassError(`dataClass must be one of ${DATA_CLASSES.join(', ')}`, 400);
+  const c = (chosen || 'internal') as DataClass;
+  if (classRank(c) > classRank(u.clearance)) throw new BriefClassError(`You cannot mark a brief above your own clearance (${className(u.clearance)}).`, 403);
+  const s = sensitiveSettings();
+  return findInPersonText(text, s).length ? highestClass([c, s.raiseTo]) : highestClass([c]);
 }
 
 function firstJson(text: string) {
@@ -568,10 +600,10 @@ function firstJson(text: string) {
   return JSON.parse(text.slice(s, e + 1));
 }
 
-export async function draftManifest(prompt: string): Promise<DraftResult> {
+export async function draftManifest(prompt: string, dataClass: DataClass = 'internal'): Promise<DraftResult> {
   const text = String(prompt || '').trim();
   if (text.length < 4) throw new Error('Describe the app in a few words first.');
-  const { d, info } = pickModel('internal');
+  const { d, info } = pickModel(dataClass);
   if (d && info.kind === 'model') {
     try {
       const r = await complete(d, { messages: [{ role: 'system', content: SYSTEM }, { role: 'user', content: text }], maxTokens: 2500 });

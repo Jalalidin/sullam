@@ -34,6 +34,12 @@ export function entryClass(e: Entry, memo = new Map<string, DataClass>()): DataC
   else if (subject.startsWith('job_')) found.push(look(`job:${subject}`, () => get<{ data_class: string }>('SELECT data_class FROM jobs WHERE id = ?', subject)?.data_class));
   else if (subject.startsWith('th_')) found.push(look(`th:${subject}`, () => (get('SELECT 1 FROM threads WHERE id = ?', subject) ? threadClass(subject) : null)));
   else if (String(e.action || '').startsWith('library.') && subject) found.push(look(`doc:${subject}`, () => docById(subject)?.classification));
+  else if (String(e.action || '').startsWith('record.') && subject) {
+    // A record's class, and for a merge also the class of the record merged into it: both are named.
+    const recClass = (id: string) => look(`rec:${id}`, () => get<{ classification: string }>('SELECT classification FROM records WHERE id = ?', id)?.classification);
+    found.push(recClass(subject));
+    if (typeof data.duplicate === 'string') found.push(recClass(data.duplicate));
+  }
   return highestClass(found);
 }
 
@@ -47,6 +53,10 @@ const VERBS: Record<string, string> = {
   'attachment.lowered': 'lowered the class of a file that was {c}',
   'web.page_read': 'read a web page in {c} work',
   'file.made': 'made a {c} file',
+  'record.created': 'created a {c} record',
+  'record.updated': 'changed a {c} record',
+  'record.note_added': 'added a note to a {c} record',
+  'record.merged': 'merged two records, one of them {c}',
 };
 
 /** The plain line shown instead: who, and what kind of thing of which class, nothing more. */
