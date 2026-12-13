@@ -24,6 +24,7 @@ import { CLASS_INFO } from './providers/catalog.ts';
 import { notify } from './notify.ts';
 import type { Context, Next } from 'hono';
 import { DONE, MARKER, linkTree, linkTreeAsync, stamp } from './backup-restore.ts';
+import { afterRestore, restoreWords, type AfterRestore } from './backup-carry.ts';
 
 export type Reason = 'daily' | 'update' | 'manual' | 'before-restore';
 export interface Backup {
@@ -91,13 +92,19 @@ function remove(name: string) {
   fs.rmSync(`${base}-files`, { recursive: true, force: true });
 }
 
-/** The newest `keep` backups stay; "before restore" copies are counted apart (the newest two stay). */
+/** How long a "before restore" copy stays whatever else is made: it holds what a restore rolled back. */
+export const UNDO_KEPT_DAYS = 30;
+
+/**
+ * The newest `keep` backups stay; "before restore" copies are counted apart: the newest two stay, and any
+ * younger than UNDO_KEPT_DAYS, so no number of backups or restores pushes out what a restore replaced.
+ */
 function prune() {
   const all = listBackups();
   const plain = all.filter((b) => b.reason !== 'before-restore');
   const undo = all.filter((b) => b.reason === 'before-restore');
   for (const b of plain.slice(config.backups.keep)) remove(b.name);
-  for (const b of undo.slice(2)) remove(b.name);
+  for (const b of undo.slice(2)) if (!(Date.now() - Date.parse(b.at) < UNDO_KEPT_DAYS * DAY)) remove(b.name);
   // A copy left half-made when Sullam stopped during a backup (one backup runs at a time, so none is under way now).
   for (const n of fs.readdirSync(backupDir())) if (PART.test(n)) remove(n.replace(PART, '.db'));
 }
@@ -313,16 +320,49 @@ export function scheduleRestore(name: string, by: string) {
   return v;
 }
 
-/** After a restore was applied at start-up: the record says so (the restored copy's own record goes on). */
+/**
+ * After a restore was applied at start-up: what was taken away since the backup stays taken away
+ * (backup-carry.ts), the record says what the restore rolled back and undid (the restored copy's own record
+ * goes on), and every administrator is told.
+ */
 export function noteRestore() {
   const f = path.join(config.dataDir, DONE);
   if (!fs.existsSync(f)) return;
+  let d: any = {};
   try {
-    const d = JSON.parse(fs.readFileSync(f, 'utf8'));
-    record({ actor: d.by || 'system', actorType: d.by ? 'user' : 'system', action: 'backup.restored', subject: d.name, summary: `Restored the backup ${d.name}. What it replaced is kept as ${d.keep}.`, data: d });
+    d = JSON.parse(fs.readFileSync(f, 'utf8'));
   } catch {
-    /* unreadable: nothing to record */
+    /* unreadable: the sessions still end, and the record says what it can */
   }
+  const keep = typeof d.keep === 'string' && NAME.test(d.keep) ? d.keep : '';
+  let after: AfterRestore;
+  try {
+    after = afterRestore(keep ? path.join(backupDir(), keep) : '');
+  } catch (e) {
+    console.error('[sullam] after the restore, what was taken away since the backup could not all be kept away:', (e as Error).message);
+    after = { carried: { sessions: 0, tokens: 0, phones: 0, subscriptions: 0, telegram: 0, passwords: 0, webAddresses: 0, removed: [], disabled: [], emergencyStop: false }, rolledBack: null, undone: [], unread: true };
+  }
+  const words = restoreWords(after);
+  record({
+    actor: d.by || 'system',
+    actorType: d.by ? 'user' : 'system',
+    action: 'backup.restored',
+    subject: d.name || null,
+    summary: `Restored the backup ${d.name || '(name unreadable)'}. What it replaced is kept as ${keep || '(name unreadable)'}. ${words}`,
+    data: { ...d, rolledBack: after.rolledBack, undone: after.undone, carried: after.carried, unread: after.unread },
+  });
+  const rb = after.rolledBack?.count || 0;
+  for (const a of all<{ id: string; locale: string | null }>("SELECT id, locale FROM users WHERE roles_json LIKE '%\"admin\"%' AND source IS NOT 'removed' AND disabled_at IS NULL"))
+    notify(a.id, {
+      kind: 'info',
+      title: a.locale === 'ar' ? 'استُعيدت بيانات سُلّم من نسخة احتياطية' : 'Sullam was restored from a backup',
+      body:
+        a.locale === 'ar'
+          ? `أُلغي ${rb} من إدخالات سجل النشاط منذ النسخة${after.undone.length ? `، وعادت صلاحيات ${after.undone.length} من الأشخاص إلى ما كانت عليه` : ''}. يسجّل الجميع الدخول من جديد. التفاصيل في سجل النشاط.`
+          : `${rb} activity ${rb === 1 ? 'entry' : 'entries'} since the backup ${rb === 1 ? 'was' : 'were'} rolled back${after.undone.length ? `, and access for ${after.undone.length} ${after.undone.length === 1 ? 'person' : 'people'} went back to what it was` : ''}. Everyone signs in again. The activity record has the details.`,
+      href: '#/activity',
+      attention: true,
+    });
   fs.rmSync(f, { force: true });
 }
 

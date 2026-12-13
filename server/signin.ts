@@ -10,7 +10,7 @@ import type { Context, Hono } from 'hono';
 import { config, isLoopbackName, rootDir, DATA_CLASSES } from './config.ts';
 import { resetAll } from './lifecycle.ts';
 import { get, run, now, tx, registerMigration, getSetting, setSetting } from './db.ts';
-import { clientOf, createSession, getActiveUser, getUserById, isActive, listPeople, upsertUser, requireUser, type AppEnv } from './auth.ts';
+import { clientOf, createSession, endSessions, getActiveUser, getUserById, isActive, listPeople, upsertUser, requireUser, type AppEnv } from './auth.ts';
 import { record } from './ledger.ts';
 import { isService, type User } from './policy.ts';
 import { isDemo } from './demoFlag.ts';
@@ -349,8 +349,8 @@ export function registerSignIn(api: Hono<AppEnv>) {
     const bad = passwordProblem(b.next, u);
     if (bad) return c.json({ error: bad }, 400);
     await setPassword(u.id, b.next, u.id);
-    // Everywhere else this person is signed in is signed out.
-    run('DELETE FROM sessions WHERE user_id = ? AND id != ?', u.id, c.get('session') || '');
+    // Everywhere else this person is signed in is signed out, and what rides on those sessions ends with them.
+    endSessions(u.id, c.get('session') || '');
     record({ actor: u.id, actorType: 'user', action: 'identity.password.changed', subject: u.id, summary: `${u.name} ${had ? 'changed' : 'set'} their password.` });
     return c.json({ ok: true });
   });
