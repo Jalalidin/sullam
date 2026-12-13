@@ -362,6 +362,9 @@ and how to grow this into a vector database.
   recordings and text, cited like any source. It saves, changes or moves files there only when you
   approve each change, after showing the text before and after, and keeps the earlier version. Key
   and password folders, system folders and Sullam's own data are never opened.
+  A change to a file that other programs run by themselves (a folder's `.envrc`, an editor's tasks,
+  git and CI hooks, `package.json`, Python's start-up files, login items) always shows a card, even
+  with "Always allow" for file changes.
 - **Files.** Ask for a Word document, an Excel workbook (with formulas), a web page, a drawing, or a
   Markdown, CSV or JSON file and Sullam makes it in the conversation. The file shows under the answer:
   **Open** previews it (a web page or drawing runs in a closed frame), **Save as…** keeps a copy, and
@@ -531,7 +534,9 @@ same permission, data-class and approval checks.
 - API keys and client secrets are encrypted at rest. The browser only ever sees the last four
   characters.
 - The ledger is hash-chained, and auditors can verify it.
-- **Admin → Emergency stop** stops every agent from changing anything, at once. **Admin → Reset
+- **Admin → Emergency stop** stops every agent from changing anything, at once. A card that was
+  already waiting cannot be approved while the stop is on (it can still be declined); once the stop
+  is released it can be approved as before. **Admin → Reset
   demo** restores the original pack before a new demo.
 - Every page carries a strict content policy, and every answer says no sniffing, no framing and no
   referrer outside. Cookies are `Secure` when the public address is https, and expired sessions

@@ -90,6 +90,12 @@ export interface Place {
 export type Reason = string | { en: string; ar: string };
 
 export interface ToolDef {
+  /**
+   * A step that is the person's to look at every time it applies, whatever they allowed always: no standing
+   * permission, "similar actions" or second check covers it (a change to a file other programs run by
+   * themselves, server/folders/tools.ts). Returns the reason the card shows, or null.
+   */
+  holds?: (args: any, ctx: ToolContext) => { en: string; ar: string } | null;
   name: string; // snake_case, unique, e.g. search_knowledge or crm_account_create
   title: { en: string; ar?: string }; // plain words for the step log
   description: string; // for the model

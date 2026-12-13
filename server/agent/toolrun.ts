@@ -4,7 +4,7 @@ import { markOutside, outsideOf, outsideSources, outsideStamp } from './outside.
 import { ask } from '../providers/router.ts';
 import type { ToolCall, ToolSpec } from '../providers/types.ts';
 import { listTools, getTool, type ToolDef, type ToolContext, type Citation, type ToolResult, type Place } from './tools.ts';
-import { decide, can, CLASS_NAMES, type Rung } from '../policy.ts';
+import { decide, can, emergencyOn, CLASS_NAMES, type Rung } from '../policy.ts';
 import { highestClass } from './clearance.ts';
 import { classRank, config, type DataClass } from '../config.ts';
 import { publish } from '../events.ts';
@@ -644,10 +644,17 @@ export async function runTool(rt: Runtime, call: ToolCall, callId: string | null
   const found = reachesOutside(t) && !helper ? sensitive(outText) : [];
   const limits = mine && !helper ? offLimitsOf(rt.job.user_id) : [];
   const offHit = limits.length ? offLimitsHit(limits, `${preview}\n${place ? `${place.label.en} ${place.value}` : ''}\n${outText}`) : null;
-  const heldForPerson = found.length > 0 || !!offHit;
+  // A tool's own rule for a step that is always the person's (ToolDef.holds): a file other programs run by themselves.
+  let heldHere: { en: string; ar: string } | null = null;
+  try {
+    heldHere = !helper && t.holds ? t.holds(args, ctx) : null;
+  } catch {
+    heldHere = null;
+  }
+  const heldForPerson = found.length > 0 || !!offHit || !!heldHere;
   if (heldForPerson) {
-    const en = found.length ? `This would send ${outWords(found)} outside, so it is yours to look at first.` : `This touches something you said is off limits: “${offHit}”.`;
-    const arText = found.length ? `سيُرسل هذا ${outWords(found, 'ar')} إلى الخارج، لذا تراه أنت أولًا.` : `يمسّ هذا شيئًا قلت إنه خارج الحدود: «${offHit}».`;
+    const en = found.length ? `This would send ${outWords(found)} outside, so it is yours to look at first.` : offHit ? `This touches something you said is off limits: “${offHit}”.` : heldHere!.en;
+    const arText = found.length ? `سيُرسل هذا ${outWords(found, 'ar')} إلى الخارج، لذا تراه أنت أولًا.` : offHit ? `يمسّ هذا شيئًا قلت إنه خارج الحدود: «${offHit}».` : heldHere!.ar;
     d = { decision: 'approve' as const, reason: en };
     own = { en, ar: arText };
     via = 'person';
@@ -786,6 +793,10 @@ export async function runTool(rt: Runtime, call: ToolCall, callId: string | null
         // Approve is refused for such a step; anything else is not done.
         editStep(rt, st.id, { status: 'denied', detail: `Left for you: ${theirs}` });
         return { content: `Not done: ${theirs} ${res.status === 'rejected' ? `${by} declined it.` : 'Ask them to do it themselves.'}`, isError: true };
+      } else if (res.status === 'approved' && emergencyOn()) {
+        // The stop went on between the yes and this step: it holds the step like any other.
+        editStep(rt, st.id, { status: 'denied', detail: 'Emergency stop is on. Only reading is allowed.' });
+        return { content: 'Not done: the emergency stop went on before this step could run. Do not try it again; tell the person what was not done.', isError: true };
       } else if (res.status !== 'approved') {
         editStep(rt, st.id, { status: 'denied', detail: `Rejected by ${by}${res.note ? `: ${res.note}` : ''}` });
         return { content: `${by} rejected this action${res.note ? ` with the note: "${res.note}"` : ''}. Do not try it again; tell the person what was not done.`, isError: true };

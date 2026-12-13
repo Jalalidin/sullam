@@ -2,7 +2,7 @@
 // clock that lets an unanswered request lapse.
 import { outsideInThread } from './outside.ts';
 import { getTool, type Place } from './tools.ts';
-import { can, principals, type User } from '../policy.ts';
+import { STOP_HOLDS, can, emergencyOn, principals, type User } from '../policy.ts';
 import { config } from '../config.ts';
 import { publish } from '../events.ts';
 import { notify } from '../notify.ts';
@@ -32,6 +32,8 @@ export function decideApproval(user: User, id: string, decision: 'approve' | 're
   if (!ap) return { error: 'No such approval', status: 404 as const };
   if (ap.status !== 'pending') return { error: `This was already ${ap.status}.`, status: 409 as const };
   if (!mayDecide(user, ap)) return { error: 'This approval is assigned to someone else.', status: 403 as const };
+  // A card that was waiting when the emergency stop went on is held with everything else until it is released.
+  if (decision === 'approve' && emergencyOn()) return { error: STOP_HOLDS.en, ar: STOP_HOLDS.ar, status: 409 as const };
   // Edits only count on an approval, only on a letter the card showed, and only on the fields it let the person change.
   let edits: DraftEdits = {};
   if (decision === 'approve' && rawEdits != null && (typeof rawEdits !== 'object' || Object.keys(rawEdits as object).length)) {
