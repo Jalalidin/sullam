@@ -1,7 +1,7 @@
 // Shared by the MCP endpoint and the A2A endpoint: pack desks, public links and the
 // "hand work to Sullam's agent" path that both protocols use.
 import { config, classRank, type DataClass } from '../config.ts';
-import { all, get, getSetting } from '../db.ts';
+import { all, get, getSetting, registerMigration, run } from '../db.ts';
 import { loadPack } from '../seed/pack.ts';
 import { startJob } from '../agent/api.ts';
 import { threadDataClasses } from '../agent/store.ts';
@@ -215,6 +215,50 @@ export function ownThread(threadId: string | null | undefined, user: User, token
 }
 
 /** Starts an agent job for the token's person at the exposure rung and waits up to waitMs. */
+// ---- a request sent again (#83) ----------------------------------------------------------------------
+// An outside agent that stopped waiting sends the same request again. Its own id for the request (A2A's
+// messageId, MCP start_job's request_id) names it for a day, per token: sent again, it is answered with the
+// job it started, and nothing new starts.
+registerMigration(
+  '319_outside_requests',
+  `
+CREATE TABLE IF NOT EXISTS outside_requests (
+  token_id TEXT NOT NULL, request_key TEXT NOT NULL, fingerprint TEXT NOT NULL, job_id TEXT, created_at TEXT NOT NULL,
+  PRIMARY KEY (token_id, request_key)
+);
+CREATE INDEX IF NOT EXISTS outside_requests_at ON outside_requests(created_at);
+`,
+);
+/** How long an outside agent's id names its request. */
+const REPEAT_MS = 24 * 3600_000;
+const KEY_MAX = 200;
+const pause = (ms: number) => new Promise((r) => setTimeout(r, ms).unref?.());
+
+/**
+ * The job an earlier request with this id started, or null once this request has claimed the id (then the
+ * caller starts the work and fills the job in). The same id with other words is refused; an id another request
+ * is still starting is waited for, a little.
+ */
+async function earlierJob(input: { user: User; tokenId: string }, key: string, keyName: string, fingerprint: string): Promise<JobView | null> {
+  run('DELETE FROM outside_requests WHERE created_at < ?', new Date(Date.now() - REPEAT_MS).toISOString());
+  for (let tries = 0; ; tries++) {
+    const made = run('INSERT OR IGNORE INTO outside_requests (token_id, request_key, fingerprint, job_id, created_at) VALUES (?, ?, ?, NULL, ?)', input.tokenId, key, fingerprint, new Date().toISOString());
+    if (Number(made.changes) > 0) return null;
+    const row = get<{ fingerprint: string; job_id: string | null }>('SELECT fingerprint, job_id FROM outside_requests WHERE token_id = ? AND request_key = ?', input.tokenId, key);
+    if (!row) continue; // the request that held it failed to start: this one may
+    if (row.fingerprint !== fingerprint)
+      throw new HandoffError(`${keyName} "${key}" was already used for a different message in the last 24 hours, so nothing was started. Use a new ${keyName} for new work.`);
+    if (row.job_id) {
+      const view = ownJob(row.job_id, input.user, input.tokenId);
+      if (view) return view;
+      run('DELETE FROM outside_requests WHERE token_id = ? AND request_key = ?', input.tokenId, key); // its job is gone
+      continue;
+    }
+    if (tries >= 40) throw new HandoffError(`The request with ${keyName} "${key}" is still being started in Sullam. Send it again in a moment.`);
+    await pause(250);
+  }
+}
+
 export async function handOff(input: {
   user: User;
   prompt: string;
@@ -225,6 +269,9 @@ export async function handOff(input: {
   tokenName: string;
   tokenId: string;
   waitMs: number;
+  /** The caller's own id for this request (A2A messageId, MCP request_id), and what it is called. */
+  requestKey?: unknown;
+  requestKeyName?: string;
 }) {
   const policy = getPolicy();
   if (emergencyOn()) throw new HandoffError('Emergency stop is on in Sullam. No new agent work can start.');
@@ -241,6 +288,21 @@ export async function handOff(input: {
   // is refused, never swapped for a new conversation.
   if (input.threadId && !ownThread(input.threadId, input.user, input.tokenId))
     throw new HandoffError(`Unknown contextId "${String(input.threadId).slice(0, 80)}": it is not a conversation this token started. Send no contextId to start a new one.`);
+  const key = input.requestKey == null ? '' : String(input.requestKey).trim().slice(0, KEY_MAX);
+  if (key) {
+    const fingerprint = crypto.createHash('sha256').update(JSON.stringify([prompt, deskId, input.threadId || null])).digest('hex');
+    const before = await earlierJob(input, key, input.requestKeyName || 'request id', fingerprint);
+    if (before) {
+      // Sent again: the job it started, waited for as the first request was.
+      let view = before;
+      const until = Date.now() + Math.max(0, input.waitMs);
+      while (!isFinal(view.status) && Date.now() < until) {
+        await pause(Math.min(250, until - Date.now()));
+        view = ownJob(before.id, input.user, input.tokenId) || view;
+      }
+      return { jobId: view.id, threadId: view.threadId, link: view.link, status: view.status, answer: view.answer, withheld: view.withheld, dataClass: view.dataClass, repeat: true, requestKey: key };
+    }
+  }
   let started;
   try {
     started = await startJob({
@@ -257,10 +319,13 @@ export async function handOff(input: {
       outside: [`an outside agent (token "${input.tokenName}")`],
     });
   } catch (e) {
+    // Nothing started: the id is free again.
+    if (key) run('DELETE FROM outside_requests WHERE token_id = ? AND request_key = ? AND job_id IS NULL', input.tokenId, key);
     // A sentence for the caller passes; a failure inside Sullam is answered by the endpoint with a reference.
     if (insideFailure(e)) throw e;
     throw new HandoffError((e as Error).message);
   }
+  if (key) run('UPDATE outside_requests SET job_id = ? WHERE token_id = ? AND request_key = ?', started.jobId, input.tokenId, key);
   // Never leave an unhandled rejection behind when we stop waiting.
   const done = started.done.catch(() => null);
   if (input.waitMs > 0) await Promise.race([done, new Promise((r) => setTimeout(r, input.waitMs).unref?.())]);
@@ -273,5 +338,7 @@ export async function handOff(input: {
     answer: view?.answer ?? null,
     withheld: view?.withheld ?? false,
     dataClass: view?.dataClass,
+    repeat: false,
+    requestKey: key || null,
   };
 }
