@@ -45,6 +45,10 @@ jobs:
           node-version-file: .nvmrc
           cache: npm
       - run: npm ci
+      # Known high or critical advisories in what the server runs fail here, unless scripts/audit-allow.json
+      # explains one (#69). Asks the registry's advisory database, so it is a step of its own.
+      - name: Known vulnerabilities
+        run: node --import tsx scripts/audit.mts
       - run: npx tsc --noEmit -p .
       - run: npm run build
       # The core checks; at night the full run. The summary is printed, and every check's whole output goes
