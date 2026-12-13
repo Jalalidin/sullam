@@ -20,7 +20,7 @@ import { all } from '../db.ts';
 import { publish } from '../events.ts';
 import { record } from '../ledger.ts';
 import { notify } from '../notify.ts';
-import { AgentError, agentCap, agentRoom, archiveAgent, getAgent, insertAgent, listAgents, listRoster, pauseAgent, updateAgent } from './agents.ts';
+import { AgentError, agentCap, agentRoom, archiveAgent, getAgent, insertAgent, listAgents, listRoster, movedText, pauseAgent, updateAgent, type MovedGoal } from './agents.ts';
 import { getPrefs } from './prefs.ts';
 import { submit } from './router.ts';
 import * as R from './store.ts';
@@ -232,12 +232,16 @@ export function registerAgentTools() {
       const a = find(ctx.user.id, args?.agent, true);
       if (!a) return { content: `No agent of theirs is called “${clip(args?.agent, 40)}”.`, isError: true };
       const action = String(args?.action || '');
+      let moved: MovedGoal[] = [];
       try {
         if (action === 'pause' || action === 'resume') {
           if (a.is_default) return { content: 'The first agent stays on.', isError: true };
           pauseAgent(a.id, action === 'pause');
         } else if (action === 'archive') {
-          if (!archiveAgent(a.id)) return { content: 'The first agent cannot be archived.', isError: true };
+          // Its goals keep its tool list and are paused (#654); the person is told which.
+          const r = archiveAgent(a.id);
+          if (!r) return { content: 'The first agent cannot be archived.', isError: true };
+          moved = r.goals;
         } else if (action === 'edit') {
           if (args?.job === undefined && args?.instructions === undefined) return { content: 'Give the new job or the new instructions.', isError: true };
           updateAgent(a.id, { ...(args?.job !== undefined ? { purpose: clip(args.job, 160) } : {}), ...(args?.instructions !== undefined ? { instructions: String(args.instructions).trim().slice(0, 4000) } : {}) });
@@ -247,9 +251,9 @@ export function registerAgentTools() {
         throw e;
       }
       syncSchedules();
-      record({ actor: ctx.user.id, actorType: 'agent', action: `agent.${action === 'edit' ? 'changed' : action === 'resume' ? 'resumed' : `${action}d`}`, subject: a.id, jobId: ctx.jobId, summary: `Sullam ${action === 'edit' ? 'rewrote' : `${action}d`} the agent ${a.name} at the person's request` });
+      record({ actor: ctx.user.id, actorType: 'agent', action: `agent.${action === 'edit' ? 'changed' : action === 'resume' ? 'resumed' : `${action}d`}`, subject: a.id, jobId: ctx.jobId, summary: `Sullam ${action === 'edit' ? 'rewrote' : `${action}d`} the agent ${a.name} at the person's request${movedText(moved, false)}` });
       publish(`user:${ctx.user.id}`, 'agent.changed', { id: a.id });
-      return { content: `Done: ${a.name} (${action}).`, summary: `${a.name}: ${action}` };
+      return { content: `Done: ${a.name} (${action}).${moved.length ? ` Its goals are paused, keeping its tools: ${moved.map((g) => g.title).join(', ')}.` : ''}`, summary: `${a.name}: ${action}` };
     },
   });
 

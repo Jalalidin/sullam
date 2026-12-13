@@ -5,9 +5,11 @@
 // them; each keeps its own notes (server/memory) and its own journal: what it did, what it promised and
 // what it left open, read back at the start of its next run.
 import { all, get, hydrate, J, now, registerMigration, run, uid } from '../db.ts';
-import { changed } from './store.ts';
+import { changed, getGoal, updateGoal } from './store.ts';
+import { getUserById } from '../auth.ts';
+import { notify } from '../notify.ts';
 import { getPrefs } from './prefs.ts';
-import { AGENT_CAP, type AgentRow, type JournalKind, type JournalRow, type MandateAgent } from './types.ts';
+import { AGENT_CAP, type GoalStatus, type AgentRow, type JournalKind, type JournalRow, type MandateAgent } from './types.ts';
 
 registerMigration(
   '131_resident_agents',
@@ -137,14 +139,49 @@ export function pauseAgent(id: string, paused: boolean) {
 }
 
 /** An archived agent stops; its goals go to the default agent, and its notes, journal and past work stay. */
-export function archiveAgent(id: string) {
+/** The goals an archived agent had, as they are now. */
+export type MovedGoal = { id: string; title: string; status: GoalStatus };
+
+/**
+ * Archives an agent (#654). Its goals keep what it could use as their own tool list, so the limit goes with
+ * them, and they are paused: they never start again as the default agent with more than they were given.
+ * `move` (the person's choice) leaves them on, as the default agent's, with that tool list. The person is
+ * told which goals moved, also when Sullam archived the agent at their request.
+ */
+export function archiveAgent(id: string, o: { move?: boolean } = {}): { goals: MovedGoal[] } | false {
   const a = getAgent(id);
   if (!a || a.is_default) return false;
   run("UPDATE resident_agents SET status = 'archived', updated_at = ? WHERE id = ?", now(), id);
+  const goals: MovedGoal[] = [];
+  for (const { id: gid } of all<{ id: string }>("SELECT id FROM resident_goals WHERE agent_id = ? AND status != 'archived' ORDER BY created_at", id)) {
+    const g = getGoal(gid)!;
+    const tools = narrowTools(g.tools?.length ? g.tools : null, a.tools);
+    const status: GoalStatus = o.move ? g.status : 'off';
+    updateGoal(g.id, { agentId: null, tools, status });
+    goals.push({ id: g.id, title: g.title, status });
+  }
   run('UPDATE resident_goals SET agent_id = NULL WHERE agent_id = ?', id);
+  if (goals.length) {
+    const ar = getUserById(a.user_id)?.locale === 'ar';
+    const titles = goals.map((g) => g.title).join(ar ? '، ' : ', ');
+    notify(`user:${a.user_id}`, {
+      kind: 'agent.archived',
+      title: ar ? `أُرشف ${a.name}: ${o.move ? 'انتقلت أهدافه إلى سُلّم' : 'أهدافه متوقفة'}` : `${a.name} was archived: ${o.move ? 'its goals moved to Sullam' : 'its goals are paused'}`,
+      body: ar
+        ? `${titles}. ${o.move ? 'تعمل باسم سُلّم' : 'لا تعمل حتى تشغّلها'}، وتبقى محصورة في أدوات ${a.name}.`
+        : `${titles}. ${o.move ? 'They run as Sullam' : 'They do not run until you turn them on'}, still limited to ${a.name}’s tools.`,
+      href: '#/agent',
+      attention: false,
+      data: { agentId: a.id, goals: goals.map((g) => g.id), moved: !!o.move },
+    });
+  }
   changed(a.user_id);
-  return true;
+  return { goals };
 }
+
+/** What the Ledger says about an archived agent's goals. */
+export const movedText = (goals: MovedGoal[], moved: boolean) =>
+  goals.length ? `; ${goals.length === 1 ? 'its goal' : 'its goals'} ${moved ? `moved to Sullam` : `${goals.length === 1 ? 'is' : 'are'} paused`}, keeping its tool list: ${goals.map((g) => g.title).join(', ')}` : '';
 
 /** What a ticket freezes about its agent. Tools: the goal's list narrowed by the agent's, never widened. */
 /**
