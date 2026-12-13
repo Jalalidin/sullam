@@ -13,6 +13,7 @@ import { startDream } from './dream.ts';
 import { memoryRouter } from './routes.ts';
 import { KINDS, LIMITS, SHARED, alike, duplicateScore, countAgentNotes, countNotes, findNote, forgetNote, getPrefs, handleOf, insertNote, lastDream, listAgentNotes, listNotes, listPending, looksSecret, memoryBlock, notesAbout, openDream, ownersWithActivity, notesToRank, purgeRetired, relatedNotes, tidy, touchNote, wasForgotten, type Kind } from './store.ts';
 import { prepareHint, type MemoryHint } from './meaning.ts';
+import { refusalFor } from './special.ts';
 import { agentFor } from '../resident/agents.ts';
 import { ticketForJob } from '../resident/store.ts';
 import { agentOfJob, outsideInThread } from '../resident/tools.ts';
@@ -28,7 +29,9 @@ function writer(ctx: { user: { id: string }; jobId?: string | null; threadId?: s
   // One writer for what is known about the person: another agent working on its own proposes, and the
   // person (or a review) accepts. In a conversation the person is there, and their words are the source.
   const proposes = !agent.is_default && !!(ctx.jobId && ticketForJob(ctx.jobId));
-  return { agent, outside, proposes };
+  // A workflow's run is not a conversation: nobody is there, so nobody said it (#834). Its note waits too.
+  const unattended = !!ctx.jobId && get<{ origin: string }>('SELECT origin FROM jobs WHERE id = ?', ctx.jobId)?.origin === 'routine';
+  return { agent, outside, proposes, unattended };
 }
 
 function registerMemoryTools() {
@@ -56,8 +59,11 @@ function registerMemoryTools() {
       const text = tidy(args?.text);
       if (text.length < 3) return { content: 'Give the note as one short sentence.', isError: true };
       if (looksSecret(text)) return { content: 'Not saved: this looks like a password, key or card number, and memory never holds those. Tell the person so.', isError: true };
+      // Health, religion and the other sensitive kinds wait for the person to turn them on; some are never kept (#72).
+      const special = refusalFor(text, getPrefs(ctx.user.id).special);
+      if (special) return { content: special.forModel, isError: true };
       if (wasForgotten(ctx.user.id, text)) return { content: 'Not saved: the person had this forgotten. Do not save it again unless they ask you to now, in their own words; then they can add it on the Memory page.', isError: true };
-      const { agent, outside, proposes } = writer(ctx);
+      const { agent, outside, proposes, unattended } = writer(ctx);
       const own = args?.about === 'my_work';
       const list = own ? listAgentNotes(ctx.user.id, agent.id) : listNotes(ctx.user.id);
       const same = list.find((n) => duplicateScore(n.text, text) >= 0.8);
@@ -82,14 +88,16 @@ function registerMemoryTools() {
       const beside = near.length ? ` Kept beside a related note: "${near[0].text}".` : '';
       const kind = (KINDS as readonly string[]).includes(args?.kind) ? (args.kind as Kind) : undefined;
       // Notes that must wait: they are kept, not read, until the person says yes on the Memory page.
-      if (outside || (proposes && !own)) {
+      if (outside || unattended || (proposes && !own)) {
         if (listPending(ctx.user.id).length >= LIMITS.pending) return { content: 'Too many notes are already waiting for the person. Tell them to look at Memory, under "To review".', isError: true };
         const m = insertNote({ userId: ctx.user.id, kind, text, source: 'agent', threadId: ctx.threadId, jobId: ctx.jobId, agentId: own ? agent.id : null, pending: true, proposedBy: agent.id, replaces });
         publish(`user:${ctx.user.id}`, 'memory.changed', { scope: 'personal' });
         return {
           content: outside
             ? `Not saved yet: this conversation read outside content, so the note waits for the person under Memory, "To review": "${m.text}". Tell them in one line that it is waiting there for their OK.`
-            : `Proposed: "${m.text}". It waits for the person under Memory, "To review", because what is known about them is kept by their first agent. Mention it in your report.`,
+            : unattended
+              ? `Not saved yet: this is a workflow's run and nobody is in the conversation, so the note waits for the person under Memory, "To review": "${m.text}". Mention it in your report.`
+              : `Proposed: "${m.text}". It waits for the person under Memory, "To review", because what is known about them is kept by their first agent. Mention it in your report.`,
           summary: `Waiting: ${m.text}`,
           data: { id: m.id, pending: true },
         };
@@ -184,9 +192,9 @@ export const feature: Feature = {
     registerTopicGuard('memory', () => true);
     registerMemoryTools();
     setMemoryResolver(
-      (user, request, agentId, hint) => {
+      (user, request, agentId, hint, opts) => {
         const a = agentFor(user.id, agentId);
-        return memoryBlock(user.id, request, { id: a.id, name: a.name }, (hint as MemoryHint | null) || null);
+        return memoryBlock(user.id, request, { id: a.id, name: a.name }, (hint as MemoryHint | null) || null, opts);
       },
       // Stage 4A: with a local text model installed, the request's meaning is read once before the work starts.
       (user, request, agentId) => prepareHint(notesToRank(user.id, agentFor(user.id, agentId).id), request),
