@@ -10,6 +10,7 @@ import { blockedText, macFor } from '../mac/access.ts';
 import { change, compose, headers, mailRunning, parseRef, plainText, readMessage, reply, type Change, type Header, type Message } from './apple.ts';
 import { mailMark, sensitiveSettings, subjectMark } from '../sensitive.ts';
 import { imapChange, imapDraft, imapHeaders, imapRead, imapSearch, imapSend, listAccounts, parseImapRef, type MailAccount } from './imap.ts';
+import { mailAddress } from '../agent/addresses.ts';
 
 // Two ways to mail: the Mac's Mail app (refs m_…) and accounts signed in inside Sullam (refs i_…).
 const apple = (userId: string) => macFor(userId, 'mail');
@@ -51,7 +52,8 @@ function addresses(v: unknown): string[] | null {
     .map((x) => x.match(/<([^>]+)>/)?.[1] || x);
   return parts.every((x) => EMAIL.test(x)) ? parts.slice(0, 30) : null;
 }
-const addrOf = (from: string) => (from.match(/<([^>]+)>/)?.[1] || from).trim().toLowerCase();
+// Who a message came from: the address itself, never one written in the display name (addresses.ts).
+const addrOf = mailAddress;
 const line = (h: Header) => `- ${h.unread ? '[unread] ' : ''}${h.flagged ? '[flagged] ' : ''}${h.date ? day(h.date) : '?'} · ${clip(h.from, 60)} · ${clip(h.subject, 120)} · ${h.account} (ref ${h.ref})`;
 /** A watch never starts Mail; a person's request does (Mail starts in the background). */
 const asWatch = (ctx: any) => !ctx.jobId && !ctx.threadId;
