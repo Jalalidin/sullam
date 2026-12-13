@@ -14,7 +14,7 @@ import { jobDataClass } from '../agent/harness.ts';
 import { AttachError, MAX_FILE, addFile, citationFor, fileOf, partsOf, pickParts } from '../attachments/service.ts';
 import { attachToThread, mergeMeta, threadAttachments, type AttachmentRow } from '../attachments/store.ts';
 import { uid } from '../db.ts';
-import { FolderError, autoRuns, dayText, grantsFor, holdsKey, inside, listDir, resolvePath, secretName, shownPath, sizeText, unguarded, walk, type Resolved } from './access.ts';
+import { FolderError, autoRuns, dayText, grantsFor, holdsKey, inside, listDir, resolvePath, secretName, secretPath, shownPath, sizeText, unguarded, walk, type Resolved } from './access.ts';
 import { MacError, helperOn, mac } from '../mac/helper.ts';
 import type { Place } from '../agent/tools.ts';
 
@@ -589,7 +589,7 @@ export function registerFolderTools() {
     preview: (a, ctx) => {
       try {
         const c = plannedCopy(ctx, a);
-        if (typeof c !== 'string') return `Copy ${c.from.shown} to ${c.toShown}${c.dir ? ` (${c.files} ${c.files === 1 ? 'file' : 'files'}, ${sizeText(c.bytes)})` : ''}`;
+        if (typeof c !== 'string') return `Copy ${c.from.shown} to ${c.toShown}${c.dir ? ` (${c.files} ${c.files === 1 ? 'file' : 'files'}, ${sizeText(c.bytes)})` : ''}${leftText(c.left)}`;
       } catch {
         /* the guard reports it */
       }
@@ -606,15 +606,18 @@ export function registerFolderTools() {
       const name = path.basename(c.from.abs);
       fs.mkdirSync(path.dirname(c.to), { recursive: true });
       try {
-        if (c.dir) fs.cpSync(c.from.abs, c.to, { recursive: true, errorOnExist: true, force: false, verbatimSymlinks: true });
+        if (c.dir) {
+          const left = new Set(c.left.map((r) => path.join(c.from.abs, r)));
+          fs.cpSync(c.from.abs, c.to, { recursive: true, errorOnExist: true, force: false, verbatimSymlinks: true, filter: (src) => !left.has(src) });
+        }
         else fs.copyFileSync(c.from.abs, c.to, fs.constants.COPYFILE_EXCL);
       } catch (e: any) {
         return fail(`Could not copy ${c.from.shown}: ${e?.code === 'EEXIST' ? `${c.toShown} appeared in the meantime` : e?.message}`, `Could not copy ${name}`, `تعذّر نسخ ${name}`);
       }
       return {
-        content: `Copied ${c.from.shown} to ${c.toShown}.`,
+        content: `Copied ${c.from.shown} to ${c.toShown}.${leftText(c.left)}`,
         summary: `Copied ${name}`,
-        data: { summary: { en: `Copied ${name} to ${c.toShown}`, ar: `نسخ ${name} إلى ${c.toShown}` }, file: { path: c.to, shown: c.toShown }, copied: true, from: { path: c.from.abs, shown: c.from.shown } },
+        data: { summary: { en: `Copied ${name} to ${c.toShown}${c.left.length ? ` (${c.left.length} left out)` : ''}`, ar: `نسخ ${name} إلى ${c.toShown}${c.left.length ? ` (تُرك ${c.left.length})` : ''}` }, left: c.left, file: { path: c.to, shown: c.toShown }, copied: true, from: { path: c.from.abs, shown: c.from.shown } },
       };
     },
   });
@@ -679,7 +682,28 @@ export function registerFolderTools() {
 }
 
 /** Where a copy would land and how much it holds, or why it cannot be made. */
-export function plannedCopy(ctx: Pick<ToolContext, 'user'>, a: any): { from: Resolved; to: string; toShown: string; dir: boolean; files: number; bytes: number } | string {
+/**
+ * Whether a copy leaves this out: what Sullam would refuse to open (a secret name, a repository's settings, a file
+ * holding a private key). Read once per file, its first 4 KB.
+ */
+function leftOutOfCopy(root: string, p: string, isFile: boolean): boolean {
+  const rel = path.relative(root, p);
+  if (rel && secretPath(rel.split(path.sep))) return true;
+  if (!isFile) return false;
+  try {
+    const fd = fs.openSync(p, 'r');
+    try {
+      const head = Buffer.alloc(4096);
+      return holdsKey(head.subarray(0, fs.readSync(fd, head, 0, 4096, 0)));
+    } finally {
+      fs.closeSync(fd);
+    }
+  } catch {
+    return false;
+  }
+}
+
+export function plannedCopy(ctx: Pick<ToolContext, 'user'>, a: any): { from: Resolved; to: string; toShown: string; dir: boolean; files: number; bytes: number; left: string[] } | string {
   const from = resolvePath(ctx.user, a?.from);
   if (!from.stat) return `${from.shown} does not exist.`;
   let to = resolvePath(ctx.user, a?.to, { write: true });
@@ -689,13 +713,19 @@ export function plannedCopy(ctx: Pick<ToolContext, 'user'>, a: any): { from: Res
   if (dir && inside(to.abs, from.abs)) return 'A folder cannot be copied into itself.';
   let files = dir ? 0 : 1;
   let bytes = dir ? 0 : from.stat.size;
+  // What the copy leaves out, as paths inside the folder: secret names, a repository's settings, private keys.
+  const left: string[] = [];
   if (dir) {
-    // Everything is counted, hidden files too, since everything is copied.
+    // Everything else is counted, hidden files too, since everything else is copied.
     const queue = [from.abs];
     while (queue.length) {
       const d = queue.shift()!;
       for (const e of fs.readdirSync(d, { withFileTypes: true })) {
         const p = path.join(d, e.name);
+        if (leftOutOfCopy(from.abs, p, e.isFile())) {
+          left.push(path.relative(from.abs, p));
+          continue;
+        }
         if (e.isDirectory()) queue.push(p);
         else if (e.isFile()) {
           files++;
@@ -706,8 +736,12 @@ export function plannedCopy(ctx: Pick<ToolContext, 'user'>, a: any): { from: Res
     }
   }
   if (bytes > MAX_COPY) return `${from.shown} is larger than ${sizeText(MAX_COPY)}; copy it in Finder.`;
-  return { from, to: to.abs, toShown: to.shown, dir, files, bytes };
+  return { from, to: to.abs, toShown: to.shown, dir, files, bytes, left };
 }
+
+/** What a copy left out, for the card and the result: a few names, then how many more. */
+const leftText = (left: string[]) =>
+  left.length ? ` Left out, because Sullam does not copy keys, passwords or sign-ins: ${left.slice(0, 6).join(', ')}${left.length > 6 ? ` and ${left.length - 6} more` : ''}.` : '';
 
 /** Where a file from the conversation would be saved, or why it cannot be. */
 function plannedSave(ctx: ToolContext, a: any): { att: AttachmentRow; src: string; to: string; toShown: string } | string {
