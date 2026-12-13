@@ -26,7 +26,17 @@ interface View {
   dataBytes: number;
   free: number | null;
   restartsItself: boolean;
+  cleared: boolean;
+  needs: 'public' | 'internal' | 'confidential' | 'secret';
 }
+
+// The clearance a backup needs: it holds everything here, up to the highest class in use.
+const CLASS_NAME = {
+  public: { en: 'Public', ar: 'عام' },
+  internal: { en: 'Internal', ar: 'داخلي' },
+  confidential: { en: 'Confidential', ar: 'سري' },
+  secret: { en: 'Secret', ar: 'سري للغاية' },
+};
 
 const REASON: Record<Reason, { en: string; ar: string; icon: string }> = {
   daily: { en: 'Daily', ar: 'يومية', icon: 'calendar-clock' },
@@ -100,6 +110,8 @@ export function Backups() {
 
   if (v.error && !v.data) return <ErrorNote error={v.error} onRetry={() => v.reload()} />;
   const d = v.data;
+  // Making, saving or restoring a whole copy is for an administrator cleared to everything in it.
+  const mayCopy = can('admin') && !!d?.cleared;
   return (
     <div className="admin-stack">
       <Head id="backups" />
@@ -117,7 +129,7 @@ export function Backups() {
               : t('Automatic backups are switched off here. You can still make one now.', 'النسخ التلقائي متوقف هنا، ويمكنك مع ذلك إنشاء نسخة الآن.')
           }
           extra={
-            can('admin') && d ? (
+            mayCopy ? (
               <button className="btn sm" onClick={() => void make()} disabled={!!busy}>
                 {busy === 'make' ? <Spinner /> : <Icon name="archive" />}
                 {t('Back up now', 'نسخ احتياطي الآن')}
@@ -125,6 +137,14 @@ export function Backups() {
             ) : undefined
           }
         />
+        {d && !d.cleared && (
+          <div className="card-body small muted" role="note">
+            {t(
+              `A backup holds everything here, up to ${CLASS_NAME[d.needs].en}. Only an administrator cleared to ${CLASS_NAME[d.needs].en} can make, save or restore one.`,
+              `تحوي النسخة الاحتياطية كل ما هنا حتى تصنيف «${CLASS_NAME[d.needs].ar}». لا ينشئها أو يحفظها أو يستعيدها إلا مسؤول يحمل تصريح «${CLASS_NAME[d.needs].ar}».`,
+            )}
+          </div>
+        )}
         {!d ? (
           <div className="card-body">
             <Loading />
@@ -143,11 +163,13 @@ export function Backups() {
                     {b.files ? t(` · ${num(b.files)} stored files`, ` · ${num(b.files)} ملفًا محفوظًا`) : ''} · <RelTime at={b.at} />
                   </div>
                 </div>
-                <a className="btn ghost sm" href={`/api/admin/backups/${encodeURIComponent(b.name)}/download`} download={b.name} aria-label={t('Save a copy', 'حفظ نسخة')}>
-                  <Icon name="download" />
-                  <span className="admin-hide-sm">{t('Save a copy', 'حفظ نسخة')}</span>
-                </a>
-                {can('admin') && (
+                {mayCopy && (
+                  <a className="btn ghost sm" href={`/api/admin/backups/${encodeURIComponent(b.name)}/download`} download={b.name} aria-label={t('Save a copy', 'حفظ نسخة')}>
+                    <Icon name="download" />
+                    <span className="admin-hide-sm">{t('Save a copy', 'حفظ نسخة')}</span>
+                  </a>
+                )}
+                {mayCopy && (
                   <button className="btn sm" onClick={() => void restore(b)} disabled={!!busy}>
                     {busy === b.name ? <Spinner /> : <Icon name="history" />}
                     {t('Restore', 'استعادة')}
