@@ -253,6 +253,17 @@ another part of the file, and Sullam does not start. A few settings are read fro
 are kept out of a file that is often under change control, and the rest are for one computer or for
 tests.
 
+Settings with a fixed set of values are read without regard to case, spaces around the value, or `_`
+for `-`: `Local_Only` is `local-only` and `Off` is `off`. Sullam does not start, and says which
+setting and which values it takes, when one of the safety settings below has any other value: egress,
+sign-in mode, initiative and its cap, the own-level ceiling, and what is kept of a job's log. It used to
+run on the default, which for egress and initiative is the most open one. It also does not start when
+`SULLAM_CONFIG` names a file that is not there, or when the file is not valid YAML (the message names the
+line). A key in the file that Sullam does not read (`agentloop:` for `agentLoop:`) is a warning at start,
+with the key it may have meant, and so is an unknown value for `SULLAM_TOOL_TIERS` or
+`SULLAM_DEMO_DATES`, which then use their default. Once it is listening, Sullam says in one line the
+config file it read, the data folder, egress, initiative, the own-level ceiling and the sign-in mode.
+
 | Variable | Config file | Default | Meaning |
 |---|---|---|---|
 | `SULLAM_TENANT_ID`, `SULLAM_TENANT_NAME` | `tenant.id`, `tenant.name` | `demo`, `Your organisation` | Organisation identity |
@@ -263,18 +274,19 @@ tests.
 | `SULLAM_PACK_DIR` | `packDir` | `packs/starter` | The organisation's pack (`packs/demo-municipal` is the demonstration) |
 | `SULLAM_MODELS_DIR` | `modelsDir` | `models` | Optional local search models |
 | `SULLAM_EMBED_MODEL` | `embedModel` | | Pins one text embedding model |
-| `SULLAM_AUTH_MODE` | `auth.mode` | `auto` | `auto`, `password`, `oidc`, `demo` or `both` |
+| `SULLAM_AUTH_MODE` | `auth.mode` | `auto` | `auto`, `password`, `oidc`, `demo` or `both`. Any other value stops the start |
 | `SULLAM_PLAN_SIGNIN` | environment only | on in the desktop app | `1` lets each person use their own Claude, ChatGPT or Grok plan through that vendor's tool on this computer |
 | `SULLAM_SETUP_CODE` | environment only | generated | Code asked for on first run when the server is reachable from other computers |
 | `SULLAM_MCP_LOCAL` | `mcp.local` (`true` or `false`) | on in the desktop app | Connectors that run a command on this computer: `1` or `0` in the environment, `true` or `false` in the file. `1` allows them and `0` switches them off. Once the variable is set, it alone decides: any other value (`false`, `off`) leaves them to the desktop app only, whatever the file says |
 | `SULLAM_MCP_IDLE_S` | environment only | `600` | Seconds a connector on this computer may sit unused before it is stopped |
 | `SULLAM_MAX_UPLOAD_MB` | `maxUploadMb` | `200` | Largest file upload accepted, in MB: any number 0 or more, fractions too (`0.5`). Anything else (`200MB`, `-5`) logs a warning and `200` is used |
 | `SULLAM_MAX_CHAT_IMPORT_MB` | `maxChatImportMb` | `50` | Largest ChatGPT or Claude export one chat import reads (Settings → General → Bring your chats), in MB, the unzipped conversations file included. Same rules as the upload limit, and never more than it |
-| `SULLAM_EGRESS` | `egress` | `open` | `open` or `local-only` |
+| `SULLAM_EGRESS` | `egress` | `open` | `open` or `local-only`. Any other value stops the start |
 | `SULLAM_SECRET` | environment only | generated | Key that encrypts stored API keys and client secrets, in place of `dataDir/.secret.key`. `base64:<content of .secret.key>` moves the file's key here unchanged; any other value is a passphrase. A key that cannot open what the data folder keeps stops the start with a message naming the setting |
 | `SULLAM_SECRET_ACCEPT` | environment only | | When the earlier key is lost: the fingerprint that the wrong-key message gives for the new key. The start then uses that key, which opens none of the stored secrets, so they must be entered again. It accepts only the key it names, and is ignored once that key is in use: remove it then |
-| `SULLAM_PROACTIVITY` | `proactivity.mode` | `autonomous` | Most initiative allowed: `off`, `suggest` or `autonomous` |
-| `SULLAM_PROACTIVITY_CAP` | `proactivity.cap` | `draft` | Highest rung Sullam may reach on its own: `suggest` or `draft` |
+| `SULLAM_PROACTIVITY` | `proactivity.mode` | `autonomous` | Most initiative allowed: `off`, `suggest` or `autonomous`. Any other value stops the start |
+| `SULLAM_PROACTIVITY_CAP` | `proactivity.cap` | `draft` | Highest rung Sullam may reach on its own: `suggest` or `draft`. Any other value stops the start |
+| `SULLAM_ACT_CEILING` | `agentLoop.actCeiling` | personal workspace `act`, team `draft` | The most a person's own level may be: `draft` never offers "Act and report", `act` allows it. Any other value stops the start |
 | `SULLAM_SELF_IMPROVE` | `proactivity.selfImprove` | `true` | Whether Sullam may propose lessons and tuning at all |
 | `SULLAM_LINK_ALLOW` | `linkAllow` | | Internal hosts pasted links may open, e.g. `intranet.example,*.wiki.example` |
 | `SULLAM_EMBED_ORIGINS` | `embedOrigins` | | Sites allowed to show Sullam in a panel inside their own pages, e.g. `https://leasing.example.com` |

@@ -127,6 +127,7 @@ const STEPS: Step[] = [
   check('desktop-guard-check', { env: {} }),
   check('provider-check', { env: {} }),
   check('env-keys-check', { env: {} }),
+  check('config-check', { env: {} }),
   check('docker-check', { env: {} }),
   check('facts-check', { env: {} }),
   { name: 'check-pack', args: ['scripts/check-pack.mjs'] },

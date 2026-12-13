@@ -5,7 +5,7 @@ import { serve } from '@hono/node-server';
 import { serveStatic } from '@hono/node-server/serve-static';
 import { boot, bootTimes } from './boot.ts';
 import { toApp } from './parent.ts';
-import { config, publicUrlWarnings, rootDir } from './config.ts';
+import { ConfigError, config, publicUrlWarnings, rootDir, settingsLine } from './config.ts';
 import { db, now } from './db.ts';
 import { RESTART_CODE, onRestart } from './backup.ts';
 import { onUncaughtException, onUnhandledRejection, stopIfDamagedDb } from './crash.ts';
@@ -37,6 +37,7 @@ async function main() {
   }
   const server = serve({ fetch: app.fetch, port: config.server.port, hostname: config.server.host }, (info) => {
     console.log(`[sullam] ${config.tenant.name} · http://${config.server.host}:${info.port} · ${now()}`);
+    console.log(`[sullam] ${settingsLine()}`);
     for (const w of publicUrlWarnings(config.server)) console.warn(`[sullam] warning: ${w}`);
     // Inside the desktop app: it opens the window on Sullam at this word, instead of asking until it answers.
     toApp({ t: 'listening', port: info.port, boot: bootTimes() });
@@ -86,6 +87,11 @@ async function main() {
 }
 
 main().catch((e) => {
+  // A setting that cannot be read: the message names each one, and a stack trace would only bury it.
+  if (e instanceof ConfigError) {
+    process.stderr.write(`[sullam] ${e.message}\n`, () => process.exit(1));
+    return;
+  }
   if (e instanceof SecretKeyMismatch) {
     // A wrong secrets key is a setting to fix, not a crash: its message alone says which, and its own exit code
     // lets the desktop app say so in its window. The exit waits for the write, which on a pipe (the desktop
