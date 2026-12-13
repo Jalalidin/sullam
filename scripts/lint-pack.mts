@@ -20,6 +20,8 @@ const { normalizeReview } = await import('../server/reviews/types.ts');
 const { normalizeConnector, mergeConnectorParts } = await import('../server/connectors/types.ts');
 const { mergeLibraryManifests } = await import('../server/seed/pack.ts');
 const { STEP_TYPES } = await import('../server/routines/types.ts');
+const { messageSection } = await import('../server/routines/templates.ts');
+const { unknownPlaceholders } = await import('../server/documents/index.ts');
 const { ROLE_INFO } = await import('../server/policy.ts');
 const { parseParameters } = await import('../server/parameters.ts');
 const { KINDS, MODES, ACTION_TYPES } = await import('../server/proactive/types.ts');
@@ -218,6 +220,12 @@ for (const arg of process.argv.slice(2).length ? process.argv.slice(2) : ['packs
         ok(bi(d.title), `${where}: document ${d.id} needs a title in en and ar`);
         ok(['en', 'ar'].every((l) => fs.existsSync(path.join(PACK, 'library', 'templates', `${d.template}.${l}.md`))), `${where}: document ${d.id} uses template ${d.template}, which needs library/templates/${d.template}.en.md and .ar.md`);
         for (const c of d.when || []) ok(field(e, c.field) || c.field === 'status', `${where}: document ${d.id} checks unknown field ${c.field}`);
+        // Every placeholder must be filled from the record or by Sullam, or it would print as {{…}} (issue 741).
+        for (const l of ['en', 'ar']) {
+          const tp = path.join(PACK, 'library', 'templates', `${d.template}.${l}.md`);
+          const left = fs.existsSync(tp) ? unknownPlaceholders(e, messageSection(fs.readFileSync(tp, 'utf8'))) : [];
+          ok(!left.length, `${where}: document ${d.id}: template ${d.template}.${l}.md uses ${left.map((k) => `{{${k}}}`).join(', ')}, which ${e.id} does not have and Sullam does not fill`);
+        }
       }
       for (const c of e.freeze || []) ok(field(e, c.field), `${where}: freezes on ${c.field}, which is not a field`);
       // Tables of linked records printed in letters and documents as {{table.<id>}}.
