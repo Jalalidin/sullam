@@ -530,6 +530,13 @@ export async function runTool(rt: Runtime, call: ToolCall, callId: string | null
         ar: `قرأت هذه المحادثة نصًا من الخارج (${sourcesText(outsideFrom)}) بعد موافقتك على الإجراءات المماثلة، لذا يسألك سُلّم مجددًا.`,
       };
     }
+    // Asked after outside text with no permission set aside: the card still says what was read, so the person
+    // weighs the step knowing where the request may have come from.
+    if (!voided && tainted && !(own && own.en === d.reason) && !/read outside text/.test(d.reason))
+      voided = {
+        en: `This conversation read outside text (${sourcesText(outsideFrom)}), so this step waits for your OK. ${d.reason}`,
+        ar: `قرأت هذه المحادثة نصًا من الخارج (${sourcesText(outsideFrom)})، لذا تنتظر هذه الخطوة موافقتك.`,
+      };
     if (voided) d = { ...d, reason: voided.en };
     // A tool that decides per call (ToolDef.asks) is asked each time: "similar actions" does not cover a second agent.
     // Asked of the person unless something below already answers it.
