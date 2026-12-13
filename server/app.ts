@@ -4,13 +4,13 @@ import { compress } from 'hono/compress';
 import { getCookie, setCookie } from 'hono/cookie';
 import { streamSSE } from 'hono/streaming';
 import { bodyLimit } from 'hono/body-limit';
-import { loadUser, requireUser, destroySession, getUserById, onSessionsEnded, sameOriginWrites, stillFor, type AppEnv } from './auth.ts';
-import { registerSignIn, signInInfo, signInWays, workspaceKind } from './signin.ts';
+import { actStatus, loadUser, requireUser, destroySession, getUserById, onSessionsEnded, sameOriginWrites, stillFor, type AppEnv } from './auth.ts';
+import { newPasswordFirst, registerSignIn, signInInfo, signInWays, workspaceKind } from './signin.ts';
 import { examples } from './workspace.ts';
 import { subscribe, topicAllowed, topicView, registerTopicGuard, registerTopicView } from './events.ts';
 import { config, APP_VERSION } from './config.ts';
 import { get, getSetting, setSetting, uid } from './db.ts';
-import { listLedger, verifyChain, record } from './ledger.ts';
+import { fullCheck, listLedger, verifyChain, record } from './ledger.ts';
 import { entryFor } from './ledger-view.ts';
 import { can, canSee, ROLE_INFO, RUNG_LABEL } from './policy.ts';
 import { searchAll } from './search.ts';
@@ -25,6 +25,11 @@ registerTopicGuard('records', () => true);
 import { embedOrigins, embedRouter, frameAncestors } from './embed.ts';
 import { launchToken, onPhone, phoneDoor, phoneGate, phoneHostName, sameToken } from './phone/door.ts';
 import { liveConnectSrc } from './voice/call.ts';
+import { MAX_FILE } from './attachments/service.ts';
+import { LIBRARY_MAX } from './kb/routes.ts';
+import { MAX_IMPORT_BYTES } from './imports/parse.ts';
+import { MAX_REVIEW_BYTES } from './reviews/engine.ts';
+import { PACKAGE } from './skills/package.ts';
 export const app = new Hono<AppEnv>();
 export const api = new Hono<AppEnv>();
 
@@ -100,21 +105,52 @@ export const launchGuard: MiddlewareHandler<AppEnv> = async (c, next) => {
 };
 app.use('*', launchGuard);
 
-// A request body larger than this is refused before it is read. Uploads (files, recordings, imports) get
-// more room; everything else is JSON and has no reason to be large.
+// How much a request may carry. Its bytes are counted as they arrive and the request is refused as soon as
+// they pass its route's limit (or at once, when it says its length in advance), so nothing over the limit is
+// read or parsed. The limit is the route's own: what a request says it is never widens it. Only the routes
+// below take files, each with room for as much as it accepts and the form around it, never more than
+// SULLAM_MAX_UPLOAD_MB. Every other route takes JSON of at most 2 MB, and a form with files sent to one of
+// them is refused before it is read. Recordings in a call or in voice typing come in pieces well under 2 MB.
 const MB = 1024 * 1024;
-const UPLOAD_PATHS = /\/(upload|uploads|files|attachments|import|imports|transcribe|voice|audio|documents|library|kb|records)(\/|$)/;
-const tooLarge = (c: any) => c.json({ error: 'That is too large to send.' }, 413);
-const smallBody = bodyLimit({ maxSize: 2 * MB, onError: tooLarge });
-const largeBody = bodyLimit({ maxSize: config.maxUploadMb * MB, onError: tooLarge });
-// Bringing chats in has a limit of its own, never above this one, on its route (server/agent/chat-import.ts).
-// It is the only one there for the POST that brings them in, so that a request sent in pieces is not read on
-// to this one after it is met. Any other method on that path keeps this one.
+const JSON_MAX = 2 * MB;
+const FORM = MB; // the form's own fields and boundaries around its files
+const UPLOADS: { method: string; path: RegExp; bytes: number }[] = [
+  { method: 'POST', path: /^\/api\/attachments\/?$/, bytes: MAX_FILE }, // the message box sends one file at a time
+  { method: 'POST', path: /^\/api\/library\/(upload|reading\/try)\/?$/, bytes: LIBRARY_MAX },
+  { method: 'POST', path: /^\/api\/records\/files\/?$/, bytes: 15 * MB }, // a record's file (server/modules/routes.ts)
+  { method: 'POST', path: /^\/api\/imports\/[^/]+\/preview\/?$/, bytes: MAX_IMPORT_BYTES },
+  { method: 'POST', path: /^\/api\/reviews\/[^/]+\/read\/?$/, bytes: MAX_REVIEW_BYTES * 3 }, // up to three documents together
+  { method: 'POST', path: /^\/api\/skills\/import\/?$/, bytes: PACKAGE.bytes * 2 }, // a zip of skills (server/skills/package.ts)
+];
+const megabytes = (bytes: number) => Math.round((bytes / MB) * 10) / 10;
+const limits = new Map<string, MiddlewareHandler>();
+/** One counting limit for each size, made once. */
+const limitOf = (bytes: number, said: number | null): MiddlewareHandler => {
+  const key = `${bytes}:${said}`;
+  let m = limits.get(key);
+  if (!m) {
+    const onError = (c: any) =>
+      said === null
+        ? c.json({ error: 'That is too large to send.', error_ar: 'هذا أكبر من أن يُرسل.' }, 413)
+        : c.json({ error: `That is larger than the ${megabytes(said)} MB this takes.`, error_ar: `هذا أكبر من ${megabytes(said)} ميغابايت، وهو أقصى ما يُقبل هنا.` }, 413);
+    m = bodyLimit({ maxSize: bytes, onError });
+    limits.set(key, m);
+  }
+  return m;
+};
+// Bringing chats in has a limit of its own, never above SULLAM_MAX_UPLOAD_MB, on its route
+// (server/agent/chat-import.ts). It is the only one there for the POST that brings them in, so that a request
+// sent in pieces is not read on to another one after it is met. Any other method on that path is JSON.
 const OWN_LIMIT = new Set(['POST /api/me/import/chats']);
-app.use('*', (c, next) => {
+app.use('*', async (c, next) => {
   if (c.req.method === 'GET' || c.req.method === 'HEAD' || OWN_LIMIT.has(`${c.req.method} ${c.req.path}`)) return next();
-  const multipart = (c.req.header('content-type') || '').startsWith('multipart/');
-  return (multipart || UPLOAD_PATHS.test(c.req.path) ? largeBody : smallBody)(c, next);
+  const up = UPLOADS.find((u) => u.method === c.req.method && u.path.test(c.req.path));
+  if (!up) {
+    if (/^\s*multipart\//i.test(c.req.header('content-type') || '')) return c.json({ error: 'This takes no files. Send it as JSON.', error_ar: 'هذا لا يقبل ملفات. أرسلوه بصيغة JSON.' }, 415);
+    return limitOf(JSON_MAX, null)(c, next);
+  }
+  const ceiling = config.maxUploadMb * MB;
+  return limitOf(Math.min(up.bytes + FORM, ceiling), Math.min(up.bytes, ceiling))(c, next);
 });
 
 // One place for anything a route did not handle itself: the person gets a plain message, the log gets the cause.
@@ -129,6 +165,9 @@ app.onError((err, c) => {
 });
 api.onError((err, c) => {
   if (stopIfDamagedDb(err, `${c.req.method} ${c.req.path}`)) return c.json(DAMAGED_DB_ANSWER, 503);
+  // The person's access changed while their request was arriving, or its body took too long (server/auth.ts).
+  const changed = actStatus(err);
+  if (changed) return c.json({ error: err.message, error_ar: (err as { ar?: string }).ar }, changed);
   console.error(`[sullam] ${c.req.method} ${c.req.path} failed:`, err);
   return c.json({ error: 'Something went wrong on the server. Try again.' }, 500);
 });
@@ -138,6 +177,8 @@ api.use('*', loadUser);
 api.use('*', phoneGate);
 // A change signed by the session cookie must come from Sullam's own pages (server/auth.ts).
 api.use('*', sameOriginWrites);
+// On a temporary password, choosing a new one comes first (server/signin.ts).
+api.use('*', newPasswordFirst);
 // JSON answers (library passages, ledger pages) shrink 5–10× on the wire; streams and files are left alone.
 api.use('*', compress({ contentTypeFilter: /^application\/json/ }));
 
@@ -180,6 +221,8 @@ api.patch('/me/prefs', requireUser, async (c) => {
 // ---- live events (SSE) ---------------------------------------------------
 const MAX_TOPICS = 16;
 const MAX_QUEUED = 500;
+/** Live streams one person may have open at once (tabs, windows, devices): a new one closes their oldest. */
+const MAX_STREAMS_PER_PERSON = 20;
 // Each open stream can take more topics without being opened again (POST /events/:id/topics): a page
 // that starts following a job adds it to the line it already has, instead of a second connection.
 const MAX_ADDED = 48;
@@ -224,6 +267,11 @@ api.get('/events', requireUser, (c) => {
       wake?.();
     };
     const offs = [subscribe([...topics], deliver)];
+    const theirs = [...streams].filter(([, s]) => s.userId === u.id);
+    for (const [old, s] of theirs.slice(0, Math.max(0, theirs.length - MAX_STREAMS_PER_PERSON + 1))) {
+      streams.delete(old);
+      s.end();
+    }
     streams.set(id, {
       userId: u.id,
       session,
@@ -324,7 +372,11 @@ api.get('/ledger', requireUser, (c) => {
     .filter((e) => !(q.q && e.withheld));
   return c.json({ entries: named, scope: all ? 'all' : 'mine', canExport: can(u, 'ledger.export') || can(u, 'admin') });
 });
-api.get('/ledger/verify', requireUser, (c) => c.json(verifyChain()));
+// Checking the whole record is for those who read it all; `full` checks from the first entry (one check at a time).
+api.get('/ledger/verify', requireUser, async (c) => {
+  if (!readsAll(c.get('user'))) return c.json({ error: 'Only auditors and administrators check the whole activity record.', error_ar: 'التحقق من سجل النشاط كاملًا للمدققين والمسؤولين فقط.' }, 403);
+  return c.json(c.req.query('full') ? await fullCheck() : verifyChain());
+});
 
 // Only settings meant for every signed-in person are readable here; the rest go through admin routes.
 const PUBLIC_SETTINGS = new Set(['branding', 'terms', 'emergency_stop', 'sso_public', 'models_policy']);

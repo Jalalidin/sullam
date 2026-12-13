@@ -205,7 +205,7 @@ function MeetingRoom({ id }: { id: string }) {
   const { t, duration } = useI18n();
   const me = useSession().me;
   const personal = me?.workspace?.kind === 'personal';
-  const { data, error, loading, reload, setData } = useApi<{ meeting: Meeting }>(`meetings/${id}`);
+  const { data, error, status, loading, reload, setData } = useApi<{ meeting: Meeting }>(`meetings/${id}`);
   const voice = useApi<{ name?: string }>('voice');
   const m = data?.meeting;
   const lines = m?.lines || [];
@@ -466,7 +466,10 @@ function MeetingRoom({ id }: { id: string }) {
   if (!m) {
     return (
       <div className="page narrow">
-        <Empty icon="users" title={t('Meeting not found', 'الاجتماع غير موجود')} action={<Link to="/meeting/new" className="btn">{t('Start a meeting', 'بدء اجتماع')}</Link>}>
+        <Empty
+          icon={status === 403 ? 'lock' : 'users'}
+          title={status === 403 ? t('This meeting is above your clearance', 'هذا الاجتماع فوق مستوى اطلاعك') : t('Meeting not found', 'الاجتماع غير موجود')}
+          action={<Link to="/meeting/new" className="btn">{t('Start a meeting', 'بدء اجتماع')}</Link>}>
           {error}
         </Empty>
       </div>

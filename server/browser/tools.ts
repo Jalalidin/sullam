@@ -8,7 +8,7 @@
 // Just before any step on a numbered thing, the page is looked at again: what is clicked is what was read.
 import { createHash } from 'node:crypto';
 import fs from 'node:fs';
-import { ENTER, alsoDoes, kindOfWhy, riskyAr, riskyWhy, type RiskyKind } from '../agent/words.ts';
+import { ENTER, alsoDoes, builtOf, kindOfWhy, riskyAr, riskyWhy, type RiskyKind } from '../agent/words.ts';
 export { riskyWhy };
 export type { RiskyKind };
 import { getSetting, setSetting } from '../db.ts';
@@ -79,6 +79,8 @@ const errText = (e: unknown) => (e instanceof Error ? e.message : String(e));
 // and the person's own (server/agent/words.ts): riskyWhy, kindOfWhy, alsoDoes.
 /** At "Act and report" the second check may answer for these; the rest stay the person's own at every level. */
 const CHECKABLE = new Set<RiskyKind>(['send', 'upload', 'grant']);
+/** How strictly each kind is handled: paying is the person's own click; signing in and deleting always go to them; the rest may go to the second check. */
+const STRICT: Record<RiskyKind, number> = { pay: 3, signin: 2, delete: 2, access: 2, approve: 2, upload: 1, grant: 1, send: 1 };
 /** A button or link that opens a file picker says so: upload, attach, browse, choose a file. */
 const PICKS_FILE = /\b(upload|attach|browse)\b|\b(choose|select|add)\b.{0,20}\b(files?|documents?|cv|resume|résumé|photos?|images?|pictures?|attachments?)\b|رفع|إرفاق|اختر ملف|اختيار ملف|أضف ملف/i;
 /**
@@ -209,6 +211,8 @@ function actTool(def: {
       return ctx.acting ? null : { en: `Sullam asks before it acts on ${where || 'a website'}.`, ar: `يسألك سُلّم قبل أن يتصرّف في ${where || 'موقع'}.` };
     },
     check: (args) => CHECKABLE.has(args?.riskyKind) && !args?.prepareOnly,
+    // Paying, buying or moving money: Sullam prepares it, and the last click is the person's, even with an OK (round 19).
+    personDoes: (args) => (args?.riskyKind === 'pay' ? 'Paying is always your own click. Sullam filled in what it could; press it yourself.' : null),
     preview: (args) => `${def.verb(args)} on ${args?.frameSite ? `${args.frameSite}, in a frame on ${args.site}` : args?.site || 'the page'}`,
     // "I'll do it myself" on the card (stage 9A): the person does this step in Sullam's window instead.
     takeOver: { can: canShowFor, run: (args, ctx) => handOver(ctx, `${def.verb(args)}, yourself.`) },
@@ -501,6 +505,11 @@ export function registerBrowserTools() {
       // Anything clicked is judged by its words (a tab, a switch, a menu item…), except boxes to type in.
       const words = it && !TYPING.has(it.kind) ? `${it.label} ${it.href || ''}` : '';
       const why = riskyWhy(`${words} ${a?.confirm ? a.asked || '' : ''}`);
+      // And by what it does on the page, whatever its words say: a control that sends a form with a card,
+      // password, one-time code or file in it, or to another site, says so, unless its words name a stricter
+      // step (paying stays the person's own click); a plain form sent by POST counts when the words say nothing.
+      const built = builtOf(it?.submits);
+      if (built && (built.strong || !why) && (!why || STRICT[kindOfWhy(built.why.en)] >= STRICT[kindOfWhy(why)])) return built.why.en;
       return why || (a?.confirm ? 'This would send or submit something.' : '');
     },
     run: (s, a) => P.click(s, a.ref, a.confirm && a.asked ? { confirm: String(a.asked) } : {}),

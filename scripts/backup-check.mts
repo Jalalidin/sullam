@@ -27,6 +27,8 @@ async function afterRestoreState() {
     subs: (get<any>('SELECT COUNT(*) AS n FROM push_subs WHERE endpoint = ?', ids.endpoint)?.n as number) ?? -1,
     telegram: getSetting('resident.telegram.u_noura', null),
     hook: get<any>('SELECT hook_token_sealed AS h FROM routines WHERE id = ?', ids.routine)?.h ?? null,
+    headers: ids.hdr ? ((await import('../server/integrations/store.ts')).getServer(ids.hdr)?.headers ?? null) : null,
+    headersStored: (get<any>('SELECT headers_json AS h FROM mcp_servers WHERE id = ?', ids.hdr)?.h as string) ?? null,
     password: get<any>('SELECT password_hash AS h FROM user_secrets WHERE user_id = ?', 'u_noura')?.h ?? null,
     leaver: get<any>('SELECT source, roles_json FROM users WHERE id = ?', ids.leaver),
     yousef: get<any>("SELECT disabled_at FROM users WHERE id = 'u_yousef'")?.disabled_at ?? null,
@@ -281,7 +283,9 @@ const { keepSub } = await import('../server/push/store.ts');
 const Rt = await import('../server/routines/store.ts');
 const { upsertUser } = await import('../server/auth.ts');
 const leaver = upsertUser({ name: 'Hamad Leaver', email: 'hamad.leaver@example.org', roles: ['officer'], groups: [], clearance: 'internal', source: 'local' } as any);
-const ids = { leaver: leaver.id, phone: D.uid('ph_'), endpoint: `https://push.example.org/${D.uid()}`, routine: D.uid('rt_'), oldToken: '', newToken: '', hook: '' as string | null };
+const ids = { leaver: leaver.id, phone: D.uid('ph_'), endpoint: `https://push.example.org/${D.uid()}`, routine: D.uid('rt_'), oldToken: '', newToken: '', hook: '' as string | null, hdr: '' };
+// A connector with a key in a custom header: sealed, and back as it was after a restore (#131).
+ids.hdr = (await import('../server/integrations/store.ts')).saveServer({ name: 'Records gateway', url: 'https://records.example/mcp', headers: { 'X-API-Key': 'hdr-backup-R8v3' }, createdBy: ADMIN }).id;
 D.run('INSERT INTO phone_devices (id, user_id, name, kind, secret_hash, created_at) VALUES (?,?,?,?,?,?)', ids.phone, ME, 'Phone', 'browser', 'not-a-real-hash', D.now());
 keepSub(ME, ids.phone, { endpoint: ids.endpoint, p256dh: 'k', auth: 'a' } as any);
 D.setSetting(`resident.telegram.${ME}`, { token: seal('123:made-up'), bot: { id: 1, username: 'example_bot' }, chatId: 555, connectedAt: D.now() });
@@ -322,6 +326,7 @@ check('after a restore nobody is still signed in', r?.sessions === 0, r?.session
 check('an API token revoked since the backup does not come back, and one made since is gone; one still there works on', !!r && !r.tokens.includes(ids.oldToken) && !r.tokens.includes(ids.newToken) && r.tokens.includes(keptToken), r?.tokens);
 check('a phone taken away since the backup stays taken away, with its notifications', !!r?.phone && r.subs === 0, { phone: r?.phone, subs: r?.subs });
 check('a Telegram link ended since the backup stays ended', r?.telegram === null, r?.telegram);
+check('a connector’s custom header comes back with the backup, still sealed', r?.headers?.['X-API-Key'] === 'hdr-backup-R8v3' && /^v1:/.test(r?.headersStored || '') && !String(r?.headersStored).includes('hdr-backup'), { headers: r?.headers, stored: r?.headersStored });
 check('a workflow web address changed since the backup keeps its new secret', !!ids.hook && r?.hook === ids.hook, r?.hook);
 check('a password changed since the backup: the new one stays, the old one does not come back', r?.password === 'scrypt$1$1$1$NEW$NEW', r?.password);
 check('a person removed since the backup stays removed, with nothing to sign in with', r?.leaver?.source === 'removed' && r.leaver.roles_json === '[]', r?.leaver);

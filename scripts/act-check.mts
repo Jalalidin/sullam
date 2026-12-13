@@ -348,12 +348,165 @@ const send = (to: string) => ({ name: 'act_send', arguments: { to } });
   delete process.env.SULLAM_ASSUME_MS;
 }
 
+// ---- 8b. what goes out is looked at; off limits; the never list (round 19) ---------------------------
+{
+  await setLevel('act');
+  reviewer(() => ALLOW);
+  const fs = await import('node:fs');
+  const { sensitive, offLimitsHit } = await import('../server/agent/outbound.ts');
+  const { NEVER } = await import('../server/agent/rules.ts');
+
+  // The detectors: a number either checks or it does not.
+  check('a card number that passes the Luhn check is found; one that does not, or a phone number, is not', sensitive('pay with 4111 1111 1111 1111 today').some((f) => f.kind === 'card') && !sensitive('order 4111 1111 1111 1112').some((f) => f.kind === 'card') && !sensitive('call +971 50 123 4567').length);
+  check('an IBAN with a good check, an Emirates ID number, a key and a written-down password are found', ['iban', 'emirates_id', 'key', 'password'].every((k) => sensitive('AE07 0331 2345 6789 0123 456 · 784-1990-1234567-6 · sk-ant-abcdefghijklmnop1234 · password: Sesame-Open9').some((f) => f.kind === k)), sensitive('AE07 0331 2345 6789 0123 456 · 784-1990-1234567-6 · sk-ant-abcdefghijklmnop1234 · password: Sesame-Open9'));
+  check('…but not a placeholder password or an IBAN whose check fails', !sensitive('password: your-password').length && !sensitive('AE07 0331 2345 6789 0123 457').length);
+  check('…nor an Emirates ID number whose last digit does not check (server/sensitive.ts, shared with the data class)', !sensitive('ID 784-1990-1234567-1').some((f) => f.kind === 'emirates_id'));
+  check('…and a card number written in Arabic-Indic digits is found', sensitive('رقم البطاقة ٤١١١ ١١١١ ١١١١ ١١١١').some((f) => f.kind === 'card'));
+
+  // A send holding a card number goes to the person: not the second check, even at Act.
+  const c = await work([send('card 4111-1111-1111-1111 exp 12/29')]);
+  const ap = c.approvals[0];
+  check('a step that reaches outside holding a card number goes to the person, not the second check', c.asked.length === 0 && c.approvals.length === 1 && /a card number/.test(ap?.reason || ''), { asked: c.asked.length, approvals: c.approvals.map((a: any) => a.reason) });
+  check('…the card says what was found, in both languages, and that it cannot be undone', ap?.why?.found?.en === 'a card number' && !!ap?.reason_ar && ap?.undo === 'no', { why: ap?.why, undo: ap?.undo });
+  check('…and why now: the person’s own request', /^You asked: “Please do this for me\./.test(ap?.why?.now?.en || ''), ap?.why);
+  const asked = ledgerOf(c.jobId, 'approval.requested')[0];
+  const ranRow = ledgerOf(c.jobId, 'tool.executed')[0];
+  check('the record links the request and the step it let run', !!asked && asked.subject === ap.id && ranRow?.data?.approvalId === ap.id, { asked, ran: ranRow?.data });
+  const inside = await work([{ name: 'act_change', arguments: { to: 'note: card 4111 1111 1111 1111' } }]);
+  check('a change in the person’s own space holding one is not held: nothing leaves', inside.approvals.length === 0 && ran.act_change.includes('note: card 4111 1111 1111 1111'));
+
+  // Off limits, in the person's own words.
+  const set = await raw(ME, 'PUT', '/api/act/offlimits', { lines: ['anything about my health records', '  ', 'anything about my health records'] });
+  check('off-limits lines are kept verbatim, once each, empty ones dropped', set.status === 200 && JSON.stringify(set.body.lines) === JSON.stringify(['anything about my health records']), set.body);
+  check('…and a line that is too long is refused', (await raw(ME, 'PUT', '/api/act/offlimits', { lines: ['x'.repeat(201)] })).status === 400);
+  check('a step whose words touch one is matched; one that shares only a filler word is not', offLimitsHit(['anything about my health records'], 'Update the health records summary') !== null && offLimitsHit(['anything about my health records'], 'Tell me anything about the weather') === null);
+  const o = await work([{ name: 'act_change', arguments: { to: 'my health records' } }]);
+  check('a change that touches an off-limits line waits for the person, even at Act and in their own space', o.asked.length === 0 && o.approvals.length === 1 && /off limits: “anything about my health records”/.test(o.approvals[0]?.reason || '') && o.approvals[0]?.why?.offLimits === 'anything about my health records', o.approvals.map((a: any) => a.reason));
+  const sys = S.listApprovals("job_id = ?", o.jobId)[0];
+  check('the request is stored with its packet', sys?.why?.offLimits === 'anything about my health records', sys?.why);
+  const told = k.instructionsOf(k.sent[`t${tagNo}`]);
+  check('the instructions carry the lines verbatim', /off limits[^\n]*\n\s*- “anything about my health records”/.test(told), told.slice(-1500));
+  const facts = reviewPrompt(['Do it.'], { stepId: null, tool: { name: 'act_send', title: { en: 'Send' }, risk: 'external' }, args: { to: 'x' }, preview: 'Send', why: 'w', from: [], offLimits: ['anything about my health records'] } as any, []);
+  check('…and so do the second check’s facts', /off limits[^\n]*“anything about my health records”/.test(facts), facts.slice(0, 600));
+  await raw(ME, 'PUT', '/api/act/offlimits', { lines: [] });
+
+  // What Sullam never does: one list, shown in Settings, each entry naming where it is enforced.
+  const nv = await as(ME, 'GET', '/api/act/never');
+  const ids = nv.never.map((n: any) => n.id);
+  check('the never list is served to Settings, in both languages', ['pay', 'human', 'secrets', 'admin', 'delete', 'permissions', 'outbound'].every((x) => ids.includes(x)) && nv.never.every((n: any) => n.en && n.ar), ids);
+  const missing = NEVER.flatMap((n) => [...n.where.matchAll(/server\/[\w/-]+\.ts/g)].map((m) => m[0]).filter((f) => !fs.existsSync(f)));
+  check('…and every place it names exists', missing.length === 0 && NEVER.every((n) => /server\/[\w/-]+\.ts/.test(n.where)), missing);
+  const { REFUSED } = await import('../server/mac/command.ts');
+  check('…administrator commands are refused where the list says', REFUSED.has('sudo') && REFUSED.has('security'), [...REFUSED]);
+
+  // The card names what was read before it, and an old yes is looked at again before it runs.
+  await setLevel('draft');
+  const r = await work([{ name: 'act_read_page', arguments: {} }, send('after-reading')]);
+  check('a card after outside text names what was read', (r.approvals[0]?.why?.read || []).includes('Read the test page'), r.approvals[0]?.why);
+  const { run: sql } = await import('../server/db.ts');
+  probe('act_reply', 'Send a reply', { risk: 'external', recheck: async (a: any) => (String(a?.to).startsWith('moved') ? 'Sam wrote again since.' : null) });
+  const aged = (_kind: string, ap: any) => {
+    if (ap?.id) sql('UPDATE approvals SET created_at = ? WHERE id = ?', new Date(Date.now() - 11 * 60_000).toISOString(), ap.id);
+    return { decision: 'approve' };
+  };
+  const old = await work([{ name: 'act_reply', arguments: { to: 'moved-1' } }], 'Please do this for me.', {}, aged);
+  const os1 = stepOf(old, 'act_reply');
+  check('a yes on a card shown over ten minutes ago is looked at again: the situation changed, so it is not done', !(ran.act_reply || []).includes('moved-1') && os1?.status === 'denied' && /situation changed\. Sam wrote again since\./.test(os1?.detail || ''), os1);
+  check('…the model is told what changed and not to do it now', /situation changed since the person approved this\. Sam wrote again since\. Do not do it now/.test(old.outs[0] || ''), old.outs[0]);
+  check('…and the record says so', ledgerOf(old.jobId, 'tool.rechecked').length === 1);
+  await work([{ name: 'act_reply', arguments: { to: 'moved-2' } }]);
+  check('a fresh yes is not looked at again', (ran.act_reply || []).includes('moved-2'));
+  await work([{ name: 'act_reply', arguments: { to: 'same-3' } }], 'Please do this for me.', {}, aged);
+  check('an old yes where nothing changed runs', (ran.act_reply || []).includes('same-3'));
+
+  // "Always allow" is never offered or kept for a step that sends outside: each send is its own yes.
+  probe('act_post', 'Post to a channel', { risk: 'external', remember: true });
+  const { isAlwaysAllowed } = await import('../server/agent/always.ts');
+  const cards: any[] = [];
+  const keep = (_kind: string, ap: any) => (cards.push(ap), { decision: 'approve', always: true });
+  for (const to of ['post-1', 'post-2', 'post-3', 'post-4']) await work([{ name: 'act_post', arguments: { to } }], 'Please do this for me.', {}, keep);
+  check('a sending tool that offers “Always allow” elsewhere does not offer it, even after three approvals', cards.length === 4 && cards.every((c) => c.remember === false), cards.map((c) => c.remember));
+  check('…an answer that asks for it anyway keeps nothing: every send asked, and nothing is recorded', (ran.act_post || []).length === 4 && !isAlwaysAllowed(ME, 'act_post') && !(listLedger({ action: 'tool.always', limit: 500 }) as any[]).some((r) => r.subject === 'act_post'), { ran: ran.act_post });
+  await setLevel('act');
+}
+
 // ---- 9. the record ---------------------------------------------------------------------------------
 {
   const v = verifyChain();
   check('the record’s chain still verifies', v.ok === true, v);
   const down = await setLevel('draft');
   check('the level can always be lowered', down.status === 200 && down.body.level === 'draft' && down.body.chosen === 'draft', down.body);
+}
+
+// ---- an approval decided after the person's access changed --------------------------------------------------
+{
+  const { run } = await import('../server/db.ts');
+  const { getUserById } = await import('../server/auth.ts');
+  const roles = JSON.stringify(getUserById(ME)!.roles);
+  const before = (ran.act_careful || []).length;
+  script('lowered', [{ name: 'act_careful', arguments: { to: 'lowered' } }]);
+  const lowered = await chat(ME, 'Tidy it up. [K:lowered]', (kind) => {
+    // While the card waits, an administrator gives them less (here straight in the database).
+    if (kind === 'approval') run(`UPDATE users SET roles_json = '["staff"]' WHERE id = ?`, ME);
+    return { decision: 'approve' };
+  });
+  run('UPDATE users SET roles_json = ? WHERE id = ?', roles, ME);
+  const step = lowered.steps.find((x: any) => x.tool === 'act_careful');
+  check("a step approved after the person's access changed is not done with the access they had", (ran.act_careful || []).length === before && step?.status === 'denied' && /access .* changed/.test(step?.detail || ''), { step: step && { status: step.status, detail: step.detail }, ran: ran.act_careful });
+}
+
+// ---- the same for a step that asks for approval itself ------------------------------------------------------
+{
+  const { run } = await import('../server/db.ts');
+  const { getUserById } = await import('../server/auth.ts');
+  const { approveInTool } = await import('../server/agent/harness.ts');
+  const answered: { ok: boolean; note?: string }[] = [];
+  registerTool({
+    name: 'act_asks_itself',
+    title: { en: 'A step that asks for approval itself', ar: 'A step that asks for approval itself' },
+    description: 'A step that asks for approval itself (test).',
+    parameters: { type: 'object', properties: {} },
+    source: 'core',
+    risk: 'read',
+    handler: async (_a: any, ctx: any) => {
+      const r = await approveInTool(ctx, { tool: 'act_asks_itself', risk: 'write', preview: 'Change a note', reason: 'It changes a note.' });
+      answered.push(r);
+      return { content: r.ok ? 'changed' : `not changed: ${r.note}`, summary: r.ok ? 'Changed' : 'Not changed' };
+    },
+  } as any);
+  const roles = JSON.stringify(getUserById(ME)!.roles);
+  script('asksItself', [{ name: 'act_asks_itself', arguments: {} }]);
+  await chat(ME, 'Change the note. [K:asksItself]', (kind) => {
+    if (kind === 'approval') run(`UPDATE users SET roles_json = '["staff"]' WHERE id = ?`, ME);
+    return { decision: 'approve' };
+  });
+  run('UPDATE users SET roles_json = ? WHERE id = ?', roles, ME);
+  check("a step that asks for approval itself is not done when the person's access changed while it waited", answered.length === 1 && answered[0].ok === false && /access .* changed/.test(answered[0].note || ''), answered);
+}
+
+// ---- a person who leaves: their running work stops, and what waited for approval closes with it ---------------
+{
+  const { get, uid } = await import('../server/db.ts');
+  const { upsertUser } = await import('../server/auth.ts');
+  const leaver = upsertUser({ name: 'Shamma Example', email: `${uid('l')}@example.org`, roles: ['staff'], groups: [], clearance: 'internal', source: 'local' });
+  script('leaving', [{ name: 'act_careful', arguments: { to: 'leaving' } }]);
+  const started = (await as(leaver.id, 'POST', '/api/chat', { prompt: 'Tidy it up. [K:leaving]' })) as { jobId: string };
+  const d = await until(
+    () => as(leaver.id, 'GET', `/api/jobs/${started.jobId}`),
+    (x: any) => x.approvals?.some((a: any) => a.status === 'pending') || ['done', 'failed', 'stopped'].includes(x.job?.status),
+    'the step to wait for approval',
+  );
+  const ap = d.approvals.find((a: any) => a.status === 'pending');
+  const gone = await raw('u_aisha', 'DELETE', `/api/admin/users/${leaver.id}`);
+  const job = await until(
+    async () => get<any>('SELECT status FROM jobs WHERE id = ?', started.jobId),
+    (x: any) => ['done', 'failed', 'stopped'].includes(x?.status),
+    'the work to stop',
+  );
+  const card = ap && get<any>('SELECT status FROM approvals WHERE id = ?', ap.id);
+  const line = get<any>("SELECT summary FROM ledger WHERE action = 'job.finished' AND subject = ? ORDER BY seq DESC LIMIT 1", started.jobId);
+  const removal = get<any>("SELECT summary FROM ledger WHERE action = 'identity.user.removed' AND subject = ? ORDER BY seq DESC LIMIT 1", leaver.id);
+  check('removing a person stops their running work, closes the step that waited for approval, and records both', !!ap && gone.status === 200 && job.status === 'stopped' && card?.status === 'expired' && /access ended/.test(line?.summary || '') && /1 piece of running work stopped/.test(removal?.summary || '') && !(ran.act_careful || []).includes('leaving'), { ap: !!ap, gone: gone.status, job, card, line, removal });
 }
 
 k.done('act-check');

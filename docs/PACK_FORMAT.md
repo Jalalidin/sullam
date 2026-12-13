@@ -969,6 +969,11 @@ operations:
 - `body` (instead of `request`) holds a raw body such as a SOAP envelope.
 - **Live** calls pass the egress allow-list, read the secret from the named environment variable,
   refuse redirects and time out. On a live system, the Test button only runs `read` operations.
+- `max_class` (`public`, `internal` or `confidential`; Internal when left out) is the most sensitive
+  material a live call may carry. A call for a record above it is held, and in work above it the
+  system's operations are refused; above Internal, Sullam asks every time. An administrator can
+  change it in Settings → Connected systems; `secret` is read as `confidential`, since Secret
+  material never leaves through an integration.
 - Every call, simulated or live, is logged with its request, response and duration.
 
 ### One system, several files (`extends`)

@@ -5,7 +5,7 @@ import { record as ledger } from '../ledger.ts';
 import { notify, resolveTargets } from '../notify.ts';
 import { getSetting, all } from '../db.ts';
 import { getUserById } from '../auth.ts';
-import { canSee } from '../policy.ts';
+import { canSee, recordHeld } from '../policy.ts';
 import type { User } from '../policy.ts';
 import { classRank } from '../config.ts';
 import { startJob, type StartedJob } from '../agent/api.ts';
@@ -456,6 +456,18 @@ export function builtInDigest(def: RoutineDef, user: User): { en: string; ar: st
   return { en, ar, count: recs.length, records: oldest.map((r) => ({ id: r.id, title: r.title })) };
 }
 
+/**
+ * Whether what an "Ask Sullam" step writes can reach anyone but the workflow's owner: it is kept on a record, the run
+ * is on one, or another step can act on it or tell someone else. Then the step reads only the notes shared with
+ * everyone, never the owner's own memory or earlier conversations (#834). A task a person scheduled for themselves
+ * (ask, then tell the owner, as schedule_task makes it) still reads theirs.
+ */
+export function reachesOthers(def: Pick<RoutineDef, 'owner' | 'steps'>, s: Step, onRecord: boolean): boolean {
+  if (onRecord || s.write_to) return true;
+  const toOwner = (to?: string) => !to || to === 'owner' || to === def.owner;
+  return def.steps.some((o) => o !== s && !(o.type === 'wait' || (o.type === 'run_agent' && !o.write_to) || ((o.type === 'notify' || o.type === 'remind') && toOwner(o.to))));
+}
+
 function promptFor(s: Step, rec: RecordRow | null, ent: EntityDef | undefined) {
   if (!rec) return s.prompt || '';
   const facts = Object.entries(rec.data)
@@ -806,6 +818,7 @@ export async function executeStep(s: Step, ctx: StepCtx): Promise<StepOutcome> {
           mandate: {
             rung: 'suggest',
             maxMinutes: 10,
+            ...(reachesOthers(ctx.def, s, !!rec) ? { forOthers: true } : {}),
             note: s.may_change ? `Workflow “${ctx.def.name.en}”: each change waits for approval.` : `Workflow “${ctx.def.name.en}”: answer only; the workflow saves the result.`,
             ...(s.may_change ? {} : { tools: listTools((t) => t.risk === 'read').map((t) => t.name) }),
           },
@@ -925,7 +938,8 @@ export async function executeStep(s: Step, ctx: StepCtx): Promise<StepOutcome> {
       if (!def || !op) throw new StepError(`“${s.connector} · ${s.operation}” is not a connected system here.`, 'النظام المطلوب غير مرتبط في هذا التثبيت.');
       const name = (l: Lang) => `${L(def.name, l)} · ${L(op.name, l)}`;
       const sim = { en: def.mode === 'simulate' ? ' (simulated)' : '', ar: def.mode === 'simulate' ? ' (محاكاة)' : '' };
-      if (ctx.dry) return would(`Would call ${name('en')}${sim.en}${rec ? ` for ${rec.title}` : ''}`, `ستستدعي ${name('ar')}${sim.ar}${rec ? ` لـ ${rec.title}` : ''}`);
+      const held = def.mode === 'live' && rec ? recordHeld(rec.classification, def.maxClass, def.name) : null;
+      if (ctx.dry) return would(`Would call ${name('en')}${sim.en}${rec ? ` for ${rec.title}` : ''}${held ? ' (it would be held)' : ''}`, `ستستدعي ${name('ar')}${sim.ar}${rec ? ` لـ ${rec.title}` : ''}${held ? ' (وسيُحجز الطلب)' : ''}`, held ? { detail: held } : undefined);
       let res: Awaited<ReturnType<typeof callOperation>>;
       try {
         const vars = { ...ctx.vars, ...(rec?.data || {}), title: rec?.title, record_id: rec?.id, today: localToday() };
@@ -933,7 +947,7 @@ export async function executeStep(s: Step, ctx: StepCtx): Promise<StepOutcome> {
         // An operation without its own record (a GL journal) is still logged on the record the workflow runs on.
         res = await callOperation(ctx.actor, def.id, op.id, { record: rec?.id ?? null, ...(input ? { input } : {}) });
       } catch (e) {
-        throw new StepError(`${name('en')}: ${(e as Error).message}`, `${name('ar')}: تعذر الاستدعاء.`);
+        throw new StepError(`${name('en')}: ${(e as Error).message}`, `${name('ar')}: ${(e as { ar?: string }).ar || 'تعذر الاستدعاء.'}`);
       }
       if (!res.ok) throw new StepError(`${name('en')} failed: ${res.error}`, `فشل ${name('ar')}: ${res.error}`);
       const saved = res.saved.length ? { en: `; saved ${res.saved.join(', ')}`, ar: `؛ حُفظ ${res.saved.join('، ')}` } : { en: '', ar: '' };
@@ -956,10 +970,10 @@ export async function executeStep(s: Step, ctx: StepCtx): Promise<StepOutcome> {
       const allowed = getSetting<boolean>('routines.webhooks.allowEgress', false);
       const host = eg.host || s.url || '';
       const preview = { subject: `${method} ${s.url}`, to: host, body };
-      let why: Bi | null = null;
-      if (rec && classRank(rec.classification) >= classRank('confidential')) why = { en: `${rec.classification[0].toUpperCase() + rec.classification.slice(1)} records never leave through web calls.`, ar: 'لا تُرسل السجلات السرية أو المقيدة عبر استدعاءات الويب.' };
-      else if (!allowed) why = { en: 'Outbound web calls are turned off for workflows on this installation, so the request was only recorded.', ar: 'استدعاءات الويب الصادرة متوقفة للإجراءات في هذا التثبيت، لذا سُجّل الطلب فقط.' };
-      else if (!eg.ok) why = { en: eg.reason, ar: 'العنوان خارج نطاق الشبكة المسموح به لهذا التثبيت.' };
+      // The same rule as a connected system (server/policy.ts): a workflow's web call carries Internal at most.
+      let why: Bi | null = rec ? recordHeld(rec.classification, 'internal', { en: 'web calls', ar: 'استدعاءات الويب' }) : null;
+      if (!why && !allowed) why = { en: 'Outbound web calls are turned off for workflows on this installation, so the request was only recorded.', ar: 'استدعاءات الويب الصادرة متوقفة للإجراءات في هذا التثبيت، لذا سُجّل الطلب فقط.' };
+      else if (!why && !eg.ok) why = { en: eg.reason, ar: 'العنوان خارج نطاق الشبكة المسموح به لهذا التثبيت.' };
       if (ctx.dry) return would(`Would send ${method} to ${host}${why ? ' (it would be held)' : ''}`, `سترسل ${method} إلى ${host}${why ? ' (وسيُحجز الطلب)' : ''}`, { preview, detail: why });
       if (why) {
         log(ctx, 'routine.webhook_held', `held a ${method} to ${host}: ${why.en}`, { url: s.url, method, request: payload });

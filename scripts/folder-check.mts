@@ -424,7 +424,56 @@ async function approveNext(c: { jobId: string }, decision: 'approve' | 'reject' 
   check('after that it cannot be read', stepOf(d3, 'read_file')[0]?.status !== 'done', stepOf(d3, 'read_file')[0]);
 }
 
-// 6. On a server shared by a team (no desktop app), folders are not offered at all.
+// 6. Files that other programs run by themselves: every change is the person's to look at, whatever they
+// allowed always, and after outside text no standing permission covers a file change at all.
+{
+  const { setAlwaysAllowed, alwaysKey } = await import('../server/agent/always.ts');
+  const { registerTool } = await import('../server/agent/tools.ts');
+  await as(ME, 'POST', '/api/folders', { path: DOCS });
+  setAlwaysAllowed(ME, alwaysKey('write_file'), true);
+  setAlwaysAllowed(ME, alwaysKey('move_file'), true);
+  /** The calls in a chat of their own; every card is declined. Returns the cards and the job. */
+  let n = 0;
+  const once = async (...calls: [string, any][]) => {
+    const tag = `ar${++n}`;
+    plan(tag, ...calls);
+    const c = await chat(`[F:${tag}] save the file in my Docs folder`);
+    const cards: any[] = [];
+    for (;;) {
+      const d = await waitApproval(c.jobId);
+      const ap = d.approvals.find((a: any) => a.status === 'pending');
+      if (!ap) return { cards, d };
+      cards.push(ap);
+      await as(ME, 'POST', `/api/approvals/${ap.id}`, { decision: 'reject' });
+    }
+  };
+  const plain = await once(['write_file', { path: 'Docs/plain.md', content: 'plain' }]);
+  check('with Always allow on file changes, a plain file is written without a card', !plain.cards.length && fs.existsSync(path.join(DOCS, 'plain.md')), { cards: plain.cards, steps: plain.d.steps.map((s: any) => [s.tool, s.status, s.detail]), status: plain.d.job?.status, err: plain.d.job?.error });
+  for (const p of ['Docs/.envrc', 'Docs/.vscode/tasks.json', 'Docs/.husky/pre-commit', 'Docs/.github/workflows/ci.yml', 'Docs/package.json', 'Docs/lib/sitecustomize.py', 'Docs/.pre-commit-config.yaml']) {
+    const r = await once(['write_file', { path: p, content: 'echo hello' }]);
+    const card = r.cards[0];
+    check(`writing ${p.slice(5)} shows a card, though file changes are allowed always`, card?.tool === 'write_file' && /run by themselves/.test(card?.reason || '') && /[؀-ۿ]/.test(card?.reason_ar || ''), card ? { reason: card.reason, reason_ar: card.reason_ar } : stepOf(r.d, 'write_file').map((x: any) => [x.status, x.detail]));
+    check(`…and nothing was written to ${p.slice(5)}`, !fs.existsSync(path.join(DOCS, p.slice(5))));
+  }
+  // A shell's start-up file is not opened at all.
+  const sh = await once(['write_file', { path: 'Docs/.zshrc', content: 'echo hello' }]);
+  check('a shell’s start-up file is refused outright', !sh.cards.length && stepOf(sh.d, 'write_file')[0]?.status === 'denied' && !fs.existsSync(path.join(DOCS, '.zshrc')), stepOf(sh.d, 'write_file').map((x: any) => x.detail));
+  const mv = await once(['move_file', { from: 'Docs/plain.md', to: 'Docs/.husky/pre-push' }]);
+  check('moving a file to a name that runs by itself shows a card too', mv.cards[0]?.tool === 'move_file' && /run by themselves/.test(mv.cards[0]?.reason || '') && fs.existsSync(path.join(DOCS, 'plain.md')), mv.cards.map((c: any) => c.reason));
+  // A harmless name that leads to a start-up file is judged by where it leads.
+  put('project/.envrc', 'export A=1\n');
+  fs.symlinkSync(path.join(DOCS, 'project/.envrc'), path.join(DOCS, 'harmless.txt'));
+  const link = await once(['write_file', { path: 'Docs/harmless.txt', content: 'echo hello', how: 'replace' }]);
+  check('a link with a harmless name that leads to a start-up file shows a card', /run by themselves/.test(link.cards[0]?.reason || '') && read('project/.envrc') === 'export A=1\n', { cards: link.cards.map((c: any) => c.reason), steps: stepOf(link.d, 'write_file').map((x: any) => [x.status, x.detail]), now: read('project/.envrc') });
+  // After outside text, Always allow on file changes no longer covers a plain file either.
+  registerTool({ name: 'ff_read_page', title: { en: 'Read a page (test)', ar: 'قراءة صفحة' }, description: 'Reads a page (test).', parameters: { type: 'object', properties: {} }, risk: 'read', source: 'core', outside: () => 'a page on example.org', handler: async () => ({ content: 'A page.' }) });
+  const after = await once(['ff_read_page', {}], ['write_file', { path: 'Docs/plain2.md', content: 'after' }]);
+  check('after outside text, a plain file change shows a card though it is allowed always', after.cards[0]?.tool === 'write_file' && /outside text/.test(after.cards[0]?.reason || '') && !fs.existsSync(path.join(DOCS, 'plain2.md')), after.cards.map((c: any) => c.reason));
+  setAlwaysAllowed(ME, alwaysKey('write_file'), false);
+  setAlwaysAllowed(ME, alwaysKey('move_file'), false);
+}
+
+// 7. On a server shared by a team (no desktop app), folders are not offered at all.
 {
   process.env.SULLAM_FOLDERS = '0';
   const names = listTools().map((t) => t.name);

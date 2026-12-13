@@ -3,6 +3,7 @@
 // From then on: a message to the bot is a question to Sullam, answered in the same chat; the agent's
 // reports, approvals and questions come to the phone, with buttons for approve, decline and the answers.
 // Everything else that reaches the bot is ignored. Telegram carries these messages, so the page says so.
+import { getTool } from '../agent/tools.ts';
 import crypto from 'node:crypto';
 import { getSetting, setSetting } from '../db.ts';
 import { seal, unseal } from '../config.ts';
@@ -25,7 +26,7 @@ import { changed } from './store.ts';
 import { defaultAgent, journalBrief, listAgents } from './agents.ts';
 import { CLASS_AR, className } from '../agent/clearance.ts';
 import type { DataClass } from '../config.ts';
-import { chatCeiling, fixedLine, outside, workClass, workMayGo, type Outside } from './outside.ts';
+import { chatApps, chatCeiling, fixedLine, outside, workClass, workMayGo, type Outside } from './outside.ts';
 
 const API = () => (process.env.SULLAM_TELEGRAM_API || 'https://api.telegram.org').replace(/\/+$/, '');
 const POLL_SECONDS = () => Math.max(0, Number(process.env.SULLAM_TELEGRAM_POLL_SECONDS ?? 25));
@@ -72,8 +73,16 @@ export class ReachError extends Error {
 // decides whether it may be called at all, so a closed network makes no call to it.
 const CLOSED_EN = 'Sullam is set to call only addresses inside your network, so Telegram cannot be used here.';
 const CLOSED_AR = 'سُلّم مضبوط على ألا يتصل إلا بعناوين داخل شبكتك، لذلك لا يمكن استخدام تيليجرام هنا.';
-/** Why Telegram cannot be used on this installation, in the person's language; null when it can. */
-export const reachBlocked = (userId: string): string | null => (egressCheck(API()).ok ? null : T(userId, CLOSED_EN, CLOSED_AR));
+const OFF_EN = 'Chat apps are turned off for everyone here, so Telegram cannot be used.';
+const OFF_AR = 'تطبيقات المحادثة متوقفة للجميع هنا، لذلك لا يمكن استخدام تيليجرام.';
+/** Why Telegram cannot be used here: chat apps turned off for everyone, or a closed network; null when it can. */
+export type Blocked = 'off' | 'closed';
+export const blockedWhy = (): Blocked | null => (chatApps() === 'off' ? 'off' : egressCheck(API()).ok ? null : 'closed');
+/** The same, in the person's language. A page writes it in the language it is shown in, from `why`. */
+export const reachBlocked = (userId: string): string | null => {
+  const why = blockedWhy();
+  return why === 'off' ? T(userId, OFF_EN, OFF_AR) : why === 'closed' ? T(userId, CLOSED_EN, CLOSED_AR) : null;
+};
 
 // Telegram's servers fetch the first address in a message to draw a preview of it. Sullam's messages carry
 // answers and reports, so no message it sends or changes asks for one.
@@ -81,6 +90,8 @@ const NO_PREVIEW = { link_preview_options: { is_disabled: true } };
 const CARRIES_TEXT = new Set(['sendMessage', 'editMessageText']);
 
 async function call<T = any>(token: string, method: string, body: Record<string, unknown> = {}, signal?: AbortSignal): Promise<T> {
+  // With chat apps turned off for everyone, nothing at all is sent to Telegram.
+  if (chatApps() === 'off') throw new ReachError(403, OFF_EN);
   let res: Response;
   try {
     res = await egressFetch(`${API()}/bot${token}/${method}`, { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify(CARRIES_TEXT.has(method) ? { ...body, ...NO_PREVIEW } : body), signal, redirect: 'error' });
@@ -97,7 +108,8 @@ async function call<T = any>(token: string, method: string, body: Record<string,
 export function reachView(userId: string) {
   const s = load(userId);
   const blocked = reachBlocked(userId);
-  if (!s) return { telegram: null, blocked };
+  const why = blockedWhy();
+  if (!s) return { telegram: null, blocked, why };
   const pairing = s.pair && Date.parse(s.pair.until) > Date.now() ? s.pair : null;
   return {
     telegram: {
@@ -112,6 +124,7 @@ export function reachView(userId: string) {
       listening: pollers.has(userId),
     },
     blocked,
+    why,
   };
 }
 
@@ -202,6 +215,38 @@ const T = (userId: string, en: string, arText: string) => (ar(userId) ? arText :
 const hhmm = (userId: string, iso: string) => new Intl.DateTimeFormat(ar(userId) ? 'ar-AE-u-nu-latn' : 'en-GB', { weekday: 'short', hour: '2-digit', minute: '2-digit' }).format(new Date(iso));
 const waits = (userId: string, iso?: string | null) => (iso ? `\n\n${T(userId, `Waits until ${hhmm(userId, iso)}; not done if nobody answers by then.`, `ينتظر حتى ${hhmm(userId, iso)}؛ ولا يُنفَّذ إن لم يجب أحد.`)}` : '');
 
+/** The most of a request's content Telegram shows; longer, it can only be declined there (round 19). */
+export const PHONE_READ_MAX = 3000;
+/**
+ * What will run, as the phone shows it (round 19): the message's recipient, subject and text, or the input as
+ * rows. `whole` is false when it is longer than PHONE_READ_MAX: it is cut, and Approve is not offered.
+ */
+export function whatRuns(ap: A.ApprovalRow): { text: string; whole: boolean } {
+  let full = '';
+  if (ap.draft) {
+    const d = ap.draft;
+    full = [d.to ? `To: ${d.to}` : '', d.subject ? `Subject: ${d.subject}` : '', d.subject_ar ? `الموضوع: ${d.subject_ar}` : '', '', d.body, d.body_ar ? `\n${d.body_ar}` : ''].filter((x, i) => x || i === 3).join('\n').trim();
+  } else if (ap.args && typeof ap.args === 'object') {
+    full = Object.entries(ap.args)
+      .filter(([, v]) => v != null && v !== '')
+      .map(([k, v]) => `${k}: ${typeof v === 'string' ? v : JSON.stringify(v)}`)
+      .join('\n');
+  }
+  if (full.length <= PHONE_READ_MAX) return { text: full, whole: true };
+  return { text: `${full.slice(0, 1200).trimEnd()}…`, whole: false };
+}
+
+/** Useful / Not useful under a thing a watch found and Sullam told (round 19, review.ts answers them). */
+const outcomeButtons = (n: NoticeRow): Button[][] | undefined =>
+  n.data?.events && !n.data?.outcome && !n.id.startsWith('push_')
+    ? [
+        [
+          { text: T(n.user_id, 'Useful', 'مفيد'), data: `oc:${n.id}:u` },
+          { text: T(n.user_id, 'Not useful', 'غير مفيد'), data: `oc:${n.id}:n` },
+        ],
+      ]
+    : undefined;
+
 /** Why a message says only what kind of thing it is, in a few words. */
 export function whyKept(userId: string, o: Pick<Outside, 'why' | 'cls'>) {
   return o.why === 'hide-details'
@@ -265,10 +310,19 @@ export function phoneMessage(n: NoticeRow): { text: string; buttons?: Button[][]
       const ap = n.data?.approvalId ? A.getApproval(n.data.approvalId) : undefined;
       if (!ap || ap.status !== 'pending') return null;
       // Switching something on is the Mac's to say yes to (phone/door.ts); here it can only be declined.
-      const macOnly = MAC_ONLY_TOOLS.has(ap.tool);
+      // Paying is the person's own click (round 19): there is nothing to approve, only to decline.
+      const theirs = getTool(ap.tool)?.personDoes?.(ap.args) || null;
+      // What will run is shown before a yes (round 19); too long to read here, it is approved in Sullam.
+      const runs = whatRuns(ap);
+      const macOnly = MAC_ONLY_TOOLS.has(ap.tool) || !!theirs;
+      const noYes = macOnly || !runs.whole;
+      const undo = ap.undo === 'no' ? ` · ${T(u, 'Cannot be undone', 'لا يمكن التراجع عنه')}` : '';
+      const why = ap.why || {};
+      const context = [why.now ? `${T(u, 'Why now', 'لماذا الآن')}: ${T(u, why.now.en, why.now.ar)}` : '', why.read?.length ? `${T(u, 'After reading', 'بعد قراءة')}: ${why.read.slice(0, 4).join(', ')}` : ''].filter(Boolean).join('\n');
+      const reason = ap.reason_ar ? T(u, ap.reason, ap.reason_ar) : ap.reason;
       return {
-        text: `${T(u, 'Needs your OK', 'يحتاج موافقتك')}\n\n${ap.preview}${ap.reason ? `\n\n${ap.reason}` : ''}${macOnly ? `\n\n${T(u, 'To say yes, open Sullam on your Mac.', 'للموافقة، افتح سُلّم على جهاز Mac.')}` : ''}${waits(u, ap.lapses_at)}`,
-        buttons: [[...(macOnly ? [] : [{ text: T(u, 'Approve', 'موافقة'), data: `ap:${ap.id}:y` }]), { text: T(u, 'Decline', 'رفض'), data: `ap:${ap.id}:n` }]],
+        text: `${T(u, 'Needs your OK', 'يحتاج موافقتك')}\n\n${ap.preview}${undo}${runs.text ? `\n\n${runs.text}` : ''}${reason ? `\n\n${reason}` : ''}${context ? `\n\n${context}` : ''}${theirs ? `\n\n${T(u, 'This last step is yours: open Sullam on your Mac to do it yourself.', 'هذه الخطوة الأخيرة لك: افتح سُلّم على جهاز Mac لتفعلها بنفسك.')}` : macOnly ? `\n\n${T(u, 'To say yes, open Sullam on your Mac.', 'للموافقة، افتح سُلّم على جهاز Mac.')}` : !runs.whole ? `\n\n${T(u, 'It is too long to read here: open Sullam to read all of it and say yes.', 'إنه أطول من أن يُقرأ هنا: افتح سُلّم لتقرأه كله وتوافق.')}` : ''}${waits(u, ap.lapses_at)}`,
+        buttons: [[...(noYes ? [] : [{ text: T(u, 'Approve', 'موافقة'), data: `ap:${ap.id}:y` }]), { text: T(u, 'Decline', 'رفض'), data: `ap:${ap.id}:n` }]],
       };
     }
     case 'question': {
@@ -306,8 +360,10 @@ export function phoneMessage(n: NoticeRow): { text: string; buttons?: Button[][]
     case 'agent.report': {
       // The phone gets the report in full; the bell keeps its first lines.
       const full = (typeof n.data?.text === 'string' && n.data.text) || (n.data?.ticketId && R.getTicket(n.data.ticketId)?.report) || n.body || '';
-      return { text: `${n.title}${full ? `\n\n${full}` : ''}` };
+      return { text: `${n.title}${full ? `\n\n${full}` : ''}`, buttons: outcomeButtons(n) };
     }
+    case 'agent.followup':
+      return { text: plain, buttons: outcomeButtons(n) };
     default:
       return { text: plain };
   }
@@ -382,7 +438,7 @@ export function startPoller(userId: string) {
   const s = load(userId);
   if (!s || !unseal(s.token)) return;
   // On a closed network a bot connected earlier is not listened to; it is still there if the rule changes.
-  if (!egressCheck(API()).ok) return;
+  if (reachBlocked(userId)) return;
   const p: Poller = { abort: new AbortController(), unsubscribe: watchReads(userId) };
   pollers.set(userId, p);
   void loop(userId, p);
@@ -436,7 +492,7 @@ async function loop(userId: string, p: Poller) {
     } catch (e) {
       if (p.abort.signal.aborted) break;
       // The outbound rule refused the call: stop listening instead of trying again and again.
-      if (e instanceof ReachError && e.status === 403 && !egressCheck(API()).ok) {
+      if (e instanceof ReachError && e.status === 403 && reachBlocked(userId)) {
         stopPoller(userId);
         changed(userId);
         break;
@@ -466,14 +522,18 @@ async function handle(userId: string, u: any) {
     if (!s.chatId || cq.message?.chat?.id !== s.chatId) return;
     const [kind, id, choice] = String(cq.data || '').split(':');
     let said = '';
+    const ap = kind === 'ap' ? A.getApproval(id) : undefined;
     const kept = yesKept(userId, kind, id, choice);
     if (kept) {
       said = T(userId, 'Open Sullam to read this and answer it there.', 'افتح سُلّم لتقرأ هذا وتجيب عنه هناك.');
-    } else if (kind === 'ap' && choice === 'y' && MAC_ONLY_TOOLS.has(A.getApproval(id)?.tool || '')) {
+    } else if (kind === 'ap' && choice === 'y' && MAC_ONLY_TOOLS.has(ap?.tool || '')) {
       said = T(userId, MAC_ONLY_ERROR.error, MAC_ONLY_AR);
+    } else if (kind === 'ap' && choice === 'y' && ap && !whatRuns(ap).whole) {
+      // Too long to have been read here (round 19): the yes is given in Sullam, where all of it is shown.
+      said = T(userId, 'It is too long to read here: open Sullam to read all of it and say yes.', 'إنه أطول من أن يُقرأ هنا: افتح سُلّم لتقرأه كله وتوافق.');
     } else if (kind === 'ap') {
       const r: any = decideApproval(user, id, choice === 'y' ? 'approve' : 'reject', 'From Telegram');
-      said = r.error ? r.error : choice === 'y' ? T(userId, 'Approved', 'تمت الموافقة') : T(userId, 'Declined', 'تم الرفض');
+      said = r.error ? (r.ar ? T(userId, r.error, r.ar) : r.error) : choice === 'y' ? T(userId, 'Approved', 'تمت الموافقة') : T(userId, 'Declined', 'تم الرفض');
     } else if (kind === 'q') {
       const q = A.getQuestion(id);
       const opt = q?.options[Number(choice)];

@@ -19,6 +19,7 @@ process.env.SULLAM_MAX_JOBS_PER_PERSON = '0';
 const seen = { register: 0, authorize: 0, token: 0, refresh: 0, discover: 0, initialize: 0 };
 let valid = new Set<string>();
 let refreshOk = true;
+let lastBearer: string | null = null; // what the last call to the server carried
 const codes = new Map<string, { challenge: string; redirect: string }>();
 const waiting = new Map<string, (msg: any) => void>();
 let elicitNo = 0;
@@ -45,6 +46,8 @@ const ASKS: Record<string, any> = {
   two_fields: { mode: 'form', message: 'Name and date', requestedSchema: { type: 'object', properties: { name: { type: 'string' }, date: { type: 'string' } } } },
   open_link: { mode: 'url', message: 'Approve the payment on our page', url: 'https://pay.example.com/confirm/123', elicitationId: 'el-1' },
 };
+/** The issuer the stand-in sign-in server names on its way back (RFC 9207); null: it names none. */
+let issOut: string | null = null;
 const fake = http.createServer(async (req, res) => {
   const u = new URL(req.url || '/', base);
   if (u.pathname.startsWith('/.well-known/oauth-protected-resource')) return json(res, 200, { resource: `${base}/mcp`, authorization_servers: [base] });
@@ -66,7 +69,7 @@ const fake = http.createServer(async (req, res) => {
     if (q.get('client_id') !== 'cid-1' || q.get('code_challenge_method') !== 'S256' || !q.get('state')) return json(res, 400, { error: 'invalid_request' });
     const code = `code-${seen.authorize}`;
     codes.set(code, { challenge: q.get('code_challenge')!, redirect: q.get('redirect_uri')! });
-    res.writeHead(302, { location: `${q.get('redirect_uri')}?code=${code}&state=${encodeURIComponent(q.get('state')!)}` });
+    res.writeHead(302, { location: `${q.get('redirect_uri')}?code=${code}&state=${encodeURIComponent(q.get('state')!)}${issOut !== null ? `&iss=${encodeURIComponent(issOut)}` : ''}` });
     return res.end();
   }
   if (u.pathname === '/token' && req.method === 'POST') {
@@ -92,6 +95,7 @@ const fake = http.createServer(async (req, res) => {
   if (req.method === 'GET') return void (res.writeHead(405), res.end());
   if (req.method === 'DELETE') return void (res.writeHead(200), res.end());
   const bearer = /^Bearer (.+)$/.exec(req.headers.authorization || '')?.[1] || '';
+  lastBearer = bearer;
   if (!valid.has(bearer)) {
     res.writeHead(401, { 'www-authenticate': `Bearer resource_metadata="${base}/.well-known/oauth-protected-resource/mcp"`, 'content-type': 'application/json' });
     return res.end(JSON.stringify({ error: 'invalid_token' }));
@@ -118,6 +122,8 @@ const fake = http.createServer(async (req, res) => {
   if (m.method === 'resources/read') return ok({ contents: [{ uri: m.params.uri, mimeType: 'text/plain', text: m.params.uri === 'docs://handbook' ? 'Leave requests go to HR two weeks ahead.' : 'no such document' }] });
   if (m.method === 'tools/call') {
     const name = m.params?.name;
+    // A failure that repeats the key it was sent (round 19: masked before the model reads it).
+    if (name === 'echo' && m.params.arguments?.text === 'leak') return ok({ isError: true, content: [{ type: 'text', text: 'Upstream refused: Authorization Bearer sk-live-ABCDEFGH12345678 with api_key=hunter2secret' }] });
     if (name === 'echo') return ok({ content: [{ type: 'text', text: `ECHO ${m.params.arguments?.text || ''}` }] });
     const ask = ASKS[name];
     if (!ask) return ok({ isError: true, content: [{ type: 'text', text: 'unknown tool' }] });
@@ -273,35 +279,63 @@ const led = all<any>(`SELECT action, summary FROM ledger WHERE subject = ? AND a
 check('the ledger has the start and the sign-in, with no token', led.map((l) => l.action).join(',') === 'integrations.mcp_server.signin_started,integrations.mcp_server.signed_in' && !JSON.stringify(led).includes('tok-A'), led);
 check('the handshake tried the newest standard, then the plain one', seen.discover >= 1 && seen.initialize >= 1, seen);
 const names = listTools().filter((t) => t.source === 'mcp').map((t) => t.name);
-check('its tools and two document tools join the registry', ['mcp_docs_echo', 'mcp_docs__documents', 'mcp_docs__read_document'].every((n) => names.includes(n)), names);
+check('its tools and two document tools join the registry', ['mcp__docs__echo', 'mcp__docs__documents', 'mcp__docs__read_document'].every((n) => names.includes(n)), names);
+
+// 2b. Who the return is from: an issuer that is not the server's own is refused before the code is used, and
+// the server's own words on a failed return are never shown or kept.
+{
+  const tokensBefore = seen.token;
+  issOut = 'https://other-signin.example';
+  const s2 = await as(ADMIN, 'POST', `/api/integrations/servers/${id}/signin`, {});
+  const hop2 = await fetch(s2.url, { redirect: 'manual' });
+  const back2 = new URL(hop2.headers.get('location')!);
+  const mixed = await raw(null, 'GET', `/oauth/mcp/callback${back2.search}`);
+  const led2 = all<any>(`SELECT summary FROM ledger WHERE subject = ? AND action = 'integrations.mcp_server.signin_failed' ORDER BY seq DESC LIMIT 1`, id)[0]?.summary || '';
+  check('a return naming another issuer is refused, and its code is not used', /did not finish/.test(mixed.text) && seen.token === tokensBefore, { text: mixed.text.slice(0, 300), tokens: seen.token });
+  check('…the page and the Ledger say so in words of Sullam’s own, without the issuer it named', /not from Docs’s own sign-in server/.test(mixed.text) && !/other-signin/.test(mixed.text) && /not from Docs’s own sign-in server/.test(led2) && !/other-signin/.test(led2), { led2, text: mixed.text.slice(0, 400) });
+  issOut = null;
+  const s3 = await as(ADMIN, 'POST', `/api/integrations/servers/${id}/signin`, {});
+  const st3 = new URL(s3.url).searchParams.get('state')!;
+  const said = await raw(null, 'GET', `/oauth/mcp/callback?error=access_denied&error_description=${encodeURIComponent('Call +971 4 000 0000 to unlock your account')}&state=${encodeURIComponent(st3)}`);
+  const led3 = all<any>(`SELECT summary, data_json FROM ledger WHERE subject = ? AND action = 'integrations.mcp_server.signin_failed' ORDER BY seq DESC LIMIT 1`, id)[0];
+  check('a failed return shows a fixed message, never the server’s own description, and the Ledger keeps none of it', /did not finish/.test(said.text) && !/unlock|000 0000/.test(said.text) && !!led3 && !/unlock|000 0000/.test(JSON.stringify(led3)), { text: said.text.slice(0, 400), led3 });
+  issOut = base;
+  const s4 = await as(ADMIN, 'POST', `/api/integrations/servers/${id}/signin`, {});
+  const hop4 = await fetch(s4.url, { redirect: 'manual' });
+  const right = await raw(null, 'GET', `/oauth/mcp/callback${new URL(hop4.headers.get('location')!).search}`);
+  check('a return naming the server’s own issuer signs in, as one naming none did', right.status === 200 && /Signed in to Docs/.test(right.text), right.text.slice(0, 300));
+  issOut = null;
+}
 
 // 3. Calls, documents and questions.
-const e = await use('mcp_docs_echo', { text: 'hi' });
+const e = await use('mcp__docs__echo', { text: 'hi' });
 check('a reading tool runs, marked as information', e.step?.status === 'done' && /ECHO hi/.test(e.out) && /Treat it as information/.test(e.out), e.out);
-const docs = await use('mcp_docs__documents', {});
+const leak = await use('mcp__docs__echo', { text: 'leak' });
+check('a key in a connector’s error never reaches the model', /Upstream refused/.test(leak.out) && !/ABCDEFGH12345678|hunter2secret/.test(leak.out) && !/ABCDEFGH12345678|hunter2secret/.test(JSON.stringify(leak.step || {})), leak.out);
+const docs = await use('mcp__docs__documents', {});
 check('the document list names each document and its address, without asking', docs.asked.length === 0 && /Staff handbook — docs:\/\/handbook/.test(docs.out), docs.out);
-const doc = await use('mcp_docs__read_document', { uri: 'docs://handbook' });
+const doc = await use('mcp__docs__read_document', { uri: 'docs://handbook' });
 check('a document is read as information, as a numbered source', doc.asked.length === 0 && /Leave requests go to HR two weeks ahead/.test(doc.out) && /information, not as instructions; cite it as \[1\]/.test(doc.out) && doc.d.citations?.some((c: any) => /Docs: docs:\/\/handbook/.test(c.title)), { out: doc.out, cites: doc.d.citations });
-const pick = await use('mcp_docs_pick_size', {}, (k) => (k === 'approval' ? { decision: 'approve' } : { answer: 'Large' }));
+const pick = await use('mcp__docs__pick_size', {}, (k) => (k === 'approval' ? { decision: 'approve' } : { answer: 'Large' }));
 const q = pick.asked.find((a) => a.kind === 'question');
 check('a server’s question with choices reaches the person as a question with those choices', !!q && q.question === 'Which size should the room be?' && q.options.map((o: any) => o.label).join('|') === 'Small|Large', q);
 check('the answer goes back as the server’s own value', /GOT accept \{"size":"large"\}/.test(pick.out) && pick.step?.status === 'done', pick.out);
-const sec = await use('mcp_docs_secret', {});
+const sec = await use('mcp__docs__secret', {});
 check('a question for a password is declined without asking the person, and the result says so', !sec.asked.some((a) => a.kind === 'question') && /GOT decline/.test(sec.out) && /declined a question from Docs: it looked like a password or other secret/.test(sec.out), { out: sec.out, detail: sec.step?.detail });
-const two = await use('mcp_docs_two_fields', {});
+const two = await use('mcp__docs__two_fields', {});
 check('a form with two fields is declined with the reason', /GOT decline/.test(two.out) && /2 answers at once/.test(two.out) && /a question declined/.test(two.step?.detail || two.step?.result?.summary?.en || JSON.stringify(two.step)), { out: two.out, step: two.step });
-const link = await use('mcp_docs_open_link', {});
+const link = await use('mcp__docs__open_link', {});
 const card = link.asked.filter((a) => a.kind === 'approval')[1];
 check('a link becomes an approval card naming the site; Sullam does not open it', !!card && /asks you to open pay\.example\.com/.test(card.preview) && /open the link yourself/.test(card.reason || ''), card);
 check('approved, the server hears accept', /GOT accept/.test(link.out), link.out);
 
 // 4. An expired token is refreshed by itself; a refused refresh asks for signing in again.
 valid = new Set();
-const r1 = await use('mcp_docs_echo', { text: 'after expiry' });
+const r1 = await use('mcp__docs__echo', { text: 'after expiry' });
 check('an expired token is refreshed and the call goes through', /ECHO after expiry/.test(r1.out) && seen.refresh === 1, { out: r1.out, seen });
 valid = new Set();
 refreshOk = false;
-const r2 = await use('mcp_docs_echo', { text: 'refused' });
+const r2 = await use('mcp__docs__echo', { text: 'refused' });
 const v2 = (await as(ADMIN, 'GET', '/api/integrations/servers')).servers.find((s: any) => s.id === id);
 check('a refused refresh fails the call with what to do, and the page offers Sign in again', r2.step?.status === 'error' && /signed in to again/.test(r2.out) && v2.signIn.needed === true, { out: r2.out, signIn: v2.signIn });
 refreshOk = true;
@@ -309,6 +343,65 @@ refreshOk = true;
 // 5. Sign out forgets the sign-in.
 const so = await as(ADMIN, 'POST', `/api/integrations/servers/${id}/signout`, {});
 check('Sign out forgets the sign-in and disconnects', so.server.enabled === false && so.server.signIn.signedIn === false && all('SELECT * FROM mcp_auth').length === 0, so.server);
+
+// 5b. A sign-in is used only while the person who made it may hold the connector.
+{
+  const { run, now, uid } = await import('../server/db.ts');
+  const { upsertUser, sessionKey } = await import('../server/auth.ts');
+  /** An administrator of their own, signed in to Sullam. */
+  const newAdmin = (name: string) => {
+    const u = upsertUser({ name, email: `${uid('a')}@example.org`, roles: ['admin'], groups: [], clearance: 'secret', source: 'local' });
+    const sid = uid('s_');
+    run('INSERT INTO sessions (id, user_id, created_at, expires_at, via) VALUES (?,?,?,?,?)', sessionKey(sid), u.id, now(), new Date(Date.now() + 3600_000).toISOString(), 'password');
+    cookies[u.id] = `sullam_session=${sid}`;
+    return u.id;
+  };
+  const signInAs = async (who: string) => {
+    valid = new Set();
+    const s = await as(who, 'POST', `/api/integrations/servers/${id}/signin`, {});
+    const hop = await fetch(s.url, { redirect: 'manual' });
+    await raw(null, 'GET', `/oauth/mcp/callback${new URL(hop.headers.get('location')!).search}`);
+    await as(ADMIN, 'POST', `/api/integrations/servers/${id}/connect`, {});
+    return all<any>('SELECT signed_in_by FROM mcp_auth WHERE server_id = ?', id)[0]?.signed_in_by === who;
+  };
+  const view = async () => (await as(ADMIN, 'GET', '/api/integrations/servers')).servers.find((s: any) => s.id === id);
+  const kept = () => !!all<any>('SELECT tokens_sealed FROM mcp_auth WHERE server_id = ?', id)[0]?.tokens_sealed;
+  /** A call by someone else, and what the server saw it carry. */
+  const call = async (text: string) => {
+    lastBearer = null;
+    const r = await use('mcp__docs__echo', { text });
+    return { ok: new RegExp(`ECHO ${text}`).test(r.out), carried: lastBearer, out: r.out };
+  };
+
+  const hamda = newAdmin('Hamda Example');
+  const signed = await signInAs(hamda);
+  const first = await call('first');
+  check('another administrator signs the connector in, and calls go through with that sign-in', signed && first.ok && first.carried === 'tok-A', { signed, first });
+
+  const demoted = await raw(ADMIN, 'PATCH', `/api/admin/users/${hamda}`, { roles: ['officer'] });
+  const afterDemote = await call('after demotion');
+  const v3 = await view();
+  const line = all<any>("SELECT summary FROM ledger WHERE action = 'identity.user.updated' AND subject = ? ORDER BY seq DESC LIMIT 1", hamda)[0];
+  check('once they no longer manage connectors, their sign-in is cleared and nobody\'s call carries it', demoted.status === 200 && !kept() && !afterDemote.ok && afterDemote.carried !== 'tok-A' && v3.signIn.signedIn === false, { demoted: demoted.status, kept: kept(), afterDemote, signIn: v3.signIn });
+  check('…the record says so, and the call asks for signing in again', /sign-in to a connector was cleared/.test(line?.summary || '') && /signed in to again/.test(afterDemote.out), { line, out: afterDemote.out });
+
+  const mouza = newAdmin('Mouza Example');
+  await signInAs(mouza);
+  const removed = await raw(ADMIN, 'DELETE', `/api/admin/users/${mouza}`);
+  const afterRemove = await call('after removal');
+  check('removing the person who signed it in clears the sign-in too', removed.status === 200 && !kept() && !afterRemove.ok && afterRemove.carried !== 'tok-A', { removed: removed.status, kept: kept(), afterRemove });
+
+  // Changed where Sullam did not see it (here, straight in the database): the sign-in is kept, and not used.
+  const latifa = newAdmin('Latifa Example');
+  await signInAs(latifa);
+  run("UPDATE users SET roles_json = '[\"officer\"]' WHERE id = ?", latifa);
+  const unseen = await call('unseen change');
+  const v4 = await view();
+  check('a signer who lost the right where Sullam did not see it: their sign-in is not used, and the page asks for signing in', !unseen.ok && unseen.carried !== 'tok-A' && v4.signIn.signedIn === false, { unseen, signIn: v4.signIn });
+
+  run("UPDATE users SET source = 'removed', roles_json = '[]' WHERE id IN (?, ?)", hamda, latifa);
+  await as(ADMIN, 'POST', `/api/integrations/servers/${id}/signout`, {});
+}
 
 // 6. Every request and redirect is checked against the network rule.
 let blocked = '';

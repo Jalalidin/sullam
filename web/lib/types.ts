@@ -23,7 +23,7 @@ export interface Me {
   workspace?: { kind: 'personal' | 'team'; desks?: number; apps?: number };
   authMode: 'demo' | 'oidc' | 'both' | 'password';
   /** How people sign in here: pick a sample person (demo), email and password, single sign-on. */
-  signIn?: { personas: boolean; password: boolean };
+  signIn?: { personas: boolean; password: boolean; sso?: boolean };
   /** True only on a demonstration installation (sample people and data). Demo-only controls hide when false. */
   demo?: boolean;
   /** True until the first administrator has been created. */
@@ -31,6 +31,8 @@ export interface Me {
   /** First run on a server other computers can reach: the setup code from the server log is asked for. */
   setupCode?: boolean;
   hasPassword?: boolean;
+  /** This person's account is linked to a single sign-on account. */
+  ssoLinked?: boolean;
   /** Signed in with a temporary password an administrator set: a new one must be chosen first. */
   mustChangePassword?: boolean;
   desktop?: boolean;

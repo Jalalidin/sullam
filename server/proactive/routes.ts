@@ -143,13 +143,7 @@ proactiveRouter.patch(
       patch.budget = n;
       said.push(`set the push budget to ${n} a day`);
     }
-    if (b.quiet !== undefined) {
-      const from = String(b.quiet?.from || '');
-      const to = String(b.quiet?.to || '');
-      if (!HHMM.test(from) || !HHMM.test(to)) bad('Quiet hours are two times like 20:00 and 07:00.');
-      patch.quiet = { from, to };
-      said.push(`set quiet hours to ${from}–${to}`);
-    }
+    // Quiet hours are each person's own now (Settings → Reaching you); a desk setting would do nothing.
     if (b.briefing !== undefined) {
       const t = String(b.briefing);
       if (!HHMM.test(t)) bad('The briefing time looks like 07:30.');

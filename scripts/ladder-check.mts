@@ -203,5 +203,52 @@ const states = (v: any) => Object.fromEntries((v.ladder || []).map((r: any) => [
   check('and that is recorded', /less access from single sign-on/.test(ssoLine?.summary || '') && /1 "Always allow" choice was taken back/.test(ssoLine?.summary || ''), ssoLine);
 }
 
+// A connector's "Always allow" belongs to that server (#130): a new name keeps it; a new address, or removing the
+// server, takes it back and says from how many people; a new server with the old name starts with none.
+{
+  const { getSetting, setSetting, get } = await import('../server/db.ts');
+  const { setServerState, getServer } = await import('../server/integrations/store.ts');
+  const { localToolName, refreshServer } = await import('../server/integrations/mcpClient.ts');
+  const ADMIN = 'u_aisha';
+  const grants = (u: string) => getSetting<string[]>(`tools.always.${u}`, []);
+  const lastLine = (action: string, subject: string) => get<any>('SELECT summary, data_json FROM ledger WHERE action = ? AND subject = ? ORDER BY rowid DESC LIMIT 1', action, subject);
+  const connect = (id: string) => {
+    setServerState(id, { enabled: true, tools: [{ name: 'find_case', description: 'Finds a case file.', inputSchema: { type: 'object', properties: {} } } as any] });
+    refreshServer(id);
+    return localToolName(getServer(id)!, 'find_case');
+  };
+  const add = await raw(ADMIN, 'POST', '/api/integrations/servers', { name: 'Case files', url: 'https://cases.example.com/mcp', riskDefault: 'write' });
+  const id = add.body.server.id;
+  let tool = connect(id);
+  const give = () => {
+    setSetting(`tools.always.${ME}`, [alwaysKey(tool), 'run_code']);
+    setSetting(`tools.always.${OTHER}`, [alwaysKey(tool)]);
+  };
+  give();
+  check('(two people chose "Always allow" on the connector’s tool)', isAlwaysAllowed(ME, tool) && isAlwaysAllowed(OTHER, tool));
+
+  const renamed = await raw(ADMIN, 'PUT', `/api/integrations/servers/${id}`, { name: 'Case records', url: 'https://cases.example.com/mcp' });
+  tool = connect(id);
+  check('a new name for the server keeps their "Always allow"', renamed.status === 200 && !renamed.body.grantsTakenFrom && isAlwaysAllowed(ME, tool) && isAlwaysAllowed(OTHER, tool), { body: renamed.body, me: grants(ME), tool });
+
+  const moved = await raw(ADMIN, 'PUT', `/api/integrations/servers/${id}`, { name: 'Case records', url: 'https://cases-new.example.net/mcp' });
+  tool = connect(id);
+  check('a new address takes it back, and the answer says from how many people', moved.status === 200 && moved.body.grantsTakenFrom === 2 && !isAlwaysAllowed(ME, tool) && !isAlwaysAllowed(OTHER, tool), { body: moved.body, me: grants(ME) });
+  check('…their other choices stay', grants(ME).includes('run_code'), grants(ME));
+  const movedLine = lastLine('integrations.mcp_server.updated', id);
+  check('…and the record says the address changed and how many will be asked again', /new address/.test(movedLine?.summary || '') && /from 2 people/.test(movedLine?.summary || '') && JSON.parse(movedLine?.data_json || '{}').grantsTakenFrom === 2, movedLine);
+
+  give();
+  const gone = await raw(ADMIN, 'DELETE', `/api/integrations/servers/${id}`);
+  check('removing the server takes back the "Always allow" on its tools, and says from how many people', gone.status === 200 && gone.body.grantsTakenFrom === 2 && !grants(ME).some((g) => g.includes(id)) && !grants(OTHER).some((g) => g.includes(id)), { body: gone.body, me: grants(ME), other: grants(OTHER) });
+  const goneLine = lastLine('integrations.mcp_server.removed', id);
+  check('…and the record says so', /from 2 people/.test(goneLine?.summary || ''), goneLine);
+
+  const again = await raw(ADMIN, 'POST', '/api/integrations/servers', { name: 'Case records', url: 'https://cases-new.example.net/mcp', riskDefault: 'write' });
+  const tool2 = connect(again.body.server.id);
+  setSetting(`tools.always.${ME}`, [`mcp:${id}:find_case`, 'run_code']);
+  check('a new server with the same name and address starts with no "Always allow": its tools ask', again.status === 200 && tool2 === tool && !isAlwaysAllowed(ME, tool2), { tool, tool2, me: grants(ME) });
+}
+
 console.log(failures ? `\n${failures} ladder check(s) failed` : '\nAll ladder checks passed');
 process.exit(failures ? 1 : 0);

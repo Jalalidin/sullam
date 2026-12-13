@@ -99,7 +99,9 @@ export function LedgerPage({ route }: { route: Route }) {
   if (deskId) params.set('desk', deskId);
   if (term) params.set('q', term);
   const list = useApi<{ entries: Entry[]; scope: 'all' | 'mine'; canExport: boolean }>(`ledger?${params}`, [action, deskId, term]);
-  const verify = useApi<Verify>('ledger/verify');
+  // The chain is checked for those who read the whole record (auditors and administrators).
+  const wholeRecord = list.data?.scope === 'all';
+  const verify = useApi<Verify>(wholeRecord ? 'ledger/verify' : null, [wholeRecord]);
   const desks = useApi<{ desks: { id: string; name: any }[] }>('desks');
   useEffect(() => {
     setOlder([]);
@@ -108,13 +110,15 @@ export function LedgerPage({ route }: { route: Route }) {
 
   // New entries slide in at the top; the chain check follows.
   const timer = useRef<any>(null);
-  useEvents(['ledger', 'global'], (ev) => {
+  // Readers of the whole record hear every entry; everyone else, the entries about them.
+  const meId = useSession().me?.user?.id;
+  useEvents(['ledger', `user:${meId}`], (ev) => {
     if (ev.type !== 'ledger.appended') return;
     clearTimeout(timer.current);
     timer.current = setTimeout(async () => {
       const before = new Set((list.data?.entries || []).map((e) => e.seq));
       await list.reload(true);
-      verify.reload(true);
+      if (wholeRecord) verify.reload(true);
       setFresh((f) => new Set([...f, ...(ev.data?.seq && !before.has(ev.data.seq) ? [ev.data.seq] : [])]));
     }, 400);
   });
@@ -135,9 +139,14 @@ export function LedgerPage({ route }: { route: Route }) {
     }
   };
 
+  // Again from the first entry: the server checks it a part at a time, one check at a time.
   const recheck = async () => {
     setVerifying(true);
-    await verify.reload(true);
+    try {
+      verify.setData(await api<Verify>('ledger/verify?full=1'));
+    } catch {
+      await verify.reload(true);
+    }
     setTimeout(() => setVerifying(false), 500);
   };
 
@@ -182,6 +191,7 @@ export function LedgerPage({ route }: { route: Route }) {
         }
       />
 
+      {wholeRecord && (
       <div className={cx('ledger-chain', v && (v.ok ? 'ok' : 'broken'))}>
         <div className="ledger-chain-links" aria-hidden>
           {Array.from({ length: 5 }).map((_, i) => (
@@ -219,6 +229,7 @@ export function LedgerPage({ route }: { route: Route }) {
           {t('Check again', 'تحقق مجددًا')}
         </button>
       </div>
+      )}
 
       {list.data?.scope === 'mine' && (
         <div className="ledger-scope small">

@@ -12,6 +12,19 @@ CREATE TABLE oidc_states (state TEXT PRIMARY KEY, verifier TEXT NOT NULL, nonce 
 `,
 );
 
+// A sign-in started by someone already signed in with their password, to link their single sign-on account to
+// the account they are in (identity.ts): who, and on which session, so the return links nothing else.
+registerMigration(
+  '313_oidc_states_link',
+  `
+ALTER TABLE oidc_states ADD COLUMN link_user TEXT;
+ALTER TABLE oidc_states ADD COLUMN link_session TEXT;
+`,
+);
+// Sessions are now kept by their hash (auth.ts sessionKey): a link started before names one by its old id, and
+// is started again.
+registerMigration('319_oidc_states_link_rehashed', 'DELETE FROM oidc_states WHERE link_session IS NOT NULL;');
+
 // Incidents (#287, server/admin/incidents.ts): one row each, with its clock, checklist, the facts for the notice,
 // the reminders it set and its scoping results. What was done about it is in the ledger (subject: the incident's
 // id), not here, so the record of it cannot be changed afterwards.
