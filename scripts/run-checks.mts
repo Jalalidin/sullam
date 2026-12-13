@@ -89,6 +89,7 @@ const STEPS: Step[] = [
   check('reach-check'),
   check('usage-check'),
   check('voice-check'),
+  check('voice-egress-check'),
   check('voice-ready-check'),
   check('acp-check'),
   check('phone-check'),

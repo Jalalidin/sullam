@@ -36,8 +36,9 @@ interface VoiceSettings {
   /** The engine a call started now would use; null when none is set up. */
   active: 'xai' | 'gemini' | 'local' | null;
   canEdit: boolean;
-  xai: { available: boolean; connection: string | null; voices: string[] };
-  gemini: { available: boolean; connection: string | null; voices: string[] };
+  /** blocked: Sullam is set to call only addresses inside its network, so this cloud voice is not used. */
+  xai: { available: boolean; blocked?: boolean; connection: string | null; voices: string[] };
+  gemini: { available: boolean; blocked?: boolean; connection: string | null; voices: string[] };
   local: {
     available: boolean;
     speech: 'system' | 'page';
@@ -149,6 +150,10 @@ function VoiceCard({ voice }: { voice: ReturnType<typeof useApi<VoiceSettings>> 
             ? t('Calls use the basic voice on this computer: its speech model and the Mac’s own voice. Nothing you say leaves it.', 'تستخدم المكالمات الصوت الأساسي على هذا الحاسوب: نموذج الكلام فيه وصوت الماك نفسه. لا يغادره شيء مما تقول.')
             : v.engine === 'local'
               ? t('The speech model on this computer is switched off.', 'نموذج الكلام على هذا الحاسوب متوقف.')
+              : (v.engine === 'gemini' || v.engine === 'xai') && v[v.engine].blocked
+                ? t('Sullam is set to call only addresses inside your network, so this voice cannot be used here. Choose Automatic or On this computer.', 'سُلّم مضبوط على ألا يتصل إلا بعناوين داخل شبكتك، لذلك لا يمكن استخدام هذا الصوت هنا. اختر «تلقائي» أو «على هذا الحاسوب».')
+              : v.engine === 'auto' && v.xai.blocked && v.gemini.blocked
+                ? t('A call needs a voice: download the free voice for this computer below.', 'تحتاج المكالمة إلى صوت: نزّل الصوت المجاني لهذا الحاسوب أدناه.')
               : v.engine === 'gemini'
                 ? t('A call needs a Gemini key.', 'تحتاج المكالمة إلى مفتاح Gemini.')
                 : v.engine === 'auto'
@@ -157,6 +162,7 @@ function VoiceCard({ voice }: { voice: ReturnType<typeof useApi<VoiceSettings>> 
   const fix =
     v.active === null &&
     v.engine !== 'auto' &&
+    !(v.engine !== 'local' && v[v.engine].blocked) &&
     (v.engine === 'local' ? (
       <Link to="/settings/reading">{t('Turn it on', 'شغّله')}</Link>
     ) : (
@@ -357,7 +363,7 @@ function VoiceCard({ voice }: { voice: ReturnType<typeof useApi<VoiceSettings>> 
           <b>{t('Voice typing', 'الكتابة بالصوت')}</b>
           <span>
             {typing}{' '}
-            {v.dictation === 'auto' && !v.xai.available && <Link to="/settings/models?add=1">{t('Add a key', 'أضف مفتاحًا')}</Link>}
+            {v.dictation === 'auto' && !v.xai.available && !v.xai.blocked && <Link to="/settings/models?add=1">{t('Add a key', 'أضف مفتاحًا')}</Link>}
           </span>
         </div>
         <select className="select" value={v.dictation} onChange={(e) => void set({ dictation: e.target.value as VoiceSettings['dictation'] })} aria-label={t('Voice typing', 'الكتابة بالصوت')}>
@@ -390,10 +396,10 @@ function WaysCard({ v }: { v: VoiceSettings | null | undefined }) {
         <div className="set-txt">
           <b>{name}</b>
           <span>
-            {about} {c.available ? t(`Connected through ${c.connection}.`, `متصل عبر ${c.connection}.`) : null}
+            {about} {c.available ? t(`Connected through ${c.connection}.`, `متصل عبر ${c.connection}.`) : c.blocked ? t('Not available: Sullam is set to call only addresses inside your network.', 'غير متاح: سُلّم مضبوط على ألا يتصل إلا بعناوين داخل شبكتك.') : null}
           </span>
         </div>
-        {!c.available && !onPhone() && (
+        {!c.available && !c.blocked && !onPhone() && (
           <div className="row wrap justify-end set-keys">
             <a className="btn sm" href={keySite} target="_blank" rel="noopener noreferrer">
               <Icon name="external-link" size={14} />
