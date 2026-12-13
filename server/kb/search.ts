@@ -437,6 +437,32 @@ export function relevant(h: Hit) {
   return (h.coverage ?? 1) >= MIN_COVERAGE || strongMeaning;
 }
 
+/**
+ * The passages the agent is shown, from relevant passages in their ranked order: at most `perDoc` from
+ * one document while others have places to fill, then, when places are left, more from the documents that
+ * have them, so a question about one long regulation gets k of its articles rather than two. The Library
+ * screen keeps its own 3 per document: there a person scans a list of documents, here the model needs
+ * the passages. `left` counts, per document, the relevant passages that did not get a place.
+ */
+export function pickPassages(hits: Hit[], k: number, perDoc = 2): { hits: Hit[]; left: Map<string, number> } {
+  const chosen = new Set<Hit>();
+  const count = new Map<string, number>();
+  for (const h of hits) {
+    if (chosen.size >= k) break;
+    const c = count.get(h.doc.id) || 0;
+    if (c >= perDoc) continue;
+    count.set(h.doc.id, c + 1);
+    chosen.add(h);
+  }
+  for (const h of hits) {
+    if (chosen.size >= k) break;
+    chosen.add(h);
+  }
+  const left = new Map<string, number>();
+  for (const h of hits) if (!chosen.has(h)) left.set(h.doc.id, (left.get(h.doc.id) || 0) + 1);
+  return { hits: hits.filter((h) => chosen.has(h)), left };
+}
+
 /** Image search: captions and tags through the same hybrid path, plus SigLIP when installed. */
 export async function searchImages(user: User, q: string, o: SearchOpts = {}): Promise<SearchRun> {
   const run = await search(user, q, { ...o, kinds: ['image'], perDoc: 1, k: o.k || 12 });

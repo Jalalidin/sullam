@@ -49,7 +49,8 @@ Code: `server/kb/*` (server) and `web/pages/library/*` (screens at `#/library` a
 4. **Fusion.** Weighted reciprocal rank fusion with K = 60. With the built-in embedding the
    meaning list counts 0.6; with a real model it counts 1. Scores are scaled so a passage that
    is first in both lists scores 1.
-   - At most 3 passages per document.
+   - At most 3 passages per document on the Library screen (the agent's search differs: see
+     Agent tools below).
    - "How many" questions (كم, عدد) give table rows a small lift, shown in the "why" popover.
 5. **Why this result.** Each hit reports its BM25 score and rank, vector score and rank, fused
    rank, the words matched and coverage. Coverage is the IDF-weighted share of the question
@@ -69,8 +70,11 @@ Code: `reading.ts` (settings and what is installed), `ocr.ts`, `transcribe.ts`, 
 - **When.** Files are read once, when they are added to the Library or attached to a chat, and the
   result is stored with the document (`meta.ocr`, `meta.speech`): engine, how it ran (`builtin` or
   `model`), pages read, confidence, low-confidence pages, pages not read, time taken.
-- **Scans.** A PDF page with almost no text of its own is rendered and recognised; pages that
-  have text are used as they are, so a mixed PDF only pays for its scanned pages. Photos of
+- **Scans.** A PDF page with almost no text of its own is rendered and recognised, and so is a
+  page where one image covers most of the page and only a line or two of real text sits on top
+  (a footer, a stamped reference number); that line is kept beside what was recognised, and the
+  page is listed in `meta.ocr.stamped`. Pages that have text are used as they are, so a mixed PDF
+  only pays for its scanned pages. Photos of
   documents and screenshots go through the same engine. Pages below 60% confidence are flagged. At most `maxPages` pages per document
   (default 30) are recognised; the rest are listed as not read.
 - **Recordings.** MP3, WAV, M4A, AAC, OGG, Opus, FLAC, WMA, AMR, MP4, MOV, WebM, MKV, AVI, WMV and
@@ -132,6 +136,14 @@ Put a Transformers.js (ONNX) model folder under `config.modelsDir/<Hugging Face 
 - `search_knowledge {query, k?, collection?, as_of?}`: finds passages and cites each one, with a
   link to `#/library/doc/<id>?chunk=<chunkId>`. It also records the most sensitive classification
   it touched. If nothing covers the question, it returns nothing and logs a gap.
+  - The model gets each passage whole, up to 1,600 characters (less each when more are shown, 12,000
+    in all). Of a longer passage it gets the part around the matching words, cut at a sentence or row
+    end, and a note naming the `read_source` call for the rest. The citation snippet is that part too.
+  - Places: `k` passages (default 6, at most 12), at most 2 from one document while other documents
+    also match, then more from a document that has them. The Library screen keeps 3 per document,
+    because there a person scans a list of documents.
+  - The result says how many matching passages were not shown, and how many more passages of a shown
+    document match fewer of the question's words.
 - `read_source {doc_id, section?}`: reads a whole document, a section (`4.2`, `§4.2`) or a
   moment (`00:12:31`), with citations.
 - `search_images {query}`: finds images by caption, tags or picture.

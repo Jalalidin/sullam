@@ -9,6 +9,9 @@
 //   notes, the lists, search and the live stream) opens only when the reader's clearance covers what it read,
 //   for a desk member, someone in the desk's group, an auditor, an approver and an administrator alike, and an
 //   opening that is allowed is written to the activity record.
+// - another person's conversation (its page, side chats, files, a file in it, its live stream) opens only for an
+//   administrator whose clearance covers what it holds, never one brought in from an export, and an opening that
+//   is allowed is written to the activity record (#14).
 // Usage: SULLAM_DEMO_FAST=1 node --import tsx scripts/clearance-check.mts
 import { bootKit } from './kit.mts';
 
@@ -250,6 +253,129 @@ const open = async (user: string, topics: string) => {
     check('an administrator cleared for it sees them all', jobsOf(top).has(jobs.internal) && jobsOf(top).has(jobs.confidential) && jobsOf(top).has(jobs.secret));
     const mine = await raw('u_approve_low', 'GET', '/api/approvals?status=pending');
     check('a step waiting for a person is still on that person’s own list', (mine.body?.approvals || []).length === 3, mine.body?.approvals?.length);
+  }
+}
+
+// ---- conversations that are not one's own (#14) ---------------------------------------------------------------
+{
+  const A = await import('../server/attachments/store.ts');
+  const KHALID = 'u_khalid';
+  const MARK = 'heron-quartz';
+  const rank = ['internal', 'confidential', 'secret'];
+  // The same administrators as above (made there): cleared to Internal, Confidential and Secret.
+  const ADMINS: [string, number][] = [['u_admin_low', 0], ['u_admin_mid', 1], [AISHA, 2]];
+  const threads: Record<string, string> = {};
+  const atts: Record<string, string> = {};
+  const attachment = (threadId: string, messageId: string, cls: string) => {
+    const a = A.insertAttachment({ user_id: KHALID, kind: 'text', name: `Notes on ${MARK}`, ext: '.txt', mime: 'text/plain', size: 40, sha256: `sha-${threadId}-${cls}`, path: null, url: null, final_url: null, title: null, doc_kind: 'text', chunks: [{ label: 'Part 1', text: `The notes on ${MARK}.` }], meta: null, classification: cls, library_doc: null } as any);
+    A.linkAttachment(a.id, threadId, messageId);
+    return a.id;
+  };
+  for (const c of rank) {
+    const t = S.createThread(KHALID, `Talk about ${MARK} (${c})`);
+    const j = S.insertJob({ user_id: KHALID, thread_id: t.id, title: 'Work', prompt: `Ask about ${MARK}`, origin: 'chat', rung: 'draft', data_class: c } as any);
+    S.updateJob(j.id, { status: 'done', final_text: `The answer about ${MARK}.` });
+    const q = S.addMessage({ threadId: t.id, role: 'user', content: `What about ${MARK}?`, jobId: j.id });
+    S.addMessage({ threadId: t.id, role: 'assistant', content: `The answer about ${MARK}.`, jobId: j.id });
+    threads[c] = t.id;
+    atts[c] = attachment(t.id, q.id, 'internal');
+  }
+  const ROUTES = (c: string) => [`/api/threads/${threads[c]}`, `/api/threads/${threads[c]}/sides`, `/api/threads/${threads[c]}/files`];
+  const viewedBy = (who: string, id: string) => all<any>("SELECT * FROM ledger WHERE action = 'thread.viewed' AND actor = ? AND subject = ?", who, id);
+
+  {
+    const got = await Promise.all(rank.flatMap((c) => [...ROUTES(c), `/api/attachments/${atts[c]}`].map((p) => raw(KHALID, 'GET', p))));
+    check('the owner opens their own conversations, and the files in them, at every class', got.every((r) => r.status === 200), got.map((r) => r.status));
+    check('and the owner reading them is not recorded', rank.every((c) => !viewedBy(KHALID, threads[c]).length));
+  }
+
+  for (const [id, clearedTo] of ADMINS) {
+    const label = `an administrator cleared to ${rank[clearedTo]}`;
+    // The live stream first: following a conversation is a reading of it too.
+    const live = await open(id, rank.map((c) => `thread:${threads[c]}`).join(','));
+    check(`${label}: the live stream takes only the conversations they may read`, rank.every((c, n) => live.topics().includes(`thread:${threads[c]}`) === n <= clearedTo), live.topics());
+    await live.close();
+    check(`${label}: following one live is written to the activity record`, rank.every((c, n) => viewedBy(id, threads[c]).length === (n <= clearedTo ? 1 : 0)), rank.map((c) => viewedBy(id, threads[c]).length));
+    for (const [n, c] of rank.entries()) {
+      const res = await Promise.all(ROUTES(c).map((p) => raw(id, 'GET', p)));
+      const att = await raw(id, 'GET', `/api/attachments/${atts[c]}`);
+      if (n <= clearedTo) {
+        check(`${label} opens a ${c} conversation, its side chats, its files and a file in it`, res.every((r) => r.status === 200) && att.status === 200, [...res.map((r) => r.status), att.status]);
+        const lines = viewedBy(id, threads[c]);
+        check(`${label}: the reading is one line in the activity record, naming whose and the class, never the title or what was said`, lines.length === 1 && !JSON.stringify(lines).includes(MARK) && lines[0].summary.includes(getUserById(KHALID)!.name) && lines[0].summary.includes(c[0].toUpperCase() + c.slice(1)), lines);
+      } else {
+        check(`${label} is refused a ${c} conversation on every route (403), and the file in it`, res.every((r) => r.status === 403) && att.status === 404, [...res.map((r) => r.status), att.status]);
+        check(`${label} is shown nothing of the ${c} conversation`, [...res, att].every((r) => !r.text.includes(MARK)), [...res, att].find((r) => r.text.includes(MARK))?.text.slice(0, 200));
+        check(`${label}: nothing is recorded as read`, !viewedBy(id, threads[c]).length);
+      }
+    }
+  }
+
+  // Changing or removing a file in someone else's conversation is refused, and is not written down as a reading.
+  {
+    const t = S.createThread(KHALID, 'Untouched');
+    const m = S.addMessage({ threadId: t.id, role: 'user', content: 'Hello' });
+    const att = attachment(t.id, m.id, 'internal');
+    const tries = await Promise.all([raw(AISHA, 'DELETE', `/api/attachments/${att}`), raw(AISHA, 'PATCH', `/api/attachments/${att}`, { classification: 'public' }), raw(AISHA, 'POST', `/api/attachments/${att}/to-library`, {})]);
+    check('an administrator cannot change or remove a file in another person’s conversation', tries.every((r) => r.status === 403 || r.status === 404) && !!A.getAttachment(att), tries.map((r) => r.status));
+    check('and trying is not recorded as reading the conversation', !viewedBy(AISHA, t.id).length);
+  }
+
+  // A file above the administrator's clearance stays closed in a conversation they may read.
+  {
+    const t = S.createThread(KHALID, 'A plain talk');
+    const m = S.addMessage({ threadId: t.id, role: 'user', content: 'See the file' });
+    const att = attachment(t.id, m.id, 'secret');
+    const r = await raw('u_admin_mid', 'GET', `/api/attachments/${att}`);
+    check('a Secret file in a conversation an administrator cleared to Confidential may read is not opened', r.status === 404 && !r.text.includes(MARK), r.status);
+  }
+
+  // A branch cut before the sensitive answer is Internal, but does not name the conversation it came from.
+  {
+    const t = S.createThread(KHALID, `Parent about ${MARK}`);
+    const j1 = S.insertJob({ user_id: KHALID, thread_id: t.id, title: 'Work', prompt: 'First', origin: 'chat', rung: 'draft', data_class: 'internal' } as any);
+    S.addMessage({ threadId: t.id, role: 'user', content: 'First', jobId: j1.id });
+    const a1 = S.addMessage({ threadId: t.id, role: 'assistant', content: 'First answer', jobId: j1.id });
+    S.insertJob({ user_id: KHALID, thread_id: t.id, title: 'Work', prompt: 'Second', origin: 'chat', rung: 'draft', data_class: 'secret' } as any);
+    const early = S.createThread(KHALID, 'A branch', null, { kind: 'branch', parentId: t.id, branchSeq: a1.seq });
+    S.copyMessages(t.id, early.id, a1.seq);
+    const r = await raw('u_admin_low', 'GET', `/api/threads/${early.id}`);
+    check('an administrator cleared to Internal opens an Internal branch of a Secret conversation without its parent', r.status === 200 && r.body?.parent === null && !r.text.includes(MARK), { status: r.status, parent: r.body?.parent });
+    const top = await raw(AISHA, 'GET', `/api/threads/${early.id}`);
+    check('one cleared for the parent sees which conversation it came from', top.body?.parent?.id === t.id, top.body?.parent);
+  }
+
+  // Nobody else opens it, whatever their clearance: an auditor, a colleague.
+  {
+    const res = await Promise.all(['u_omar', NOURA].flatMap((id) => ROUTES('internal').map((p) => raw(id, 'GET', p))));
+    check('someone who is not an administrator gets "not found"', res.every((r) => r.status === 404) && !viewedBy('u_omar', threads.internal).length && !viewedBy(NOURA, threads.internal).length, res.map((r) => r.status));
+  }
+
+  // A conversation brought in from another assistant's export stays its owner's alone.
+  {
+    const t = S.createThread(KHALID, 'Brought in');
+    run("UPDATE threads SET imported_from = 'chatgpt' WHERE id = ?", t.id);
+    const res = await Promise.all([`/api/threads/${t.id}`, `/api/threads/${t.id}/files`].map((p) => raw(AISHA, 'GET', p)));
+    check('an imported conversation is "not found" for an administrator cleared to Secret, and not recorded', res.every((r) => r.status === 404) && !viewedBy(AISHA, t.id).length, res.map((r) => r.status));
+  }
+
+  // A conversation that rises above a listener's clearance while they follow it: nothing more of it is sent.
+  {
+    const t = S.createThread(KHALID, 'Talk that rises');
+    S.insertJob({ user_id: KHALID, thread_id: t.id, title: 'Work', prompt: 'Work', origin: 'chat', rung: 'draft', data_class: 'internal' } as any);
+    const follower = await open('u_admin_low', `thread:${t.id}`);
+    const owner = await open(KHALID, `thread:${t.id}`);
+    check('an administrator cleared to Internal follows an Internal conversation', follower.topics().includes(`thread:${t.id}`));
+    publish(`thread:${t.id}`, 'message', { n: 1, words: 'while it was internal' });
+    await follower.read((s) => /"n":1/.test(s));
+    S.raiseThreadClass(t.id, 'secret');
+    publish(`thread:${t.id}`, 'message', { n: 2, words: 'after it rose' });
+    await owner.read((s) => /"n":2/.test(s));
+    await follower.read((s) => /"n":2/.test(s), 600);
+    check('what was sent before the conversation rose arrived', /while it was internal/.test(follower.text()));
+    check('once it rises above their clearance, nothing more of it is sent; its owner hears it', !/after it rose/.test(follower.text()) && /after it rose/.test(owner.text()), follower.text().slice(-300));
+    await follower.close();
+    await owner.close();
   }
 }
 

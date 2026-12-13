@@ -356,7 +356,8 @@ function passages(content: string): Passage[] {
   const out: Passage[] = [];
   for (const line of content.split('\n')) {
     const m = line.match(/^\[(\d+)\]\s+(.+?)\s+—\s+(.+)$/);
-    if (m) out.push({ n: Number(m[1]), title: m[2], text: m[3] });
+    // A cut passage ends with a note to the model on reading the rest: not the document's words, so never quoted.
+    if (m) out.push({ n: Number(m[1]), title: m[2], text: m[3].replace(/\s*\(passage continues; read all of it with read_source[^\n]*\)$/, '') });
   }
   return out;
 }

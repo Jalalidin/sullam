@@ -179,7 +179,7 @@ router.get('/:id/table', async (c) => {
 
 router.patch('/:id', async (c) => {
   const u = c.get('user');
-  const a = S.attachmentFor(u, c.req.param('id'));
+  const a = S.attachmentFor(u, c.req.param('id'), { read: false });
   if (!a || a.user_id !== u.id) return missing(c);
   const b = await c.req.json().catch(() => ({}));
   if (!(DATA_CLASSES as string[]).includes(b.classification)) return c.json({ error: `classification must be one of ${DATA_CLASSES.join(', ')}` }, 400);
@@ -192,7 +192,7 @@ router.patch('/:id', async (c) => {
 
 router.delete('/:id', (c) => {
   const u = c.get('user');
-  const a = S.attachmentFor(u, c.req.param('id'));
+  const a = S.attachmentFor(u, c.req.param('id'), { read: false });
   if (!a) return missing(c);
   try {
     S.removeAttachment(u, a);
@@ -205,7 +205,7 @@ router.delete('/:id', (c) => {
 /** Files an attachment into the Library so others can find it (with the access the person chooses). */
 router.post('/:id/to-library', async (c) => {
   const u = c.get('user');
-  const a = S.attachmentFor(u, c.req.param('id'));
+  const a = S.attachmentFor(u, c.req.param('id'), { read: false });
   if (!a || a.user_id !== u.id) return missing(c);
   if (a.kind === 'library') return c.json({ error: 'This is already in the Library.' }, 400);
   if (!canUpload(u)) return c.json({ error: 'Your role cannot add documents to the library.' }, 403);

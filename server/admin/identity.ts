@@ -2,6 +2,7 @@
 // ID token checked against the issuer's published keys (jose). People are matched by
 // issuer+subject, then by verified email; otherwise created when the admin allows it.
 // Group-to-role rules give new SSO users their roles and clearance.
+import { clearGrants, narrowed } from '../agent/always.ts';
 import { plainError } from '../errors.ts';
 import crypto from 'node:crypto';
 import { Hono, type Context } from 'hono';
@@ -439,12 +440,18 @@ export function matchUser(cfg: OidcConfig, iss: string, sub: string, claims: any
       const sets = ['name = ?', 'last_seen = ?'];
       const args: any[] = [displayName(claims), now()];
       if (email) sets.push('email = ?'), args.push(email);
+      let lessAccess = false;
       if (cfg.syncRoles) {
         sets.push('roles_json = ?', 'groups_json = ?', 'clearance = ?');
         const keepAdmin = P<string[]>(row.roles_json, []).includes('admin') && !mapped.roles.includes('admin') && lastAdmin(row.id);
-        args.push(J(keepAdmin ? [...mapped.roles, 'admin'] : mapped.roles), J(groups), mapped.clearance);
+        const roles = keepAdmin ? [...mapped.roles, 'admin'] : mapped.roles;
+        args.push(J(roles), J(groups), mapped.clearance);
+        lessAccess = narrowed({ roles: P<string[]>(row.roles_json, []), clearance: row.clearance }, { roles, clearance: mapped.clearance });
       }
       run(`UPDATE users SET ${sets.join(', ')} WHERE id = ?`, ...args, row.id);
+      // The identity provider gave less access than before: the "Always allow" choices given with more go (#434).
+      const grants = lessAccess ? clearGrants(row.id) : 0;
+      if (grants) record({ actor: 'system', actorType: 'system', action: 'tools.always.cleared', subject: row.id, summary: `${row.name} signed in with less access from single sign-on, so their ${grants} "Always allow" ${grants === 1 ? 'choice was' : 'choices were'} taken back.`, data: { grants } });
     }
     return getUserById(row.id)!;
   }

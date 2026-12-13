@@ -7,6 +7,7 @@ import { config, DATA_CLASSES, classRank, type DataClass } from '../config.ts';
 import { getUserById, newApiToken, requirePerm, type AppEnv } from '../auth.ts';
 import { RUNG_LABEL, type Risk } from '../policy.ts';
 import { record } from '../ledger.ts';
+import { dropGrantsFor } from '../agent/always.ts';
 import { publish } from '../events.ts';
 import { FriendlyError } from '../providers/http.ts';
 import { egressCheck } from './egress.ts';
@@ -248,9 +249,14 @@ export function integrationRoutes() {
       if (!prev) return c.json({ error: 'No such server.' }, 404);
       const s = readServer(await json(c), prev);
       const saved = saveServer({ id: prev.id, ...s });
+      // A risk raised takes away the "Always allow" people gave its tools at the lower one (#434): they are
+      // asked again, and a tool now rated "sends outside" asks every time.
+      const raised = RISKS.indexOf(saved.riskDefault || 'external') > RISKS.indexOf(prev.riskDefault || 'external');
+      const people = raised ? dropGrantsFor([...prev.tools, ...saved.tools].flatMap((t) => [localToolName(prev, t.name), localToolName(saved, t.name)])) : [];
       refreshServer(saved.id);
-      changed(c.get('user').id, 'integrations.mcp_server.updated', saved.id, `Updated ${saved.transport === 'stdio' ? 'connector' : 'outside MCP server'} ${saved.name}${s.token ? ' (new token)' : ''}.`, { url: saved.url || undefined, command: saved.transport === 'stdio' ? serverView(saved).command : undefined, env: saved.envNames, riskDefault: saved.riskDefault });
-      return c.json({ server: serverView(getServer(saved.id)!) });
+      const gone = people.length ? ` Took back "Always allow" on its tools from ${people.length} ${people.length === 1 ? 'person' : 'people'}.` : '';
+      changed(c.get('user').id, 'integrations.mcp_server.updated', saved.id, `Updated ${saved.transport === 'stdio' ? 'connector' : 'outside MCP server'} ${saved.name}${s.token ? ' (new token)' : ''}${raised ? ` (risk ${prev.riskDefault} → ${saved.riskDefault})` : ''}.${gone}`, { url: saved.url || undefined, command: saved.transport === 'stdio' ? serverView(saved).command : undefined, env: saved.envNames, riskDefault: saved.riskDefault, ...(raised ? { riskBefore: prev.riskDefault, grantsTakenFrom: people.length } : {}) });
+      return c.json({ server: serverView(getServer(saved.id)!), grantsTakenFrom: people.length });
     } catch (e) {
       return fail(c, e);
     }
