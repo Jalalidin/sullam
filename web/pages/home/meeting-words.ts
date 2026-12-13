@@ -51,3 +51,15 @@ export function spokenRequest(text: string, name: string): string | null {
   rest = rest?.trim() || '';
   return rest.split(/\s+/).filter(Boolean).length >= 2 ? rest : null;
 }
+
+/** Where a line was heard: the room's microphone, this computer's sound (an online call), or typed. */
+export type Heard = 'mic' | 'call' | 'typed';
+/**
+ * What a transcript line asks of the assistant, if anything. A request heard while this computer's sound is
+ * shared may be anyone on the call, so it waits for the person to tap before it runs (`tap`).
+ */
+export function askFromLine(text: string, name: string, heard: Heard): { request: string; tap: boolean } | null {
+  if (heard === 'typed') return null;
+  const request = spokenRequest(text, name);
+  return request ? { request, tap: heard === 'call' } : null;
+}

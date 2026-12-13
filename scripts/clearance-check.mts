@@ -382,6 +382,25 @@ const open = async (user: string, topics: string) => {
   check('deleting the conversation removes the question its work logged', del.status === 200 && !all<any>('SELECT 1 FROM kb_gaps WHERE id = ?', asked).length, del.status);
 }
 
+// ---- work linked to a shared record ---------------------------------------------------------------------------
+{
+  const { createRecord } = await import('../server/records.ts');
+  const { record: ledger } = await import('../server/ledger.ts');
+  // A record both may open; Noura's own chat and a task of hers mention it, and her work changed it.
+  const rec = createRecord({ module: 'inquiries', entity: 'inquiry', data: { ref: 'INQ-LINK-0001', subject: 'Market stall permit for the spring fair' } }, { by: NOURA, silent: true } as any);
+  const t = S.createThread(NOURA, 'Private question');
+  const chat = S.insertJob({ user_id: NOURA, thread_id: t.id, title: `Private question about ${rec.id}`, prompt: `Private question about ${rec.id}`, origin: 'chat', rung: 'draft', data_class: 'internal' } as any);
+  const worked = S.insertJob({ user_id: NOURA, thread_id: null, title: 'Updated the permit', prompt: 'Update the permit', origin: 'chat', rung: 'draft', data_class: 'internal' } as any);
+  ledger({ actor: NOURA, actorType: 'agent', action: 'record.updated', subject: rec.id, jobId: worked.id, summary: 'Updated a record' });
+  const sara = await raw(SARA, 'GET', `/api/records/${rec.id}`);
+  const owner = await raw(NOURA, 'GET', `/api/records/${rec.id}`);
+  const ids = (r: any) => (r.body?.jobs || []).map((j: any) => j.id);
+  check('a shared record opens for both', sara.status === 200 && owner.status === 200, [sara.status, owner.status]);
+  check('it lists to someone else none of the work they may not open, mentioned or linked', !ids(sara).includes(chat.id) && !ids(sara).includes(worked.id), sara.body?.jobs);
+  check('… and nothing of it shows (its title or its owner)', !JSON.stringify(sara.body?.jobs || []).includes('Private question'), sara.body?.jobs);
+  check('its owner still sees her own work on it', ids(owner).includes(chat.id) && ids(owner).includes(worked.id), owner.body?.jobs);
+}
+
 // ---- conversations that are not one's own (#14) ---------------------------------------------------------------
 {
   const A = await import('../server/attachments/store.ts');
