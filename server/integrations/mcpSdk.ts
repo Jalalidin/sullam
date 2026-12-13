@@ -14,7 +14,7 @@ import { APP_VERSION } from '../config.ts';
 import type { ToolContext } from '../agent/tools.ts';
 import { approveInTool, askInTool, toolProgress } from '../agent/harness.ts';
 import { FriendlyError, describeError } from '../providers/http.ts';
-import { assertEgress } from './egress.ts';
+import { EgressError, assertEgress } from './egress.ts';
 import { StdioConn } from './stdio.ts';
 import { SullamOAuth, pendingSignIn } from './mcpAuth.ts';
 import { serverEnv, serverToken, type McpServer, type RemoteTool } from './store.ts';
@@ -76,6 +76,16 @@ class PipeTransport implements Transport {
 const said = (conn: StdioConn | null) => (conn?.stderr || '').trim().split('\n').slice(-3).join(' ').replace(/\s+/g, ' ').slice(-300);
 
 /** A plain sentence for what went wrong, naming what a local program printed when it ended. */
+/** An error whose words came from the server: its JSON-RPC error, its HTTP answer, what its program printed. */
+export class ServerSaid extends FriendlyError {}
+
+/** Nothing came back from the server: it could not be reached, or the address was refused before anything went. */
+const NOTHING_CAME = /fetch failed|ECONNREFUSED|ECONNRESET|ENOTFOUND|EAI_AGAIN|EHOSTUNREACH|ENETUNREACH|ETIMEDOUT|EGRESS_BLOCKED|socket hang up|other side closed|certificate|Connection closed|Not connected/i;
+function cameFromServer(e: unknown): boolean {
+  for (let c: any = e, i = 0; c && i < 5; c = c.cause, i++) if (c instanceof EgressError || NOTHING_CAME.test(`${c?.message || ''} ${c?.code || ''}`)) return false;
+  return true;
+}
+
 function explain(e: unknown, server: McpServer, conn: StdioConn | null, waitedMs?: number): FriendlyError {
   if (e instanceof FriendlyError) return e;
   if (conn?.closed && conn.reason) return new FriendlyError(conn.reason);
@@ -85,7 +95,8 @@ function explain(e: unknown, server: McpServer, conn: StdioConn | null, waitedMs
   const m = /^(?:MCP error|Error)?\s*(-?\d+)?:?\s*(.*)$/s.exec(msg);
   const text = describeError(e, server.name);
   const tail = conn ? said(conn) : '';
-  return new FriendlyError(`${text.startsWith(server.name) ? text : `${server.name}: ${m?.[2] || text}`}${tail && !text.includes(tail) ? ` It said: ${tail}` : ''}`);
+  const out = `${text.startsWith(server.name) ? text : `${server.name}: ${m?.[2] || text}`}${tail && !text.includes(tail) ? ` It said: ${tail}` : ''}`;
+  return tail || cameFromServer(e) ? new ServerSaid(out) : new FriendlyError(out);
 }
 
 const authFailed = (e: any) => e instanceof UnauthorizedError || e?.name === 'UnauthorizedError' || e?.status === 401 || e?.code === 401 || /\b401\b|unauthori[sz]ed/i.test(e?.message || '');
