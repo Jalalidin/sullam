@@ -8,6 +8,7 @@ import { getSetting } from '../db.ts';
 import { type AgentBrief, type SkillBrief } from './api.ts';
 import * as S from './store.ts';
 import { underCheck } from './rules.ts';
+import { offLimitsOf } from './outbound.ts';
 import { HELPER_CHARS, hijriToday, lengthLine, localToday, placeLine, memoryResolver, memoryPrepare, projectResolver, type Runtime, live } from './runtime.ts';
 import { catalogueLines, tierSpecs, toolsFor, toSpec } from './toolrun.ts';
 import { plainForPrompt } from './text.ts';
@@ -125,6 +126,7 @@ export function promptParts(rt: Runtime): PromptPart[] {
     ? 'you do the work and report afterwards, without asking the person whether to go ahead. A second check looks at each step that reaches outside before it runs. If it refuses a step, do not try to reach the same result another way: carry on with the rest and list that step as not done. Paying, signing in and deleting for good stay the person’s own: call the tool and they get a card'
     : rungHelp[rt.rung];
   const tools = toolsFor(rt);
+  const offLimits = rt.desk ? [] : offLimitsOf(u.id);
   const part = (label: string, lines: string[]): PromptPart[] => (lines.length ? [{ label, lines }] : []);
   return [
     ...part('identity', [
@@ -165,6 +167,9 @@ export function promptParts(rt: Runtime): PromptPart[] {
     '- Actions that change records or reach outside the organisation are checked by policy and may wait for a person to approve. Never say something was done unless the tool result says so.',
     ]),
     ...part('authority', [`- Your authority for this job is "${RUNG_LABEL[rt.rung].en}": ${authority}.`]),
+    // The person's own off-limits lines, verbatim (round 19, server/agent/outbound.ts). A step that touches one
+    // waits for them whatever the level; this tells the model not to go there at all.
+    ...part('off limits', offLimits.length ? [`- ${u.name} said these are off limits. Do not read, change or send anything they cover; if the request needs it, say so and leave it to them:`, ...offLimits.map((l) => `  - “${l}”`)] : []),
     // The same for the whole conversation unless the person switches, so the instructions stay cacheable.
     ...part('mode', rt.job.origin === 'chat' && rt.job.mandate?.chat ? CHAT_MODE : []),
     ...part(

@@ -495,12 +495,14 @@ function push(f: FindingRow, s: Settings) {
   if (f.severity !== 'high' || !f.audience.length || !deskOn(f.desk_id)) return;
   const since = dayStart();
   for (const id of f.audience) {
-    if (levelFor(id) !== 'all' || delivered(f.id, id, 'push') || pushesSince(id, since) >= s.budget) continue;
+    if (levelFor(id) !== 'all' || delivered(f.id, id, 'push') || delivered(f.id, id, 'bell') || pushesSince(id, since) >= s.budget) continue;
     const u = getUserById(id);
     if (!u || (f.record_id && !getRecordFor(u, f.record_id)) || mutedFor(u, f)) continue;
     const l: Lang = u.locale === 'ar' ? 'ar' : 'en';
-    notify(id, { kind: 'proactive', title: f.title[l], body: f.why[l], href: '#/', push: true, data: { findingId: f.id, checkId: f.check_id } });
-    markDelivered(f.id, id, 'push');
+    const [row] = notify(id, { kind: 'proactive', title: f.title[l], body: f.why[l], href: '#/', push: true, data: { findingId: f.id, checkId: f.check_id } });
+    // Sent or waiting for quiet hours to end: a push, counted in the budget. Kept in the bell only (the
+    // person's day's number was reached): marked so it is not written again, and not counted as a push.
+    markDelivered(f.id, id, row && (row.push || row.held) ? 'push' : 'bell');
   }
 }
 

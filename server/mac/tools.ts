@@ -185,6 +185,7 @@ export function registerMacTools() {
     }),
     mk('calendar', {
       name: 'calendar_remove',
+      undo: () => 'no',
       title: { en: 'Remove a calendar event', ar: 'حذف موعد من التقويم' },
       description: 'Removes an event from the person\'s calendar (id from calendar_events; for a repeating one also occ). Always asks first.',
       parameters: { type: 'object', properties: { id: { type: 'string' }, occ: { type: 'string' }, span: SPAN }, required: ['id'] },
@@ -249,6 +250,7 @@ export function registerMacTools() {
     }),
     mk('reminders', {
       name: 'reminder_remove',
+      undo: () => 'no',
       title: { en: 'Remove a reminder', ar: 'حذف تذكير' },
       description: 'Removes a reminder (id from reminders_list). Always asks first; to finish one, use reminder_change with done instead.',
       parameters: { type: 'object', properties: { id: { type: 'string' } }, required: ['id'] },

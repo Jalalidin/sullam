@@ -1,6 +1,7 @@
 // Settings → Proactivity: what Sullam watches without being asked. How much initiative it takes (Off,
 // Suggest or Autonomous, inside the installation's ceiling), whether it learns, desk by desk; the
-// client's cap (fixed at installation), the daily push budget, quiet hours and briefing time; each watch
+// client's cap (fixed at installation), the daily push budget and briefing time (quiet hours are each
+// person's own, on Settings → Reaching you); each watch
 // with its mode, autonomy and thresholds, a dry run that says what it would raise and what it
 // would keep quiet; "Always do this" grants people gave; and thresholds Sullam suggests raising.
 import { errorText } from '../../lib/errors.ts';
@@ -26,7 +27,6 @@ interface Settings {
   cap: 'suggest' | 'draft';
   capNote: Bi2;
   budget: number;
-  quiet: { from: string; to: string };
   briefing: string;
 }
 interface InitiativeView {
@@ -508,7 +508,7 @@ function SettingsCard({ s, onSaved }: { s: Settings; onSaved: () => void }) {
       </div>
       {dirty && (
         <div className="card-foot">
-          <button className="btn primary" disabled={busy} onClick={() => save({ budget: form.budget, quiet: form.quiet, briefing: form.briefing })}>
+          <button className="btn primary" disabled={busy} onClick={() => save({ budget: form.budget, briefing: form.briefing })}>
             {busy ? <Spinner /> : <Icon name="check" />}
             {t('Save', 'حفظ')}
           </button>

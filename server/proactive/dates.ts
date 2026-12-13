@@ -32,8 +32,3 @@ export function shortDate(d: string, lang: 'en' | 'ar') {
 export function longDate(d: string, lang: 'en' | 'ar') {
   return new Intl.DateTimeFormat(lang === 'ar' ? 'ar-AE-u-nu-latn' : 'en-GB', { day: 'numeric', month: 'long', year: 'numeric', timeZone: 'UTC' }).format(new Date(ms(d)));
 }
-
-/** True when hh:mm (Dubai) falls inside [from, to), which may wrap past midnight. */
-export function inWindow(now: string, from: string, to: string) {
-  return from <= to ? now >= from && now < to : now >= from || now < to;
-}

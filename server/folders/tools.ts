@@ -302,6 +302,8 @@ export function registerFolderTools() {
 
   registerTool({
     name: 'write_file',
+    // Put it back on the step returns it (folders/routes.ts), so the card can say so (round 19).
+    undo: () => 'yes',
     title: { en: 'Save a file', ar: 'حفظ ملف' },
     description:
       'Write a plain-text file (Markdown, text, CSV, JSON, HTML, SVG, code) into a folder the person shared. how: "create" a new file (the default; fails if it exists), "replace" all of its text, or "append" to the end. ' +
@@ -391,6 +393,8 @@ export function registerFolderTools() {
 
   registerTool({
     name: 'move_file',
+    // Put it back on the step returns it (folders/routes.ts), so the card can say so (round 19).
+    undo: () => 'yes',
     title: { en: 'Move or rename a file', ar: 'نقل ملف أو إعادة تسميته' },
     description:
       'Move or rename a file or folder inside the folders the person shared. to may be a new name, a new path, or an existing folder to move it into. ' +
@@ -520,6 +524,8 @@ export function registerFolderTools() {
   });
   registerTool({
     name: 'copy_file',
+    // Put it back on the step returns it (folders/routes.ts), so the card can say so (round 19).
+    undo: () => 'yes',
     title: { en: 'Copy a file', ar: 'نسخ ملف' },
     description:
       'Copy a file or folder inside the folders Sullam may use. to may be a new name, a new path, or an existing folder to copy it into. ' +
@@ -582,6 +588,8 @@ export function registerFolderTools() {
 
   registerTool({
     name: 'trash_file',
+    // Put it back on the step returns it (folders/routes.ts), so the card can say so (round 19).
+    undo: () => 'yes',
     title: { en: 'Move to the Trash', ar: 'نقل إلى سلة المهملات' },
     description:
       'Move a file or folder to the Trash on this Mac, as Finder does: nothing is deleted for good, and Finder\'s Put Back returns it. ' +

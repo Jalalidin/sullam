@@ -210,6 +210,24 @@ export function registerMailTools() {
       },
       preview: (a) => `${a?.reply_to ? 'Send a reply' : 'Send an email'} to ${clip(String(a?.to || ''), 80)}`,
       draft: (a) => sendDraft(a),
+      // A reply approved more than ten minutes ago is looked at again first (round 19): if the sender wrote
+      // again since the card was shown, the reply may no longer fit, so it is not sent.
+      recheck: async (a, ctx, since) => {
+        if (!a?.reply_to) return null;
+        const ref = String(a.reply_to);
+        const after = Date.parse(since);
+        if (isImap(ref)) {
+          const r = parseImapRef(ref, ctx.user.id);
+          const orig = await imapRead(ref, ctx.user.id);
+          const from = addrOf(orig.from);
+          const newer = (await imapSearch(r.account, { from, sinceDays: 3 }, 20)).filter((h) => h.ref !== ref && Date.parse(h.date) > after);
+          return newer.length ? `${orig.from} wrote again (“${clip(newer[0].subject, 80)}”) after this reply was shown to the person.` : null;
+        }
+        const orig = await readMessage(ref);
+        const from = addrOf(orig.from);
+        const newer = (await headers({ account: orig.account, box: orig.box, perAccount: 40 })).filter((h) => h.ref !== ref && addrOf(h.from) === from && Date.parse(h.date) > after);
+        return newer.length ? `${orig.from} wrote again (“${clip(newer[0].subject, 80)}”) after this reply was shown to the person.` : null;
+      },
       gate,
       run: async (a, ctx) => {
         // What the person approved, with their edits; never the model's own arguments.
