@@ -6,7 +6,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { promisify } from 'node:util';
 import YAML from 'yaml';
-import type { Context, Hono } from 'hono';
+import type { Context, Hono, MiddlewareHandler } from 'hono';
 import { config, isLoopbackName, rootDir, DATA_CLASSES } from './config.ts';
 import { resetAll } from './lifecycle.ts';
 import { get, run, now, tx, registerMigration, getSetting, setSetting } from './db.ts';
@@ -62,6 +62,23 @@ async function checkPassword(pw: string, stored: string | undefined) {
 
 export const hasPassword = (userId: string) => !!get('SELECT 1 FROM user_secrets WHERE user_id = ?', userId);
 export const mustChangePassword = (userId: string) => !!get<any>('SELECT must_change FROM user_secrets WHERE user_id = ?', userId)?.must_change;
+
+// A temporary password (one an administrator set, or the command line printed) is for choosing a new one. Until
+// then, a session made with it may read who it is, choose the new password and sign out; nothing else (#197).
+// A program's token is not made with that password, so it is not held here.
+const BEFORE_NEW_PASSWORD = new Set(['GET /api/me', 'POST /api/me/password', 'POST /api/auth/logout']);
+export const newPasswordFirst: MiddlewareHandler<AppEnv> = async (c, next) => {
+  const u = c.get('user');
+  if (!u || !c.get('session') || BEFORE_NEW_PASSWORD.has(`${c.req.method} ${c.req.path}`) || !mustChangePassword(u.id)) return next();
+  return c.json(
+    {
+      error: 'Choose a new password first. You signed in with a temporary one.',
+      error_ar: 'اختاروا كلمة مرور جديدة أولًا، فقد دخلتم بكلمة مرور مؤقتة.',
+      mustChangePassword: true,
+    },
+    403,
+  );
+};
 
 /** Plain-language reason a password is not acceptable, or null when it is fine. */
 export function passwordProblem(pw: any, u?: { email?: string; name?: string }): string | null {
