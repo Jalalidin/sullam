@@ -170,7 +170,7 @@ function VoiceCard({ voice }: { voice: ReturnType<typeof useApi<VoiceSettings>> 
     ));
   const onComputer = v.active === 'local';
   const typing =
-    v.dictation === 'local'
+    v.dictation === 'local' || v.xai.blocked
       ? t('The microphone in the message box types with the speech model on this computer. Nothing leaves it.', 'يكتب الميكروفون في مربع الرسالة بنموذج الكلام على هذا الحاسوب. لا يغادره شيء.')
       : v.xai.available
         ? t('The microphone in the message box types with Grok as you speak, in English, Chinese, Arabic and more. Your voice goes to xAI.', 'يكتب الميكروفون في مربع الرسالة بـ Grok وأنت تتكلم، بالعربية والإنجليزية والصينية وغيرها. يُرسَل صوتك إلى xAI.')
