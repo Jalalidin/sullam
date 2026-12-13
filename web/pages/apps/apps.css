@@ -397,6 +397,7 @@ a.dash-bar-row:hover { background: var(--surface-2); }
 .imp-chip.on { border-color: var(--accent); background: var(--accent-soft); color: var(--ink); }
 .imp-chip.tone-ok svg { color: var(--ok); }
 .imp-chip.tone-attention svg { color: var(--attention-ink); }
+.imp-chip.tone-danger svg { color: var(--danger); }
 .imp-chip.tone-info svg { color: var(--info); }
 .imp-table { max-block-size: 52vh; overflow: auto; border: 1px solid var(--line); border-radius: var(--r); }
 .imp-table .table { font-size: var(--fs-small); }
@@ -414,6 +415,7 @@ a.dash-bar-row:hover { background: var(--surface-2); }
 .imp-enc { display: flex; align-items: center; gap: 6px; margin: 0; }
 .imp-lost { display: flex; gap: 10px; padding: 10px 12px; border-radius: var(--r-s); border: 1px solid var(--attention-line); background: var(--attention-soft); color: var(--attention-ink); font-size: var(--fs-body); }
 .imp-lost ul { margin: 6px 0 0; padding-inline-start: 18px; }
+.imp-refused { border-color: var(--danger-line); background: var(--danger-soft); color: var(--danger); }
 .imp-foot { display: flex; align-items: center; gap: 12px; flex-wrap: wrap; padding-top: 12px; border-top: 1px solid var(--line); }
 .imp-wf { display: flex; align-items: flex-start; gap: 6px; margin-top: 4px; }
 .imp-wf svg { flex: none; margin-top: 2px; }
