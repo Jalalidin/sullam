@@ -1,13 +1,13 @@
 // Sign-off steps: who is asked, who may decide now, and the card an approver sees. The engine
 // records decisions and escalations (engine.ts decide/escalate); a missed deadline escalates to
 // someone else and never approves by itself. Sullam drafts and checks; a person always decides.
-import { getUserById } from '../auth.ts';
+import { getActiveUser, getUserById } from '../auth.ts';
 import { notify, resolveTargets } from '../notify.ts';
 import { canSee, type User } from '../policy.ts';
 import { getRecord, type RecordRow } from '../records.ts';
 import { entityFor, namer, personName } from '../modules/registry.ts';
 import { formatValue, getField, type EntityDef } from '../modules/manifest.ts';
-import { liveWaitingRuns, type RunRow } from './store.ts';
+import { deskMap, liveWaitingRuns, type RunRow } from './store.ts';
 import { longDate } from './templates.ts';
 import type { ApprovalMode, ApprovalState, Bi, Condition, RoutineDef, Step } from './types.ts';
 
@@ -18,20 +18,22 @@ export function assigneeField(ent?: EntityDef) {
 }
 
 /** Approver targets → user ids in order (a sequence keeps it), only people allowed to see the record. */
-export function approverIds(targets: string[] | string | undefined, def: Pick<RoutineDef, 'owner'>, rec: RecordRow | null): string[] {
+export function approverIds(targets: string[] | string | undefined, def: Pick<RoutineDef, 'owner' | 'desk_id'>, rec: RecordRow | null): string[] {
   const list = Array.isArray(targets) ? targets : targets ? [targets] : [];
   const ent = rec ? entityFor(rec.module, rec.entity) : undefined;
   const out: string[] = [];
   for (const t of list) {
     let ids: string[];
-    if (t === 'owner') ids = [def.owner];
+    // An owner who left is not asked: the desk's owner answers for the workflow instead.
+    if (t === 'owner') ids = getActiveUser(def.owner) ? [def.owner] : [deskMap()[def.desk_id || '']?.owner].filter((id): id is string => !!id);
     else if (t === 'assignee') {
       const f = assigneeField(ent);
       const v = f && rec ? rec.data[f.id] : null;
       ids = v ? [String(v)] : [];
     } else ids = resolveTargets(t);
     for (const id of ids) {
-      const u = getUserById(id);
+      // Only people who can still sign in are asked to sign off.
+      const u = getActiveUser(id);
       if (u && (!rec || canSee(u, rec.classification, rec.acl)) && !out.includes(id)) out.push(id);
     }
   }

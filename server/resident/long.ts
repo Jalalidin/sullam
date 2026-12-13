@@ -6,6 +6,7 @@
 import { getUserById } from '../auth.ts';
 import { haltJob, setLongHooks } from '../agent/harness.ts';
 import * as A from '../agent/store.ts';
+import type { DataClass } from '../config.ts';
 import { all } from '../db.ts';
 import { publish } from '../events.ts';
 import { record } from '../ledger.ts';
@@ -42,7 +43,7 @@ const clip = (s: string, n: number) => (s.length > n ? `${s.slice(0, n - 1)}…`
 const partsOf = (id: string) => all<any>("SELECT id FROM resident_tickets WHERE json_extract(mandate_json, '$.long.id') = ? ORDER BY created_at DESC", id).map((r) => R.getTicket(r.id)!);
 
 // ---- starting, stopping, carrying on --------------------------------------------------------------------
-export function startLong(input: { userId: string; brief: string; title?: string; hours: number; agentId?: string | null; mission?: { terms: MissionTerms; words: string[]; level: 'act' | 'draft'; originThread: string | null } }) {
+export function startLong(input: { userId: string; brief: string; title?: string; hours: number; agentId?: string | null; mission?: { terms: MissionTerms; words: string[]; level: 'act' | 'draft'; originThread: string | null; dataClass?: DataClass } }) {
   const brief = input.brief.trim().slice(0, 4000);
   if (brief.length < 3) throw new LongError(Tx(input.userId, 'Say what the work is.', 'اذكر ما العمل المطلوب.'));
   const hours = Number(input.hours);
@@ -51,7 +52,7 @@ export function startLong(input: { userId: string; brief: string; title?: string
   if (L.activeLong(input.userId).length >= LONG_AT_ONCE) throw new LongError(Tx(input.userId, 'Long work is already going. Stop it or let it finish first.', 'هناك عمل طويل جارٍ. أوقفه أو انتظر انتهاءه أولًا.'), 409);
   const agent = agentFor(input.userId, input.agentId ?? null);
   const title = (input.title?.trim() || brief.split('\n')[0]).slice(0, 120);
-  const mission: MissionPart | null = input.mission ? { terms: input.mission.terms, words: input.mission.words, level: input.mission.level, origin_thread: input.mission.originThread, parked: [], sent: null } : null;
+  const mission: MissionPart | null = input.mission ? { terms: input.mission.terms, words: input.mission.words, level: input.mission.level, origin_thread: input.mission.originThread, ...(input.mission.dataClass ? { dataClass: input.mission.dataClass } : {}), parked: [], sent: null } : null;
   const l = L.insertLong({ userId: input.userId, agentId: agent.id, title, brief, hours, mission });
   record({
     actor: input.userId,
@@ -214,6 +215,8 @@ function end(l: LongRow, reason: LongReason, by?: string, detail?: string) {
   // A mission reports back in the chat it was asked for in, too.
   const back = r.mission?.origin_thread;
   if (back && back !== r.thread_id && A.getThread(back)) {
+    // The report carries what the mission read: the chat it goes back to is at least that sensitive from now on.
+    if (r.thread_id) A.raiseThreadClass(back, A.threadClass(r.thread_id));
     const msg = A.addMessage({ threadId: back, role: 'assistant', content: text, jobId: null });
     publish(`thread:${back}`, 'message.added', msg);
   }

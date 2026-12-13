@@ -15,11 +15,14 @@ import * as sqlite from 'node:sqlite';
 import { DatabaseSync } from 'node:sqlite';
 import { Worker } from 'node:worker_threads';
 import { Hono } from 'hono';
-import { config } from './config.ts';
-import { db, getSetting, setSetting } from './db.ts';
+import { config, DATA_CLASSES, type DataClass } from './config.ts';
+import { all, db, getSetting, setSetting } from './db.ts';
 import { record, verifyRows } from './ledger.ts';
 import { publish } from './events.ts';
 import { requirePerm, type AppEnv } from './auth.ts';
+import { CLASS_INFO } from './providers/catalog.ts';
+import { notify } from './notify.ts';
+import type { Context, Next } from 'hono';
 import { DONE, MARKER, linkTree, linkTreeAsync, stamp } from './backup-restore.ts';
 
 export type Reason = 'daily' | 'update' | 'manual' | 'before-restore';
@@ -351,12 +354,59 @@ export const RESTART_CODE = 75;
 let restartHook: (() => void) | null = null;
 export const onRestart = (fn: () => void) => (restartHook = fn);
 
+// ---- who may hold a whole copy -------------------------------------------------------------------
+// A backup is the whole database: every document, record and conversation of every class. Making,
+// downloading or restoring one is therefore for an administrator cleared to the highest class in use, the
+// highest any person here holds or any data here is marked, and never below what the copy could hold.
+
+const rank = (c: unknown) => DATA_CLASSES.indexOf(c as DataClass);
+/** The highest class held by a person who can still sign in, or marked on anything stored. */
+export function highestInUse(): DataClass {
+  let top = 0;
+  const look = (sql: string) => {
+    try {
+      for (const r of all<{ c: string }>(sql)) top = Math.max(top, rank(r.c));
+    } catch {
+      /* that part is not installed */
+    }
+  };
+  look("SELECT DISTINCT clearance AS c FROM users WHERE source != 'removed' AND disabled_at IS NULL");
+  look('SELECT DISTINCT classification AS c FROM kb_documents');
+  look('SELECT DISTINCT classification AS c FROM records');
+  look('SELECT DISTINCT classification AS c FROM attachments');
+  look('SELECT DISTINCT data_class AS c FROM threads WHERE data_class IS NOT NULL');
+  look('SELECT DISTINCT data_class AS c FROM jobs WHERE data_class IS NOT NULL');
+  return DATA_CLASSES[top];
+}
+
+const clearedFor = (me: { clearance: string }, need = highestInUse()) => rank(me.clearance) >= rank(need);
+
+/** Refuses (403) an administrator cleared below what a backup holds. */
+async function clearedForAll(c: Context<AppEnv>, next: Next) {
+  const need = highestInUse();
+  const me = c.get('user');
+  if (clearedFor(me, need)) return next();
+  const w = CLASS_INFO[need].label;
+  const mine = CLASS_INFO[me.clearance as DataClass]?.label || { en: me.clearance, ar: me.clearance };
+  return c.json(
+    {
+      error: `A backup holds everything here, up to ${w.en}. Only an administrator cleared to ${w.en} can make, download or restore one; your clearance is ${mine.en}.`,
+      error_ar: `تحوي النسخة الاحتياطية كل ما هنا حتى تصنيف «${w.ar}». لا ينشئها أو ينزّلها أو يستعيدها إلا مسؤول يحمل تصريح «${w.ar}»، وتصريحكم «${mine.ar}».`,
+    },
+    403,
+  );
+}
+
 export function backupRoutes() {
   const r = new Hono<AppEnv>();
   r.use('*', requirePerm('admin'));
-  r.get('/', (c) =>
-    c.json({
+  r.get('/', (c) => {
+    const needs = highestInUse();
+    return c.json({
       backups: listBackups(),
+      // Whether this administrator may make, save or restore one, and the clearance that takes.
+      cleared: clearedFor(c.get('user'), needs),
+      needs,
       on: config.backups.on,
       keep: config.backups.keep,
       last: getSetting<string | null>('backup.last', null),
@@ -364,9 +414,9 @@ export function backupRoutes() {
       dataBytes: size(dbFile()),
       free: Number.isFinite(freeBytes(config.dataDir)) ? freeBytes(config.dataDir) : null,
       restartsItself: config.desktop,
-    }),
-  );
-  r.post('/', async (c) => {
+    });
+  });
+  r.post('/', clearedForAll, async (c) => {
     try {
       const b = await makeBackup('manual', c.get('user').id);
       if ('skipped' in b) return c.json({ error: b.skipped }, 507);
@@ -375,17 +425,26 @@ export function backupRoutes() {
       return c.json({ error: `The backup failed. ${plainError(e, 'Try again.', 'backup')}` }, 500);
     }
   });
-  r.post('/:name/restore', (c) => {
-    const v = scheduleRestore(c.req.param('name'), c.get('user').id);
+  r.post('/:name/restore', clearedForAll, (c) => {
+    const v = scheduleRestore(c.req.param('name') || '', c.get('user').id);
     if (!v.ok) return c.json({ error: v.why }, 400);
     // Answer first, then restart: the page shows what is happening and reconnects.
     setTimeout(() => restartHook?.(), 300);
     return c.json({ ok: true, restartsItself: config.desktop });
   });
-  r.get('/:name/download', (c) => {
-    const name = c.req.param('name');
+  r.get('/:name/download', clearedForAll, (c) => {
+    const name = c.req.param('name') || '';
     if (!NAME.test(name) || !fs.existsSync(path.join(backupDir(), name))) return c.json({ error: 'No such backup.' }, 404);
-    record({ actor: c.get('user').id, actorType: 'user', action: 'backup.saved_elsewhere', subject: name, summary: `Saved a copy of the backup ${name} outside Sullam.` });
+    const me = c.get('user');
+    record({ actor: me.id, actorType: 'user', action: 'backup.saved_elsewhere', subject: name, summary: `Saved a copy of the backup ${name} outside Sullam.`, data: { clearance: me.clearance } });
+    // A whole copy leaving Sullam: every other administrator hears of it.
+    for (const a of all<{ id: string; locale: string | null }>("SELECT id, locale FROM users WHERE id != ? AND roles_json LIKE '%\"admin\"%' AND source != 'removed' AND disabled_at IS NULL", me.id))
+      notify(a.id, {
+        kind: 'info',
+        title: a.locale === 'ar' ? `نزّل ${me.name_ar || me.name} نسخة احتياطية كاملة` : `${me.name} downloaded a whole backup`,
+        body: name,
+        href: '#/settings/backups',
+      });
     return c.body(fs.readFileSync(path.join(backupDir(), name)), 200, { 'content-type': 'application/vnd.sqlite3', 'content-disposition': `attachment; filename="${name}"`, 'cache-control': 'no-store' });
   });
   return r;

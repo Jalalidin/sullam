@@ -6,7 +6,7 @@
 import crypto from 'node:crypto';
 import { getSetting, setSetting } from '../db.ts';
 import { seal, unseal } from '../config.ts';
-import { getUserById } from '../auth.ts';
+import { getActiveUser, getUserById } from '../auth.ts';
 import { EgressError, egressCheck, egressFetch } from '../integrations/egress.ts';
 import { subscribe } from '../events.ts';
 import { record } from '../ledger.ts';
@@ -258,7 +258,7 @@ export function phoneMessage(n: NoticeRow): { text: string; buttons?: Button[][]
 
 onPush(async (n) => {
   const s = load(n.user_id);
-  if (!s?.chatId || s.forward === false) return;
+  if (!s?.chatId || s.forward === false || !getActiveUser(n.user_id)) return;
   // With notifications on a phone, they carry it; Telegram keeps what was asked there (ask() answers it).
   if (hasPushSubs(n.user_id)) return;
   const msg = phoneMessage(n);
@@ -303,6 +303,7 @@ function watchReads(userId: string) {
 }
 
 async function answerResumed(userId: string, jobId: string) {
+  if (!getActiveUser(userId)) return;
   const s = load(userId);
   const job = A.getJob(jobId);
   if (!s?.threadId || !job || job.thread_id !== s.threadId || !A.listSteps(job.id).some((st) => st.verb === 'resume')) return;
@@ -318,7 +319,7 @@ interface Poller {
 const pollers = new Map<string, Poller>();
 
 export function startPoller(userId: string) {
-  if (pollers.has(userId)) return;
+  if (pollers.has(userId) || !getActiveUser(userId)) return;
   const s = load(userId);
   if (!s || !unseal(s.token)) return;
   // On a closed network a bot connected earlier is not listened to; it is still there if the rule changes.
@@ -337,6 +338,8 @@ export function stopPoller(userId: string) {
   p.unsubscribe();
 }
 export const stopAllPollers = () => [...pollers.keys()].forEach(stopPoller);
+/** Whether Sullam listens to this person's bot now. */
+export const listening = (userId: string) => pollers.has(userId);
 
 /** Starts listening for everyone who connected a bot (at start-up). */
 export function startAllPollers(userIds: string[]) {
@@ -396,8 +399,9 @@ export const registerPhoneAction = (prefix: string, fn: PhoneAction) => void pho
 async function handle(userId: string, u: any) {
   const s = load(userId)!;
   const token = unseal(s.token)!;
-  const user = getUserById(userId);
-  if (!user) return;
+  // Someone who left is not answered, and their bot is no longer listened to.
+  const user = getActiveUser(userId);
+  if (!user) return void stopPoller(userId);
   if (u.callback_query) {
     const cq = u.callback_query;
     if (!s.chatId || cq.message?.chat?.id !== s.chatId) return;

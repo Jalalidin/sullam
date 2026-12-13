@@ -81,6 +81,52 @@ check('only an administrator restores', noRestore.status === 403, noRestore.stat
 const dl = await raw(ADMIN, 'GET', `/api/admin/backups/${good}/download`);
 check('a copy can be saved elsewhere, and that is recorded', dl.status === 200 && /attachment; filename=/.test(dl.headers.get('content-disposition') || '') && all<any>("SELECT * FROM ledger WHERE action = 'backup.saved_elsewhere'").length === 1, dl.status);
 
+// 4b. A backup holds everything here, so only an administrator cleared to the highest class in use (here,
+//     Secret: a Secret administrator can sign in) makes, saves or restores one.
+{
+  const { upsertUser } = await import('../server/auth.ts');
+  const { highestInUse } = await import('../server/backup.ts');
+  const low = upsertUser({ name: 'Hessa Example', email: 'hessa@example.org', roles: ['admin'], groups: [], clearance: 'internal', source: 'local' });
+  const conf = upsertUser({ name: 'Rashid Example', email: 'rashid@example.org', roles: ['admin', 'security_admin'], groups: [], clearance: 'confidential', source: 'local' });
+  check('the highest class in use here is Secret', highestInUse() === 'secret', highestInUse());
+  const seen = await as(low.id, 'GET', '/api/admin/backups');
+  check('the page tells an administrator below it that they may not, and which clearance it takes', seen.cleared === false && seen.needs === 'secret' && (await as(ADMIN, 'GET', '/api/admin/backups')).cleared === true, { cleared: seen.cleared, needs: seen.needs });
+  const before = fs.readdirSync(dir).length;
+  for (const who of [low, conf]) {
+    const mk = await raw(who.id, 'POST', '/api/admin/backups');
+    check(`an administrator cleared to ${who.clearance} cannot make one, and nothing is written`, mk.status === 403 && /cleared to Secret/.test(mk.body?.error || '') && /سري للغاية/.test(mk.body?.error_ar || '') && fs.readdirSync(dir).length === before, mk.body);
+    const get = await raw(who.id, 'GET', `/api/admin/backups/${good}/download`);
+    check('…nor save a copy elsewhere', get.status === 403 && !/attachment/.test(get.headers.get('content-disposition') || ''), get.status);
+    const back = await raw(who.id, 'POST', `/api/admin/backups/${good}/restore`);
+    check('…nor restore one', back.status === 403 && !fs.existsSync(path.join(k.dir, 'restore-pending.json')), back.status);
+  }
+  check('a refused download is not recorded as a copy saved elsewhere', all<any>("SELECT * FROM ledger WHERE action = 'backup.saved_elsewhere'").length === 1);
+  const line = all<any>("SELECT data_json FROM ledger WHERE action = 'backup.saved_elsewhere'")[0];
+  check('the record of a copy saved elsewhere names the clearance of who saved it', JSON.parse(line?.data_json || '{}').clearance === 'secret', line);
+  const again = await raw(ADMIN, 'GET', `/api/admin/backups/${good}/download`);
+  const told = all<any>("SELECT user_id FROM notifications WHERE title LIKE '%downloaded a whole backup%'").map((n) => n.user_id);
+  check('every other administrator is told when a whole copy is saved elsewhere', again.status === 200 && told.includes(low.id) && told.includes(conf.id) && !told.includes(ADMIN), told);
+  // When nothing above Confidential is held or stored, an administrator cleared to Confidential may.
+  const { run } = await import('../server/db.ts');
+  const tops = all<any>("SELECT id, clearance FROM users WHERE clearance = 'secret'");
+  run("UPDATE users SET clearance = 'confidential' WHERE clearance = 'secret'");
+  const marked = ['kb_documents', 'records', 'attachments'].map((t) => ({ t, rows: all<any>(`SELECT id FROM ${t} WHERE classification = 'secret'`) }));
+  for (const m of marked) run(`UPDATE ${m.t} SET classification = 'confidential' WHERE classification = 'secret'`);
+  const jobs = all<any>("SELECT id FROM jobs WHERE data_class = 'secret'");
+  const threads = all<any>("SELECT id FROM threads WHERE data_class = 'secret'");
+  run("UPDATE jobs SET data_class = 'confidential' WHERE data_class = 'secret'");
+  run("UPDATE threads SET data_class = 'confidential' WHERE data_class = 'secret'");
+  check('with nothing above Confidential here, Confidential is enough', highestInUse() === 'confidential' && (await as(conf.id, 'GET', '/api/admin/backups')).cleared === true, highestInUse());
+  run("INSERT INTO records (id, module, entity, data_json, classification, created_at, updated_at) VALUES ('rec_backup_top', 'check', 'note', '{}', 'secret', datetime('now'), datetime('now'))");
+  check('…until one record is marked Secret', highestInUse() === 'secret' && (await raw(conf.id, 'POST', '/api/admin/backups')).status === 403);
+  run("DELETE FROM records WHERE id = 'rec_backup_top'");
+  for (const u of tops) run('UPDATE users SET clearance = ? WHERE id = ?', u.clearance, u.id);
+  for (const m of marked) for (const r of m.rows) run(`UPDATE ${m.t} SET classification = 'secret' WHERE id = ?`, r.id);
+  for (const r of jobs) run("UPDATE jobs SET data_class = 'secret' WHERE id = ?", r.id);
+  for (const r of threads) run("UPDATE threads SET data_class = 'secret' WHERE id = ?", r.id);
+  for (const who of [low, conf]) run("UPDATE users SET source = 'removed' WHERE id = ?", who.id);
+}
+
 // 4b. Made while Sullam runs. With node:sqlite's online backup (Node 22.16 and later) the copy is made a few
 //     pages at a time, so the event loop is never held for long; without it (forced here), VACUUM INTO as
 //     before. Either way the copy passes the restore's own check, and nothing half-made is left beside it.
