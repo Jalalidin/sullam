@@ -99,6 +99,7 @@ const STEPS: Step[] = [
   check('web-check'),
   check('address-check', { env: {} }),
   check('invisible-check', { env: {} }),
+  check('link-check'),
   check('folder-check'),
   check('mac-check'),
   check('mail-check'),
