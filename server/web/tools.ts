@@ -46,6 +46,13 @@ function confidentialHere(ctx: ToolContext): string | null {
 
 const fail = (content: string, en: string, ar: string) => ({ content, isError: true, summary: en, data: { summary: { en, ar } } });
 
+/** The words a search sends: its query on one line, at most 400 characters. */
+const searchWords = (a: any) =>
+  String(a?.query || '')
+    .replace(/\s+/g, ' ')
+    .trim()
+    .slice(0, 400);
+
 /**
  * Every search that went out is in the Ledger: the words, the engine that received them and the class of the work,
  * so an administrator can see what went to a search provider.
@@ -84,13 +91,11 @@ export function registerWebTools() {
     available: () => webSettings().enabled,
     guard: (_args, ctx) => confidentialHere(ctx),
     // What leaves: after outside text, words from what Sullam read here wait for the person (server/agent/toolrun.ts).
-    words: (a) => String(a?.query || ''),
-    preview: (a) => `Search the web for "${String(a?.query || '').slice(0, 120)}"${siteOf(a?.site) ? ` on ${siteOf(a.site)}` : ''}`,
+    words: (a) => searchWords(a),
+    // The card shows the words exactly as they would be sent.
+    preview: (a) => `Search the web for "${searchWords(a)}"${siteOf(a?.site) ? ` on ${siteOf(a.site)}` : ''}`,
     handler: async (args, ctx) => {
-      const query = String(args?.query || '')
-        .replace(/\s+/g, ' ')
-        .trim()
-        .slice(0, 400);
+      const query = searchWords(args);
       if (!query) return fail('Give query: the words to search for.', 'No search words', 'لا توجد كلمات بحث');
       const count = Math.min(10, Math.max(1, Number.isInteger(args?.count) ? args.count : 6));
       const site = siteOf(args?.site);

@@ -443,7 +443,7 @@ let threadId = '';
   const c = await chat(`[W:carry] Read the memo, then the page at ${PAGE}, then look around.`);
   const d = await waitFor(c.jobId);
   const ap = all<any>('SELECT id, reason, preview FROM approvals WHERE job_id = ? AND status = ?', c.jobId, 'pending')[0];
-  check('after a page, a search carrying a memo’s words waits for the person, with the words on the card', d.job.status === 'waiting' && sent.length === 0 && /Kestrel Quay bid 3\.7M Heron Holdings competitors/.test(String(ap?.reason)) && /kestrel/i.test(String(ap?.reason)), { status: d.job.status, ap, sent });
+  check('after a page, a search carrying a memo’s words waits for the person; the card shows the words and names the carried ones', d.job.status === 'waiting' && sent.length === 0 && String(ap?.preview).includes('"Kestrel Quay bid 3.7M Heron Holdings competitors"') && /“Kestrel Quay 3\.7M Heron Holdings”/.test(String(ap?.reason)), { status: d.job.status, ap, sent });
   if (ap) await as(ME, 'POST', `/api/approvals/${ap.id}`, { decision: 'reject' });
   await waitEnd(c.jobId);
   check('… and refusing it sends nothing to the engine', sent.length === 0, sent);

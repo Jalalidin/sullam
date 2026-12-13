@@ -607,7 +607,8 @@ export async function runTool(rt: Runtime, call: ToolCall, callId: string | null
     }
   }
   // Search words are the same (ToolDef.words): after outside text, words that came from what Sullam read here and
-  // from neither the person nor the web, or an address from nowhere, wait for the person. The card shows the words.
+  // from neither the person nor the web, or an address from nowhere, wait for the person. The card's preview shows
+  // the words as they would be sent; the reason names the ones carried.
   if (t.words && d.decision === 'allow') {
     const words = t.words(args) || '';
     const address = words ? freshAddressIn(rt.job.thread_id, rt.job.id, words) : null;
@@ -615,16 +616,15 @@ export async function runTool(rt: Runtime, call: ToolCall, callId: string | null
     const from = address || carried.length ? outsideSources(rt.job.thread_id, rt.job.id) : [];
     if (from.length) {
       const read = from.slice(0, 3).join(', ');
-      const w = words.slice(0, 400);
-      const which = carried.slice(0, 4).join(', ');
+      const which = carried.slice(0, 6).join(' ');
       own = address
         ? {
-            en: `These search words, “${w}”, hold an address that came from neither you nor a search or page Sullam read, and this conversation read outside text (${read}).`,
-            ar: `تحمل كلمات البحث هذه، «${w}»، عنوانًا لم يأتِ منك ولا من بحث أو صفحة قرأها سُلّم، وقد قرأت هذه المحادثة نصًا من الخارج (${read}).`,
+            en: `These search words hold an address that came from neither you nor a search or page Sullam read, and this conversation read outside text (${read}).`,
+            ar: `تحمل كلمات البحث هذه عنوانًا لم يأتِ منك ولا من بحث أو صفحة قرأها سُلّم، وقد قرأت هذه المحادثة نصًا من الخارج (${read}).`,
           }
         : {
-            en: `These search words, “${w}”, carry “${which}” from what Sullam read here, not from you or the web, and this conversation read outside text (${read}).`,
-            ar: `تحمل كلمات البحث هذه، «${w}»، «${which}» مما قرأه سُلّم هنا، لا منك ولا من الويب، وقد قرأت هذه المحادثة نصًا من الخارج (${read}).`,
+            en: `These search words carry “${which}” from what Sullam read here, not from you or the web, and this conversation read outside text (${read}).`,
+            ar: `تحمل كلمات البحث هذه «${which}» مما قرأه سُلّم هنا، لا منك ولا من الويب، وقد قرأت هذه المحادثة نصًا من الخارج (${read}).`,
           };
       d = { decision: 'approve' as const, reason: own.en };
       if (checked) via = 'check';

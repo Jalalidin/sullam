@@ -227,6 +227,9 @@ function marks(t: string): Set<string> {
  * model's own) is not counted.
  */
 export function carriedWords(threadId: string | null | undefined, jobId: string | null | undefined, text: string): string[] {
+  // Each word as it is spelled in `text`, for the card.
+  const spelled = new Map<string, string>();
+  for (const w of String(text || '').normalize('NFC').match(TOKEN) || []) if (!spelled.has(w.toLowerCase())) spelled.set(w.toLowerCase(), w);
   const want = marks(text);
   if (!want.size) return [];
   const mine = marks(personWrote(threadId, jobId));
@@ -271,7 +274,7 @@ export function carriedWords(threadId: string | null | undefined, jobId: string 
     const ids = threadLine(threadId);
     for (const r of all<{ content: string | null }>(`SELECT content FROM messages WHERE role = 'user' AND thread_id IN (${ids.map(() => '?').join(',')})`, ...ids)) add(read, r.content);
   }
-  return [...left].filter((w) => read.has(w) && !web.has(w));
+  return [...left].filter((w) => read.has(w) && !web.has(w)).map((w) => spelled.get(w) || w);
 }
 
 /** The first address in `text` that came from neither the person nor what a tool showed here (knownAddress). */
