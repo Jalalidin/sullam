@@ -4,7 +4,7 @@ import { markOutside, outsideOf, outsideSources, outsideStamp } from './outside.
 import { ask } from '../providers/router.ts';
 import type { ToolCall, ToolSpec } from '../providers/types.ts';
 import { listTools, getTool, type ToolDef, type ToolContext, type Citation, type ToolResult, type Place } from './tools.ts';
-import { decide, can, CLASS_NAMES, type Rung } from '../policy.ts';
+import { decide, can, emergencyOn, CLASS_NAMES, type Rung } from '../policy.ts';
 import { highestClass } from './clearance.ts';
 import { classRank, config, type DataClass } from '../config.ts';
 import { publish } from '../events.ts';
@@ -793,6 +793,10 @@ export async function runTool(rt: Runtime, call: ToolCall, callId: string | null
         // Approve is refused for such a step; anything else is not done.
         editStep(rt, st.id, { status: 'denied', detail: `Left for you: ${theirs}` });
         return { content: `Not done: ${theirs} ${res.status === 'rejected' ? `${by} declined it.` : 'Ask them to do it themselves.'}`, isError: true };
+      } else if (res.status === 'approved' && emergencyOn()) {
+        // The stop went on between the yes and this step: it holds the step like any other.
+        editStep(rt, st.id, { status: 'denied', detail: 'Emergency stop is on. Only reading is allowed.' });
+        return { content: 'Not done: the emergency stop went on before this step could run. Do not try it again; tell the person what was not done.', isError: true };
       } else if (res.status !== 'approved') {
         editStep(rt, st.id, { status: 'denied', detail: `Rejected by ${by}${res.note ? `: ${res.note}` : ''}` });
         return { content: `${by} rejected this action${res.note ? ` with the note: "${res.note}"` : ''}. Do not try it again; tell the person what was not done.`, isError: true };
