@@ -723,7 +723,10 @@ function StepForm({ step: s, onChange, trigger, meta, prior }: { step: Step; onC
           )}
           <p className="tiny muted rt-inline-note">
             <Icon name="shield-check" size={13} />
-            {t("Runs as a background job under the workflow owner's authority, at the desk's Trust Ladder rung.", 'يعمل مهمةً في الخلفية بصلاحيات مالك سير العمل وعلى درجة سلّم الثقة الخاصة بالمكتب.')}
+            {t(
+              "Runs as a background job under the workflow owner's authority, at the desk's Trust Ladder rung. When its answer reaches other people, it reads only the notes shared with everyone, never its owner’s own memory or conversations.",
+              'يعمل مهمةً في الخلفية بصلاحيات مالك سير العمل وعلى درجة سلّم الثقة الخاصة بالمكتب. وحين تصل إجابته إلى آخرين، لا يقرأ إلا الملاحظات المشتركة مع الجميع، لا ذاكرة مالكه الخاصة ولا محادثاته.',
+            )}
           </p>
         </>
       );

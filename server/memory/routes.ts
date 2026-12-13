@@ -10,6 +10,7 @@ import { can, type User } from '../policy.ts';
 import { applyDream, discardDream, startDream, undoDream } from './dream.ts';
 import { KINDS, LIMITS, SHARED, acceptPending, countNotes, forgetNote, listAllAgentNotes, listPending, recentlyLearned, undoSupersede, unforget, getBrief, getDream, getMemory, getPrefs, insertNote, listDreams, listNotes, looksSecret, openDream, saveBrief, savePrefs, tidy, updateNote, type Kind, type Memory, type Scope } from './store.ts';
 import { getAgent, listRoster } from '../resident/agents.ts';
+import { markOf, refusalFor, turnOnList } from './special.ts';
 
 export const memoryRouter = new Hono<AppEnv>();
 memoryRouter.use('*', requireUser);
@@ -18,12 +19,17 @@ const body = async (c: Context<AppEnv>) => (await c.req.json().catch(() => ({}))
 const scopeOf = (v: unknown): Scope => (v === 'shared' ? 'shared' : 'personal');
 const mayEdit = (u: User, m: Pick<Memory, 'owner' | 'scope'>) => (m.scope === 'shared' ? can(u, 'admin') : m.owner === u.id);
 const changed = (u: User, scope: Scope) => publish(scope === 'shared' ? 'memory' : `user:${u.id}`, 'memory.changed', { scope });
+/** A note about the person of a sensitive kind they did not turn on, or one never kept (special.ts, #72): the refusal, in both languages. */
+const sensitive = (u: User, text: string) => {
+  const r = refusalFor(text, getPrefs(u.id).special);
+  return r ? { error: r.en, error_ar: r.ar } : null;
+};
 
 function view(m: Memory) {
   const t = m.thread_id ? get<{ id: string; title: string }>('SELECT id, title FROM threads WHERE id = ?', m.thread_id) : null;
   // 'after-work': Sullam proposed it from a piece of work it reviewed (stage 4D).
   const ag = m.agent_id || (m.proposed_by && m.proposed_by !== 'after-work') ? getAgent((m.agent_id || m.proposed_by)!) : undefined;
-  return { agent: m.agent_id ? { id: m.agent_id, name: ag?.name || 'An agent' } : null, proposedBy: m.proposed_by === 'after-work' ? 'after-work' : m.proposed_by ? ag?.name || getAgent(m.proposed_by)?.name || null : null, status: m.status, replaces: m.replaces ? getMemory(m.replaces)?.text || null : null, uses: m.uses || 0, id: m.id, scope: m.scope, kind: m.kind, text: m.text, source: m.source, quote: m.quote, pinned: !!m.pinned, dream_id: m.dream_id, thread: t ? { id: t.id, title: t.title || 'Conversation' } : null, created_at: m.created_at, updated_at: m.updated_at };
+  return { agent: m.agent_id ? { id: m.agent_id, name: ag?.name || 'An agent' } : null, proposedBy: m.proposed_by === 'after-work' ? 'after-work' : m.proposed_by ? ag?.name || getAgent(m.proposed_by)?.name || null : null, status: m.status, replaces: m.replaces ? getMemory(m.replaces)?.text || null : null, uses: m.uses || 0, id: m.id, scope: m.scope, kind: m.kind, text: m.text, source: m.source, quote: m.quote, pinned: !!m.pinned, dream_id: m.dream_id, thread: t ? { id: t.id, title: t.title || 'Conversation' } : null, created_at: m.created_at, updated_at: m.updated_at, special: m.scope === 'personal' ? markOf(m.text) : [] };
 }
 
 memoryRouter.get('/', (c) => {
@@ -53,8 +59,13 @@ memoryRouter.put('/prefs', async (c) => {
   const patch: any = {};
   if (typeof b.enabled === 'boolean') patch.enabled = b.enabled;
   if (['review', 'auto', 'off'].includes(b.dream)) patch.dream = b.dream;
+  // Only the kinds a person can turn on: ID numbers, visa status and criminal records are never kept.
+  if (Array.isArray(b.special)) patch.special = turnOnList(b.special);
+  const before = getPrefs(u.id).special;
   const prefs = savePrefs(u.id, patch);
   if ('enabled' in patch) ledger({ actor: u.id, actorType: 'user', action: 'memory.switched', subject: u.id, summary: `${u.name} switched their memory ${prefs.enabled ? 'on' : 'off'}.` });
+  // Which kinds is left out of the record: that someone keeps health notes is itself a health detail.
+  if ('special' in patch && JSON.stringify(before) !== JSON.stringify(prefs.special)) ledger({ actor: u.id, actorType: 'user', action: 'memory.sensitive', subject: u.id, summary: `${u.name} changed which sensitive details their memory keeps.` });
   changed(u, 'personal');
   return c.json({ prefs });
 });
@@ -66,6 +77,8 @@ memoryRouter.put('/brief', async (c) => {
   if (scope === 'shared' && !can(u, 'admin')) return c.json({ error: 'Only an administrator can change what everyone shares.' }, 403);
   const text = String(b.text || '');
   if (looksSecret(text)) return c.json({ error: 'This looks like a password, key or card number. Memory is not the place for it.' }, 400);
+  const no = scope === 'personal' ? sensitive(u, text) : null;
+  if (no) return c.json(no, 400);
   const saved = saveBrief(u.id, text, scope);
   ledger({ actor: u.id, actorType: 'user', action: 'memory.brief', subject: scope === 'shared' ? SHARED : u.id, summary: scope === 'shared' ? `${u.name} changed the shared brief.` : `${u.name} changed their own brief.` });
   changed(u, scope);
@@ -80,6 +93,8 @@ memoryRouter.post('/notes', async (c) => {
   const text = tidy(b.text);
   if (text.length < 3) return c.json({ error: 'Write the note first.' }, 400);
   if (looksSecret(text)) return c.json({ error: 'This looks like a password, key or card number. Memory is not the place for it.' }, 400);
+  const no = scope === 'personal' ? sensitive(u, text) : null;
+  if (no) return c.json(no, 400);
   if (countNotes(u.id, scope) >= LIMITS.notes) return c.json({ error: `Memory holds ${LIMITS.notes} notes. Forget some, or run a memory review to merge them.` }, 409);
   // Written by the person themselves: wanted, even if they once had the same thing forgotten.
   if (scope === 'personal') unforget(u.id, text);
@@ -99,6 +114,8 @@ memoryRouter.patch('/notes/:id', async (c) => {
     const text = tidy(b.text);
     if (text.length < 3) return c.json({ error: 'A note cannot be empty. Forget it instead.' }, 400);
     if (looksSecret(text)) return c.json({ error: 'This looks like a password, key or card number. Memory is not the place for it.' }, 400);
+    const no = m.scope === 'personal' ? sensitive(u, text) : null;
+    if (no) return c.json(no, 400);
     patch.text = text;
   }
   if ((KINDS as readonly string[]).includes(b.kind)) patch.kind = b.kind;
@@ -125,6 +142,9 @@ memoryRouter.post('/notes/:id/accept', (c) => {
   const m = getMemory(c.req.param('id'));
   if (!m || m.status !== 'pending' || m.owner !== u.id) return c.json({ error: 'Note not found.' }, 404);
   if (!m.agent_id && countNotes(u.id) >= LIMITS.notes) return c.json({ error: `Memory holds ${LIMITS.notes} notes. Forget some, or run a memory review to merge them.` }, 409);
+  // Proposed before a kind was turned off, or before this rule: the yes is held to it as any new note is.
+  const no = sensitive(u, m.text);
+  if (no) return c.json(no, 400);
   const next = acceptPending(m.id)!;
   ledger({ actor: u.id, actorType: 'user', action: 'memory.accepted', subject: m.id, summary: `${u.name} accepted a note that was waiting.` });
   changed(u, 'personal');

@@ -224,6 +224,15 @@ rail). It is small on purpose: one sentence per note, read at the start of every
 - **Shared notes.** In a team installation an administrator keeps notes and a brief that every
   conversation reads ("We close the books on the 25th"). Personal notes are never visible to
   anyone else.
+- **Sensitive details.** A note about health, religion or belief, ethnic origin, political views,
+  sexual life or biometrics is not saved, from a conversation, the Memory page, "About you" or the
+  memory review, unless the person turns that kind on under Sensitive details on the Memory page;
+  such a note then shows a lock with its kind. ID and passport numbers, visa or immigration status
+  and criminal records are never kept.
+- **Nobody present.** A workflow step whose answer reaches other people (on a record, written into
+  one, or sent on by a later step to anyone but its owner) reads only the shared notes, never its
+  owner's own notes, brief or conversations, and saves nothing. A task a person scheduled for
+  themselves reads their memory, but a note it saves waits under To review, and it forgets nothing.
 - **Limits.** Passwords, keys and card numbers are refused. The Ledger records that a note was
   saved, changed or removed, never what it says. Notes, briefs, an agent's name, instructions and
   journal, and a desk's rules reach the model as plain text: anything in them that reads as a tag or
