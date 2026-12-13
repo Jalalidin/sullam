@@ -410,17 +410,15 @@ export function updateRecordAs(a: Actor, id: string, input: Record<string, any>,
   const { record, diff } = updateRecord(id, data, writeMeta(a, opts.note));
   const keys = Object.keys(diff);
   if (keys.length) {
-    const parts = keys.map((k) => {
-      const f = getField(e, k);
-      const to = formatValue(f, diff[k].to, 'en', namer('en'));
-      return `${f?.label.en || k} → ${to.length > 40 ? to.slice(0, 40) + '…' : to || 'empty'}`;
-    });
+    // The fields that changed, never their values: the record keeps its own history, and a Ledger line, which
+    // cannot be changed afterwards, must not keep a number or a name typed into a field.
+    const parts = keys.map((k) => getField(e, k)?.label.en || k);
     ledger({
       ...ledgerActor(a),
       action: 'record.updated',
       subject: id,
       jobId: a.jobId,
-      summary: `${who(a)} updated ${record.title}: ${parts.join('; ')}.`,
+      summary: `${who(a)} updated ${record.title}: ${parts.join(', ')}.`,
       data: { module: cur.module, entity: cur.entity, fields: keys, runId: a.runId ?? undefined, authority: a.user.id },
     });
   }

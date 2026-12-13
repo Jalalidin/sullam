@@ -136,8 +136,9 @@ function registerMemoryTools() {
   registerTool({
     name: 'forget_memory',
     title: { en: 'Forget', ar: 'نسيان' },
-    description: 'Remove a note from memory when the person asks you to forget something. Give the note id from recall_memory, or the subject to forget. It is removed for good and will not be learned again.',
-    parameters: { type: 'object', properties: { id: { type: 'string' }, about: { type: 'string', description: 'What to forget, in a few words.' } } },
+    description:
+      'Remove a note from memory when the person asks you to forget something. A note is removed only by its id. Given only the subject, nothing is removed: the notes that may be the one come back with their ids; call again with the id of the note the person means, and when more than one could be, ask them which first. A removed note is gone for good and will not be learned again.',
+    parameters: { type: 'object', properties: { id: { type: 'string', description: 'The id of the note to remove, from recall_memory or from an earlier call of this tool.' }, about: { type: 'string', description: 'What to forget, in a few words, to find the note’s id.' } } },
     risk: 'own',
     source: 'core',
     preview: (a) => `Forget: ${String(a?.about || a?.id || '').slice(0, 80)}`,
@@ -145,10 +146,23 @@ function registerMemoryTools() {
       const agent = agentOfJob(ctx.user.id, ctx.jobId);
       const mine = [...listNotes(ctx.user.id), ...listAgentNotes(ctx.user.id, agent.id)];
       const about = String(args?.about || '').trim();
-      const hit = mine.find((n) => n.id === args?.id) || (about ? mine.map((n) => ({ n, s: alike(n.text, about) })).filter((x) => x.s >= 0.25).sort((a, b) => b.s - a.s)[0]?.n : undefined);
-      if (!hit) return { content: 'No note in memory matches that. Nothing was removed.', summary: 'Nothing matched', isError: true };
       // Forgetting on the word of a page is as bad as remembering on it: with outside content read, the person does it themselves.
-      if (outsideInThread(ctx.threadId, ctx.jobId)) return { content: `Not removed: this conversation read outside content, so the person removes notes themselves on the Memory page. The note is: "${hit.text}".`, isError: true };
+      const outside = outsideInThread(ctx.threadId, ctx.jobId);
+      // A note is removed only by its id (#19): a few shared words are not enough to remove one for good.
+      if (args?.id == null || args.id === '') {
+        if (outside) return { content: 'Not removed: this conversation read outside content, so the person removes notes themselves on the Memory page.', isError: true };
+        const found = about ? mine.map((n) => ({ n, s: alike(n.text, about) })).filter((x) => x.s >= 0.25).sort((a, b) => b.s - a.s).slice(0, 5) : [];
+        if (!found.length) return { content: 'No note in memory matches that. Nothing was removed.', summary: 'Nothing matched', isError: true };
+        const list = found.map(({ n }) => `- "${n.text}" (id ${n.id})`).join('\n');
+        return {
+          content: `Nothing was removed yet: a note is removed only by its id. ${found.length === 1 ? 'This note may be the one' : 'These notes may be the one'}:\n${list}\nCall forget_memory again with the id of the note the person means.${found.length > 1 ? ' More than one could be, so ask them which first.' : ''}`,
+          summary: `${found.length} ${found.length === 1 ? 'note' : 'notes'} may be the one`,
+          data: { candidates: found.map(({ n }) => ({ id: n.id, text: n.text })) },
+        };
+      }
+      const hit = mine.find((n) => n.id === args.id);
+      if (!hit) return { content: 'No note in memory has that id. Nothing was removed. Call recall_memory to find the note.', summary: 'Nothing matched', isError: true };
+      if (outside) return { content: `Not removed: this conversation read outside content, so the person removes notes themselves on the Memory page. The note is: "${hit.text}".`, isError: true };
       forgetNote(hit.id);
       ledger({ actor: ctx.user.id, actorType: 'agent', action: 'memory.forgotten', subject: hit.id, jobId: ctx.jobId, summary: `Sullam removed a note from ${ctx.user.name}'s memory at their request.` });
       publish(`user:${ctx.user.id}`, 'memory.changed', { scope: 'personal' });

@@ -1,6 +1,7 @@
 // On the approval card for write_file: the file's text now and after the change, line by line, so the
 // person sees exactly what will be written before approving. Unchanged stretches fold away.
 import { errorText } from '../lib/errors.ts';
+import { showHidden, showName } from '../../server/invisible.ts';
 import { useEffect, useMemo, useState } from 'react';
 import { api } from '../lib/api.ts';
 import { lineDiff, linesOf } from '../lib/folders.ts';
@@ -77,7 +78,7 @@ export function FileChange({ args, live }: { args: any; live: boolean }) {
       <div className="fc-head tiny">
         <Icon name="file-pen-line" size={13} />
         <span className="grow" dir="ltr">
-          {now?.shown || String(args?.path || '')}
+          {now?.shown || showName(String(args?.path || ''))}
         </span>
         {added > 0 && <span className="fc-n add">+{num(added)}</span>}
         {removed > 0 && <span className="fc-n del">−{num(removed)}</span>}
@@ -97,7 +98,7 @@ export function FileChange({ args, live }: { args: any; live: boolean }) {
                 <span className="fc-op" aria-hidden>
                   {r.op}
                 </span>
-                <span className="fc-text">{r.text || ' '}</span>
+                <span className="fc-text">{showHidden(r.text) || ' '}</span>
               </div>
             ),
           )}

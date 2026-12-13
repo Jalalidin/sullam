@@ -69,6 +69,7 @@ a.apps-file:hover { color: var(--accent); text-decoration: none; }
 .apps-builder-input { display: flex; gap: 10px; align-items: flex-end; }
 .apps-builder-input .textarea { min-height: 56px; font-size: var(--fs-read); background: var(--surface); }
 .apps-builder-input .btn { height: 42px; }
+.apps-builder-acts { display: flex; gap: 6px; align-items: center; }
 .apps-examples { display: flex; flex-wrap: wrap; gap: 8px; }
 .apps-stages { list-style: none; margin: 0; padding: 4px 2px; display: flex; flex-direction: column; gap: 8px; }
 .apps-stages li { display: flex; align-items: center; gap: 10px; font-size: var(--fs-body); color: var(--ink-4); transition: color 160ms; }
@@ -280,6 +281,7 @@ a.apps-file:hover { color: var(--accent); text-decoration: none; }
 @media (max-width: 720px) {
   .apps-builder { padding: 14px; }
   .apps-builder-input { flex-direction: column; align-items: stretch; }
+  .apps-builder-acts .btn.primary { flex: 1; }
   .apps-name-edit { grid-template-columns: 1fr; }
   .apps-table { display: none; }
   .apps-mlist { display: flex; }

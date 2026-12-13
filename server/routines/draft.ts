@@ -7,6 +7,7 @@ import { getSetting } from '../db.ts';
 import { complete } from '../providers/router.ts';
 import { installedModules } from '../modules/registry.ts';
 import { pickModel, type ModelInfo } from '../modules/builder.ts';
+import type { DataClass } from '../config.ts';
 import type { EntityDef, FieldDef, Manifest } from '../modules/manifest.ts';
 import { describeConditions, describeStep, describeTrigger, type DEntity } from './describe.ts';
 import { lint, normalizeConditions, normalizeSteps, normalizeTrigger, serverCtx } from './define.ts';
@@ -475,10 +476,10 @@ export function sentencesFor(def: { trigger: Trigger; check: Condition[]; steps:
   };
 }
 
-export async function draftRoutine(input: string): Promise<RoutineDraft> {
+export async function draftRoutine(input: string, dataClass: DataClass = 'internal'): Promise<RoutineDraft> {
   const text = String(input || '').trim();
   if (text.length < 6) throw new Error('Describe the workflow in a sentence first.');
-  const { d, info } = pickModel('internal');
+  const { d, info } = pickModel(dataClass);
   let out: Omit<RoutineDraft, 'model' | 'sentences'> | null = null;
   let model = info;
   if (d && info.kind === 'model') {

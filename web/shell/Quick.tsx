@@ -8,6 +8,7 @@ import { navigate } from '../lib/router.tsx';
 import { desktop } from '../lib/desktop.ts';
 import { Icon, Mark, SheetHost, ToastHost, ConfirmHost, toast } from '../ui/index.tsx';
 import { Composer, type ComposerHandle } from '../agent/Composer.tsx';
+import { fromLink, LINK_TEXT_MAX } from '../../server/invisible.ts';
 import './quick.css';
 
 // An open menu, list, dialog or dictation answers Escape itself; only a bare box closes the window.
@@ -15,15 +16,26 @@ const POPUPS = '[role="menu"], [role="listbox"], [role="dialog"], [data-esc]';
 const focusBox = () => document.querySelector<HTMLTextAreaElement>('.quick .ag-composer textarea')?.focus();
 
 export function Quick() {
-  const { t } = useI18n();
+  const { t, num } = useI18n();
   const { me, loading, reload } = useSession();
   // Each sent message leaves a fresh, empty box behind for the next time the window opens.
   const [turn, setTurn] = useState(0);
   const box = useRef<ComposerHandle>(null);
   // sullam://ask?text=… (Shortcuts, Siri, a launcher; stage 8E): the words go into the box and wait there.
   // Nothing is sent until the person presses Send.
+  // The words come without characters nobody sees, at most LINK_TEXT_MAX of them, and the box says they came
+  // from a link (and what was taken out or cut), so the person reads all of what they would send.
   const [fill, setFill] = useState<string | null>(null);
-  useEffect(() => desktop?.quick?.onFill?.((text) => setFill(text)), []);
+  const [fromLinkNote, setFromLinkNote] = useState<{ removed: number; cut: boolean } | null>(null);
+  useEffect(
+    () =>
+      desktop?.quick?.onFill?.((raw) => {
+        const got = fromLink(raw);
+        setFromLinkNote({ removed: got.removed, cut: got.cut });
+        setFill(got.text);
+      }),
+    [],
+  );
   const boxShown = !loading && !!me?.user && !me.mustChangePassword;
   // "Use clipboard" (stage 9C): what was copied, shown before anything is done with it, then one of three requests.
   const [clip, setClip] = useState<string | null>(null);
@@ -102,9 +114,20 @@ export function Quick() {
               autoFocus
               onSent={(r) => {
                 setTurn((n) => n + 1);
+                setFromLinkNote(null);
                 open(`/chat/${r.threadId}`);
               }}
             />
+            {fromLinkNote && (
+              <div className="quick-from-link tiny" role="note">
+                <Icon name="link" size={12} />
+                <span>
+                  {t('Opened from a link. Read it before you send.', 'فُتح من رابط. اقرأه قبل أن ترسله.')}
+                  {fromLinkNote.removed > 0 && ` ${t(`${num(fromLinkNote.removed)} characters nobody sees were taken out.`, `أُزيل منه ${num(fromLinkNote.removed)} من الأحرف التي لا تُرى.`)}`}
+                  {fromLinkNote.cut && ` ${t(`It was longer than ${num(LINK_TEXT_MAX)} characters, so the rest was cut.`, `كان أطول من ${num(LINK_TEXT_MAX)} حرف، فقُصّ ما بعدها.`)}`}
+                </span>
+              </div>
+            )}
             {clip ? (
               <div className="quick-clip" role="group" aria-label={t('What you copied', 'ما نسخته')}>
                 <span className="quick-clip-text ellipsis" dir="auto" title={clip.slice(0, 400)}>

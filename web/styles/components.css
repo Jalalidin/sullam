@@ -97,6 +97,9 @@
 .cls.confidential { color: var(--attention-ink); border-color: var(--attention-line); }
 .cls.secret { color: var(--danger); border-color: var(--danger-line); }
 .cls.public { color: var(--ok); }
+/* The class menu beside a send button (ui/class-pick.tsx). */
+.class-pick { gap: 4px; padding-inline: 8px; }
+.class-pick .cls { font-size: var(--fs-micro); }
 :root[lang="ar"] .cls { text-transform: none; letter-spacing: 0; font-size: var(--fs-micro); }
 
 /* ---------- Forms ---------- */

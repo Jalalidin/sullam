@@ -96,6 +96,11 @@ const card = edited.approvals[0];
 const sent1 = world().mail.sent.at(-1);
 k.check('sending waits for the person and shows the message on the card', !!card && card.draft?.to === 'mariam@example.ae' && card.draft?.body === 'Ten works for me.' && (card.draft?.editable || []).includes('body'), card?.draft);
 k.check('what is sent is what the person approved, with their edit', sent1?.mode === 'send' && sent1.body === 'Ten works. See you at the site.' && sent1.subject === 'Thursday' && sent1.to[0] === 'mariam@example.ae', sent1);
+// An address with a character nobody sees is refused before any card, in to and in cc alike.
+const hiddenTo = await getTool('mail_send')!.guard!({ to: 'mariam​@example.ae', body: 'x' }, {} as any);
+k.check('an address with a character nobody sees is refused, with the character named', typeof hiddenTo === 'string' && /nobody sees \(U\+200B\)/.test(hiddenTo), hiddenTo);
+const hiddenCc = await getTool('mail_send')!.guard!({ to: 'mariam@example.ae', cc: 'omar‮@example.ae', body: 'x' }, {} as any);
+k.check('in cc too', typeof hiddenCc === 'string' && /U\+202E/.test(hiddenCc), hiddenCc);
 const locked = await k.raw(ADMIN, 'GET', '/api/always');
 k.check('sending has no “Always allow”', !JSON.stringify(locked.body).includes('"mail_send"') && !getTool('mail_send')!.remember && !!getTool('mail_send')!.alwaysApprove && getTool('mail_send')!.risk === 'external');
 const before = world().mail.sent.length;

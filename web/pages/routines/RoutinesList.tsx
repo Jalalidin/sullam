@@ -10,6 +10,8 @@ import { useI18n } from '../../lib/i18n.tsx';
 import { Link, navigate, setQuery, useRoute, type Route } from '../../lib/router.tsx';
 import { useExamples, useSession, type RoutineExample } from '../../lib/session.tsx';
 import { Empty, ErrorNote, Icon, RelTime, Spinner, Switch, confirmDialog, cx, toast, toastError } from '../../ui/index.tsx';
+import { ClassPick } from '../../ui/class-pick.tsx';
+import type { DataClass } from '../../lib/types.ts';
 import { Flow } from './Flow.tsx';
 import { RUN_STATUS, StatusBadge, refreshRoutines, routineIcon, setRoutineStatus, useRoutineList, type Bi, type Brief, type Condition, type Step, type Trigger } from './shared.tsx';
 
@@ -53,6 +55,8 @@ function Describer({ canCreate, have, onOpen }: { canCreate: boolean | null; hav
   const examples = useExamples();
   const box = useRef<HTMLTextAreaElement>(null);
   const [text, setText] = useState('');
+  // How sensitive the description is: only a model allowed that class drafts it.
+  const [cls, setCls] = useState<DataClass>('internal');
   const [busy, setBusy] = useState(false);
   const [draft, setDraft] = useState<Draft | null>(null);
   const [name, setName] = useState({ en: '', ar: '' });
@@ -76,7 +80,7 @@ function Describer({ canCreate, have, onOpen }: { canCreate: boolean | null; hav
     setError(undefined);
     setDraft(null);
     try {
-      const d = await api<Draft>('routines/draft', { body: { text: input } });
+      const d = await api<Draft>('routines/draft', { body: { text: input, dataClass: cls } });
       setDraft(d);
       setName({ en: d.def.name.en, ar: d.def.name.ar || '' });
     } catch (e) {
@@ -198,6 +202,7 @@ function Describer({ canCreate, have, onOpen }: { canCreate: boolean | null; hav
               aria-label={t('Describe a workflow', 'صِف سير عمل')}
             />
             <div className="ag-composer-bar">
+              <ClassPick value={cls} onChange={setCls} disabled={!canCreate || busy} />
               <span className="grow" />
               <button type="submit" className="btn primary icon ag-send" disabled={!canCreate || busy || text.trim().length < 6} aria-label={t('Write the steps', 'اكتب الخطوات')} title={t('Write the steps', 'اكتب الخطوات')}>
                 {busy ? <Spinner /> : <Icon name="arrow-up" />}
