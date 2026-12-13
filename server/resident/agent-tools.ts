@@ -88,6 +88,7 @@ export function registerAgentTools() {
     description: "List the person's agents: each one's name, the job it owns, whether it is on or paused, and how many more could be added. Use it before handing work over or proposing a new agent.",
     parameters: { type: 'object', properties: {} },
     risk: 'read',
+    outside: false, // the person's own assistants
     source: 'core',
     preview: () => 'Looked at your agents',
     // The roster rides with the tool, so whoever may use it already knows who owns what.
