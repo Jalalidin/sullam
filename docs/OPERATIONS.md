@@ -70,6 +70,16 @@ sent, what it would have sent without the saver, and what the vendor reported as
 - **Stopping.** On `SIGTERM` or `SIGINT` Sullam stops taking requests, closes open connections,
   stops routines, watches and helper processes, stops local agents (waiting up to two seconds),
   then closes the database.
+- **One Sullam per data folder.** Two Sullams on one data folder would run every schedule twice and
+  split the activity record, after which no later backup can be restored. So a second one started on a
+  folder in use stops within seconds, before it opens anything, with exit code 73 and a message naming
+  the process that holds the folder; one that is still stopping gets five seconds to let go. The hold
+  is the operating system's lock on `sullam.lock` in the data folder (`sullam.lock.json` says who holds
+  it), so a crash leaves nothing to clear; do not delete `sullam.lock` while Sullam runs. Keep the data
+  folder on a local disk or volume: a network file system that does not pass file locks on cannot keep
+  two apart. `npm run admin` is not held back (see [Getting back in](#getting-back-in)). When updating,
+  stop the old Sullam before the new one starts: Compose and systemd do; on Kubernetes use the
+  `Recreate` strategy, since a rolling update starts the new pod first.
 - **Memory.** Plan about 300 MB for the server, plus about 1.5 GB for the speech helper when
   built-in speech-to-text is on. Text recognition uses one worker thread.
 - **ffmpeg.** Built-in speech-to-text needs ffmpeg (`SULLAM_FFMPEG` if it is not on the path). The

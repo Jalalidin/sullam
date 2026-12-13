@@ -106,6 +106,8 @@ const STEPS: Step[] = [
   check('identity-check'),
   check('clearance-check'),
   check('sensitive-check'),
+  // Real servers on one data folder: the second stops, a crash leaves nothing behind, two writers keep the chain (#467).
+  check('data-lock-check'),
   check('push-check'),
   check('web-check'),
   check('address-check', { env: {} }),

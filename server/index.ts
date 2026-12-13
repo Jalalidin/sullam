@@ -1,4 +1,6 @@
 // Sullam server entry. One process serves the web app, the API, live events and the MCP endpoint.
+// First, before anything below opens the data folder: one Sullam per data folder (server/data-lock.ts, #467).
+import './data-lock.ts';
 import fs from 'node:fs';
 import path from 'node:path';
 import { serve } from '@hono/node-server';
