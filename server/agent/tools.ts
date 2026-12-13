@@ -126,6 +126,14 @@ export interface ToolDef {
    * person nor a tool's answer waits for them (server/agent/addresses.ts), unless they allowed that site always.
    */
   address?: (args: any) => string | null;
+  /**
+   * What this call sends to an outside party that the model chose (a live connected system's query values),
+   * the party's name, and the start of the tool names whose earlier steps went to that same party. After
+   * outside text, a value that party was not sent or shown before in this conversation waits for the person,
+   * as an address does (server/agent/addresses.ts): it could carry what was read there. Null when nothing
+   * leaves Sullam (a simulated system).
+   */
+  sends?: (args: any) => { values: string[]; to: { en: string; ar: string }; tools: string } | null;
   moduleId?: string;
   /**
    * Whether this workspace has what the tool works on. A tool that answers false is left out of every

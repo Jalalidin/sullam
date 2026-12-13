@@ -33,7 +33,11 @@ export class Listener {
   /** While true the microphone is ignored (muted, or the assistant is speaking and cut-in is off). */
   deaf = false;
 
-  constructor(private on: ListenerEvents) {
+  /** `thread`: the conversation the words go into, so the speech is heard only by a model approved for its class. */
+  constructor(
+    private on: ListenerEvents,
+    private thread?: () => string | null | undefined,
+  ) {
     this.seg = new Segmenter(
       {
         pass: (utt, rev, audio) => this.add({ utt, rev, audio }),
@@ -84,7 +88,11 @@ export class Listener {
     this.busy = true;
     const signal = this.abort.signal;
     try {
-      const res = await fetch(`/api/dictate${this.last ? `?last=${this.last}` : ''}`, { method: 'POST', body: pcm16(p.audio), headers: { 'content-type': 'application/octet-stream' }, credentials: 'same-origin', signal });
+      const q = new URLSearchParams();
+      if (this.last) q.set('last', this.last);
+      const thread = this.thread?.();
+      if (thread) q.set('thread', thread);
+      const res = await fetch(`/api/dictate${q.size ? `?${q}` : ''}`, { method: 'POST', body: pcm16(p.audio), headers: { 'content-type': 'application/octet-stream' }, credentials: 'same-origin', signal });
       const data = await res.json().catch(() => ({}));
       if (!res.ok) throw new Error(data?.error || 'The speech model did not answer.');
       if (!signal.aborted) {
