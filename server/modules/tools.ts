@@ -28,8 +28,7 @@ const langOf = (ctx: ToolContext): 'en' | 'ar' => (String(ctx.user.locale || '')
 function shortSummary(e: EntityDef, r: RecordRow, lang: 'en' | 'ar' = 'en') {
   const names = namer(lang);
   const parts: string[] = [];
-  const subAr = lang === 'ar' && e.subtitleField ? r.data[`${e.subtitleField}_ar`] : null;
-  const sub = e.subtitleField !== e.statusField ? (subAr ? String(subAr) : subtitleOf(e, r, lang)) : '';
+  const sub = e.subtitleField !== e.statusField ? subtitleOf(e, r, lang) : '';
   if (sub) parts.push(sub);
   for (const f of e.fields) {
     if (parts.length >= 3) break;

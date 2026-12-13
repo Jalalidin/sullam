@@ -180,7 +180,7 @@ entities:
     label: { en: Application, ar: طلب }
     plural: { en: Applications, ar: الطلبات }
     titleField: ref
-    subtitleField: business_name
+    subtitleField: business_name   # or { en: business_name, ar: business_name_ar }: the name shown beside the reference
     classification: confidential
     acl: [group:licensing, role:section_head, role:auditor, role:admin]
     keywords: [licence, application, رخصة, طلب ترخيص]   # words people use for this list (workflow drafting, chat)
@@ -218,6 +218,11 @@ fields:
   - { id: tenant, type: text, compute: "contract.tenant_name" }               # read through a link
 ```
 
+- **`subtitleField`:** the field shown beside the reference in lists, on the board, on the record page and in
+  search. In Arabic the Arabic field is shown instead when the record holds it: name it with
+  `{ en: …, ar: … }`, or give the English field a twin with `_ar` after its id (`business_name_ar`), which is
+  taken without being named. Either one stands in when the other is empty, and a list column for it is headed
+  without "(English)".
 - **Formulas** (`compute`) see the record's fields by id and a linked record's fields through the
   link (`contract.rate`). Operators: `+ - * / %`, comparisons, `&& || !`, and `+` also joins text.
   Functions: `round floor ceil abs min max pow if coalesce today days_between add_days add_months
