@@ -57,7 +57,8 @@ interface Review {
   status: 'running' | 'review' | 'nothing' | 'applied' | 'discarded' | 'undone' | 'failed';
   trigger: 'manual' | 'nightly';
   instructions: string | null;
-  read: { threads: number; messages: number; notes: number } | null;
+  /** above: conversations and notes left out because no model allowed for this person may read their class. */
+  read: { threads: number; messages: number; notes: number; above?: number } | null;
   changes: Change[];
   applied: number[] | null;
   summary: string | null;
@@ -724,7 +725,14 @@ function ReviewCard({ review, phase, onDone }: { review: Review; phase: string |
                 ? t(
                     `Sullam re-read ${num(review.read.threads)} ${review.read.threads === 1 ? 'conversation' : 'conversations'} and ${num(review.read.notes)} ${review.read.notes === 1 ? 'note' : 'notes'}. It suggests ${num(review.changes.length)} ${review.changes.length === 1 ? 'change' : 'changes'}.`,
                     `أعاد سُلّم قراءة ${num(review.read.threads)} محادثة و${num(review.read.notes)} ملاحظة، ويقترح ${num(review.changes.length)} تغيير.`,
-                  )
+                  ) +
+                  (review.read.above
+                    ? ' ' +
+                      t(
+                        `${num(review.read.above)} kept at a higher class ${review.read.above === 1 ? 'was' : 'were'} left out: no model you may use is allowed that class.`,
+                        `استُبعد ${num(review.read.above)} من المحفوظ بتصنيف أعلى: لا يُسمح بهذا التصنيف لأي نموذج متاح لك.`,
+                      )
+                    : '')
                 : review.summary}
           </p>
         </div>
