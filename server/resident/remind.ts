@@ -9,6 +9,7 @@ import { notify, pushOnly } from '../notify.ts';
 import * as N from './notices.ts';
 import { getPrefs } from './prefs.ts';
 import { registerPhoneAction } from './telegram.ts';
+import { threadsClass } from './outside.ts';
 import { inQuiet } from './reach.ts';
 import { addDays, dayBounds, localOf, localToDate } from './when.ts';
 
@@ -78,7 +79,7 @@ async function deliver(userId: string, list: N.ReminderRow[], at: Date) {
   }
   if (!one) {
     const lines = list.map((r) => `• ${r.text}`).join('\n');
-    pushOnly(userId, { kind: 'summary', title: Tx(userId, `${list.length} reminders`, `${list.length} تذكيرات`), body: `${lines}\n\n${Tx(userId, 'Mark them done in Sullam.', 'علّمها منجزة في سُلّم.')}`, href: '#/agent' });
+    pushOnly(userId, { kind: 'summary', title: Tx(userId, `${list.length} reminders`, `${list.length} تذكيرات`), body: `${lines}\n\n${Tx(userId, 'Mark them done in Sullam.', 'علّمها منجزة في سُلّم.')}`, href: '#/agent', data: { reminders: list.map((r) => r.id) } });
   }
 }
 
@@ -89,6 +90,8 @@ export interface BriefItem {
   text: string;
   /** Where it came from on this Mac (round 15's Today card): an event, a reminder, or the unread mail line. */
   kind?: 'event' | 'reminder' | 'mail';
+  /** The conversation it came from: what the brief may say outside Sullam follows its class (outside.ts). */
+  thread?: string | null;
 }
 /** Today's meetings and reminders in time order, then replies still owed, then what waits for an OK. */
 export function briefItems(userId: string, at = new Date()): BriefItem[] {
@@ -97,13 +100,13 @@ export function briefItems(userId: string, at = new Date()): BriefItem[] {
   const dayEnd = bounds.end.toISOString();
   const timed: BriefItem[] = [];
   for (const n of N.recentNotices(userId, new Date(at.getTime() - 30 * 86_400_000).toISOString())) {
-    if (n.kind === 'event' && n.status === 'added' && n.detail.start >= dayStart && n.detail.start < dayEnd) timed.push({ at: n.detail.start, text: n.title });
+    if (n.kind === 'event' && n.status === 'added' && n.detail.start >= dayStart && n.detail.start < dayEnd) timed.push({ at: n.detail.start, text: n.title, thread: n.thread_id });
   }
   const open: BriefItem[] = [];
   for (const r of N.upcomingReminders(userId, 200)) {
     if (r.status === 'pending' && r.due_at < dayEnd) {
-      if (stillWanted(r)) timed.push({ at: r.due_at, text: r.text });
-    } else if (r.status === 'sent') open.push({ text: Tx(userId, `Still open: ${r.text}`, `ما زال مفتوحًا: ${r.text}`) });
+      if (stillWanted(r)) timed.push({ at: r.due_at, text: r.text, thread: r.thread_id });
+    } else if (r.status === 'sent') open.push({ text: Tx(userId, `Still open: ${r.text}`, `ما زال مفتوحًا: ${r.text}`), thread: r.thread_id });
   }
   timed.sort((a, b) => a.at!.localeCompare(b.at!));
   const waiting =
@@ -167,7 +170,7 @@ async function maybeBrief(userId: string, at: Date) {
   if (!items.length) return;
   const text = briefText(userId, items);
   const title = Tx(userId, 'Your day', 'يومك');
-  const [row] = notify(`user:${userId}`, { kind: 'brief', title, body: text, href: '#/agent', attention: false, push: true, data: { day: l.date } });
+  const [row] = notify(`user:${userId}`, { kind: 'brief', title, body: text, href: '#/agent', attention: false, push: true, data: { day: l.date, dataClass: threadsClass(items.map((x) => x.thread)) } });
   record({ actor: 'agent:reminders', actorType: 'agent', action: 'brief.sent', subject: userId, summary: `Your day: ${items.length} item${items.length === 1 ? '' : 's'}`, data: { push: !!row?.push } });
 }
 

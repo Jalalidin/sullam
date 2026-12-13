@@ -332,6 +332,92 @@ const open = async (user: string, topics: string) => {
   }
 }
 
+// ---- a desk's reviews, edits, lessons and letters ------------------------------------------------------------
+{
+  const { createRecord } = await import('../server/records.ts');
+  const Desk = await import('../server/desks/store.ts');
+  const person = (id: string, roles: string[], groups: string[], clearance: string) => upsertUser({ id, name: `Check ${id.slice(2)}`, email: `${id}@check.example`, roles, groups, clearance: clearance as any, source: 'local' }).id;
+  const adminLow = person('u_desk_admin', ['admin'], [], 'internal');
+  const auditLow = person('u_desk_audit_low', ['auditor'], [], 'internal');
+  const OMAR = 'u_omar'; // auditor, Confidential, not on the Licensing desk
+  const MARK = 'Saffron Courtyard Bakery';
+  const rec = createRecord({ module: 'inquiries', entity: 'inquiry', data: { ref: 'INQ-DESK-0001', subject: `Permit for ${MARK}` }, classification: 'confidential' }, { by: NOURA, silent: true } as any);
+  const rv = Desk.insertReview({ desk_id: 'licensing', task_id: 'new-licence-review', kind: 'reply', assignee: `user:${NOURA}`, letter_en: `Dear applicant of ${MARK}`, ref: 'INQ-DESK-0001', record_id: rec.id });
+  const plain = Desk.insertReview({ desk_id: 'licensing', task_id: 'new-licence-review', kind: 'reply', assignee: `user:${NOURA}`, letter_en: 'Dear applicant', ref: 'INQ-DESK-0002' });
+  const lesson = Desk.insertLesson({ desk_id: 'licensing', task_id: 'new-licence-review', key: 'check-desk-lesson', text: { en: 'Name the permit clause', ar: 'اذكر بند التصريح' }, status: 'approving' } as any);
+  Desk.insertSignal({ desk_id: 'licensing', task_id: 'new-licence-review', by: NOURA, kind: 'edit', before: `Dear applicant of ${MARK}`, after: `Dear owner of ${MARK}`, review_id: rv.id, lesson_id: lesson.id });
+  const page = async (u: string) => JSON.stringify((await raw(u, 'GET', '/api/desks/licensing')).body || {});
+  for (const [who, u] of [['an administrator', adminLow], ['an auditor', auditLow]] as const) {
+    const text = await page(u);
+    check(`${who} cleared for Internal is not shown a review, an edit or a letter about a Confidential record on the desk page`, !text.includes(MARK) && !text.includes(rv.id), text.slice(0, 200));
+    check(`… but still the desk’s other reviews (${who})`, text.includes(plain.id));
+    const open = await raw(u, 'GET', `/api/reviews/${rv.id}`);
+    check(`… and cannot open that review (${who})`, open.status === 403 && !JSON.stringify(open.body).includes(MARK), open);
+    const l = JSON.stringify((await raw(u, 'GET', `/api/lessons/${lesson.id}`)).body || {});
+    check(`… nor read the edit behind a lesson (${who})`, !l.includes(MARK), l.slice(0, 200));
+  }
+  const omar = await raw(OMAR, 'GET', `/api/reviews/${rv.id}`);
+  check('an auditor cleared for it, not on the desk, opens it', omar.status === 200 && JSON.stringify(omar.body).includes(MARK), omar.status);
+  const seen = all<any>("SELECT * FROM ledger WHERE action = 'desk.review.viewed' AND subject = ?", rv.id);
+  check('… and that reading is written to the activity record, by class and not by name', seen.length === 1 && seen[0].actor === OMAR && /Confidential/.test(seen[0].summary) && !seen[0].summary.includes(MARK), seen);
+  const noura = await raw(NOURA, 'GET', `/api/reviews/${rv.id}`);
+  check('a desk member cleared for it opens it, with nothing written', noura.status === 200 && all<any>("SELECT 1 FROM ledger WHERE action = 'desk.review.viewed' AND subject = ? AND actor = ?", rv.id, NOURA).length === 0);
+  // #352: accepting many at once names nothing of a review the person may not open.
+  const bulk = await raw(SARA, 'POST', '/api/reviews/bulk-accept', { ids: [rv.id, plain.id] });
+  const skipped = bulk.body?.skipped || [];
+  check('accepting reviews of another desk at once names no reference or person', bulk.status === 200 && skipped.length === 2 && skipped.every((x: any) => x.ref === null && x.reason === 'Not found') && !JSON.stringify(bulk.body).includes('INQ-DESK'), bulk.body);
+}
+
+// ---- questions the Library could not answer ------------------------------------------------------------------
+{
+  const { addGap } = await import('../server/kb/gaps.ts');
+  const person = (id: string, roles: string[], groups: string[], clearance: string) => upsertUser({ id, name: `Check ${id.slice(2)}`, email: `${id}@check.example`, roles, groups, clearance: clearance as any, source: 'local' }).id;
+  // Each role that sees every gap, cleared only for Internal; and a desk owner of another desk.
+  const low = {
+    'an administrator': person('u_gap_admin', ['admin'], [], 'internal'),
+    'a desk owner': person('u_gap_owner', ['desk_owner'], ['licensing'], 'internal'),
+    'a section head': person('u_gap_head', ['section_head'], [], 'internal'),
+    'an auditor': person('u_gap_audit', ['auditor'], [], 'internal'),
+  };
+  const other = person('u_gap_other', ['desk_owner'], ['investment'], 'secret');
+  const secretJob = S.insertJob({ user_id: AISHA, thread_id: null, title: 'Work', prompt: 'Work', origin: 'chat', rung: 'draft', data_class: 'secret' } as any);
+  const SECRET_Q = 'falcon lagoon tender reserve price';
+  const PLAIN_Q = 'opening hours of the permits counter on public holidays';
+  const secretGap = addGap({ question: SECRET_Q, userId: AISHA, deskId: 'licensing', jobId: secretJob.id, dataClass: 'secret', note: 'x' })!;
+  const plainGap = addGap({ question: PLAIN_Q, userId: NOURA, deskId: 'licensing', note: 'x' })!;
+  // A row from before gaps kept a class answers from its work's class.
+  const oldJob = S.insertJob({ user_id: AISHA, thread_id: null, title: 'Work', prompt: 'Work', origin: 'chat', rung: 'draft', data_class: 'secret' } as any);
+  const oldGap = addGap({ question: 'heron quay lease terms', userId: AISHA, deskId: 'licensing', jobId: oldJob.id, note: 'x' })!;
+  try {
+    run('UPDATE kb_gaps SET data_class = NULL WHERE id = ?', oldGap);
+  } catch {
+    /* a copy without the column: every row is like this one */
+  }
+  const listed = async (user: string) => JSON.stringify((await raw(user, 'GET', '/api/library/gaps?status=all')).body?.gaps || []);
+  for (const [role, id] of Object.entries(low)) {
+    const text = await listed(id);
+    check(`${role} cleared for Internal is not shown a question from Secret work`, !text.includes(SECRET_Q) && !text.includes(secretGap), text.slice(0, 300));
+    check(`… nor one from Secret work logged before gaps kept a class (${role})`, !text.includes('heron quay') && !text.includes(oldGap));
+    check(`… and is still shown the Internal one (${role})`, text.includes(PLAIN_Q));
+  }
+  check('an administrator cleared for Secret is shown it', (await listed(AISHA)).includes(SECRET_Q));
+  const notYours = await raw(other, 'POST', `/api/library/gaps/${plainGap}/resolve`, { note: 'Answered' });
+  check('an owner of another desk cannot close a desk’s gap', notYours.status === 403, notYours);
+  const yours = await raw(low['a desk owner'], 'POST', `/api/library/gaps/${plainGap}/resolve`, { note: 'Answered' });
+  check('an owner of the gap’s own desk can', yours.status === 200, yours);
+  const shut = await raw(AISHA, 'POST', `/api/library/gaps/${secretGap}/resolve`, { note: 'Answered' });
+  const line = all<any>("SELECT * FROM ledger WHERE action = 'library.gap.resolved' AND subject = ?", secretGap)[0];
+  check('closing a question from Secret work writes its class, not its words, to the activity record', shut.status === 200 && !!line && !JSON.stringify(line).includes('falcon lagoon') && /Secret/.test(line.summary), line);
+  // A conversation deleted for good takes the questions its work logged with it (#778).
+  const t = S.createThread(NOURA, 'Asked about a permit');
+  const j = S.insertJob({ user_id: NOURA, thread_id: t.id, title: 'Work', prompt: 'Work', origin: 'chat', rung: 'draft', data_class: 'internal' } as any);
+  S.updateJob(j.id, { status: 'done' });
+  S.addMessage({ threadId: t.id, role: 'user', content: 'Where is the stall permit form?', jobId: j.id });
+  const asked = addGap({ question: 'stall permit form for the night market', userId: NOURA, deskId: 'licensing', jobId: j.id, note: 'x' })!;
+  const del = await raw(NOURA, 'DELETE', `/api/threads/${t.id}`);
+  check('deleting the conversation removes the question its work logged', del.status === 200 && !all<any>('SELECT 1 FROM kb_gaps WHERE id = ?', asked).length, del.status);
+}
+
 // ---- work linked to a shared record ---------------------------------------------------------------------------
 {
   const { createRecord } = await import('../server/records.ts');
