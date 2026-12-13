@@ -12,6 +12,7 @@ import { getRecord } from '../records.ts';
 import { installedModules, people, resolveRecord, actorName } from '../modules/registry.ts';
 import { canSee } from '../policy.ts';
 import { slug } from '../modules/manifest.ts';
+import { BriefClassError, briefClass } from '../modules/builder.ts';
 import { describeChain } from './describe.ts';
 import { bi, lint, normalizeConditions, normalizeSteps, normalizeTrigger, serverCtx } from './define.ts';
 import { draftRoutine, sentencesFor } from './draft.ts';
@@ -201,9 +202,11 @@ routinesRouter.get('/meta', (c) => {
 routinesRouter.post('/draft', async (c) => {
   const b = await body(c);
   try {
-    return c.json(await draftRoutine(String(b.text || '')));
+    // Drafted only by a model allowed the brief's class (briefClass).
+    const text = String(b.text || '');
+    return c.json(await draftRoutine(text, briefClass(c.get('user'), b.dataClass, text)));
   } catch (e) {
-    return fail(c, e);
+    return fail(c, e, e instanceof BriefClassError ? e.status : 400);
   }
 });
 

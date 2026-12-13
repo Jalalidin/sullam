@@ -7,6 +7,7 @@
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
+import { nameProblem, showName } from '../invisible.ts';
 import { fileURLToPath } from 'node:url';
 import { config, rootDir } from '../config.ts';
 import { getSetting, setSetting } from '../db.ts';
@@ -219,11 +220,18 @@ export function resolvePath(u: User, raw: unknown, o: { write?: boolean } = {}):
     if (g) throw new FolderError(guardedText(g), 403);
   }
   if (o.write && !grant.can_write) throw new FolderError(`"${grant.name}" is shared read-only. The person can allow changes under Settings → Tools and access.`, 403);
+  // A name Sullam is to make may hold no character nobody sees: one can make a card show another name or
+  // another kind of file than the one written (server/invisible.ts). Names already there are shown marked.
+  if (o.write)
+    for (const seg of rest) {
+      const p = nameProblem(seg);
+      if (p) throw new FolderError(`The name ${showName(seg)} holds a character nobody sees (${p.char}), so nothing was written. Give the name without it.`, 400);
+    }
   if (o.write) {
     const why = unchangeable(abs);
     if (why) throw new FolderError(why, 403);
   }
-  return { grant, abs, rel, shown: shownPath(grant, rel), stat: rest.length ? null : fs.statSync(abs, { throwIfNoEntry: false }) || null };
+  return { grant, abs, rel, shown: showName(shownPath(grant, rel)), stat: rest.length ? null : fs.statSync(abs, { throwIfNoEntry: false }) || null };
 }
 
 /** True when a file's opening holds a private key, whatever it is called. */

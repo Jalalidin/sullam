@@ -3,7 +3,7 @@
 import { Hono, type Context } from 'hono';
 import { requirePerm, type AppEnv } from '../auth.ts';
 import { ValidationError } from '../modules/registry.ts';
-import { egressCheck } from '../integrations/egress.ts';
+import { egressCheck, egressFetch } from '../integrations/egress.ts';
 import { entityFor } from '../modules/registry.ts';
 import { actorName } from '../modules/registry.ts';
 import crypto from 'node:crypto';
@@ -85,8 +85,9 @@ async function specFrom(b: any): Promise<{ doc: any; specUrl?: string }> {
   assertEgress(url);
   let res: Response;
   try {
-    res = await fetch(url, { headers: { accept: 'application/json, application/yaml, text/yaml, */*;q=0.5' }, redirect: 'error', signal: AbortSignal.timeout(10_000) });
+    res = await egressFetch(url, { headers: { accept: 'application/json, application/yaml, text/yaml, */*;q=0.5' }, redirect: 'error', signal: AbortSignal.timeout(10_000) });
   } catch (e) {
+    if (e instanceof EgressError) throw new SpecError(e.message);
     throw new SpecError(`Nothing answered at ${new URL(url).host}: ${(e as Error).name === 'TimeoutError' ? 'no answer within 10 seconds' : (e as Error).message}.`);
   }
   if (!res.ok) throw new SpecError(`${new URL(url).host} answered ${res.status} for the API description.`);

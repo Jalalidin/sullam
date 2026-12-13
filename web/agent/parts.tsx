@@ -3,6 +3,7 @@
 import { useState, type ReactNode } from 'react';
 import { api, ApiError, onPhone, useApi } from '../lib/api.ts';
 import { errorText } from '../lib/errors.ts';
+import { showHidden } from '../../server/invisible.ts';
 import { useI18n } from '../lib/i18n.tsx';
 import { refreshSummary } from '../lib/summary.ts';
 import { useSession } from '../lib/session.tsx';
@@ -567,7 +568,9 @@ export function ApprovalCard({ a, onDone }: { a: Approval; onDone?: () => void }
   const hasArgs = !a.draft && !fileEdit && !codeRun && a.args && typeof a.args === 'object' && Object.keys(a.args).length > 0;
   // A short, flat set of values reads better as rows (what, which, how much) than as text in brackets.
   const flat = hasArgs ? argRows(a.args, num) : null;
-  const sentence = flat ? String(a.preview || '').replace(/\s*\([^()]*:[^()]*\)(\.?)$/, '$1') : a.preview;
+  // What will happen, with every character nobody sees written out as a mark (server/invisible.ts), so the
+  // card shows what is stored, in the order it is stored.
+  const sentence = showHidden(flat ? String(a.preview || '').replace(/\s*\([^()]*:[^()]*\)(\.?)$/, '$1') : String(a.preview || ''));
   // A value the sentence already states in full is not repeated under it.
   const rows = flat?.filter(([, v]) => v.length < 12 || !sentence.includes(v)) || [];
   const head: Record<string, [string, string, string]> = {
