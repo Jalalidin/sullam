@@ -558,6 +558,22 @@ const open = async (user: string, topics: string) => {
     const found = await list(who, `&q=${MARK}`);
     check(`… and a search of the record finds nothing by those words`, found.length === 0, found.map((e) => e.summary));
   }
+  // A record above Internal: a change to it names the fields, never what was typed, and a reader below its class
+  // sees only that a record of that class changed.
+  {
+    const { createRecord } = await import('../server/records.ts');
+    const { updateRecordAs } = await import('../server/modules/registry.ts');
+    const { getUserById } = await import('../server/auth.ts');
+    const REC = 'pelicanrow';
+    const rec = createRecord({ module: 'inquiries', entity: 'inquiry', classification: 'confidential', data: { ref: `INQ-${REC}`, subject: 'A quiet lease question' } }, { by: AISHA, silent: true } as any);
+    updateRecordAs({ kind: 'user', user: getUserById(AISHA)! }, rec.id, { subject: `Lease of the ${REC} wharf, tenant number 4471` });
+    const line = all<any>("SELECT seq, summary FROM ledger WHERE action = 'record.updated' AND subject = ? ORDER BY seq DESC LIMIT 1", rec.id)[0];
+    const edited = String(line?.summary || '');
+    check('a change to a record is written with the fields that changed, never what was typed into them', /: Subject\.$/.test(edited) && !edited.includes('wharf') && !edited.includes('4471'), edited);
+    const low = (await list(LOW_AUDIT)).find((e) => e.seq === line?.seq);
+    check('… and a reader below the record’s class sees that a Confidential record changed, not which', !!low && low.withheld && /changed a Confidential record/.test(low.summary) && !JSON.stringify(low).includes(REC), low);
+    check('… while a reader cleared to it sees which', (await list(AISHA)).some((e) => e.action === 'record.updated' && !e.withheld && e.subject === rec.id && e.summary.includes(`INQ-${REC}`)));
+  }
   const full = await list(AISHA);
   check('an administrator cleared to Secret reads those entries in full', ['library.document.added', 'job.started', 'file.made'].every((a) => full.some((e) => e.action === a && !e.withheld && JSON.stringify(e).includes(MARK))));
   // Live: an entry written while an Internal auditor follows the record reaches them withheld.
