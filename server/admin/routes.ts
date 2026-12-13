@@ -232,8 +232,8 @@ export function adminRoutes() {
       if (roles.includes('admin') && !me.roles.includes('admin')) throw new BadRequest('Only a platform admin can grant the platform admin role.');
       const clearance = (DATA_CLASSES.includes(body.clearance) ? body.clearance : 'internal') as DataClass;
       if (!mayActOn(me, clearance)) throw aboveOwn(me);
-      const bad = passwordProblem(body.password, { email });
-      if (bad) throw new BadRequest(bad);
+      const bad = passwordProblem(body.password, { email, name, name_ar: str(body.name_ar, 120) || undefined });
+      if (bad) throw new BadRequest(bad.en, bad.ar);
       const u = upsertUser({ name, name_ar: str(body.name_ar, 120) || undefined, email, title: str(body.title, 120) || undefined, roles, groups: [], clearance, locale: body.locale === 'ar' ? 'ar' : 'en', source: 'local' });
       await setPassword(u.id, body.password, me.id, true);
       record({ actor: me.id, actorType: 'user', action: 'identity.user.added', subject: u.id, summary: `${me.name} added ${u.name} (${roles.join(', ')}; clearance ${clearance}).`, data: { roles, clearance } });
@@ -263,7 +263,7 @@ export function adminRoutes() {
       const body = await json(c);
       const target = mayReset();
       const bad = passwordProblem(body.password, target);
-      if (bad) throw new BadRequest(bad);
+      if (bad) throw new BadRequest(bad.en, bad.ar);
       // Asked once more after the password is hashed, right before it is written: the administrator and the
       // person may both have changed while it was.
       await setPassword(target.id, body.password, me.id, true, () => {
