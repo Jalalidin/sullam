@@ -37,6 +37,8 @@
 .mt-title:hover { border-color: var(--line); }
 .mt-title:focus { outline: none; border-color: var(--accent-line); background: var(--surface); }
 .mt-when { flex: none; white-space: nowrap; }
+.mt-class { flex: none; display: inline-flex; align-items: center; }
+.mt-class:empty { display: none; }
 .mt-actions { flex: none; display: flex; align-items: center; gap: 6px; }
 .mt-consent { flex: none; display: flex; align-items: center; gap: 6px; padding: 6px 16px; font-size: var(--fs-small); color: var(--ink-3); border-bottom: 1px solid var(--line); }
 .mt-consent svg { flex: none; }
@@ -110,6 +112,7 @@ button.mt-text:hover { background: var(--surface-2); }
   .mt-head { flex-wrap: wrap; padding: 8px 12px; row-gap: 4px; }
   .mt-title { order: 1; flex-basis: calc(100% - 44px); }
   .mt-state { order: 0; }
+  .mt-class { order: 2; }
   .mt-when { order: 2; flex: 1; }
   .mt-actions { order: 3; }
   .mt-hide-sm { display: none; }
