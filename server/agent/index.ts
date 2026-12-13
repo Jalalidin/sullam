@@ -1,7 +1,7 @@
 // The agent feature: conversations, jobs, the harness loop, approvals and questions.
 import type { Feature } from '../feature.ts';
 import { registerSearchProvider } from '../search.ts';
-import { registerTopicGuard } from '../events.ts';
+import { registerTopicGuard, registerTopicView } from '../events.ts';
 import { getUserById } from '../auth.ts';
 import { can } from '../policy.ts';
 import { all } from '../db.ts';
@@ -10,7 +10,7 @@ import { chatImportRouter } from './chat-import.ts';
 import { registerCoreTools } from './core-tools.ts';
 import { registerHelperTool } from './helpers.ts';
 import { registerReadyTool } from './ready.ts';
-import { resetHarness, canViewJob, planResume, resumePlanned } from './harness.ts';
+import { resetHarness, canViewJob, noteJobViewed, planResume, resumePlanned } from './harness.ts';
 import { getJob, getThread, searchMessages } from './store.ts';
 import './store.ts';
 
@@ -18,7 +18,20 @@ import './store.ts';
 registerTopicGuard('job:', (u, id) => {
   const j = getJob(id);
   const user = getUserById(u.id);
-  return !!(j && user && canViewJob(user, j));
+  if (!j || !user || !canViewJob(user, j)) return false;
+  // Following someone else's work as it happens is a reading of it, written like one.
+  noteJobViewed(user, j);
+  return true;
+});
+// Asked again for every event: work that rises above a listener's clearance while they follow it, or a
+// listener whose clearance or part in it changed, is sent nothing more. Its owner hears all of it.
+registerTopicView('job:', (u, id) => {
+  if (getJob(id)?.user_id === u.id) return null;
+  return (ev) => {
+    const j = getJob(id);
+    const user = getUserById(u.id);
+    return j && user && canViewJob(user, j) ? ev : null;
+  };
 });
 registerTopicGuard('thread:', (u, id) => {
   const t = getThread(id);
