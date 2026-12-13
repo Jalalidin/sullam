@@ -8,9 +8,11 @@ import { publish } from '../events.ts';
 import { record as ledger } from '../ledger.ts';
 import { can, type User } from '../policy.ts';
 import { applyDream, discardDream, startDream, undoDream } from './dream.ts';
-import { KINDS, LIMITS, SHARED, acceptPending, countNotes, forgetNote, listAllAgentNotes, listPending, recentlyLearned, undoSupersede, unforget, getBrief, getDream, getMemory, getPrefs, insertNote, listDreams, listNotes, looksSecret, openDream, saveBrief, savePrefs, tidy, updateNote, type Kind, type Memory, type Scope } from './store.ts';
+import { KINDS, LIMITS, SHARED, acceptPending, countNotes, forgetNote, listAllAgentNotes, listPending, recentlyLearned, undoSupersede, unforget, getBrief, getDream, getMemory, getPrefs, insertNote, listDreams, listNotes, looksSecret, openDream, saveBrief, savePrefs, tidy, updateNote, type Kind, type Memory, type Scope, noteClass } from './store.ts';
 import { getAgent, listRoster } from '../resident/agents.ts';
 import { markOf, refusalFor, turnOnList } from './special.ts';
+import { DATA_CLASSES, classRank, type DataClass } from '../config.ts';
+import { CLASS_AR, asClass, className, ownCleared } from '../agent/clearance.ts';
 
 export const memoryRouter = new Hono<AppEnv>();
 memoryRouter.use('*', requireUser);
@@ -25,11 +27,28 @@ const sensitive = (u: User, text: string) => {
   return r ? { error: r.en, error_ar: r.ar } : null;
 };
 
+// A note above the person's clearance is not theirs to see or change (they may have been cleared lower since it
+// was saved): it is left out of every list and answers "not found", and is kept.
+const seen = (u: User, m: Pick<Memory, 'data_class'>) => ownCleared(u, noteClass(m));
+/** The class a person gives a note: Internal unless chosen, never above their clearance. */
+function chosenClass(u: User, v: unknown): DataClass | { error: string; error_ar: string; status: 400 | 403 } {
+  if (v == null || v === '') return 'internal';
+  if (!DATA_CLASSES.includes(v as DataClass)) return { error: `dataClass must be one of ${DATA_CLASSES.join(', ')}`, error_ar: `يجب أن يكون التصنيف واحدًا من: ${DATA_CLASSES.join('، ')}`, status: 400 };
+  if (!ownCleared(u, v as DataClass)) return { error: `A note cannot be kept above your clearance (${className(u.clearance)}).`, error_ar: `لا يمكن حفظ ملاحظة فوق مستوى اطلاعك («${CLASS_AR[asClass(u.clearance)]}»).`, status: 403 };
+  return v as DataClass;
+}
+
+/** The wording a note replaced, shown only when that note's class is no higher than this one's. */
+function replacedText(m: Memory) {
+  const old = m.replaces ? getMemory(m.replaces) : null;
+  return old && classRank(noteClass(old)) <= classRank(noteClass(m)) ? old.text : null;
+}
+
 function view(m: Memory) {
   const t = m.thread_id ? get<{ id: string; title: string }>('SELECT id, title FROM threads WHERE id = ?', m.thread_id) : null;
   // 'after-work': Sullam proposed it from a piece of work it reviewed (stage 4D).
   const ag = m.agent_id || (m.proposed_by && m.proposed_by !== 'after-work') ? getAgent((m.agent_id || m.proposed_by)!) : undefined;
-  return { agent: m.agent_id ? { id: m.agent_id, name: ag?.name || 'An agent' } : null, proposedBy: m.proposed_by === 'after-work' ? 'after-work' : m.proposed_by ? ag?.name || getAgent(m.proposed_by)?.name || null : null, status: m.status, replaces: m.replaces ? getMemory(m.replaces)?.text || null : null, uses: m.uses || 0, id: m.id, scope: m.scope, kind: m.kind, text: m.text, source: m.source, quote: m.quote, pinned: !!m.pinned, dream_id: m.dream_id, thread: t ? { id: t.id, title: t.title || 'Conversation' } : null, created_at: m.created_at, updated_at: m.updated_at, special: m.scope === 'personal' ? markOf(m.text) : [] };
+  return { dataClass: noteClass(m), agent: m.agent_id ? { id: m.agent_id, name: ag?.name || 'An agent' } : null, proposedBy: m.proposed_by === 'after-work' ? 'after-work' : m.proposed_by ? ag?.name || getAgent(m.proposed_by)?.name || null : null, status: m.status, replaces: replacedText(m), uses: m.uses || 0, id: m.id, scope: m.scope, kind: m.kind, text: m.text, source: m.source, quote: m.quote, pinned: !!m.pinned, dream_id: m.dream_id, thread: t ? { id: t.id, title: t.title || 'Conversation' } : null, created_at: m.created_at, updated_at: m.updated_at, special: m.scope === 'personal' ? markOf(m.text) : [] };
 }
 
 memoryRouter.get('/', (c) => {
@@ -38,14 +57,14 @@ memoryRouter.get('/', (c) => {
   return c.json({
     prefs: getPrefs(u.id),
     brief: getBrief(u.id)?.text || '',
-    notes: listNotes(u.id).map(view),
+    notes: listNotes(u.id).filter((m) => seen(u, m)).map(view),
     // Each agent's own notes, the notes waiting for a yes or no, and what was learned lately.
     agents: listRoster(u.id).map((a) => ({ id: a.id, name: a.name, isDefault: !!a.is_default })),
-    agentNotes: listAllAgentNotes(u.id).map(view),
-    pending: listPending(u.id).map(view),
-    recent: recentlyLearned(u.id).map(view),
+    agentNotes: listAllAgentNotes(u.id).filter((m) => seen(u, m)).map(view),
+    pending: listPending(u.id).filter((m) => seen(u, m)).map(view),
+    recent: recentlyLearned(u.id).filter((m) => seen(u, m)).map(view),
     // One person's own assistant has nobody to share notes with.
-    shared: personal ? null : { brief: getBrief(u.id, 'shared')?.text || '', notes: listNotes(u.id, 'shared').map(view), canEdit: can(u, 'admin') },
+    shared: personal ? null : { brief: getBrief(u.id, 'shared')?.text || '', notes: listNotes(u.id, 'shared').filter((m) => seen(u, m)).map(view), canEdit: can(u, 'admin') },
     open: openDream(u.id),
     dreams: listDreams(u.id),
     limits: LIMITS,
@@ -96,9 +115,11 @@ memoryRouter.post('/notes', async (c) => {
   const no = scope === 'personal' ? sensitive(u, text) : null;
   if (no) return c.json(no, 400);
   if (countNotes(u.id, scope) >= LIMITS.notes) return c.json({ error: `Memory holds ${LIMITS.notes} notes. Forget some, or run a memory review to merge them.` }, 409);
+  const cls = chosenClass(u, b.dataClass);
+  if (typeof cls !== 'string') return c.json({ error: cls.error, error_ar: cls.error_ar }, cls.status);
   // Written by the person themselves: wanted, even if they once had the same thing forgotten.
   if (scope === 'personal') unforget(u.id, text);
-  const m = insertNote({ userId: u.id, scope, kind: (KINDS as readonly string[]).includes(b.kind) ? (b.kind as Kind) : undefined, text, source: 'person' });
+  const m = insertNote({ userId: u.id, scope, kind: (KINDS as readonly string[]).includes(b.kind) ? (b.kind as Kind) : undefined, text, source: 'person', dataClass: cls });
   ledger({ actor: u.id, actorType: 'user', action: 'memory.saved', subject: m.id, summary: scope === 'shared' ? `${u.name} added a shared note.` : `${u.name} added a note to their memory.` });
   changed(u, scope);
   return c.json({ note: view(m) });
@@ -107,9 +128,15 @@ memoryRouter.post('/notes', async (c) => {
 memoryRouter.patch('/notes/:id', async (c) => {
   const u = c.get('user');
   const m = getMemory(c.req.param('id'));
-  if (!m || m.kind === 'brief' || m.status !== 'active' || !mayEdit(u, m)) return c.json({ error: 'Note not found.' }, 404);
+  if (!m || m.kind === 'brief' || m.status !== 'active' || !mayEdit(u, m) || !seen(u, m)) return c.json({ error: 'Note not found.' }, 404);
   const b = await body(c);
-  const patch: { text?: string; kind?: Kind; pinned?: boolean } = {};
+  const patch: { text?: string; kind?: Kind; pinned?: boolean; dataClass?: DataClass } = {};
+  // The person may change a note's class within their clearance, lower included: it is written down (never the text).
+  if (b.dataClass !== undefined) {
+    const cls = chosenClass(u, b.dataClass);
+    if (typeof cls !== 'string') return c.json({ error: cls.error, error_ar: cls.error_ar }, cls.status);
+    if (cls !== noteClass(m)) patch.dataClass = cls;
+  }
   if (b.text != null) {
     const text = tidy(b.text);
     if (text.length < 3) return c.json({ error: 'A note cannot be empty. Forget it instead.' }, 400);
@@ -121,6 +148,8 @@ memoryRouter.patch('/notes/:id', async (c) => {
   if ((KINDS as readonly string[]).includes(b.kind)) patch.kind = b.kind;
   if (typeof b.pinned === 'boolean') patch.pinned = b.pinned;
   const next = updateNote(m.id, patch)!;
+  if (patch.dataClass)
+    ledger({ actor: u.id, actorType: 'user', action: 'memory.classified', subject: m.id, summary: `${u.name} changed a ${m.scope === 'shared' ? 'shared ' : ''}note's class from ${className(noteClass(m))} to ${className(patch.dataClass)}.`, data: { from: noteClass(m), to: patch.dataClass } });
   if (patch.text != null) ledger({ actor: u.id, actorType: 'user', action: 'memory.edited', subject: m.id, summary: m.scope === 'shared' ? `${u.name} edited a shared note.` : `${u.name} edited a note in their memory.` });
   changed(u, m.scope);
   return c.json({ note: view(next) });
@@ -129,7 +158,7 @@ memoryRouter.patch('/notes/:id', async (c) => {
 memoryRouter.delete('/notes/:id', (c) => {
   const u = c.get('user');
   const m = getMemory(c.req.param('id'));
-  if (!m || m.kind === 'brief' || !mayEdit(u, m)) return c.json({ error: 'Note not found.' }, 404);
+  if (!m || m.kind === 'brief' || !mayEdit(u, m) || !seen(u, m)) return c.json({ error: 'Note not found.' }, 404);
   forgetNote(m.id);
   ledger({ actor: u.id, actorType: 'user', action: 'memory.forgotten', subject: m.id, summary: m.scope === 'shared' ? `${u.name} removed a shared note.` : `${u.name} had Sullam forget a note.` });
   changed(u, m.scope);
@@ -140,7 +169,7 @@ memoryRouter.delete('/notes/:id', (c) => {
 memoryRouter.post('/notes/:id/accept', (c) => {
   const u = c.get('user');
   const m = getMemory(c.req.param('id'));
-  if (!m || m.status !== 'pending' || m.owner !== u.id) return c.json({ error: 'Note not found.' }, 404);
+  if (!m || m.status !== 'pending' || m.owner !== u.id || !seen(u, m)) return c.json({ error: 'Note not found.' }, 404);
   if (!m.agent_id && countNotes(u.id) >= LIMITS.notes) return c.json({ error: `Memory holds ${LIMITS.notes} notes. Forget some, or run a memory review to merge them.` }, 409);
   // Proposed before a kind was turned off, or before this rule: the yes is held to it as any new note is.
   const no = sensitive(u, m.text);
@@ -153,7 +182,7 @@ memoryRouter.post('/notes/:id/accept', (c) => {
 memoryRouter.post('/notes/:id/decline', (c) => {
   const u = c.get('user');
   const m = getMemory(c.req.param('id'));
-  if (!m || m.status !== 'pending' || m.owner !== u.id) return c.json({ error: 'Note not found.' }, 404);
+  if (!m || m.status !== 'pending' || m.owner !== u.id || !seen(u, m)) return c.json({ error: 'Note not found.' }, 404);
   forgetNote(m.id);
   ledger({ actor: u.id, actorType: 'user', action: 'memory.declined', subject: m.id, summary: `${u.name} declined a note that was waiting.` });
   changed(u, 'personal');
@@ -163,7 +192,7 @@ memoryRouter.post('/notes/:id/decline', (c) => {
 memoryRouter.post('/notes/:id/undo', (c) => {
   const u = c.get('user');
   const m = getMemory(c.req.param('id'));
-  if (!m || m.owner !== u.id || !m.replaces) return c.json({ error: 'Nothing to undo.' }, 404);
+  if (!m || m.owner !== u.id || !m.replaces || !seen(u, m)) return c.json({ error: 'Nothing to undo.' }, 404);
   undoSupersede(m.id);
   changed(u, 'personal');
   return c.json({ ok: true });

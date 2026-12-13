@@ -16,7 +16,7 @@ import { ROLE_INFO, type User } from '../policy.ts';
 import { CLASS_INFO } from '../providers/catalog.ts';
 import { record } from '../ledger.ts';
 import { publish } from '../events.ts';
-import { assertEgress } from '../integrations/egress.ts';
+import { assertEgress, egressFetch as checkedFetch } from '../integrations/egress.ts';
 import { fetchJson, describeError, trimSlash } from '../providers/http.ts';
 import { getKv, setKv, getKvSecret, secretHint } from './store.ts';
 
@@ -104,7 +104,7 @@ export function clearIdentityCaches() {
 /** fetch for jose that honours the egress rule. */
 const egressFetch = (url: string, init: RequestInit) => {
   assertEgress(url);
-  return fetch(url, init);
+  return checkedFetch(url, init);
 };
 
 export async function discover(issuer: string, fresh = false): Promise<Discovery> {

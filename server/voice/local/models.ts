@@ -18,7 +18,7 @@ import path from 'node:path';
 import { Readable } from 'node:stream';
 import { pipeline } from 'node:stream/promises';
 import { config } from '../../config.ts';
-import { assertEgress } from '../../integrations/egress.ts';
+import { assertEgress, egressFetch } from '../../integrations/egress.ts';
 
 const GH = 'https://github.com/k2-fsa/sherpa-onnx/releases/download';
 const HF = 'https://huggingface.co';
@@ -116,7 +116,7 @@ async function fetchChecked(url: string, signal: AbortSignal): Promise<Response>
   let at = url;
   for (let hop = 0; hop < 6; hop++) {
     assertEgress(at);
-    const r = await fetch(at, { redirect: 'manual', signal, headers: { 'user-agent': 'Sullam' } });
+    const r = await egressFetch(at, { redirect: 'manual', signal, headers: { 'user-agent': 'Sullam' } });
     if (r.status >= 300 && r.status < 400 && r.headers.get('location')) {
       at = new URL(r.headers.get('location')!, at).toString();
       await r.body?.cancel().catch(() => {});
