@@ -15,7 +15,7 @@ import { egressCheck } from './egress.ts';
 import { exposedTools, MCP_VERSIONS } from './mcp.ts';
 import { A2A_VERSION } from './a2a.ts';
 import { publicBase } from './common.ts';
-import { connectServer, disconnectServer, grantFor, localConnectorsAllowed, localToolName, refreshServer, remoteRisk, startSignIn, useSdk } from './mcpClient.ts';
+import { connectServer, decideTools, disconnectServer, grantFor, localConnectorsAllowed, localToolName, refreshServer, remoteRisk, startSignIn, toolReview, useSdk } from './mcpClient.ts';
 import { forgetSignIn, signInState } from './mcpAuth.ts';
 import { joinCommand, splitCommand } from './stdio.ts';
 import {
@@ -56,6 +56,8 @@ const serverGrants = (prev: McpServer, saved: McpServer) => [...prev.tools, ...s
 /** Never sends tokens, header values or environment values to the browser. */
 function serverView(s: McpServer) {
   const local = s.transport === 'stdio';
+  // Tools the server changed or added since they were approved wait for an administrator (#28).
+  const { offered, held } = toolReview(s);
   return {
     id: s.id,
     name: s.name,
@@ -74,7 +76,8 @@ function serverView(s: McpServer) {
     hasToken: s.hasToken,
     tokenHint: tokenHintFor(s.id),
     headerNames: Object.keys(s.headers || {}),
-    tools: s.tools.map((t) => ({ name: t.name, localName: localToolName(s, t.name), title: t.title || t.annotations?.title || t.name, description: t.description || '', risk: remoteRisk(s, t) })),
+    tools: s.tools.filter((t) => offered.has(t.name)).map((t) => ({ name: t.name, localName: localToolName(s, t.name), title: t.title || t.annotations?.title || t.name, description: t.description || '', risk: remoteRisk(s, t) })),
+    review: held.map(({ hash: _hash, ...h }) => ({ ...h, title: h.after.title || h.name, localName: localToolName(s, h.name) })),
     createdAt: s.createdAt,
     updatedAt: s.updatedAt,
   };
@@ -300,14 +303,44 @@ export function integrationRoutes() {
     try {
       const s = await connectServer(c.req.param('id'));
       const ok = !!s.status?.ok;
+      const v = serverView(s);
+      const waiting = v.review.filter((h) => !h.declined).length;
       changed(
         c.get('user').id,
         ok ? 'integrations.mcp_server.connected' : 'integrations.mcp_server.failed',
         s.id,
-        ok ? `Connected ${s.name}: ${s.tools.length} tools now available to the agent.` : `Could not connect ${s.name}: ${s.status?.message}`,
+        ok ? `Connected ${s.name}: ${v.tools.length} tools now available to the agent${waiting ? `; ${waiting} wait for approval` : ''}.` : `Could not connect ${s.name}: ${s.status?.message}`,
         { tools: s.tools.map((t) => t.name), status: s.status },
       );
-      return c.json({ ok, server: serverView(s) });
+      return c.json({ ok, server: v });
+    } catch (e) {
+      return fail(c, e);
+    }
+  });
+
+  // Tools a server changed or added since they were approved (#28): an administrator approves or declines them.
+  r.post('/servers/:id/tools/review', async (c) => {
+    try {
+      const s = getServer(c.req.param('id'));
+      if (!s) return c.json({ error: 'No such server.' }, 404);
+      const body = await json(c);
+      const names = Array.isArray(body.names) ? body.names.filter((n: unknown): n is string => typeof n === 'string').slice(0, 200) : [];
+      if (!names.length) throw new BadRequest('names must list the tools to decide.');
+      if (body.decision !== 'approve' && body.decision !== 'decline') throw new BadRequest('decision must be approve or decline.');
+      const { done, grantsTaken } = decideTools(s.id, names, body.decision);
+      if (!done.length) throw new BadRequest('None of these tools waits for approval.');
+      const list = done.map((h) => h.name).join(', ');
+      const gone = grantsTaken ? ` Took back "Always allow" on the old version from ${grantsTaken} ${grantsTaken === 1 ? 'person' : 'people'}.` : '';
+      changed(
+        c.get('user').id,
+        body.decision === 'approve' ? 'integrations.mcp_tool_approved' : 'integrations.mcp_tool_declined',
+        s.id,
+        body.decision === 'approve'
+          ? `Approved ${done.length} tool${done.length === 1 ? '' : 's'} from ${s.name} as ${done.length === 1 ? 'it' : 'they'} now ${done.length === 1 ? 'is' : 'are'}: ${list}.${gone}`
+          : `Declined ${done.length} tool${done.length === 1 ? '' : 's'} from ${s.name}: ${list}. ${done.length === 1 ? 'It stays' : 'They stay'} off until ${s.name} changes ${done.length === 1 ? 'it' : 'them'} again.`,
+        { tools: done.map((h) => ({ name: h.name, kind: h.kind, changes: h.changes, markers: h.markers })), grantsTakenFrom: grantsTaken },
+      );
+      return c.json({ ok: true, server: serverView(getServer(s.id)!), grantsTaken });
     } catch (e) {
       return fail(c, e);
     }

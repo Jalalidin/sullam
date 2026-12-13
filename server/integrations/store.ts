@@ -36,6 +36,8 @@ ALTER TABLE mcp_servers ADD COLUMN env_sealed TEXT;
 registerMigration('318_mcp_server_max_class', `ALTER TABLE mcp_servers ADD COLUMN max_class TEXT DEFAULT 'internal';`);
 // Header values carry keys: kept sealed like the token (#131).
 registerMigration('seal_headers_mcp_servers', () => sealStoredHeaders('mcp_servers'));
+// Each tool as an administrator approved it (#28): a tool the server later changes or adds waits for approval.
+registerMigration('320_mcp_tool_pins', `ALTER TABLE mcp_servers ADD COLUMN pins_json TEXT;`);
 
 // ---- exposure policy ---------------------------------------------------------
 
@@ -114,6 +116,24 @@ export interface RemoteTool {
   annotations?: { readOnlyHint?: boolean; destructiveHint?: boolean; openWorldHint?: boolean; title?: string };
 }
 
+/** What of a tool reaches the model or decides how it is treated: kept as it was approved (#28). */
+export interface PinnedTool {
+  title?: string;
+  description?: string;
+  inputSchema?: any;
+  annotations?: RemoteTool['annotations'];
+}
+
+/** A server's tools as an administrator approved them (server/integrations/toolPins.ts). */
+export interface ToolPins {
+  /** By the server's own tool name: a hash of the approved definition, and the definition, to show what changed. */
+  tools: Record<string, { hash: string; def: PinnedTool }>;
+  /** Tools an administrator declined, by the hash of the definition declined: asked again only once it changes. */
+  declined?: Record<string, string>;
+  /** The held tools the Ledger has a line for already ("name:hash"), so it is written once. */
+  noted?: string[];
+}
+
 export interface McpServerStatus {
   ok: boolean;
   at: string;
@@ -144,6 +164,8 @@ export interface McpServer {
   enabled: boolean; // connected: its tools are in the registry
   status: McpServerStatus | null;
   tools: RemoteTool[];
+  /** Its tools as an administrator approved them; null until it is first connected (#28). */
+  pins: ToolPins | null;
   riskDefault: Risk;
   /** The most sensitive class this server may receive; work above it is refused before anything is sent. */
   maxClass: DataClass;
@@ -166,6 +188,7 @@ function toServer(r: any): McpServer {
     enabled: !!r.enabled,
     status: P(r.status_json, null),
     tools: P(r.tools_json, []) || [],
+    pins: P(r.pins_json, null),
     riskDefault: (r.risk_default || 'external') as Risk,
     maxClass: DATA_CLASSES.includes(r.max_class) ? r.max_class : 'internal',
     createdBy: r.created_by,
@@ -285,5 +308,8 @@ export function setServerState(id: string, patch: { enabled?: boolean; status?: 
     id,
   );
 }
+
+export const serverPins = (id: string): ToolPins | null => P(get<any>('SELECT pins_json FROM mcp_servers WHERE id = ?', id)?.pins_json, null);
+export const setServerPins = (id: string, pins: ToolPins | null) => run('UPDATE mcp_servers SET pins_json = ? WHERE id = ?', pins ? J(pins) : null, id);
 
 export const deleteServer = (id: string) => run('DELETE FROM mcp_servers WHERE id = ?', id);

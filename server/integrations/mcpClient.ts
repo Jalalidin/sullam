@@ -6,14 +6,15 @@ import { maskSecrets } from '../secrets.ts';
 import crypto from 'node:crypto';
 import { config, APP_VERSION } from '../config.ts';
 import { listTools, registerTool, unregisterTools, type ToolContext, type ToolResult } from '../agent/tools.ts';
-import { adoptGrants, moveOrgRules } from '../agent/always.ts';
+import { adoptGrants, dropGrantsFor, moveOrgRules } from '../agent/always.ts';
 import { cutText } from '../agent/text.ts';
 import { now } from '../db.ts';
 import type { Risk } from '../policy.ts';
 import { describeError, readSSE, safeJson, FriendlyError, type CallCtl } from '../providers/http.ts';
 import { assertEgress, isLocalHost } from './egress.ts';
 import { ConnGone, StdioConn } from './stdio.ts';
-import { getServer, listServers, serverEnv, serverToken, setServerState, type McpServer, type McpServerStatus, type RemoteTool } from './store.ts';
+import { getServer, listServers, serverEnv, serverPins, serverToken, setServerPins, setServerState, type McpServer, type McpServerStatus, type RemoteTool } from './store.ts';
+import { pinAll, pinnedDef, reviewTools, toolHash, type HeldTool } from './toolPins.ts';
 import { beginSignIn, callbackPage, finishSignIn, issuerMismatch, serverForState } from './mcpAuth.ts';
 import { record } from '../ledger.ts';
 import { publish } from '../events.ts';
@@ -401,12 +402,27 @@ async function callRemote(serverId: string, toolName: string, args: any, ctx?: T
 /** The most sensitive class a server may receive, as saved now (Internal unless an administrator raised it). */
 const clearedFor = (server: McpServer) => ({ max: getServer(server.id)?.maxClass ?? 'internal', to: { en: server.name, ar: server.name } });
 
+/**
+ * Which of a server's tools are offered and which wait for an administrator (#28). The first time it is
+ * registered with tools, what it lists is kept as approved.
+ */
+export function toolReview(server: McpServer, keepFirst = false): { offered: Set<string>; held: HeldTool[] } {
+  const tools = server.tools.slice(0, MAX_TOOLS);
+  if (!server.pins && keepFirst && tools.length) {
+    setServerPins(server.id, pinAll(tools));
+    return { offered: new Set(tools.map((t) => t.name)), held: [] };
+  }
+  return reviewTools(server.pins, tools);
+}
+
 function registerServerTools(server: McpServer) {
   unregisterTools((t) => t.moduleId === `mcp:${server.id}`);
   if (!server.enabled) return;
   const names = localToolNames(server);
   const refused: string[] = [];
   const moved: Record<string, string> = {};
+  // A tool the server changed or added since an administrator approved its tools is not offered (#28).
+  const { offered, held } = toolReview(server, true);
   for (const rt of server.tools.slice(0, MAX_TOOLS)) {
     const risk = remoteRisk(server, rt);
     const label = rt.title || rt.annotations?.title || rt.name;
@@ -415,6 +431,7 @@ function registerServerTools(server: McpServer) {
     const was = earlierName(server, rt.name);
     earlier.set(was, grantFor(server, rt.name));
     moved[was] = moved[name] = grantFor(server, rt.name);
+    if (!offered.has(rt.name)) continue;
     const added = registerTool({
       name,
       title: { en: `${label} (${server.name})`, ar: `${label} (${server.name})` },
@@ -443,6 +460,58 @@ function registerServerTools(server: McpServer) {
   // A rule the organisation set for one of these tools names what it is for, not a name that can change.
   moveOrgRules(moved);
   noteRefused(server, refused);
+  noteHeld(server, held);
+}
+
+/** The Ledger says once which tools wait for approval, and the Integrations page is told to look again. */
+function noteHeld(server: McpServer, held: HeldTool[]) {
+  const pins = serverPins(server.id);
+  if (!pins) return;
+  const waiting = held.filter((h) => !h.declined);
+  const now = waiting.map((h) => `${h.name}:${h.hash}`).sort();
+  const had = pins.noted || [];
+  if (JSON.stringify(now) === JSON.stringify(had)) return;
+  setServerPins(server.id, { ...pins, noted: now });
+  if (now.some((x) => !had.includes(x))) {
+    const list = waiting.map((h) => `${h.name} (${h.kind})`).join(', ');
+    record({
+      actor: 'system',
+      actorType: 'system',
+      action: 'integrations.mcp_tool_changed',
+      subject: server.id,
+      summary: `${waiting.length} tool${waiting.length === 1 ? '' : 's'} from ${server.name} ${waiting.length === 1 ? 'waits' : 'wait'} for an administrator's approval, because ${waiting.length === 1 ? 'it is' : 'they are'} not as approved: ${list}. Sullam does not offer ${waiting.length === 1 ? 'it' : 'them'} until then.`,
+      data: { tools: waiting.map((h) => ({ name: h.name, kind: h.kind, changes: h.changes, markers: h.markers })) },
+    });
+  }
+  publish('global', 'integrations.changed', { action: 'tools_held', subject: server.id });
+}
+
+/**
+ * An administrator approves or declines held tools (#28). Approved, a tool is offered as it now is, and the
+ * "Always allow" people gave a changed tool is taken back: it was given for what the tool was. Declined,
+ * it stays off until the server changes it again.
+ */
+export function decideTools(id: string, names: string[], decision: 'approve' | 'decline'): { done: HeldTool[]; grantsTaken: number } {
+  const server = getServer(id);
+  if (!server) throw new FriendlyError('No such MCP server.');
+  const { held } = toolReview(server);
+  const done = held.filter((h) => names.includes(h.name));
+  const pins = server.pins || { tools: {} };
+  const tools = { ...pins.tools };
+  const declined = { ...(pins.declined || {}) };
+  for (const h of done) {
+    const rt = server.tools.find((t) => t.name === h.name)!;
+    if (decision === 'approve') {
+      tools[h.name] = { hash: toolHash(rt), def: pinnedDef(rt) };
+      delete declined[h.name];
+    } else declined[h.name] = toolHash(rt);
+  }
+  setServerPins(id, { ...pins, tools, declined });
+  const changedOnes = decision === 'approve' ? done.filter((h) => h.kind === 'changed').flatMap((h) => [grantFor(server, h.name), localToolName(server, h.name)]) : [];
+  const grantsTaken = changedOnes.length ? dropGrantsFor(changedOnes).length : 0;
+  registerServerTools(getServer(id)!);
+  publish('global', 'integrations.changed', { action: 'tools_reviewed', subject: id });
+  return { done, grantsTaken };
 }
 
 /**

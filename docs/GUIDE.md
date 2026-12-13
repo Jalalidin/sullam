@@ -522,6 +522,13 @@ whole path (connect, ask, act with approval, schedule, embed, disconnect) agains
     workflow's web call holds any record above Internal by the same rule. A draft Sullam writes into
     a mail account signed in inside Sullam carries Internal material at most; Mail on the Mac is the
     person's own app.
+  - What a connector says about its tools is kept as it was when the connector was first connected:
+    each tool's name, description, input and marks. When the connector later lists a tool that is
+    new, or no longer as it was, Sullam does not offer that tool until an administrator approves it
+    under Settings → Integrations. The page shows what changed and flags words that read as
+    instructions to the agent. Approving a changed tool takes back the "Always allow" people gave the
+    old one. A declined tool stays off until the connector changes it again, and the Ledger keeps
+    each step.
 - **A2A server.** Sullam publishes an agent card so other agent systems can hand it work. That work
   runs as a job for the token's owner, and is never passed on to another outside agent. It belongs to
   the token that sent it: a `contextId` is accepted only for a conversation that token started (any
