@@ -77,11 +77,12 @@ const onlyWatches = (u: User) => !isAdmin(u) && u.roles.every((r) => r === 'audi
 // A review holds the record it is about and the letter; an edit signal and an outbox letter quote them. Seeing
 // the desk is not enough: nobody is shown one whose record, or the work that wrote it, is above their clearance.
 /** The class of what a review, a signal or a letter is about: its record's and its work's. */
-export function deskItemClass(x: { record_id?: string | null; job_id?: string | null; review_id?: string | null }): DataClass {
+export function deskItemClass(x: { record_id?: string | null; job_id?: string | null; review_id?: string | null; data_class?: string | null }): DataClass {
   const rv = x.review_id ? St.getReview(x.review_id) : undefined;
   const ids = [x.record_id, rv?.record_id].filter(Boolean) as string[];
   const jobs = [x.job_id, rv?.job_id].filter(Boolean) as string[];
-  return highestClass([...ids.map((id) => getRecord(id)?.classification), ...jobs.map((id) => getJob(id)?.data_class)]);
+  // A letter in the outbox also keeps the class it was queued at, should its record be lowered later.
+  return highestClass([x.data_class, ...ids.map((id) => getRecord(id)?.classification), ...jobs.map((id) => getJob(id)?.data_class)]);
 }
 export const coversItem = (u: User, x: Parameters<typeof deskItemClass>[0]) => cleared(u, deskItemClass(x));
 const coveredSignals = (u: User, rows: SignalRow[]) => rows.filter((s) => coversItem(u, s));
