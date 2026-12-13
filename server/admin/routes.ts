@@ -8,6 +8,7 @@ import { plainError } from '../errors.ts';
 import { Hono, type Context } from 'hono';
 import { classRank, config, DATA_CLASSES, APP_VERSION, type DataClass } from '../config.ts';
 import { all, get, run, now, getSetting, setSetting, hydrate } from '../db.ts';
+import { nameKey, personProblem, plainEmail } from '../invisible.ts';
 import { actStatus, createSession, endSessions, freshBody, getUserById, mayActOn, mustStillAct, otherActiveAdmins, upsertUser, requirePerm, type AppEnv } from '../auth.ts';
 import { disablePerson, enablePerson, endAccess, endedWords, pauseWorkflowsOf, refuseAndRecord, removePerson } from './access.ts';
 import { hasPassword, isDemo, passwordProblem, setPassword, signInWays, switchPack, STARTER_PACK } from '../signin.ts';
@@ -223,18 +224,40 @@ export function adminRoutes() {
       if (!signInWays().password) throw new BadRequest('People here sign in through single sign-on. Add them in your identity provider.');
       const body = await json(c);
       const name = str(body.name, 120);
-      const email = str(body.email, 254).toLowerCase();
+      const nameAr = str(body.name_ar, 120);
+      // Kept in its plain form, so a full-width or composed spelling of an address already here is the same address.
+      const email = plainEmail(str(body.email, 254));
       if (!name) throw new BadRequest('Enter the person\'s name.');
+      // A name or address holding a character nobody sees, or an address mixing alphabets, could pass for someone else's.
+      for (const [v, kind] of [[name, 'name'], [nameAr, 'name'], [email, 'email']] as const) {
+        const p = personProblem(v, kind);
+        if (p) throw new BadRequest(p.en, p.ar);
+      }
       if (!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email)) throw new BadRequest('Enter a valid email.');
       if (get('SELECT 1 FROM users WHERE lower(email) = ?', email)) throw new BadRequest('Someone already has that email.');
+      // Two people may share a name, but the administrator is told first and says so, so that a second
+      // "Aisha Al Ketbi" is never made by mistake (lists and the activity record would show them alike).
+      if (body.sameNameOk !== true) {
+        const keys = new Set([nameKey(name), nameAr ? nameKey(nameAr) : ''].filter(Boolean));
+        const same = all<any>("SELECT name, name_ar, email FROM users WHERE source IS NOT 'removed'").filter((u) => keys.has(nameKey(u.name)) || (!!u.name_ar && keys.has(nameKey(u.name_ar))));
+        if (same.length)
+          return c.json(
+            {
+              error: `Someone here is already called ${name}. Add them only if this is a different person.`,
+              error_ar: `يوجد هنا من اسمه ${nameAr || name}. أضيفوه فقط إن كان شخصًا آخر.`,
+              sameName: same.slice(0, 5).map((u) => ({ name: u.name, name_ar: u.name_ar || null, email: u.email || null })),
+            },
+            409,
+          );
+      }
       let roles = [...new Set<string>((Array.isArray(body.roles) ? body.roles : []).filter((x: any) => typeof x === 'string' && ROLE_INFO[x] && x !== 'service'))];
       if (!roles.length) roles = ['staff'];
       if (roles.includes('admin') && !me.roles.includes('admin')) throw new BadRequest('Only a platform admin can grant the platform admin role.');
       const clearance = (DATA_CLASSES.includes(body.clearance) ? body.clearance : 'internal') as DataClass;
       if (!mayActOn(me, clearance)) throw aboveOwn(me);
-      const bad = passwordProblem(body.password, { email, name, name_ar: str(body.name_ar, 120) || undefined });
+      const bad = passwordProblem(body.password, { email, name, name_ar: nameAr || undefined });
       if (bad) throw new BadRequest(bad.en, bad.ar);
-      const u = upsertUser({ name, name_ar: str(body.name_ar, 120) || undefined, email, title: str(body.title, 120) || undefined, roles, groups: [], clearance, locale: body.locale === 'ar' ? 'ar' : 'en', source: 'local' });
+      const u = upsertUser({ name, name_ar: nameAr || undefined, email, title: str(body.title, 120) || undefined, roles, groups: [], clearance, locale: body.locale === 'ar' ? 'ar' : 'en', source: 'local' });
       await setPassword(u.id, body.password, me.id, true);
       record({ actor: me.id, actorType: 'user', action: 'identity.user.added', subject: u.id, summary: `${me.name} added ${u.name} (${roles.join(', ')}; clearance ${clearance}).`, data: { roles, clearance } });
       tellKeepers(me, u.id, `${me.name} added ${u.name}`, `Roles ${roles.join(', ')}; clearance ${clearance}.`);

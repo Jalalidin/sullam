@@ -2,7 +2,7 @@
 // shown as visible marks to a person who is about to decide, and refused in names and addresses, while
 // Arabic, Persian and Indic text keeps the joiners and direction marks it is written with.
 // Usage: node --import tsx scripts/invisible-check.mts
-import { fromLink, hiddenCount, LINK_TEXT_MAX, nameProblem, showHidden, showName, stripHidden } from '../server/invisible.ts';
+import { fromLink, hiddenCount, LINK_TEXT_MAX, nameKey, nameProblem, personProblem, plainEmail, showHidden, showName, stripHidden } from '../server/invisible.ts';
 
 let failures = 0;
 function check(label: string, ok: boolean, extra?: any) {
@@ -60,6 +60,12 @@ check('a name is shown with every hidden character written out', showName(fileNa
   const arabic = `کتاب${cp(0x200c)}ها و ${cp(0x200f)}نص`;
   check('a link in Arabic or Persian keeps the marks its words need', fromLink(arabic).text === arabic && fromLink(arabic).removed === 0, points(fromLink(arabic).text));
 }
+
+// People: an address in one spelling, a name compared by what can be seen of it.
+check('an address is kept in its plain form', plainEmail(' ＮOURA@Example.org ') === 'noura@example.org' && plainEmail('rene\u0301@example.org') === 'ren\u00e9@example.org', [plainEmail(' ＮOURA@Example.org '), points(plainEmail('rene\u0301@example.org'))]);
+check('names that look the same compare the same', nameKey('Aisha  Al Ketbi') === nameKey('aisha al ketbi') && nameKey('نـورة الشامسي') === nameKey('نورة الشامسي') && nameKey(`Aisha Al${cp(0x200b)} Ketbi`) === nameKey('Aisha Al Ketbi'), [nameKey('نـورة الشامسي')]);
+check('a name with a hidden character, or on two lines, is refused; Arabic and Persian names with their joiners are not', !!personProblem(`Omar ${cp(0x202e)}x`, 'name') && !!personProblem('Omar\nKhalid', 'name') && !personProblem('نورة الشامسي', 'name') && !personProblem(`مهر${cp(0x200c)}ناز`, 'name'), personProblem(`مهر${cp(0x200c)}ناز`, 'name'));
+check('an address mixing alphabets is refused; one in a single other alphabet is not', !!personProblem('n\u043eura@example.org', 'email') && !personProblem('\u043c\u0430\u0440\u0438\u044f@example.org', 'email') && !personProblem('noura@example.org', 'email'));
 
 console.log(failures ? `\n${failures} check(s) failed.` : '\nAll invisible-character checks passed.');
 process.exit(failures ? 1 : 0);

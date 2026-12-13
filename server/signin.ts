@@ -10,6 +10,7 @@ import type { Context, Hono, MiddlewareHandler } from 'hono';
 import { config, isLoopbackName, rootDir, DATA_CLASSES } from './config.ts';
 import { resetAll } from './lifecycle.ts';
 import { all, get, run, now, tx, registerMigration, getSetting, setSetting } from './db.ts';
+import { plainEmail } from './invisible.ts';
 import { clientOf, createSession, endSessions, getActiveUser, getUserById, isActive, listPeople, upsertUser, requireUser, type AppEnv } from './auth.ts';
 import { record } from './ledger.ts';
 import { isService, type User } from './policy.ts';
@@ -439,13 +440,17 @@ export function registerSignIn(api: Hono<AppEnv>) {
   api.post('/auth/login', async (c) => {
     if (!signInWays().password) return c.json({ error: 'Password sign-in is turned off on this installation.' }, 403);
     const b = await body(c);
-    const email = str(b.email, 254).toLowerCase();
+    // The address in its plain form, as it is kept: a full-width or composed spelling of it is the same address.
+    // One kept before that as typed is still found as typed.
+    const typed = str(b.email, 254).toLowerCase();
+    const email = plainEmail(typed);
     const password = typeof b.password === 'string' ? b.password : '';
     if (!email || !password) return c.json({ error: 'Enter your email and password.' }, 400);
     const client = clientOf(c);
     const slot = reserveTry(loginRules(email, client));
     if (slot.wait) return tooMany(c, slot.wait);
-    const row = get<any>('SELECT u.id, u.name, s.password_hash FROM users u LEFT JOIN user_secrets s ON s.user_id = u.id WHERE lower(u.email) = ?', email);
+    const find = (e: string) => get<any>('SELECT u.id, u.name, s.password_hash FROM users u LEFT JOIN user_secrets s ON s.user_id = u.id WHERE lower(u.email) = ?', e);
+    const row = find(email) || (typed !== email ? find(typed) : undefined);
     const ok = await checkPassword(password, row?.password_hash);
     const u = ok ? getUserById(row.id) : undefined;
     if (!u || isService(u)) {
@@ -532,7 +537,7 @@ export function registerSignIn(api: Hono<AppEnv>) {
     // "Just me": no organisation to name. On the desktop app a name is enough; a server still needs an email and a password to sign in with.
     const personal = b.kind === 'personal';
     const name = str(b.name, 120);
-    const email = str(b.email, 254).toLowerCase();
+    const email = plainEmail(str(b.email, 254));
     const org = str(b.org, 120) || (personal ? PERSONAL.name : '');
     const org_ar = str(b.org_ar, 120) || (personal ? PERSONAL.name_ar : org);
     const password = typeof b.password === 'string' ? b.password : '';
