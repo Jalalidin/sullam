@@ -221,6 +221,7 @@ entities:
       - { id: period, type: text, unique: true }                       # one close per period
       - { id: archive_ref, type: text, editors: [user:u_khalid, group:licensing] }
       - { id: remark, type: longtext, notice: true }                   # shown, never blocking
+      - { id: question, type: longtext, outside: true }                # written by someone outside the organisation
     freeze: { status: [closed, reported] }      # figures stay as they were when the period closed
     flow:
       start: [draft]                            # a person creates a record only as Draft
@@ -241,6 +242,11 @@ entities:
   correction by one designated user and a backup). Workflows and connected systems are not limited.
 - **`notice`:** a text field shown as a remark on the record and on every record that links to it (a
   plot's remark on the request for that plot). It never blocks anything.
+- **`outside`:** on a field, `true` says people outside the organisation write it (a citizen's question,
+  an applicant's name). Once Sullam has read a record with such a field filled in, the conversation
+  has read outside text: memory notes wait for the person and standing permissions stop, as after a
+  web page. On a list, `outside: true` counts every field and `outside: false` none (the
+  organisation's own records). A list that marks nothing counts its text and long text fields.
 - **`freeze`:** while the conditions hold, calculated fields and summaries keep their last values, so
   a closed period's figures do not move when an invoice is paid later.
 - **`flow`:** the status moves people (and Sullam acting for a person) may make by hand. A status not

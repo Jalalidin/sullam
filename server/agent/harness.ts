@@ -735,8 +735,8 @@ async function runChat(rt: Runtime, hist: { msgs: ChatMessage[]; saved: number }
     if (own?.data_class) touch(rt, own.data_class as DataClass);
     if (own?.imported_from) markOutside(job, importLabel(own.imported_from));
     const att = rt.attachments.length ? readAttachments(rt, aliasId) : { text: '', images: [] };
-    // A web page the person attached is outside text like one Sullam read itself (server/agent/outside.ts).
-    for (const a of rt.attachments) if (a.kind === 'link') markOutside(job, (() => { try { return new URL(a.final_url || a.url || '').hostname.replace(/^www\./, ''); } catch { return 'an attached link'; } })());
+    // What the person attached (a web page, a file, pasted text) is outside text like a page Sullam read itself (server/agent/outside.ts).
+    for (const a of rt.attachments) if (a.kind !== 'library' || a.meta?.source) markOutside(job, a.kind !== 'link' ? `an attachment (${a.name})` : (() => { try { return new URL(a.final_url || a.url || '').hostname.replace(/^www\./, ''); } catch { return 'an attached link'; } })());
     await prepareMemory(rt);
     // The instructions stay the same for the whole conversation; what belongs to this request rides with it (stage 6G).
     // Only Sullam writes the request's context: the same tags inside a message, a file or a page are defused.

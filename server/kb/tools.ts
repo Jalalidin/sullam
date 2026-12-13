@@ -8,7 +8,7 @@ import { matchWindow } from './text.ts';
 import { readDocument } from './api.ts';
 import { addGap } from './gaps.ts';
 import { isPersonal } from '../workspace.ts';
-import { docTitle, docs, userMaySee, versionLabel } from './store.ts';
+import { docById, docTitle, docs, userMaySee, versionLabel } from './store.ts';
 
 // The library tools are offered once the library holds something this person may see.
 const hasDocs = (u: Parameters<typeof userMaySee>[0], kind?: string) => {
@@ -59,6 +59,28 @@ function cite(ctx: ToolContext, h: Hit, q = '') {
 const docCount = (hits: Hit[]) => new Set(hits.map((h) => h.doc.id)).size;
 const plural = (n: number, one: string, many: string) => `${n} ${n === 1 ? one : many}`;
 
+
+/**
+ * A Library document filed from a web link or kept from a chat attachment was written by someone else, so
+ * reading it is outside text (server/agent/outside.ts). Documents from the pack or added in the Library are
+ * the organisation's own.
+ */
+function filedFromOutside(ids: unknown[]): string | null {
+  for (const id of new Set(ids)) {
+    const d = typeof id === 'string' ? docById(id) : undefined;
+    const src = d?.meta?.source;
+    if (!d || !src) continue;
+    let from = 'kept from a chat attachment';
+    try {
+      if (src.finalUrl || src.url) from = `from ${new URL(src.finalUrl || src.url).hostname.replace(/^www\./, '')}`;
+    } catch {
+      from = 'from a web link';
+    }
+    return `the Library document “${d.title.slice(0, 60)}” (${from})`;
+  }
+  return null;
+}
+
 export function registerKnowledgeTools() {
   registerTool({
     name: 'search_knowledge',
@@ -80,6 +102,7 @@ export function registerKnowledgeTools() {
     },
     usable: (u) => hasDocs(u),
     risk: 'read',
+    outside: (_args, res) => filedFromOutside(((res.data?.passages || []) as any[]).map((p) => p.docId)),
     source: 'knowledge',
     preview: (a) => `Search the library for "${a?.query ?? ''}"`,
     handler: async (args, ctx) => {
@@ -171,6 +194,7 @@ export function registerKnowledgeTools() {
     },
     usable: (u) => hasDocs(u),
     risk: 'read',
+    outside: (_args, res) => filedFromOutside([res.data?.docId]),
     source: 'knowledge',
     preview: (a) => `Read ${a?.doc_id ?? 'a document'}${a?.section ? ` §${a.section}` : ''}`,
     handler: async (args, ctx) => {
@@ -220,6 +244,7 @@ export function registerKnowledgeTools() {
     },
     usable: (u) => hasDocs(u, 'image'),
     risk: 'read',
+    outside: (_args, res) => filedFromOutside(((res.data?.images || []) as any[]).map((h) => h.docId)),
     source: 'knowledge',
     preview: (a) => `Search images for "${a?.query ?? ''}"`,
     handler: async (args, ctx) => {
