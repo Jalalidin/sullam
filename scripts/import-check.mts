@@ -240,4 +240,72 @@ const same = (a: any, b: any) => Object.is(a, b) || JSON.stringify(a) === JSON.s
   k.check('…and its rows start them, as a new application does', runs.some((r) => r.routine_id === 'missing-site-plan'), runs.map((r) => r.routine_id));
 }
 
+// 6. Issue 788: Excel on an Arabic Windows saves "CSV (comma delimited)" in Windows-1256, not UTF-8, and every Arabic
+//    letter was stored as U+FFFD. The file is now read as Windows-1256 when it is not UTF-8, and the preview says so. A
+//    cell that still cannot be read (U+FFFD, or "????" where another save already lost the letters) is shown before
+//    anything is saved, and confirming then needs a second, explicit yes.
+{
+  const { readText } = await import('../server/imports/parse.ts');
+  const high = new TextDecoder('windows-1256').decode(Uint8Array.from({ length: 128 }, (_, i) => i + 128));
+  const cp1256 = (s: string) => Buffer.from([...s].map((ch) => (ch.charCodeAt(0) < 128 ? ch.charCodeAt(0) : 128 + high.indexOf(ch))));
+  const arabic = 'مخبز الأرز،هالة ناصر';
+  const utf16 = Buffer.concat([Buffer.from([0xff, 0xfe]), Buffer.from('Ref\tName\nA-1\t' + arabic, 'utf16le')]);
+  const read = {
+    utf8: readText(Buffer.from('Ref,Name\nA-1,' + arabic)),
+    bom: readText(Buffer.from('\uFEFFRef,Name\nA-1,' + arabic)),
+    ascii: readText(Buffer.from('Ref,Name\nA-1,Cedar')),
+    cp1256: readText(cp1256('Ref,Name\nA-1,' + arabic)),
+    utf16,
+  };
+  const u16 = readText(utf16);
+  k.check(
+    'a file is read as UTF-8 when it is UTF-8 (with or without a byte-order mark), and as Windows-1256 when it is not',
+    read.utf8.encoding === 'utf-8' && read.bom.encoding === 'utf-8' && read.ascii.encoding === 'utf-8' && read.cp1256.encoding === 'windows-1256' && read.cp1256.text.endsWith(arabic) && read.utf8.text.endsWith(arabic),
+    { utf8: read.utf8.encoding, bom: read.bom.encoding, ascii: read.ascii.encoding, cp1256: read.cp1256 },
+  );
+  k.check('Excel\'s "Unicode text" (UTF-16 with its mark) is read too', u16.encoding === 'utf-16le' && u16.text.endsWith(arabic) && !u16.text.startsWith('\uFEFF'), u16);
+
+  upsertImport({
+    id: 'chk-names',
+    name: { en: 'Applicants', ar: 'مقدمو الطلبات' },
+    target: 'licensing.application',
+    format: 'csv',
+    header: { find: ['Ref', 'Applicant'] },
+    date_format: 'DD/MM/YYYY',
+    unique: 'ref',
+    columns: { ref: 'Ref', kind: 'Kind', business_name: 'Business', business_name_ar: 'Business AR', activity: 'Activity', applicant_name: 'Applicant', submitted_at: { from: 'Submitted', type: 'date' }, status: 'Status' },
+    preview: ['ref', 'business_name_ar', 'applicant_name'],
+  });
+  const cookie = await k.login('u_aisha');
+  const preview = async (buf: Buffer) => {
+    const form = new FormData();
+    form.append('file', new File([new Uint8Array(buf)], 'names.csv', { type: 'text/csv' }));
+    const res = await k.app.fetch(new Request('http://x/api/imports/chk-names/preview', { method: 'POST', headers: { cookie }, body: form }));
+    return { status: res.status, body: (await res.json().catch(() => null)) as any };
+  };
+  const head = 'Ref,Kind,Business,Business AR,Activity,Applicant,Submitted,Status\n';
+  const win = await preview(cp1256(head + 'ENC-0001,new,Cedar Bakery,مخبز الأرز,cafe,هالة ناصر,02/03/2025,in_review\n'));
+  const l = win.body?.lines?.[0]?.data || {};
+  k.check('a Windows-1256 file previews with its Arabic names intact', win.status === 200 && l.business_name_ar === 'مخبز الأرز' && l.applicant_name === 'هالة ناصر', { status: win.status, l, error: win.body?.error });
+  k.check(
+    '…and the preview says it was read as Windows-1256 Arabic, in English and Arabic',
+    win.body?.encoding?.id === 'windows-1256' && /Windows-1256/.test(win.body?.encoding?.en || '') && /[\u0600-\u06FF]/.test(win.body?.encoding?.ar || '') && !win.body?.unreadable?.length,
+    win.body?.encoding,
+  );
+  const plain = await preview(Buffer.from(head + 'ENC-0002,new,Cedar Bakery,مخبز الأرز,cafe,Hala Nasser,02/03/2025,in_review\n'));
+  k.check('a UTF-8 file says nothing about how it was read', plain.status === 200 && plain.body?.encoding == null, plain.body?.encoding);
+
+  const lost = await preview(Buffer.from(head + 'ENC-0003,new,Cedar Bakery,???? ????,cafe,Hala Nasser,02/03/2025,in_review\nENC-0004,new,Palm Grocery,بقالة النخلة,retail,Om\uFFFDr,02/03/2025,in_review\nENC-0005,new,Noor Cafe,مقهى النور,cafe,Is this right?,02/03/2025,in_review\n'));
+  const bad = lost.body?.unreadable || [];
+  k.check(
+    'cells that cannot be read are listed with their row and column, and one question mark is not taken for one',
+    lost.status === 200 && bad.length === 2 && bad[0].row === 2 && bad[0].column === 'Business AR' && bad[1].row === 3 && bad[1].column === 'Applicant' && lost.body?.counts?.unreadable === 2,
+    { status: lost.status, bad, counts: lost.body?.counts },
+  );
+  const once = await k.raw('u_aisha', 'POST', `/api/imports/runs/${lost.body?.runId}/commit`, {});
+  k.check('confirming such a file is refused until the person says to import it anyway, in English and Arabic', once.status === 409 && /2 cells/.test(once.body?.error || '') && /[\u0600-\u06FF]/.test(once.body?.error_ar || ''), once);
+  const twice = await k.raw('u_aisha', 'POST', `/api/imports/runs/${lost.body?.runId}/commit`, { unreadable: 'import' });
+  k.check('…and is imported when they do', twice.status === 200 && twice.body?.created === 3, twice);
+}
+
 k.done('import-check');

@@ -61,7 +61,10 @@ importsRouter.post(
 
 importsRouter.post(
   '/runs/:run/commit',
-  h((c) => commit(c.get('user'), P(c, 'run'))),
+  h(async (c) => {
+    const b = (await c.req.json().catch(() => ({}))) as any;
+    return commit(c.get('user'), P(c, 'run'), { unreadable: typeof b?.unreadable === 'string' ? b.unreadable : undefined });
+  }),
 );
 
 importsRouter.get(
