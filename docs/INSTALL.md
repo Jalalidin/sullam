@@ -267,7 +267,9 @@ Sullam listening on this computer only:
 3. Set `SULLAM_EGRESS=local-only` (`egress: local-only` in the config file). Sullam then only calls
    loopback and private addresses; names ending in `.internal`, `.lan`, `.local` or `.localhost`
    count as private. You can add exceptions with `egressAllow: [llm.gateway.example.gov]` in the
-   config file, or `SULLAM_EGRESS_ALLOW=llm.gateway.example.gov`.
+   config file, or `SULLAM_EGRESS_ALLOW=llm.gateway.example.gov`. Voice follows the same rule: calls and
+   voice typing use the voice on this computer, and an xAI (Grok) or Gemini key is not used unless
+   `api.x.ai` or `generativelanguage.googleapis.com` is allowed this way.
 
 Without the models folder, search uses a built-in keyword-and-hash method and still works.
 

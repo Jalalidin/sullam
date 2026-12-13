@@ -17,7 +17,8 @@ import { place, unplace } from './calendar.ts';
 import { backgroundAlias, countApproval, getPrefs, setPrefs, withBackground, type AutoKind } from './prefs.ts';
 import { underPressure } from './upkeep.ts';
 import { syncSchedules } from './schedule.ts';
-import { phoneThreadId, registerPhoneAction, sendToPhone } from './telegram.ts';
+import { phoneThreadId, registerPhoneAction, sendToPhone, whyKept } from './telegram.ts';
+import { chatCeiling, threadsClass, workMayGo } from './outside.ts';
 import { describeWhen, localOf, localToDate, readWhen, TIME_ZONE } from './when.ts';
 import { getNotice, getReminder, insertNotice, insertReminder, recentNotices, ReminderError, setNotice, setReminder, type EventDetail, type NoticeKind, type NoticeRow } from './notices.ts';
 import type { When } from './types.ts';
@@ -363,6 +364,9 @@ export function noticeLine(userId: string, n: NoticeRow) {
 }
 async function toPhone(userId: string, n: NoticeRow) {
   const T = (en: string, ar: string) => Tx(userId, en, ar);
+  // Words from a conversation above what may go to the chat app stay in Sullam (resident/outside.ts).
+  const cls = threadsClass([n.thread_id]);
+  if (!workMayGo(cls, chatCeiling())) return void (await sendToPhone(userId, `${T('Sullam has a suggestion for you.', 'لدى سُلّم اقتراح لك.')}\n\n${whyKept(userId, { why: 'class', cls })}`));
   const buttons = n.status === 'offered' ? [[{ text: n.kind === 'event' ? T('Add', 'إضافة') : n.kind === 'reminder' ? T('Set it', 'اضبطه') : T('Set up', 'إعداد'), data: `nt:${n.id}:add` }, { text: T('No', 'لا'), data: `nt:${n.id}:no` }]] : n.status === 'added' ? [[{ text: T('Undo', 'تراجع'), data: `nt:${n.id}:undo` }]] : undefined;
   // An .ics file cannot be opened from the phone; the card on the computer has it.
   await sendToPhone(userId, noticeLine(userId, n), buttons);

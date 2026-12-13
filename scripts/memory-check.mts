@@ -240,6 +240,35 @@ check('“forget …” removes the matching note for good', /Removed from memor
   for (const t of ['Works from the Harbour View office.', 'works from the harbour view office', 'Works from the office in Harbour View.']) await remember.handler({ text: t }, ctx(null, null));
   check('the same thing said again is not kept twice', (await as(NOURA, 'GET', '/api/memory')).notes.length === n0);
 
+  // Opposite preferences are related, not already remembered. Keep the existing replacement flow.
+  const noBullets = await remember.handler({ text: 'Do not use bullet points in quarterly reports.' }, ctx(null, null));
+  const useBullets = await remember.handler({ text: 'Use bullet points in quarterly reports.' }, ctx(null, null));
+  check('remember distinguishes an opposite preference from a duplicate',
+    !!noBullets.data?.id && !useBullets.data?.already && /related note/.test(useBullets.content), useBullets.content);
+  const preferred = await remember.handler({ text: 'Use bullet points in quarterly reports.', replaces: noBullets.data?.id }, ctx(null, null));
+  check('an explicitly named replacement can supersede the old preference',
+    !preferred.isError && !!preferred.data?.id && preferred.data.id !== noBullets.data?.id
+      && S.getMemory(noBullets.data?.id)?.status === 'retired', preferred.content);
+
+  const contracted = await remember.handler({ text: 'Don’t include roman numerals in report headings.' }, ctx(null, null));
+  const opposite = await remember.handler({ text: 'Include roman numerals in report headings.' }, ctx(null, null));
+  check('remember recognises contracted negation',
+    !!contracted.data?.id && !opposite.data?.already && /related note/.test(opposite.content), opposite.content);
+
+  // A review of notes kept by hand must not merge opposite English or Arabic preferences.
+  const opposed: string[] = [];
+  for (const text of ['Never use pictograms in checkout notes.', 'Always use pictograms in checkout notes.',
+    'لا أحب الرموز التعبيرية.', 'أحب الرموز التعبيرية.']) {
+    opposed.push((await as(ADMIN, 'POST', '/api/memory/notes', { text })).note.id);
+  }
+  const checked = await review(ADMIN);
+  const proposals = checked.open?.changes || [];
+  check('offline review does not merge opposite English or Arabic preferences',
+    opposed.every((id) => checked.notes.some((n: any) => n.id === id))
+      && !proposals.some((c: any) => c.op === 'merge' && c.ids.some((id: string) => opposed.includes(id))),
+    proposals);
+  if (checked.open?.status === 'review') await as(ADMIN, 'POST', `/api/memory/dreams/${checked.open.id}/discard`, {});
+
   // Outside content was read in this conversation: the note waits for the person, and is not read meanwhile.
   const th = A.createThread(NOURA, 'A page about parking');
   const wj = A.insertJob({ user_id: NOURA, thread_id: th.id, title: 'Read a page', prompt: 'Read a page', origin: 'chat', rung: 'draft', status: 'done' } as any);
