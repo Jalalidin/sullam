@@ -4,7 +4,7 @@ import { compress } from 'hono/compress';
 import { getCookie, setCookie } from 'hono/cookie';
 import { streamSSE } from 'hono/streaming';
 import { bodyLimit } from 'hono/body-limit';
-import { loadUser, requireUser, destroySession, getUserById, onSessionsEnded, sameOriginWrites, stillFor, type AppEnv } from './auth.ts';
+import { actStatus, loadUser, requireUser, destroySession, getUserById, onSessionsEnded, sameOriginWrites, stillFor, type AppEnv } from './auth.ts';
 import { registerSignIn, signInInfo, signInWays, workspaceKind } from './signin.ts';
 import { examples } from './workspace.ts';
 import { subscribe, topicAllowed, topicView, registerTopicGuard } from './events.ts';
@@ -128,6 +128,9 @@ app.onError((err, c) => {
 });
 api.onError((err, c) => {
   if (stopIfDamagedDb(err, `${c.req.method} ${c.req.path}`)) return c.json(DAMAGED_DB_ANSWER, 503);
+  // The person's access changed while their request was arriving, or its body took too long (server/auth.ts).
+  const changed = actStatus(err);
+  if (changed) return c.json({ error: err.message, error_ar: (err as { ar?: string }).ar }, changed);
   console.error(`[sullam] ${c.req.method} ${c.req.path} failed:`, err);
   return c.json({ error: 'Something went wrong on the server. Try again.' }, 500);
 });

@@ -86,4 +86,62 @@ const pointAway = await raw(AISHA, 'PATCH', `/api/models/connections/${vault.id}
 check('pointing the model that takes Secret work at another address is told as well', pointAway.status === 200 && told('u_salma', '%Secret work%').length === 2, { status: pointAway.status, told: told('u_salma', '%Secret work%').length });
 check('nobody else\'s notices, and nothing for people who are not administrators', (get<any>("SELECT COUNT(*) AS n FROM notifications WHERE title LIKE '%Secret work%' AND user_id NOT IN ('u_salma')")?.n as number) === 0);
 
+// ---- a change begun before the person lost access does not complete -----------------------------------------
+{
+  const { run, now } = await import('../server/db.ts');
+  const A = (await import('../server/auth.ts')) as any;
+  const { getModelsPolicy } = await import('../server/providers/service.ts');
+  const sessionFor = (id: string) => {
+    const sid = `s_${Math.random().toString(36).slice(2)}`;
+    run('INSERT INTO sessions (id, user_id, created_at, expires_at, via) VALUES (?,?,?,?,?)', sid, id, now(), new Date(Date.now() + 3600_000).toISOString(), 'password');
+    return `sullam_session=${sid}`;
+  };
+  /** A request whose body arrives only when `send` is called, as over a slow connection. */
+  const slow = async (cookie: string, method: string, path: string, body: any) => {
+    let push: (() => void) | null = null;
+    const bytes = new TextEncoder().encode(JSON.stringify(body));
+    const stream = new ReadableStream<Uint8Array>({ start: (ctl) => void (push = () => (ctl.enqueue(bytes), ctl.close())) });
+    const answer = Promise.resolve(k.app.fetch(new Request('http://x' + path, { method, headers: { cookie, 'content-type': 'application/json', 'content-length': String(bytes.length) }, body: stream, duplex: 'half' } as any))).then(async (r) => ({ status: r.status, body: (await r.json().catch(() => null)) as any }));
+    await new Promise((ok) => setTimeout(ok, 30)); // its headers are read and it waits for the body
+    const hung = new Promise<{ status: string; body: null }>((ok) => setTimeout(() => ok({ status: 'still waiting', body: null }), 3000));
+    return { send: () => (push?.(), Promise.race([answer, hung])), answer: () => Promise.race([answer, hung]) };
+  };
+
+  admin('u_hamad', 'Hamad Example', 'secret');
+  const add = await slow(sessionFor('u_hamad'), 'POST', '/api/models/connections', server('Late Box', 'http://127.0.0.1:18090/v1', { maxClass: 'secret', alias: { name: 'Late model', model: 'l1' } }));
+  const removed = await raw(AISHA, 'DELETE', '/api/admin/users/u_hamad');
+  const late = await add.send();
+  check('an administrator removed while their new connection was on its way: it is refused (401), in English and Arabic, and nothing is saved', removed.status === 200 && late.status === 401 && !!late.body?.error_ar && !named('Late Box'), { removed: removed.status, late });
+
+  admin('u_hind', 'Hind Example', 'secret');
+  const was = getModelsPolicy().userPicker;
+  const pol = await slow(sessionFor('u_hind'), 'PUT', '/api/models/policy', { userPicker: !was });
+  const demoted = await raw(AISHA, 'PATCH', '/api/admin/users/u_hind', { roles: ['officer'] });
+  const after = await pol.send();
+  check('…one whose admin role was taken away meanwhile does not change the model policy (401)', demoted.status === 200 && after.status === 401 && !!after.body?.error_ar && getModelsPolicy().userPicker === was, { demoted: demoted.status, after });
+
+  // Looking a model's address up waits too: the person is asked about again after it.
+  admin('u_huda', 'Huda Example', 'secret');
+  const dnsp = (await import('node:dns/promises')).default as any;
+  const realLookup = dnsp.lookup;
+  let open!: () => void;
+  const gate = new Promise<void>((ok) => (open = ok));
+  dnsp.lookup = async () => (await gate, [{ address: '10.0.0.9', family: 4 }]);
+  const pending = Promise.resolve(
+    k.app.fetch(new Request('http://x/api/models/connections', { method: 'POST', headers: { cookie: sessionFor('u_huda'), 'content-type': 'application/json' }, body: JSON.stringify(server('Looked-up Box', 'http://models.inside.example/v1', { residency: 'client-network', maxClass: 'internal' })) })),
+  ).then(async (r) => ({ status: r.status, body: (await r.json().catch(() => null)) as any }));
+  await new Promise((ok) => setTimeout(ok, 30));
+  const off = await raw(AISHA, 'DELETE', '/api/admin/users/u_huda');
+  open();
+  const looked = await pending;
+  dnsp.lookup = realLookup;
+  check('…nor one removed while the address of their new connection was being looked up', off.status === 200 && looked.status === 401 && !named('Looked-up Box'), { off: off.status, looked });
+
+  A.setBodyWaitForTests(150);
+  const stuck = await slow(sessionFor(AISHA), 'POST', '/api/models/aliases', { name: 'Never sent', connectionId: vault.id, model: 'n1' });
+  const timed = await stuck.answer();
+  A.setBodyWaitForTests(10_000);
+  check('a body that does not arrive in time is answered 408, in English and Arabic, and nothing is saved', timed.status === 408 && !!timed.body?.error_ar && !listAliases().some((a) => a.name === 'Never sent'), timed);
+}
+
 k.done('model-rights-check');
