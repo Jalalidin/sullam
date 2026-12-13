@@ -147,8 +147,12 @@ Passwords are stored as salted scrypt hashes, and repeated wrong tries are slowe
 - `demo`: sample-person chooser with no password. For showing the product, never for real data.
 - `both`: single sign-on plus the sample-person chooser
 
-First run on a server that other computers can reach asks for a setup code. It is printed in the
-server log at start, or set it yourself with `SULLAM_SETUP_CODE`.
+First run asks for a setup code unless only this computer can reach Sullam: the desktop app, or a
+server listening on this computer (`SULLAM_HOST=127.0.0.1`) whose public address is this computer too
+(`http://localhost:…`), opened here directly. Behind a reverse proxy it is asked for (see
+[Behind a reverse proxy](#behind-a-reverse-proxy)). The code is printed in the server log at start, or
+the first time someone opens setup, or set it yourself with `SULLAM_SETUP_CODE`. Wrong codes are
+counted like wrong passwords.
 
 Any OpenID Connect provider works: Entra ID, Okta, Keycloak, or a UAE PASS gateway. Add it in
 **Admin → Sign-in**. Sullam reads the provider before it saves, and does not turn single sign-on on
@@ -242,6 +246,19 @@ WantedBy=multi-user.target
 Then run `sudo systemctl daemon-reload && sudo systemctl enable --now sullam`. Run `node` directly
 rather than `npm start`, so systemd sees Sullam's own exit code.
 
+## Behind a reverse proxy
+
+A proxy such as nginx, Caddy or IIS usually serves https at the public address and passes requests on to
+Sullam listening on this computer only:
+
+- Set `SULLAM_HOST=127.0.0.1` and `SULLAM_PUBLIC_URL` to the address people type, for example
+  `SULLAM_PUBLIC_URL=https://sullam.example.org`.
+- Set `SULLAM_TRUSTED_PROXIES=loopback`, so wrong sign-in tries are counted for each person's computer
+  rather than for the proxy.
+- Finish setup before you tell anyone the address. The first run asks for the setup code printed in
+  the server log (or the one you set in `SULLAM_SETUP_CODE`), because anyone who reaches the address
+  could otherwise make themselves the first administrator.
+
 ## Air-gapped installs
 
 1. On a connected machine, run `npm run models:fetch` to download the optional search models into
@@ -292,7 +309,7 @@ config file it read, the data folder, egress, initiative, the own-level ceiling 
 | `SULLAM_EMBED_MODEL` | `embedModel` | | Pins one text embedding model |
 | `SULLAM_AUTH_MODE` | `auth.mode` | `auto` | `auto`, `password`, `oidc`, `demo` or `both`. Any other value stops the start |
 | `SULLAM_PLAN_SIGNIN` | environment only | on in the desktop app | `1` lets each person use their own Claude, ChatGPT or Grok plan through that vendor's tool on this computer |
-| `SULLAM_SETUP_CODE` | environment only | generated | Code asked for on first run when the server is reachable from other computers |
+| `SULLAM_SETUP_CODE` | environment only | generated | Code asked for on first run unless only this computer can reach Sullam (see [Sign-in](#sign-in-sso)) |
 | `SULLAM_MCP_LOCAL` | `mcp.local` (`true` or `false`) | on in the desktop app | Connectors that run a command on this computer: `1` or `0` in the environment, `true` or `false` in the file. `1` allows them and `0` switches them off. Once the variable is set, it alone decides: any other value (`false`, `off`) leaves them to the desktop app only, whatever the file says |
 | `SULLAM_MCP_IDLE_S` | environment only | `600` | Seconds a connector on this computer may sit unused before it is stopped |
 | `SULLAM_MAX_UPLOAD_MB` | `maxUploadMb` | `200` | Largest file upload accepted, in MB: any number 0 or more, fractions too (`0.5`). Anything else (`200MB`, `-5`) logs a warning and `200` is used |

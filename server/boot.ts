@@ -2,7 +2,7 @@
 // database and mounts routes. index.ts serves it; tests call boot() and use app.fetch().
 import { app, api } from './app.ts';
 import { checkConfig, config, rootDir } from './config.ts';
-import { setupNeeded, setupCodeRequired, setupCode, signInWays, isDemo } from './signin.ts';
+import { setupNeeded, setupCodeRequired, showSetupCode, signInWays, isDemo } from './signin.ts';
 import fs from 'node:fs';
 import path from 'node:path';
 import { migrate, getSetting, pendingMigrations, registerMigration } from './db.ts';
@@ -117,7 +117,10 @@ export function boot(opts: { quiet?: boolean } = {}) {
     const tenant = getSetting<{ name?: string; name_ar?: string } | null>('tenant', null);
     if (tenant?.name && !process.env.SULLAM_TENANT_NAME) Object.assign(config.tenant, { name: tenant.name, name_ar: tenant.name_ar || tenant.name });
     if (!opts.quiet) {
-      if (setupNeeded()) console.log(`[sullam] not set up yet: open the app to create the first administrator${setupCodeRequired() ? ` (setup code: ${setupCode()})` : ''}`);
+      if (setupNeeded()) {
+        if (setupCodeRequired()) showSetupCode();
+        else console.log('[sullam] not set up yet: open the app to create the first administrator');
+      }
       if (isDemo() && !signInWays().personas && config.auth.mode === 'auto')
         console.log('[sullam] demonstration pack on a server other computers can reach: choosing a sample person is off. Set SULLAM_AUTH_MODE=demo to allow it.');
     }

@@ -4,7 +4,7 @@
 import { useEffect, useState } from 'react';
 import { api, useApi } from '../../lib/api.ts';
 import { useI18n } from '../../lib/i18n.tsx';
-import { Link, navigate, type Route } from '../../lib/router.tsx';
+import { Link, navigate, sendAsked, type Route } from '../../lib/router.tsx';
 import { useExamples, useSession } from '../../lib/session.tsx';
 import { useSummary, refreshSummary } from '../../lib/summary.ts';
 import { pushState, turnOn, type PushState } from '../../lib/push.ts';
@@ -65,7 +65,8 @@ export function HomePage({ route }: { route: Route }) {
   const myDesks = (desks.data?.desks || []).filter((d) => d.member);
   const starters: (Starter & { desk?: DeskBrief })[] = myDesks.flatMap((d) => d.starters.filter((s) => !chat || (!s.run && !s.href)).map((s) => ({ ...s, desk: d })));
   const prompt = route.query.get('prompt');
-  const autoSend = route.query.get('send') === '1';
+  // Sent at once only when a click inside Sullam asked for it; from the address alone it waits in the box.
+  const autoSend = sendAsked(prompt);
   // Counts up when a model is connected from this page, so the box below starts again with it chosen.
   const [modelRound, setModelRound] = useState(0);
   // Chat or Work for the conversation started here: Chat unless the link asks for Work (round 18).
@@ -78,12 +79,14 @@ export function HomePage({ route }: { route: Route }) {
     if (typing || route.query.get('focus') === '1') focusNewChat();
   }, [route, typing]);
 
-  // The menu-bar icon and the quick-ask box open Home with ?talk=1: the message box starts the call.
+  // The menu-bar icon and the quick-ask box open Home with ?talk=1. An address can come from anywhere, so
+  // it does not start a call by itself: Sullam asks, and the call starts from that press.
   const talk = route.query.get('talk') === '1';
   useEffect(() => {
     if (!talk) return;
     navigate('/', { replace: true });
-    window.dispatchEvent(new Event(TALK_EVENT));
+    toast(t('Start a call with Sullam?', 'هل تبدأ مكالمة مع سُلّم؟'), { action: { label: t('Start the call', 'ابدأ المكالمة'), onClick: () => window.dispatchEvent(new Event(TALK_EVENT)) } });
+    // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [talk]);
 
   const runStarter = async (s: Starter & { desk?: DeskBrief }) => {
@@ -170,7 +173,7 @@ export function HomePage({ route }: { route: Route }) {
           initialSkill={route.query.get('skill')}
           autoSend={autoSend}
           onSent={(r) => {
-            // Drop ?send=1 from history so going back does not send the prompt again.
+            // Drop the prompt from history so going back does not fill the box again.
             if (prompt) navigate('/', { replace: true });
             navigate(`/chat/${r.threadId}`);
           }}
