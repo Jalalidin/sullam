@@ -86,6 +86,7 @@ const STEPS: Step[] = [
   check('browser-check'),
   check('mcp-check'),
   check('tool-names-check'),
+  check('org-never-check'),
   check('class-ceiling-check'),
   check('memory-check'),
   check('memory-privacy-check'),

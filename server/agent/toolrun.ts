@@ -13,7 +13,7 @@ import { record as ledger } from '../ledger.ts';
 import { getUserById, stillFor } from '../auth.ts';
 import * as S from './store.ts';
 import { changedWords, withEdits, type Draft, type DraftEdits } from '../drafts.ts';
-import { allowedInPlaceOnly, asksFirst, isAlwaysAllowed, orgRule } from './always.ts';
+import { allowedInPlaceOnly, asksFirst, isAlwaysAllowed, orgNever, orgRule } from './always.ts';
 import { knownAddress, noteAddresses, shownTo } from './addresses.ts';
 import { PERSON_ONLY, reachesOutside, refusedText, rungNow, similarCovers, underCheck } from './rules.ts';
 import { countSent, missionOf, parkFor, parkedText, sentToday, siteAllowed, stepKind, termsLines } from './missions.ts';
@@ -114,7 +114,8 @@ export function toolsFor(rt: Runtime): ToolDef[] {
   // (#834); and no workflow run forgets a note, since nobody is in the conversation to ask for it.
   const forOthers = !!rt.job.mandate?.forOthers;
   const ownMemory = (t: ToolDef) => (forOthers && OWN_MEMORY_TOOLS.has(t.name)) || (rt.job.origin === 'routine' && t.name === 'forget_memory');
-  return listTools((t) => !ownMemory(t) && (t.name !== OFFER_WORK || chat) && (!chat || chatTool(t)) && (t.name !== 'read_attachment' || attached) && (!t.name.startsWith('screen_') || screen) && (t.name !== 'ask_helpers' || !spoken) && (t.name !== 'save_progress' || long) && (t.name !== 'start_mission' || (!long && rt.job.origin === 'chat' && !rt.job.parent_job_id)) && usable(t) && !offDesk(t) && !(relayed && (t.source === 'agent' || t.source === 'personal' || MEMORY_TOOLS.has(t.name))) && (!allow?.length || allow.includes(t.name) || mandateFree(t.name))).sort((a, b) =>
+  // What the organisation says "never" to, everywhere, is not offered at all (#791).
+  return listTools((t) => !orgNever(t.name) && !ownMemory(t) && (t.name !== OFFER_WORK || chat) && (!chat || chatTool(t)) && (t.name !== 'read_attachment' || attached) && (!t.name.startsWith('screen_') || screen) && (t.name !== 'ask_helpers' || !spoken) && (t.name !== 'save_progress' || long) && (t.name !== 'start_mission' || (!long && rt.job.origin === 'chat' && !rt.job.parent_job_id)) && usable(t) && !offDesk(t) && !(relayed && (t.source === 'agent' || t.source === 'personal' || MEMORY_TOOLS.has(t.name))) && (!allow?.length || allow.includes(t.name) || mandateFree(t.name))).sort((a, b) =>
     a.name < b.name ? -1 : a.name > b.name ? 1 : 0,
   );
 }
