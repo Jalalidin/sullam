@@ -12,6 +12,10 @@ process.env.SULLAM_DATA_DIR = fs.mkdtempSync(path.join(os.tmpdir(), 'sullam-meet
 process.env.SULLAM_PACK_DIR ??= 'packs/demo-municipal';
 process.env.SULLAM_DEMO_FAST ??= '1';
 process.env.SULLAM_MAX_JOBS_PER_PERSON = '0';
+// The speech model on this computer, which dictation falls back to, starts hidden: the checks below put a
+// stand-in there when they want one, so they read the same on a Mac that has Whisper and on CI.
+const modelsDir = fs.mkdtempSync(path.join(os.tmpdir(), 'sullam-meeting-models-'));
+process.env.SULLAM_MODELS_DIR = modelsDir;
 
 const { boot } = await import('../server/boot.ts');
 const app = await boot({ quiet: true });
@@ -354,7 +358,19 @@ for (const [i, text] of said.entries()) {
   const inPlain = await say(oldThread.id);
   check('speech in an Internal meeting goes to the speech model approved for Internal', inPlain.status === 200 && heard === 1, [inPlain, heard]);
   const inConf = await say(conf.id);
-  check('speech in a Confidential meeting does not', inConf.status !== 200 && heard === 1, [inConf, heard]);
+  check('speech in a Confidential meeting does not (with no speech model on this computer, it is refused)', inConf.status === 409 && heard === 1, [inConf, heard]);
+  // With a speech model on this computer, the Confidential meeting's speech goes to it and stays on the
+  // computer. A stand-in folder is enough to be found; nothing loads it here.
+  const whisper = path.join(modelsDir, 'onnx-community', 'whisper-base');
+  fs.mkdirSync(path.join(whisper, 'onnx'), { recursive: true });
+  fs.writeFileSync(path.join(whisper, 'config.json'), '{}');
+  for (const f of ['encoder_model_quantized.onnx', 'decoder_model_merged_quantized.onnx']) fs.writeFileSync(path.join(whisper, 'onnx', f), '');
+  const engineIn = async (thread: string) => (await raw(ME, 'GET', `/api/dictate?thread=${thread}`)).body;
+  const onComputer = await engineIn(conf.id);
+  check('… with a speech model on this computer, it goes to that one', onComputer?.ok === true && onComputer.via === 'builtin' && /this computer/.test(onComputer.engine) && heard === 1, onComputer);
+  const inPlainNow = await engineIn(oldThread.id);
+  check('… while an Internal meeting keeps the speech model chosen for it', inPlainNow?.via === 'model' && inPlainNow.engine === 'Cloud speech', inPlainNow);
+  fs.rmSync(path.join(modelsDir, 'onnx-community'), { recursive: true, force: true });
   await as('u_aisha', 'PUT', '/api/library/reading', { speech: 'builtin', speechAlias: null });
   await as('u_aisha', 'DELETE', `/api/models/connections/${made.connection.id}`);
   globalThis.fetch = realFetch;
