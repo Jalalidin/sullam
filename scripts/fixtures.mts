@@ -79,50 +79,74 @@ export async function buildOdt(blocks: { h?: string; p?: string }[]) {
 }
 
 /**
- * A Word file whose document part is `mb` megabytes of zeros: a few hundred KB on disk. With `lie`,
- * the zip headers claim the part is 1 KB, as real zip bombs do. Built by hand, streaming, so the
- * test itself never holds the expanded bytes.
+ * A zip built by hand, part by part and streaming, so a test never holds what a large part expands to. A
+ * part's body is text or bytes, or `[chunk, times]` for a chunk repeated that many times. With `lie`, the
+ * headers claim the part is 1 KB, as zip bombs do.
  */
-export async function buildZipBomb(mb: number, lie = false) {
+export async function buildZip(parts: { name: string; body: (string | Buffer | [string | Buffer, number])[]; lie?: boolean }[]) {
   const zlib = await import('node:zlib');
-  const chunk = Buffer.alloc(1024 * 1024);
   const out: Buffer[] = [];
-  const def = zlib.createDeflateRaw({ level: 9 });
-  def.on('data', (d: Buffer) => out.push(d));
-  const done = new Promise((r) => def.on('end', r));
-  let crc = 0;
-  for (let i = 0; i < mb; i++) {
-    crc = zlib.crc32(chunk, crc);
-    if (!def.write(chunk)) await new Promise((r) => def.once('drain', r));
+  const central: Buffer[] = [];
+  let offset = 0;
+  for (const p of parts) {
+    const packed: Buffer[] = [];
+    const def = zlib.createDeflateRaw({ level: 9 });
+    def.on('data', (d: Buffer) => packed.push(d));
+    const done = new Promise((r) => def.on('end', r));
+    let crc = 0;
+    let size = 0;
+    const write = async (chunk: Buffer) => {
+      crc = zlib.crc32(chunk, crc);
+      size += chunk.length;
+      if (!def.write(chunk)) await new Promise((r) => def.once('drain', r));
+    };
+    for (const piece of p.body) {
+      const [one, times] = Array.isArray(piece) ? [Buffer.from(piece[0]), piece[1]] : [Buffer.from(piece), 1];
+      // A small piece repeated is written in blocks of about 1 MB, not one call per piece.
+      const per = Math.max(1, Math.min(times, Math.floor((1024 * 1024) / Math.max(1, one.length))));
+      const block = per > 1 ? Buffer.concat(Array(per).fill(one)) : one;
+      for (let i = 0; i < Math.floor(times / per); i++) await write(block);
+      if (times % per) await write(Buffer.concat(Array(times % per).fill(one)));
+    }
+    def.end();
+    await done;
+    const data = Buffer.concat(packed);
+    const name = Buffer.from(p.name);
+    const said = p.lie ? 1024 : size;
+    const local = Buffer.alloc(30);
+    local.writeUInt32LE(0x04034b50, 0);
+    local.writeUInt16LE(20, 4);
+    local.writeUInt16LE(8, 8); // deflate
+    local.writeUInt32LE(crc >>> 0, 14);
+    local.writeUInt32LE(data.length, 18);
+    local.writeUInt32LE(said, 22);
+    local.writeUInt16LE(name.length, 26);
+    const entry = Buffer.alloc(46);
+    entry.writeUInt32LE(0x02014b50, 0);
+    entry.writeUInt16LE(20, 4);
+    entry.writeUInt16LE(20, 6);
+    entry.writeUInt16LE(8, 10);
+    entry.writeUInt32LE(crc >>> 0, 16);
+    entry.writeUInt32LE(data.length, 20);
+    entry.writeUInt32LE(said, 24);
+    entry.writeUInt16LE(name.length, 28);
+    entry.writeUInt32LE(offset, 42);
+    out.push(local, name, data);
+    central.push(entry, name);
+    offset += local.length + name.length + data.length;
   }
-  def.end();
-  await done;
-  const data = Buffer.concat(out);
-  const name = Buffer.from('word/document.xml');
-  const size = lie ? 1024 : mb * 1024 * 1024;
-  const local = Buffer.alloc(30);
-  local.writeUInt32LE(0x04034b50, 0);
-  local.writeUInt16LE(20, 4);
-  local.writeUInt16LE(8, 8); // deflate
-  local.writeUInt32LE(crc >>> 0, 14);
-  local.writeUInt32LE(data.length, 18);
-  local.writeUInt32LE(size, 22);
-  local.writeUInt16LE(name.length, 26);
-  const central = Buffer.alloc(46);
-  central.writeUInt32LE(0x02014b50, 0);
-  central.writeUInt16LE(20, 4);
-  central.writeUInt16LE(20, 6);
-  central.writeUInt16LE(8, 10);
-  central.writeUInt32LE(crc >>> 0, 16);
-  central.writeUInt32LE(data.length, 20);
-  central.writeUInt32LE(size, 24);
-  central.writeUInt16LE(name.length, 28);
-  const cdOffset = local.length + name.length + data.length;
+  const dir = Buffer.concat(central);
   const end = Buffer.alloc(22);
   end.writeUInt32LE(0x06054b50, 0);
-  end.writeUInt16LE(1, 8);
-  end.writeUInt16LE(1, 10);
-  end.writeUInt32LE(central.length + name.length, 12);
-  end.writeUInt32LE(cdOffset, 16);
-  return Buffer.concat([local, name, data, central, name, end]);
+  end.writeUInt16LE(parts.length, 8);
+  end.writeUInt16LE(parts.length, 10);
+  end.writeUInt32LE(dir.length, 12);
+  end.writeUInt32LE(offset, 16);
+  return Buffer.concat([...out, dir, end]);
 }
+
+/**
+ * A Word file whose document part is `mb` megabytes of zeros: a few hundred KB on disk. With `lie`,
+ * the zip headers claim the part is 1 KB, as real zip bombs do.
+ */
+export const buildZipBomb = (mb: number, lie = false) => buildZip([{ name: 'word/document.xml', body: [[Buffer.alloc(1024 * 1024), mb]], lie }]);
