@@ -10,7 +10,7 @@
 
 - `{{ref}}`، `{{date}}`، `{{applicant_name}}`، `{{business_name_ar}}`، `{{business_name}}`
 - `{{conditions}}` قائمة مرقمة بالشروط، لكل شرط موعده
-- `{{fee_line}}`، `{{policy_refs}}`، `{{officer_name}}`، `{{section_head_name}}`
+- `{{fee_line}}`، `{{policy_refs}}`، `{{officer_name}}`، `{{approver_name}}`، `{{approver_title}}`
 
 ## 3 نص الخطاب
 
@@ -38,4 +38,4 @@
 {{officer_name}}
 قسم الترخيص — بلدية وادي النور
 
-اعتمده: {{section_head_name}}، رئيس قسم الترخيص
+اعتمده: {{approver_name}}، {{approver_title}}
