@@ -11,8 +11,11 @@ export interface ToolContext {
   deskId?: string | null;
   jobId?: string | null;
   threadId?: string | null;
-  /** Raise the data class of the conversation (e.g. after reading a confidential document). */
-  touchClass: (c: DataClass) => void;
+  /**
+   * Raise the data class of the conversation (e.g. after reading a confidential document). `why`, a whole clause
+   * in each language, is shown on the step and in a refusal when no model is approved for the new class.
+   */
+  touchClass: (c: DataClass, why?: { en: string; ar: string; found?: string[]; where?: string }) => void;
   /** Add a citation the final answer can refer to. Returns its number, e.g. 1 for [1]. */
   cite: (c: Citation) => number;
   signal?: AbortSignal;

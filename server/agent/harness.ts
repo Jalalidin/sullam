@@ -33,7 +33,7 @@ import * as T from './transcript.ts';
 import { codeSummary, compactPrompt, COMPACT_SYSTEM, keepFrom } from './compact.ts';
 import { HELPER_TURNS, HELPER_MINUTES, HELPER_NEVER, lapseClock, unattended, useOf, askedNow, firstStep, type DeskContext, deskCtx, StopError, DeadError, type Runtime, live, alive, BusyError, activeJobsFor, waitFor, takeSlot, pause, jobBrief, emitJob, setJob, syncAwake, addStep, editStep, advancePlan } from './runtime.ts';
 import { prepareMemory, systemPrompt, promptMeasure, requestContext } from './prompt.ts';
-import { verbFor, toolsFor, touch, approverFor, requestApproval, type Ran, runTool, tierSpecs, unwrapCall, toolHelp, TOOL_HELP, CALL_TOOL, OFFER_WORK } from './toolrun.ts';
+import { verbFor, toolsFor, touch, raiseFor, noModelFor, approverFor, requestApproval, type Ran, runTool, tierSpecs, unwrapCall, toolHelp, TOOL_HELP, CALL_TOOL, OFFER_WORK } from './toolrun.ts';
 import { argsObject } from './validate.ts';
 import { halt } from './decisions.ts';
 import { checkDone, repairNote } from './donecheck.ts';
@@ -735,6 +735,10 @@ async function runChat(rt: Runtime, hist: { msgs: ChatMessage[]; saved: number }
     if (own?.data_class) touch(rt, own.data_class as DataClass);
     if (own?.imported_from) markOutside(job, importLabel(own.imported_from));
     const att = rt.attachments.length ? readAttachments(rt, aliasId) : { text: '', images: [] };
+    // Personal data in what is about to be sent (an ID number, an IBAN) raises the class before any model is picked (issue 73).
+    raiseFor(rt, [job.prompt, rt.handoff].filter(Boolean).join('\n\n'), job.origin === 'chat' || !job.origin ? 'message' : 'request');
+    raiseFor(rt, att.text, 'attachments');
+    raiseFor(rt, hist.msgs.map((m) => (typeof m.content === 'string' ? m.content : '')).join('\n\n'), 'earlier');
     // A web page the person attached is outside text like one Sullam read itself (server/agent/outside.ts).
     for (const a of rt.attachments) if (a.kind === 'link') markOutside(job, (() => { try { return new URL(a.final_url || a.url || '').hostname.replace(/^www\./, ''); } catch { return 'an attached link'; } })());
     await prepareMemory(rt);
@@ -1094,8 +1098,12 @@ async function runLoop(rt: Runtime, st: LoopState) {
         d = route({ aliasId: st.aliasId, purpose: 'agent', dataClass: rt.dataClass, userId: job.user_id });
       } catch (e) {
         if (e instanceof RouteError) {
-          addStep(rt, { kind: 'error', verb: 'error', title: 'No approved model for this information', detail: e.message, status: 'error' });
-          finish(rt, 'failed', { error: e.message });
+          // When Sullam raised the class itself (it found an ID number, or the mail was marked), the person is told
+          // what was found and that nothing went out, in their language; never the number itself.
+          const said = rt.raisedBy ? noModelFor(rt.raisedBy, rt.dataClass) : null;
+          const ns = addStep(rt, { kind: 'error', verb: 'error', title: 'No approved model for this information', titleAr: 'لا يوجد نموذج معتمد لهذه المعلومات', detail: said?.en || e.message, status: 'error' });
+          if (said) editStep(rt, ns.id, { result: { summary: said, data: null } });
+          finish(rt, 'failed', { error: said ? (rt.user.locale === 'ar' ? said.ar : said.en) : e.message });
           return;
         }
         throw e;

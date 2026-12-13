@@ -4,7 +4,7 @@ import { compress } from 'hono/compress';
 import { getCookie, setCookie } from 'hono/cookie';
 import { streamSSE } from 'hono/streaming';
 import { bodyLimit } from 'hono/body-limit';
-import { loadUser, requireUser, destroySession, getUserById, sameOriginWrites, type AppEnv } from './auth.ts';
+import { loadUser, requireUser, destroySession, getUserById, onSessionsEnded, sameOriginWrites, stillFor, type AppEnv } from './auth.ts';
 import { registerSignIn, signInInfo, signInWays, workspaceKind } from './signin.ts';
 import { examples } from './workspace.ts';
 import { subscribe, topicAllowed, topicView, registerTopicGuard } from './events.ts';
@@ -182,17 +182,30 @@ const MAX_QUEUED = 500;
 // Each open stream can take more topics without being opened again (POST /events/:id/topics): a page
 // that starts following a job adds it to the line it already has, instead of a second connection.
 const MAX_ADDED = 48;
-const streams = new Map<string, { userId: string; topics: Set<string>; add: (t: string) => boolean }>();
+const streams = new Map<string, { userId: string; session: string | undefined; topics: Set<string>; add: (t: string) => boolean; end: () => void }>();
+// A stream lives on its person's session: when their sessions end (removed, switched off, signed out
+// everywhere, a new password), their streams close at once. Anything else that changes what they may hear (a
+// role or clearance, one session signed out, a phone taken away) closes it before its next event or ping.
+onSessionsEnded((userId, keep) => {
+  for (const s of streams.values()) if (s.userId === userId && (!keep || s.session !== keep)) s.end();
+});
 
 api.get('/events', requireUser, (c) => {
   const u = c.get('user');
   const asked = [...new Set((c.req.query('topics') || '').split(',').filter(Boolean))].slice(0, MAX_TOPICS);
   const topics = new Set(['global', `user:${u.id}`, ...asked.filter((t) => topicAllowed(u, t))]);
   const id = uid('ev_');
+  const session = c.get('session');
   return streamSSE(c, async (stream) => {
     const queue: any[] = [];
     let behind = false;
+    let ended = false;
     let wake: (() => void) | null = null;
+    // Asked before anything is sent: the stream goes on only while its session and person still hold.
+    const holds = () => {
+      if (!ended && !stillFor(session, u)) ended = true;
+      return !ended;
+    };
     // What this person is shown of each topic, asked for every event (server/events.ts registerTopicView).
     const views = new Map<string, ReturnType<typeof topicView>>();
     const deliver = (sent: any) => {
@@ -212,6 +225,11 @@ api.get('/events', requireUser, (c) => {
     const offs = [subscribe([...topics], deliver)];
     streams.set(id, {
       userId: u.id,
+      session,
+      end: () => {
+        ended = true;
+        wake?.();
+      },
       topics,
       add: (t) => {
         if (topics.has(t)) return true;
@@ -230,7 +248,7 @@ api.get('/events', requireUser, (c) => {
       wake?.();
     });
     await stream.writeSSE({ event: 'ready', data: JSON.stringify({ topics: [...topics], id }) });
-    while (!stream.aborted) {
+    while (!stream.aborted && !ended) {
       if (!queue.length && !behind) {
         let timer: ReturnType<typeof setTimeout> | undefined;
         await new Promise<void>((r) => {
@@ -239,12 +257,13 @@ api.get('/events', requireUser, (c) => {
         });
         clearTimeout(timer);
         wake = null;
-        if (stream.aborted) break;
+        if (stream.aborted || !holds()) break;
         if (!queue.length && !behind) {
           await stream.writeSSE({ event: 'ping', data: '{}' });
           continue;
         }
       }
+      if (!holds()) break;
       if (behind && !queue.length) {
         behind = false;
         await stream.writeSSE({ event: 'resync', data: '{}' });

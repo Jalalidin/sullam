@@ -57,6 +57,13 @@ calendar:         # optional: working days for every "N working days" rule (defa
     - { date: '2026-12-02', name: { en: National Day, ar: اليوم الوطني } }   # or just '2026-12-02'
 groups:           # how each group reads in a sentence ("notify the licensing team")
   licensing: { en: the licensing team, ar: فريق الترخيص }
+sensitive:        # optional: what raises a conversation's data class (see "What raises the data class")
+  raise_to: confidential   # or secret
+  off: []                  # kinds not to look for: emirates_id, saudi_id, passport, iban, card, contacts
+  contacts: 10             # different phone numbers or addresses in what a person sends that make a list; false is off
+  mail:
+    senders: ['@hr.example.gov.ae']   # mail from these addresses or domains is Confidential
+    folders: [HR, Legal]               # and mail in these folders
 personas:         # demo sign-in users; ids are stable and referenced elsewhere
   - id: u_noura
     name: Noura Al Hammadi
@@ -99,6 +106,34 @@ things.
   and the sample data each year.
 - `SULLAM_DEMO_DATES=fixed` (or `demoDates: fixed` in sullam.config.yaml) keeps every date as written,
   for tests that compare exact dates.
+
+### What raises the data class (`sensitive`)
+
+Sullam raises a conversation to Confidential (or the `raise_to` class) as soon as it sees personal data
+in what is about to reach a model: what the person typed or attached, earlier messages in the
+conversation, and what any tool brought back (an email, a connector's answer, a page, a file). From
+then on the work goes only to models approved for that class; with none set up, it stops before the
+next model call and tells the person why, in English or Arabic. It looks for:
+
+| Kind | Found when |
+|---|---|
+| `emirates_id` | 784 and 12 more digits, the last a Luhn check over all 15 (dashes and spaces ignored) |
+| `saudi_id` | a national ID (1…) or residence number (2…) of 10 digits with a Luhn check, beside a word for it ("iqama", "national ID", «هوية», «إقامة», «السجل المدني») |
+| `passport` | a passport's machine-readable line with its check digits right, or a number beside "passport" or «جواز» |
+| `iban` | an IBAN of its country's length with its check digits right |
+| `card` | a card number of a real card network with its Luhn check right |
+| `contacts` | at least `contacts` different phone numbers or email addresses, in what the person sent only (a list of mail has many) |
+
+Arabic-Indic digits count the same as 0-9. A number whose check digit is wrong is left alone, so a
+mistyped number does not raise anything. The step that says so, and the `job.class_raised` line in the
+ledger, name the kind and where it was found, never the number.
+
+Mail its sender marked is handled at the class the mark names: `[Confidential]`, `CONFIDENTIAL:` or
+«سري» at the start of the subject or in brackets, a first line that is only the mark, or Outlook's
+`Sensitivity: Private` / `Company-Confidential` header (mail accounts signed in inside Sullam).
+"Secret", "Top secret" and «سري للغاية» are Secret. A list of mail with a marked subject in it counts
+too. `mail.marks: false` turns the marks off; `mail.senders` (an address, or a domain with or without
+`@`) and `mail.folders` add mail that is always Confidential in this organisation.
 
 ### Rule settings (`parameters`)
 
