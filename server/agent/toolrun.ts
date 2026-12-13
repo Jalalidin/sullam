@@ -18,6 +18,7 @@ import { PERSON_ONLY, reachesOutside, refusedText, rungNow, underCheck } from '.
 import { countSent, missionOf, parkFor, parkedText, sentToday, siteAllowed, stepKind, termsLines } from './missions.ts';
 import { allowedBefore, checkTripped, secondCheck } from './reviewer.ts';
 import { argsObject, argsProblem } from './validate.ts';
+import { findInOtherText, findInPersonText, foundWords, sensitiveSettings, type Found } from '../sensitive.ts';
 import { HELPER_NEVER, lapseClock, unattended, askedNow, StopError, DeadError, type Runtime, alive, waitFor, setJob, addStep, editStep, advancePlan } from './runtime.ts';
 
 // ---- tools ------------------------------------------------------------------------------------------
@@ -253,18 +254,80 @@ export function unwrapCall(c: ToolCall, offered?: ReadonlySet<string>): { call: 
 
 export const toSpec = (t: ToolDef): ToolSpec => ({ name: t.name, description: t.description, parameters: t.parameters || { type: 'object', properties: {} } });
 
-export function touch(rt: Runtime, c: DataClass) {
+/** Why a conversation's class went up: a whole clause in each language ("Your message contains a passport number"). */
+export interface ClassWhy {
+  en: string;
+  ar: string;
+  /** For the record: what was found (detector kinds, or a mail mark), never the words or numbers themselves. */
+  found?: string[];
+  /** Where: 'message', 'earlier', 'attachments', or the tool's name. */
+  where?: string;
+}
+
+const CLASS_AR: Record<string, string> = { public: 'عامة', internal: 'داخلية', confidential: 'سرية', secret: 'سرية للغاية' };
+
+export function touch(rt: Runtime, c: DataClass, why?: ClassWhy) {
   if (!c || classRank(c) <= classRank(rt.dataClass)) return;
+  const from = rt.dataClass;
   rt.dataClass = c;
+  if (why) rt.raisedBy = why;
   setJob(rt, { data_class: c });
-  addStep(rt, {
+  const after = { en: 'From here on, only models approved for this level are used.', ar: 'من الآن لا تُستخدم إلا النماذج المعتمدة لهذا المستوى.' };
+  const st = addStep(rt, {
     kind: 'class',
     verb: 'class',
     title: `Now handling ${c} information`,
-    titleAr: `يتعامل الآن مع معلومات ${({ public: 'عامة', internal: 'داخلية', confidential: 'سرية', secret: 'سرية للغاية' } as any)[c] || c}`,
-    detail: 'From here on, only models approved for this level are used.',
+    titleAr: `يتعامل الآن مع معلومات ${CLASS_AR[c] || c}`,
+    detail: why ? `${why.en}. ${after.en}` : after.en,
     status: 'done',
   });
+  if (!why) return;
+  editStep(rt, st.id, { result: { summary: { en: `${why.en}. ${after.en}`, ar: `${why.ar}. ${after.ar}` }, data: { found: why.found ?? [], where: why.where ?? null } } });
+  // What raised it is in the record, by kind and place only: the number itself is never written down.
+  ledger({
+    actor: rt.job.user_id,
+    actorType: 'agent',
+    action: 'job.class_raised',
+    subject: rt.job.id,
+    deskId: rt.job.desk_id,
+    jobId: rt.job.id,
+    summary: `Sullam for ${rt.user.name}: ${from} → ${c} information. ${why.en}.`,
+    data: { from, to: c, found: why.found ?? [], where: why.where ?? null },
+  });
+}
+
+/** Where the text was, as the start of a sentence: "Your message contains …". */
+const PLACE: Record<string, { en: string; ar: string }> = {
+  message: { en: 'Your message contains', ar: 'رسالتك تحتوي على' },
+  request: { en: 'The request contains', ar: 'الطلب يحتوي على' },
+  attachments: { en: 'What you attached contains', ar: 'ما أرفقته يحتوي على' },
+  earlier: { en: 'Earlier in this conversation there is', ar: 'ورد في هذه المحادثة سابقًا' },
+};
+
+/**
+ * Looks for personal data (server/sensitive.ts) in text that is about to reach a model, and raises the
+ * conversation's class when there is some, before the next model is picked. `where` is a PLACE key, or
+ * a tool: what it brought back. Returns what was found (kinds only).
+ */
+export function raiseFor(rt: Runtime, text: string | null | undefined, where: string, tool?: Pick<ToolDef, 'name' | 'title'>): Found[] {
+  if (!text) return [];
+  const s = sensitiveSettings();
+  if (classRank(rt.dataClass) >= classRank(s.raiseTo)) return [];
+  const found = where === 'message' || where === 'attachments' ? findInPersonText(text, s) : findInOtherText(text, s);
+  if (!found.length) return [];
+  const place = tool
+    ? { en: `What “${tool.title.en}” brought back contains`, ar: `ما أعادته «${tool.title.ar || tool.title.en}» يحتوي على` }
+    : PLACE[where] || PLACE.request;
+  touch(rt, s.raiseTo, { en: `${place.en} ${foundWords(found, 'en')}`, ar: `${place.ar} ${foundWords(found, 'ar')}`, found: found.map((f) => f.kind), where: tool?.name || where });
+  return found;
+}
+
+/** The refusal when Sullam raised the class itself and no model is approved for it: what was found, that nothing went out, what an admin can do. */
+export function noModelFor(why: { en: string; ar: string }, c: DataClass) {
+  return {
+    en: `${why.en}, so this work can only go on with a model approved for ${c} information, and none is set up. It was not sent to any model. An administrator can add an on-box or in-country model under Settings → Models.`,
+    ar: `${why.ar}، لذا لا يمكن متابعة هذا العمل إلا بنموذج معتمد للمعلومات ال${CLASS_AR[c] || c}، ولا يتوفر نموذج كهذا. لم يُرسل إلى أي نموذج. يمكن للمسؤول إضافة نموذج يعمل على الجهاز أو داخل الدولة من الإعدادات ← النماذج.`,
+  };
 }
 
 export function makeCtx(rt: Runtime, stepCites: number[]): ToolContext {
@@ -274,7 +337,7 @@ export function makeCtx(rt: Runtime, stepCites: number[]): ToolContext {
     jobId: rt.job.id,
     threadId: rt.job.thread_id,
     signal: rt.abort.signal,
-    touchClass: (c) => touch(rt, c),
+    touchClass: (c, why) => touch(rt, c, why),
     cite: (c: Citation) => {
       const n = S.addCitation(rt.job.id, c);
       if (!stepCites.includes(n)) stepCites.push(n);
@@ -455,7 +518,7 @@ export async function runTool(rt: Runtime, call: ToolCall, callId: string | null
     const url = t.address(args);
     if (url && !knownAddress(rt.job.thread_id, rt.job.id, url)) {
       const from = outsideSources(rt.job.thread_id, rt.job.id);
-      if (from.length && !(mine && isAlwaysAllowed(rt.job.user_id, t.name, place))) {
+      if (from.length && !(mine && rt.job.origin !== 'routine' && isAlwaysAllowed(rt.job.user_id, t.name, place))) {
         d = { decision: 'approve' as const, reason: `This address came from neither you nor a search or page Sullam read, and this conversation read outside text (${from.slice(0, 3).join(', ')}).` };
         if (checked) via = 'check';
       }
@@ -504,7 +567,8 @@ export async function runTool(rt: Runtime, call: ToolCall, callId: string | null
     const earlier = reuse ? S.listApprovals("status = 'approved' AND step_id = ?", st.id)[0] : undefined;
     // "Always allow" counts only where the person who chose it is the one who would be asked, and never
     // against an organisation rule that asks every time.
-    const allowedAlways = !orgAsks && (!!t.remember || !!place) && mine && isAlwaysAllowed(rt.job.user_id, t.name, place);
+    // A workflow's run is never covered by its owner's standing permissions: the owner did not ask for this step.
+    const allowedAlways = !orgAsks && rt.job.origin !== 'routine' && (!!t.remember || !!place) && mine && isAlwaysAllowed(rt.job.user_id, t.name, place);
     // Outside text stops every standing permission: the person's own "Always allow", a row "Free" on this Mac
     // turns on, and one for a place. The one exception is a tool that claims it (ToolDef.afterOutside), and
     // then only where the permission is for the very place this call touches.
@@ -529,6 +593,13 @@ export async function runTool(rt: Runtime, call: ToolCall, callId: string | null
         ar: `قرأت هذه المحادثة نصًا من الخارج (${sourcesText(outsideFrom)}) بعد موافقتك على الإجراءات المماثلة، لذا يسألك سُلّم مجددًا.`,
       };
     }
+    // Asked after outside text with no permission set aside: the card still says what was read, so the person
+    // weighs the step knowing where the request may have come from.
+    if (!voided && tainted && !(own && own.en === d.reason) && !/read outside text/.test(d.reason))
+      voided = {
+        en: `This conversation read outside text (${sourcesText(outsideFrom)}), so this step waits for your OK. ${d.reason}`,
+        ar: `قرأت هذه المحادثة نصًا من الخارج (${sourcesText(outsideFrom)})، لذا تنتظر هذه الخطوة موافقتك.`,
+      };
     if (voided) d = { ...d, reason: voided.en };
     // A tool that decides per call (ToolDef.asks) is asked each time: "similar actions" does not cover a second agent.
     // Asked of the person unless something below already answers it.
@@ -618,6 +689,9 @@ export async function runTool(rt: Runtime, call: ToolCall, callId: string | null
     result: { summary: res.data?.summary ?? null, data: res.data ?? null },
     citations: cites,
   });
+  // Personal data in what came back (an ID number in an email, an IBAN in a connector's answer) raises the
+  // conversation's class before the next model turn reads it (issue 73).
+  if (res.content) raiseFor(rt, res.content, 'tool', t);
   // A step the person did themselves is in the record as their decision, not as Sullam's action.
   // What only saves or starts something inside Sullam (risk 'own') keeps its own record where it has one.
   if (!res.isError && t.risk !== 'read' && t.risk !== 'own' && !takenBy) {

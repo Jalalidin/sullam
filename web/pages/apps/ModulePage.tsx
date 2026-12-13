@@ -4,7 +4,7 @@
 import { useEffect, useMemo, useRef, useState, type DragEvent } from 'react';
 import { api, useApi, useEvents } from '../../lib/api.ts';
 import { useI18n } from '../../lib/i18n.tsx';
-import { Link, navigate, setQuery, type Route } from '../../lib/router.tsx';
+import { askNow, Link, navigate, setQuery, type Route } from '../../lib/router.tsx';
 import { useSession } from '../../lib/session.tsx';
 import { Avatar, Badge, Cls, Dropdown, Empty, ErrorNote, Icon, Loading, PageHead, RelTime, Seg, Tabs, closeSheet, cx, openSheet, toast, toastError } from '../../ui/index.tsx';
 import { installApp } from './AppsHome.tsx';
@@ -415,7 +415,7 @@ export function ModulePage({ moduleId, entityId, route }: { moduleId: string; en
         }
         actions={
           <>
-            <button className="btn ghost" onClick={() => navigate(`/?prompt=${encodeURIComponent(askPrompt)}&send=1`)}>
+            <button className="btn ghost" onClick={() => askNow(askPrompt)}>
               <Icon name="sparkles" />
               {t('Ask Sullam', 'اسأل سُلّم')}
             </button>

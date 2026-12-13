@@ -5,6 +5,7 @@
 import { Hono, type Context } from 'hono';
 import type { AppEnv } from '../auth.ts';
 import { classRank, APP_VERSION, type DataClass } from '../config.ts';
+import { findInOtherText, sensitiveSettings } from '../sensitive.ts';
 import { decide, RUNG_LABEL, type Decision, type Risk, type User } from '../policy.ts';
 import { getTool, listTools, type Citation, type ToolDef, type ToolResult } from '../agent/tools.ts';
 import { record } from '../ledger.ts';
@@ -164,6 +165,9 @@ function jobText(v: JobView): string {
 
 const jobData = (v: JobView) => ({ jobId: v.id, threadId: v.threadId, status: v.status, final: isFinal(v.status), dataClass: v.dataClass, withheld: v.withheld, answer: v.answer, link: v.link });
 
+/** Who made a call, as the Ledger says it: the outside agent and the token it used. */
+const agentOf = (auth: TokenAuth) => `Outside agent (token "${auth.token.name}")`;
+
 function audit(auth: TokenAuth, tool: string, decision: string, summary: string, extra: any = {}) {
   record({
     actor: auth.user.id,
@@ -196,7 +200,7 @@ async function callTool(auth: TokenAuth, name: string, args: any, policy: Exposu
     try {
       const r = await handOff({ user, prompt: String(args.prompt ?? ''), title: typeof args.title === 'string' ? args.title : undefined, deskId: args.desk || null, origin: 'mcp', tokenName: auth.token.name, waitMs: wait * 1000 });
       const v = ownJob(r.jobId, user);
-      audit(auth, name, 'allow', `Outside agent (token "${auth.token.name}") handed a task to Sullam as ${user.name}.`, { jobId: r.jobId });
+      audit(auth, name, 'allow', `${agentOf(auth)} handed a task to Sullam as ${user.name}.`, { jobId: r.jobId });
       if (!v) return textResult(`Started job ${r.jobId}. Open in Sullam: ${r.link}`, false, { jobId: r.jobId, threadId: r.threadId, status: r.status, link: r.link });
       return textResult(jobText(v), v.status === 'failed', jobData(v));
     } catch (e) {
@@ -235,7 +239,7 @@ async function callTool(auth: TokenAuth, name: string, args: any, policy: Exposu
     blocked = (e as Error).message;
   }
   if (blocked) {
-    audit(auth, name, 'deny', `Outside agent was not allowed to use ${t.title.en}: ${blocked}`);
+    audit(auth, name, 'deny', `${agentOf(auth)} was not allowed to use ${t.title.en}: ${blocked}`);
     return textResult(`Not allowed: ${blocked}`, true);
   }
 
@@ -247,7 +251,7 @@ async function callTool(auth: TokenAuth, name: string, args: any, policy: Exposu
     } catch {
       /* cosmetic */
     }
-    audit(auth, name, d.decision, `Outside agent asked to ${preview ? preview.replace(/\.$/, '').toLowerCase() : `use ${t.title.en}`}; ${d.decision === 'approve' ? 'held for approval in Sullam' : 'denied'}.`, { reason: d.reason });
+    audit(auth, name, d.decision, `${agentOf(auth)} asked to ${preview ? preview.replace(/\.$/, '').toLowerCase() : `use ${t.title.en}`}; ${d.decision === 'approve' ? 'not run, because a person approves it inside Sullam' : 'denied'}.`, { reason: d.reason });
     if (d.decision === 'deny') return textResult(`Not allowed: ${d.reason}`, true, { decision: 'deny', reason: d.reason });
     return textResult(
       `Needs approval in Sullam; nothing was done. ${d.reason} Use start_job to hand this task to Sullam, where a person can approve it.`,
@@ -264,9 +268,12 @@ async function callTool(auth: TokenAuth, name: string, args: any, policy: Exposu
     res = { content: `The tool failed: ${(e as Error).message}`, isError: true };
   }
 
+  // Personal data in the result (an ID number in an email) makes it the class it would raise a conversation to (issue 73).
+  const sens = sensitiveSettings();
+  if (res.content && classRank(touched) < classRank(sens.raiseTo) && findInOtherText(res.content, sens).length) touched = sens.raiseTo;
   const ceiling = classRank(policy.maxClass) < classRank(user.clearance) ? policy.maxClass : user.clearance;
   if (classRank(touched) > classRank(ceiling)) {
-    audit(auth, name, 'withheld', `Outside agent used ${t.title.en}; the result (${touched}) stayed in Sullam.`, { dataClass: touched });
+    audit(auth, name, 'withheld', `${agentOf(auth)} used ${t.title.en}; the result (${touched}) stayed in Sullam.`, { dataClass: touched });
     return textResult(`The result is classified ${touched}, above what Sullam shares with outside agents (${ceiling}). Open Sullam to see it: ${publicBase()}/`, true, {
       decision: 'withheld',
       dataClass: touched,
@@ -282,7 +289,7 @@ async function callTool(auth: TokenAuth, name: string, args: any, policy: Exposu
   } catch {
     /* not serialisable */
   }
-  audit(auth, name, 'allow', `Outside agent used ${t.title.en}${res.isError ? ' (it failed)' : ''}.`, { dataClass: touched, isError: !!res.isError });
+  audit(auth, name, 'allow', `${agentOf(auth)} used ${t.title.en}${res.isError ? ' (it failed)' : ''}.`, { dataClass: touched, isError: !!res.isError });
   return textResult(text, !!res.isError, { summary: res.summary || null, dataClass: touched, sources, ...(data !== undefined ? { data } : {}) });
 }
 

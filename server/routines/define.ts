@@ -159,6 +159,8 @@ export function normalizeSteps(list: any): Step[] {
         if (!s.prompt) throw new Error('An “ask Sullam” step needs instructions.');
         if (raw.task) s.task = String(raw.task);
         if (raw.always) s.always = true;
+        if (raw.may_change) s.may_change = true;
+        if (Array.isArray(raw.outside)) s.outside = raw.outside.map(String).filter(Boolean).slice(0, 6);
         if (raw.write_to) s.write_to = slug(raw.write_to);
         if (raw.output) s.output = slug(raw.output);
         break;

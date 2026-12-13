@@ -11,6 +11,7 @@ const EXACT: Record<string, Words> = {
   'job.continued': { en: 'Work continued', ar: 'تواصل العمل' },
   'job.steered': { en: 'Added to work in progress', ar: 'إضافة إلى عمل جارٍ' },
   'job.helpers': { en: 'Helpers asked', ar: 'طُلب مساعدون' },
+  'job.class_raised': { en: 'Data class raised by what was found', ar: 'رُفع تصنيف البيانات بسبب ما وُجد' },
   'tool.executed': { en: 'A step Sullam took', ar: 'خطوة نفّذها سُلّم' },
   'tool.always': { en: 'Always allowed', ar: 'مسموح دائمًا' },
   'approval.decided': { en: 'A decision', ar: 'قرار' },

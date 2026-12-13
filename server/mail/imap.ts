@@ -251,7 +251,7 @@ export function imapRead(ref: string, owner: string): Promise<Message & { messag
       const mail = extractEml(Buffer.from(m.source));
       const list = (s: string | null) => (s || '').split(/,\s*/).map((x) => x.trim()).filter(Boolean);
       const h = headerOf(r.account, r.box, m);
-      return { ...h, to: list(mail.to), cc: list(mail.cc), text: mail.body, attachments: mail.attachments, messageId: m.envelope?.messageId, references: threadOf(Buffer.from(m.source)).join(' ') || m.envelope?.inReplyTo };
+      return { ...h, to: list(mail.to), cc: list(mail.cc), text: mail.body, attachments: mail.attachments, sensitivity: mail.sensitivity, messageId: m.envelope?.messageId, references: threadOf(Buffer.from(m.source)).join(' ') || m.envelope?.inReplyTo };
     } finally {
       lock.release();
     }
