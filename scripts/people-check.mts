@@ -12,7 +12,7 @@ const k = await bootKit();
 const { check, raw, login } = k;
 const { all, get, run, uid, now, getSetting, setSetting } = await import('../server/db.ts');
 const { seal } = await import('../server/config.ts');
-const { mayActOn, getActiveUser, getUserById, isActive, endSessions, onSessionsEnded, clientAddress, newApiToken, upsertUser } = await import('../server/auth.ts');
+const { mayActOn, getActiveUser, getUserById, isActive, endSessions, onSessionsEnded, clientAddress, newApiToken, upsertUser, sessionKey } = await import('../server/auth.ts');
 const { refuseActOn, endAccess, endedWords, removePerson } = await import('../server/admin/access.ts');
 const { reserveTry, clearTries, clearLoginTries } = (await import('../server/signin.ts')) as any as typeof import('../server/signin.ts');
 const Rt = await import('../server/routines/store.ts');
@@ -174,7 +174,7 @@ const count = (sql: string, ...p: any[]) => Number(get<any>(sql, ...p)?.n || 0);
   /** A session of its own for someone who is not a sample person. */
   const sessionFor = (id: string) => {
     const sid = uid('s_');
-    run('INSERT INTO sessions (id, user_id, created_at, expires_at, via) VALUES (?,?,?,?,?)', sid, id, now(), new Date(Date.now() + 3600_000).toISOString(), 'password');
+    run('INSERT INTO sessions (id, user_id, created_at, expires_at, via) VALUES (?,?,?,?,?)', sessionKey(sid), id, now(), new Date(Date.now() + 3600_000).toISOString(), 'password');
     return `sullam_session=${sid}`;
   };
   /** A request whose body arrives only when `send` is called, as over a slow connection. */
@@ -659,7 +659,7 @@ const has = (u: { id: string }) => ({
 {
   const sessionFor = (id: string) => {
     const sid = uid('s_');
-    run('INSERT INTO sessions (id, user_id, created_at, expires_at, via) VALUES (?,?,?,?,?)', sid, id, now(), new Date(Date.now() + 3600_000).toISOString(), 'password');
+    run('INSERT INTO sessions (id, user_id, created_at, expires_at, via) VALUES (?,?,?,?,?)', sessionKey(sid), id, now(), new Date(Date.now() + 3600_000).toISOString(), 'password');
     return `sullam_session=${sid}`;
   };
   const as = async (id: string, method: string, path: string, body?: any) => {
@@ -750,6 +750,34 @@ const has = (u: { id: string }) => ({
   const newest = await open[20].closes();
   check('a 21st live stream for one person closes their oldest, and the rest stay open', oldest && !next && !newest, { oldest, next, newest });
   for (const l of open) l.stop();
+}
+
+// ---- sessions are kept by a hash of the cookie, as tokens are ------------------------------------------------
+{
+  const signIn = async (id: string) => {
+    const r = await k.app.fetch(new Request('http://x/api/auth/demo', { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ userId: id }) }));
+    return (r.headers.get('set-cookie') || '').split(';')[0].split('=')[1] || '';
+  };
+  const meWith = async (value: string) => {
+    const r = await k.app.fetch(new Request('http://x/api/me', { headers: { cookie: `sullam_session=${value}` } }));
+    return ((await r.json().catch(() => null)) as any)?.user?.id ?? null;
+  };
+  const value = await signIn('u_sara');
+  const rows = all<{ id: string }>('SELECT id FROM sessions WHERE user_id = ?', 'u_sara').map((r) => r.id);
+  check('a new session is kept by the hash of its cookie, and the cookie itself is nowhere in the database', !!value && rows.includes(sessionKey(value)) && !rows.includes(value) && !get('SELECT 1 FROM sessions WHERE id = ?', value), { rows: rows.length });
+  check('…the cookie works', (await meWith(value)) === 'u_sara');
+  check('…and what the database holds does not work as a cookie', (await meWith(sessionKey(value))) === null);
+
+  // A session from before the change: the migration hashes it where it stands, so its cookie goes on working.
+  const before = uid('s_');
+  run('INSERT INTO sessions (id, user_id, created_at, expires_at, via) VALUES (?,?,?,?,?)', before, 'u_sara', now(), new Date(Date.now() + 3600_000).toISOString(), 'password');
+  const ran = !!get("SELECT 1 FROM _migrations WHERE id = '319_sessions_hashed'");
+  run('UPDATE sessions SET id = sullam_session_key(id) WHERE id = ?', before);
+  check('sessions made before the change are hashed where they stand, and their cookies keep working', ran && !get('SELECT 1 FROM sessions WHERE id = ?', before) && (await meWith(before)) === 'u_sara');
+
+  const out = await k.app.fetch(new Request('http://x/api/auth/logout', { method: 'POST', headers: { cookie: `sullam_session=${value}`, 'content-type': 'application/json', origin: 'http://x' }, body: '{}' }));
+  check('signing out removes the session it was made on', out.status === 200 && !get('SELECT 1 FROM sessions WHERE id = ?', sessionKey(value)) && (await meWith(value)) === null, { status: out.status });
+  run('DELETE FROM sessions WHERE id = ?', sessionKey(before));
 }
 
 k.done('people-check');

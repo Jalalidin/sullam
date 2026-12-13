@@ -335,5 +335,31 @@ let provider: http.Server | null = null;
   fs.rmSync(old, { recursive: true, force: true });
 }
 
+// ---- password hashes: today's cost, and an older one made again at the next sign-in (#198) ---------------------
+{
+  const crypto = await import('node:crypto');
+  const { run } = await import('../server/db.ts');
+  const { upsertUser } = await import('../server/auth.ts');
+  const pw = 'cedar window ninety ferry';
+  const u = upsertUser({ name: 'Hessa Example', email: `hessa.${Date.now()}@wadialnoor.example`, roles: ['staff'], groups: [], clearance: 'internal', source: 'local' });
+  const stored = () => get<any>('SELECT password_hash, set_at, must_change FROM user_secrets WHERE user_id = ?', u.id);
+  const costOf = (h?: string) => (h || '').split('$').slice(1, 4).join(',');
+  await setPassword(u.id, pw, 'system');
+  check("a new password is hashed at today's cost", costOf(stored()?.password_hash) === '32768,8,3', costOf(stored()?.password_hash));
+
+  // As one made before: the same scrypt with a third of the work.
+  const salt = crypto.randomBytes(16);
+  const key = crypto.scryptSync(pw.normalize('NFKC'), salt, 64, { N: 32768, r: 8, p: 1, maxmem: 96 * 1024 * 1024 });
+  run('UPDATE user_secrets SET password_hash = ?, set_at = ? WHERE user_id = ?', ['scrypt', 32768, 8, 1, salt.toString('base64'), key.toString('base64')].join('$'), '2026-01-02T03:04:05.000Z', u.id);
+  const wrong = await byPassword(u.email!, 'not the password at all');
+  check('a wrong password leaves an older hash as it is', wrong.status === 401 && costOf(stored()?.password_hash) === '32768,8,1');
+  const first = await byPassword(u.email!, pw);
+  const after = stored();
+  check("the right password signs in, and the older hash is made again at today's cost", first.status === 200 && costOf(after?.password_hash) === '32768,8,3', { status: first.status, cost: costOf(after?.password_hash) });
+  check('…keeping when the password was set and that it need not change', after?.set_at === '2026-01-02T03:04:05.000Z' && !after?.must_change, after && { set_at: after.set_at, must_change: after.must_change });
+  check('…and the password goes on working', (await byPassword(u.email!, pw)).status === 200);
+  run("UPDATE users SET source = 'removed', roles_json = '[]' WHERE id = ?", u.id);
+}
+
 provider?.close();
 k.done('identity-check');
