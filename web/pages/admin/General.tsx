@@ -5,7 +5,7 @@ import { useEffect, useState } from 'react';
 import { useI18n } from '../../lib/i18n.tsx';
 import { useSession } from '../../lib/session.tsx';
 import { api, useApi } from '../../lib/api.ts';
-import { Avatar, Icon, Seg, Switch, openSheet, toast, toastError } from '../../ui/index.tsx';
+import { Avatar, Icon, RelTime, Seg, Switch, confirmDialog, openSheet, toast, toastError } from '../../ui/index.tsx';
 import { ChangePassword } from '../../shell/ChangePassword.tsx';
 import { Head } from './shared.tsx';
 import { useLeave } from '../../shell/leave.ts';
@@ -153,6 +153,7 @@ export function General() {
               </button>
             </div>
           )}
+          <OwnTokens />
           {sso && (
             <div className="set-row">
               <div className="set-txt">
@@ -177,6 +178,67 @@ export function General() {
   );
 }
 
+
+interface OwnToken {
+  id: string;
+  name: string;
+  scopes: string[];
+  createdAt: string;
+  lastUsed: string | null;
+  expiresAt: string | null;
+}
+
+/** The API tokens that act as this person (issue 202): shown only when there are any, each with a way to end it. */
+function OwnTokens() {
+  const { t } = useI18n();
+  const v = useApi<{ tokens: OwnToken[] }>('me/tokens');
+  const [busy, setBusy] = useState('');
+  const list = v.data?.tokens || [];
+  if (!list.length) return null;
+  const end = async (x: OwnToken) => {
+    const ok = await confirmDialog({
+      title: t(`End “${x.name}”?`, `إنهاء «${x.name}»؟`),
+      body: t('The program that uses it can no longer act as you. This cannot be undone: an administrator can make a new one.', 'لن يعود البرنامج الذي يستخدمه قادرًا على العمل باسمكم. لا يمكن التراجع عن هذا، ويمكن للمسؤول إنشاء رمز جديد.'),
+      confirm: t('End it', 'إنهاؤه'),
+      danger: true,
+    });
+    if (!ok) return;
+    setBusy(x.id);
+    try {
+      await api(`me/tokens/${x.id}`, { method: 'DELETE' });
+      toast(t('Token ended.', 'انتهى الرمز.'), { tone: 'ok' });
+      v.reload(true);
+    } catch (e) {
+      toastError(e);
+    } finally {
+      setBusy('');
+    }
+  };
+  return (
+    <div className="set-row own-tokens">
+      <div className="set-txt">
+        <b>{t('Programs that act as you', 'برامج تعمل باسمكم')}</b>
+        <span>{t('API tokens an administrator made for you. A program with one can do what you can.', 'رموز API أنشأها المسؤول لكم. البرنامج الذي يحمل أحدها يستطيع ما تستطيعونه.')}</span>
+        <ul className="own-token-list">
+          {list.map((x) => (
+            <li key={x.id}>
+              <div className="own-token-txt">
+                <b>{x.name}</b>
+                <span className="small muted">
+                  {x.scopes.join(' · ')} · {t('made', 'أُنشئ')} <RelTime at={x.createdAt} /> · {x.lastUsed ? <>{t('last used', 'آخر استخدام')} <RelTime at={x.lastUsed} /></> : t('never used', 'لم يُستخدم')}
+                  {x.expiresAt ? <> · {t('ends', 'ينتهي')} <RelTime at={x.expiresAt} /></> : null}
+                </span>
+              </div>
+              <button className="btn sm" onClick={() => end(x)} disabled={busy === x.id}>
+                {t('End', 'إنهاء')}
+              </button>
+            </li>
+          ))}
+        </ul>
+      </div>
+    </div>
+  );
+}
 
 /** The organisation's AI-use notice, kept here to read again once it has been published (shell/AiNotice.tsx). */
 function NoticeCard() {

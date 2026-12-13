@@ -70,6 +70,7 @@ const STEPS: Step[] = [
   check('act-check'),
   check('standing-check'),
   check('handed-check'),
+  check('handed-tools-check'),
   check('outside-answers-check'),
   check('outside-repeat-check'),
   check('outside-limits-check'),
