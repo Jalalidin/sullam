@@ -322,12 +322,12 @@ const EMAIL = /^[^\s@]+@[^\s@]+\.[^\s@]+$/;
 export function signInInfo(u?: User) {
   const w = signInWays();
   return {
-    signIn: { personas: w.personas || (config.desktop && openAccounts().length > 0), password: w.password },
+    signIn: { personas: w.personas || (config.desktop && openAccounts().length > 0), password: w.password, sso: !!getSetting<{ enabled?: boolean }>('sso_public', {})?.enabled },
     demo: w.demo,
     desktop: config.desktop,
     setupNeeded: !u && setupNeeded(),
     setupCode: !u && setupNeeded() && setupCodeRequired(),
-    ...(u ? { hasPassword: hasPassword(u.id), mustChangePassword: mustChangePassword(u.id) } : {}),
+    ...(u ? { hasPassword: hasPassword(u.id), mustChangePassword: mustChangePassword(u.id), ssoLinked: !!get<any>('SELECT external_id FROM users WHERE id = ?', u.id)?.external_id } : {}),
   };
 }
 
