@@ -12,10 +12,12 @@
 //   end     how the job ended
 // The view is a pure fold over the events (viewOf). After the job ends, sensitive work keeps an outline
 // only (keepTranscripts), and every transcript is cut to an outline after the step-detail days.
+import { createHash } from 'node:crypto';
 import { all, get, run } from '../db.ts';
 import { classRank, config, type DataClass } from '../config.ts';
 import type { ChatMessage } from '../providers/types.ts';
 import { viewOf, type EventKind, type JobEvent } from './transcript-view.ts';
+import { getTool } from './tools.ts';
 
 export { viewOf, type EventKind, type JobEvent };
 
@@ -44,15 +46,21 @@ export function rewind(jobId: string, to: number) {
 
 // ---- after the job ----------------------------------------------------------------------------------
 
+/** What an outline keeps of a tool's input: its size and a short fingerprint (the same input twice shows the same one), never its words. */
+const inputOutline = (args: unknown) => {
+  const json = JSON.stringify(args ?? {});
+  return { chars: json.length, hash: createHash('sha256').update(json).digest('hex').slice(0, 12) };
+};
+
 const outlineOf = (m: ChatMessage) => ({
   role: m.role,
   chars: typeof m.content === 'string' ? m.content.length : JSON.stringify(m.content).length,
-  ...(m.toolCalls?.length ? { toolCalls: m.toolCalls.map((c) => ({ id: c.id, name: c.name, arguments: c.arguments })) } : {}),
+  ...(m.toolCalls?.length ? { toolCalls: m.toolCalls.map((c) => ({ id: c.id, name: c.name, input: inputOutline(c.arguments) })) } : {}),
   ...(m.toolCallId ? { toolCallId: m.toolCallId, name: m.name } : {}),
   ...(m.isError ? { isError: true } : {}),
 });
 
-/** Keeps what was done (who said what, tool names and their input, sizes) without what was read or written. */
+/** Keeps what was done (who said what, tool names, sizes) without what was read or written, nor what a tool was given. */
 export function reduceToOutline(jobId: string) {
   for (const e of listEvents(jobId)) {
     let data: any = null;
@@ -67,6 +75,71 @@ export function reduceToOutline(jobId: string) {
   }
   run("UPDATE jobs SET events_kept = 'outline' WHERE id = ?", jobId);
 }
+
+// ---- steps of old work ------------------------------------------------------------------------------
+// A step's input and result go when its work is trimmed (server/resident/upkeep.ts) or when its conversation is
+// deleted and the work stays (a team installation). Its title and its one-line summary stay, so the work log still
+// says what was done, except where they quote the words the step was given to save, write or send (a note, a
+// file's text, a message): those lines say only which tool ran.
+
+/** Tools whose result is kept whole: the undo data of a file change. */
+export const KEEP_RESULT = ['write_file', 'move_file', 'copy_file', 'trash_file'];
+/** The inputs that carry words to save, write or send, rather than a name, a place or a search. */
+const WORD_KEYS = new Set(['text', 'content', 'body', 'html', 'markdown', 'instructions', 'question', 'message', 'note', 'notes', 'reply', 'draft', 'why', 'description', 'summary', 'answer', 'prompt']);
+const flat = (s: string) => s.replace(/\s+/g, ' ').trim();
+function givenWords(args: unknown, depth = 0, under = false, out: string[] = []): string[] {
+  if (depth > 4 || args == null) return out;
+  if (typeof args === 'string') {
+    const w = flat(args);
+    if (under && w.length >= 6) out.push(w.slice(0, 24));
+  } else if (Array.isArray(args)) for (const v of args) givenWords(v, depth + 1, under, out);
+  else if (typeof args === 'object') for (const [k, v] of Object.entries(args)) givenWords(v, depth + 1, under || WORD_KEYS.has(k.toLowerCase()), out);
+  return out;
+}
+const quotes = (line: string | null | undefined, words: string[]) => !!line && words.some((w) => flat(line).includes(w));
+const parse = (s: string | null) => {
+  try {
+    return s == null ? null : JSON.parse(s);
+  } catch {
+    return undefined;
+  }
+};
+
+/** What a step keeps once its details are cleared. */
+export function trimmedStep(s: { tool: string | null; title: string; title_ar: string | null; detail: string | null; args_json: string | null; result_json: string | null }) {
+  const words = givenWords(parse(s.args_json));
+  const t = s.tool ? getTool(s.tool) : undefined;
+  const named = quotes(s.title, words) || quotes(s.title_ar, words);
+  const title = named ? t?.title.en || s.tool || 'A step' : s.title;
+  const title_ar = named ? t?.title.ar || null : s.title_ar;
+  // Who approved it stays; what it then said about the words does not.
+  const lead = s.detail?.match(/^((Approved|Allowed)[^·]*|.+ did this step themselves)( · |$)/)?.[1]?.trim() || null;
+  let detail = quotes(s.detail, words) ? lead : s.detail;
+  if (detail && detail.length > 501) detail = `${detail.slice(0, 500)}…`;
+  let result_json: string | null;
+  if (s.tool && KEEP_RESULT.includes(s.tool)) result_json = s.result_json;
+  else if (s.result_json == null) result_json = null;
+  else {
+    const r = parse(s.result_json);
+    const summary = r && typeof r === 'object' ? r.summary : undefined;
+    const said = typeof summary === 'string' ? [summary] : summary && typeof summary === 'object' ? [summary.en, summary.ar] : [];
+    result_json = summary != null && !said.some((x) => quotes(x, words)) ? JSON.stringify({ summary, trimmed: 1 }) : JSON.stringify({ trimmed: 1 });
+  }
+  return { title, title_ar, detail, args_json: null, result_json };
+}
+
+/** Clears the details of a step (above). */
+export function trimStep(id: string) {
+  const s = get<any>('SELECT tool, title, title_ar, detail, args_json, result_json FROM job_steps WHERE id = ?', id);
+  if (!s) return;
+  const n = trimmedStep(s);
+  run('UPDATE job_steps SET title = ?, title_ar = ?, detail = ?, args_json = ?, result_json = ? WHERE id = ?', n.title, n.title_ar, n.detail, n.args_json, n.result_json, id);
+}
+
+/** Clears the details of every step of finished work (a deleted conversation's, kept on a team installation). */
+export const trimJobSteps = (jobId: string) => {
+  for (const r of all<{ id: string }>('SELECT s.id FROM job_steps s JOIN jobs j ON j.id = s.job_id WHERE s.job_id = ? AND j.ended_at IS NOT NULL', jobId)) trimStep(r.id);
+};
 
 /**
  * The job ended. The log says how; then, by the installation's rule, the full record stays (work up to

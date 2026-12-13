@@ -1,7 +1,7 @@
 // Tables for conversations and agent work. A thread holds messages; each request in a thread
 // runs as a job with a visible step log, approvals and questions. Everything here is plain
 // SQLite so an auditor can read it without the app.
-import { reduceToOutline } from './transcript.ts';
+import { reduceToOutline, trimJobSteps } from './transcript.ts';
 import { registerMigration, all, get, run, tx, uid, now, J, hydrate } from '../db.ts';
 import { classRank, DATA_CLASSES, type DataClass } from '../config.ts';
 import { highestClass } from './clearance.ts';
@@ -586,8 +586,10 @@ export function deleteThread(id: string, keepWork: boolean, opts: { skipFts?: bo
     // Work that another conversation still shows (a branch's copied answer) stays, and so does every record on a team installation.
     if (keepWork || get('SELECT 1 FROM messages WHERE job_id = ? LIMIT 1', j)) {
       run(`UPDATE jobs SET thread_id = NULL WHERE id = ? AND thread_id IN (${marks})`, j, ...ids);
-      // The record of the work stays; what the model was shown of the conversation does not.
+      // The record of the work stays; what the model was shown of the conversation does not, nor what its steps
+      // were given or gave back (as when old work is trimmed).
       if (get("SELECT 1 FROM jobs WHERE id = ? AND events_kept = 'full'", j)) reduceToOutline(j);
+      trimJobSteps(j);
       // Its outside-text marks and addresses stay with the work (they still answer for it), without the
       // conversation's id. Under a conversation a branch still reads, the id stays until the branch goes.
       if (gone.length) for (const t of ['outside_marks', 'known_addresses']) run(`UPDATE ${t} SET thread_id = NULL WHERE job_id = ? AND thread_id IN (${goneMarks})`, j, ...gone);

@@ -362,7 +362,10 @@ and how to grow this into a vector database.
   and those lines cannot be changed afterwards, so they stay. The lines that say a piece of work
   started or finished name its kind ("a request in a conversation"), not the words of the request;
   Activity shows the request's title beside them only while the work itself is still there. On a team
-  installation the record of the work stays in Activity and the Ledger for whoever must answer for it.
+  installation the record of the work stays in Activity and the Ledger for whoever must answer for it:
+  which tools ran, who approved them, and the size of what each was given, not the words. A step that
+  saved a note, wrote a file or drafted a message no longer holds or quotes them, as when old work's
+  step details are trimmed after 30 days.
 - **Bringing your chats in, and taking them out.** Settings → General → Bring your chats takes the
   export ChatGPT or Claude sends you (the .zip, or the conversations.json inside it, up to 50 MB unless
   `maxChatImportMb` says otherwise). Each conversation comes in as one of yours, with its title and
