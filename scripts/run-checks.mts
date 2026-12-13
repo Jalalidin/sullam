@@ -150,6 +150,7 @@ const STEPS: Step[] = [
   check('import-check'),
   check('ocr-check'),
   check('secret-key-check'),
+  check('sealed-headers-check'),
   check('crash-check'),
   check('phone-desktop-check', { env: {} }),
   check('desktop-check', { env: {} }),
