@@ -14,6 +14,10 @@ npm install
 npm run dev          # API with auto-reload, plus the Vite dev server
 ```
 
+No dependency runs code when it is installed: each one that has an install script is denied by name in
+`allowScripts` in `package.json`, which npm 11 reads. A new dependency with a script fails CI until you approve
+or deny it there (`npm install-scripts ls`, then `npm install-scripts approve` or `deny`) and say why in the pull request.
+
 `SULLAM_PACK_DIR=packs/demo-municipal npm run dev` starts with the fictional sample data, and the
 built-in offline model answers without an API key. [docs/INSTALL.md](docs/INSTALL.md) lists every
 setting.
