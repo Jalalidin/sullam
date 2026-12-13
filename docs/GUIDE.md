@@ -216,7 +216,10 @@ rail). It is small on purpose: one sentence per note, read at the start of every
 
 - **Saved when asked.** "Remember that I prefer short answers" saves one note, with a link back to
   the conversation it came from. "What do you remember about me?" lists them and "forget …" removes
-  one for good. Notes can also be added, edited, pinned and removed on the page.
+  one for good. Notes can also be added, edited, pinned and removed on the page. A forgotten note's
+  words also leave the work that copied them (the step that saved it, the memory later work read, and
+  Sullam's replies); the step still shows that a note was saved and forgotten. The person's own
+  messages stay as they wrote them until they delete the conversation.
 - **About you.** A free-text brief the person writes. Sullam reads it first.
 - **Memory review.** Sullam re-reads recent conversations next to what it already remembers and
   proposes changes: merge two notes that say the same thing, replace a note when something newer
