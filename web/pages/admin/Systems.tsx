@@ -425,11 +425,21 @@ interface Found {
   version: string | null;
   skipped: { method: string; path: string; reason: string }[];
   exists: 'pack' | 'user' | null;
+  /** The connection this description would replace: one connected here under the same short name. */
+  existing: { id: string; name: Bi2; baseUrl: string | null; key: boolean; moves: boolean } | null;
 }
+/** The scheme, host and port of an address; empty when it is not one. A stored key belongs to one of these. */
+const addressOf = (u: string) => {
+  try {
+    return new URL(u).origin;
+  } catch {
+    return '';
+  }
+};
 
 /** Connect a system the organisation already runs: give the address of its API description, look at what Sullam found, connect. */
 function Connect({ onClose, onDone }: { onClose: () => void; onDone: () => void }) {
-  const { t, num } = useI18n();
+  const { t, tx, num } = useI18n();
   const [url, setUrl] = useState('');
   const [paste, setPaste] = useState(false);
   const [text, setText] = useState('');
@@ -440,6 +450,7 @@ function Connect({ onClose, onDone }: { onClose: () => void; onDone: () => void 
   const [base, setBase] = useState('');
   const [key, setKey] = useState('');
   const [allow, setAllow] = useState<Record<string, boolean>>({});
+  const [replace, setReplace] = useState(false);
   const source = () => (paste ? { text } : { url: url.trim() });
   const read = async () => {
     setBusy(true);
@@ -450,6 +461,7 @@ function Connect({ onClose, onDone }: { onClose: () => void; onDone: () => void 
       setName(f.name);
       setBase(f.baseUrl || '');
       setAllow(Object.fromEntries(f.operations.map((o) => [o.id, true])));
+      setReplace(false);
     } catch (e) {
       setErr(errorText(e));
     } finally {
@@ -461,7 +473,7 @@ function Connect({ onClose, onDone }: { onClose: () => void; onDone: () => void 
     setBusy(true);
     setErr('');
     try {
-      await api('connectors', { method: 'POST', body: { ...source(), id: found.id, name: name.trim() || found.name, baseUrl: base.trim() || undefined, key: key.trim() || undefined, allow: found.operations.filter((o) => allow[o.id]).map((o) => o.id) } });
+      await api('connectors', { method: 'POST', body: { ...source(), id: found.id, name: name.trim() || found.name, baseUrl: base.trim() || undefined, key: key.trim() || undefined, allow: found.operations.filter((o) => allow[o.id]).map((o) => o.id), ...(found.existing ? { replace } : {}) } });
       toast(t(`${name || found.name} is connected`, `تم ربط ${name || found.name}`), { tone: 'ok' });
       onDone();
       onClose();
@@ -474,6 +486,12 @@ function Connect({ onClose, onDone }: { onClose: () => void; onDone: () => void 
   const reads = found?.operations.filter((o) => o.risk === 'read') || [];
   const writes = found?.operations.filter((o) => o.risk !== 'read') || [];
   const on = found ? found.operations.filter((o) => allow[o.id]).length : 0;
+  // Connecting again: the key on file is kept only while the address (scheme, host and port) stays the same.
+  const was = found?.existing || null;
+  const newBase = base.trim() || found?.baseUrl || '';
+  const moves = !!was && addressOf(newBase) !== addressOf(was.baseUrl || '');
+  const keyOnFile = !!was?.key && !moves;
+  const needsKey = !!found && found.auth !== 'none' && !key.trim() && !keyOnFile;
   const group = (title: string, note: string, ops: Found['operations']) =>
     ops.length > 0 && (
       <div className="col gap-4">
@@ -520,7 +538,7 @@ function Connect({ onClose, onDone }: { onClose: () => void; onDone: () => void 
             <button className="btn" onClick={() => setFound(null)} disabled={busy}>
               {t('Back', 'رجوع')}
             </button>
-            <button className="btn primary" onClick={connect} disabled={busy || !on || (found.auth !== 'none' && !key.trim() && found.exists !== 'user') || found.exists === 'pack'}>
+            <button className="btn primary" onClick={connect} disabled={busy || !on || needsKey || found.exists === 'pack' || (!!was && !replace)}>
               {busy ? <Spinner /> : <Icon name="plug-zap" />}
               {t(`Connect with ${num(on)} ${on === 1 ? 'operation' : 'operations'}`, `ربط مع ${num(on)} عملية`)}
             </button>
@@ -599,13 +617,43 @@ function Connect({ onClose, onDone }: { onClose: () => void; onDone: () => void 
             )}
           </div>
           {found.exists === 'pack' && <Callout tone="danger" icon="circle-alert">{t('A system with this short name is already part of this installation. Change the name above and read the description again.', 'يوجد نظام بهذا الاسم المختصر ضمن هذا التثبيت. غيّر الاسم أعلاه واقرأ الوصف مرة أخرى.')}</Callout>}
-          {found.exists === 'user' && <Callout tone="attention" icon="refresh-cw">{t('This system is already connected. Connecting again replaces its operations with what the description says now.', 'هذا النظام مرتبط من قبل. إعادة الربط تستبدل عملياته بما يقوله الوصف الآن.')}</Callout>}
+          {was && (
+            <>
+              <Callout tone="attention" icon="refresh-cw" title={t(`“${tx(was.name)}” is already connected`, `«${tx(was.name)}» مرتبط من قبل`)}>
+                {t('Connecting again replaces its operations with what this description says.', 'إعادة الربط تستبدل عملياته بما يقوله هذا الوصف.')}
+                <div className="sys-move">
+                  <div>
+                    <span className="tiny muted">{t('Address now', 'العنوان الآن')}</span>
+                    <span className="mono wrap-any" dir="ltr">
+                      {was.baseUrl || '—'}
+                    </span>
+                  </div>
+                  <div>
+                    <span className="tiny muted">{moves ? t('New address', 'العنوان الجديد') : t('Address after (the same)', 'العنوان بعد الربط (نفسه)')}</span>
+                    <span className="mono wrap-any" dir="ltr">
+                      {newBase || '—'}
+                    </span>
+                  </div>
+                </div>
+                {moves && found.auth !== 'none' && was.key && (
+                  <div className="admin-mt4">{t('The address changes, so type the key for the new address. The key stored here is only used for the address it was typed for.', 'العنوان يتغيّر، فأدخل مفتاح العنوان الجديد. المفتاح المحفوظ هنا لا يُستخدم إلا للعنوان الذي أُدخل من أجله.')}</div>
+                )}
+              </Callout>
+              <label className="agt-confirm">
+                <input type="checkbox" checked={replace} onChange={(e) => setReplace(e.target.checked)} />
+                <span>
+                  <b>{t(`Replace “${tx(was.name)}”.`, `استبدال «${tx(was.name)}».`)}</b>{' '}
+                  {moves ? t('I confirm it is the same system at a new address.', 'أؤكد أنه النظام نفسه على عنوان جديد.') : t('I confirm it is the same system.', 'أؤكد أنه النظام نفسه.')}
+                </span>
+              </label>
+            </>
+          )}
           {found.auth !== 'none' && (
             <Field
               label={found.auth === 'header' ? t(`Key (sent as ${found.authHeader || 'a header'})`, `المفتاح (يُرسل في ${found.authHeader || 'ترويسة'})`) : t('Key for this server to use', 'المفتاح الذي يستخدمه هذا الخادم')}
               hint={t('Stored encrypted on this server. It is never shown again and never given to a model.', 'يُحفظ مشفّرًا على هذا الخادم، ولا يُعرض مرة أخرى ولا يُعطى لأي نموذج.')}
             >
-              <SecretInput label={t('Key', 'المفتاح')} value={key} onChange={setKey} hint={found.exists === 'user' ? t('key on file', 'المفتاح محفوظ') : undefined} />
+              <SecretInput label={t('Key', 'المفتاح')} value={key} onChange={setKey} hint={keyOnFile ? t('key on file', 'المفتاح محفوظ') : undefined} />
             </Field>
           )}
           {group(t('Sullam can read', 'يستطيع سُلّم أن يقرأ'), t('Used to answer questions. Nothing in the system changes.', 'تُستخدم للإجابة عن الأسئلة، ولا يتغير شيء في النظام.'), reads)}

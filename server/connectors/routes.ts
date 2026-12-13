@@ -16,14 +16,14 @@ import { seal } from '../config.ts';
 import { record as ledger } from '../ledger.ts';
 import { listTools } from '../agent/tools.ts';
 import { publicBase } from '../integrations/common.ts';
-import type { ConnectorDef } from './types.ts';
+import { originOf, type ConnectorDef } from './types.ts';
 
 type Handler = (c: Context<AppEnv>) => any;
 const h = (fn: Handler) => async (c: Context<AppEnv>) => {
   try {
     return c.json(await fn(c));
   } catch (e) {
-    if (e instanceof ConnectorError) return c.json({ error: e.message }, e.status as any);
+    if (e instanceof ConnectorError) return c.json({ error: e.message, ...(e.ar ? { error_ar: e.ar } : {}), ...(e.more || {}) }, e.status as any);
     if (e instanceof ValidationError) return c.json({ error: e.message, errors: e.errors }, 400);
     if (e instanceof SpecError || e instanceof EgressError) return c.json({ error: e.message }, 400);
     throw e;
@@ -101,6 +101,20 @@ const preview = (raw: any) => ({
   wrapped: !!raw.envelope,
   operations: (raw.operations as any[]).map((o) => ({ id: o.id, name: o.name, description: o.description || null, method: o.method, path: String(o.path).replace(/\{\{input\.([a-z0-9_]+)\}\}/g, '{$1}'), risk: o.risk, tag: o.tag || null, params: Object.keys(o.params || {}).length })),
 });
+/**
+ * The connection a description with the same short name would replace: its name, where it is now, and whether
+ * the new address is another one (scheme, host or port). A key on file belongs to the address it was typed for.
+ */
+function existingFor(taken: ConnectorDef, newBase?: string | null) {
+  const from = originOf(taken.baseUrl);
+  return {
+    id: taken.id,
+    name: taken.name,
+    baseUrl: taken.baseUrl || null,
+    key: !!taken.auth.sealed,
+    moves: !!newBase && originOf(newBase) !== from,
+  };
+}
 connectorsRouter.post(
   '/discover',
   h(async (c) => {
@@ -108,7 +122,7 @@ connectorsRouter.post(
     const { doc, specUrl } = await specFrom(b);
     const d = fromOpenApi(doc, { specUrl, baseUrl: b.baseUrl || undefined, name: b.name || undefined, id: b.id || undefined });
     const taken = getConnector(d.raw.id);
-    return { ...preview(d.raw), title: d.title, version: d.version, skipped: d.skipped, exists: taken ? taken.source : null };
+    return { ...preview(d.raw), title: d.title, version: d.version, skipped: d.skipped, exists: taken ? taken.source : null, existing: taken?.source === 'user' ? existingFor(taken, d.raw.base_url) : null };
   }),
 );
 connectorsRouter.post(
@@ -122,16 +136,41 @@ connectorsRouter.post(
     if (taken && taken.source !== 'user') throw new ConnectorError(`“${raw.id}” is one of this installation’s own systems. Give the new one another short name.`, 409);
     if (!raw.base_url) throw new ConnectorError('The description does not say where the system is. Add its address.', 400);
     assertEgress(raw.base_url);
+    const to = originOf(raw.base_url);
+    if (!to) throw new ConnectorError('The address of the system is not a web address (https://…).', 400, 'عنوان النظام ليس عنوان ويب (https://…).');
+    // A description with the same short name replaces the connection only when the administrator says so.
+    const from = taken ? originOf(taken.baseUrl) : null;
+    if (taken && b.replace !== true) {
+      const nameAr = taken.name.ar || taken.name.en;
+      throw new ConnectorError(
+        `“${taken.name.en}” is already connected (${taken.baseUrl || 'no address'}). Confirm that you are replacing it${from !== to ? ` with the system at ${raw.base_url}` : ''}, or give the new one another name.`,
+        409,
+        `«${nameAr}» مرتبط من قبل (${taken.baseUrl || 'بلا عنوان'}). أكّد أنك تستبدله${from !== to ? ` بالنظام الموجود على ${raw.base_url}` : ''}، أو أعطِ النظام الجديد اسمًا آخر.`,
+        { existing: existingFor(taken, raw.base_url) },
+      );
+    }
     // Which operations Sullam may use: reading by default; an administrator can also allow the ones that change things.
     const allow: string[] | null = Array.isArray(b.allow) ? b.allow.map(String) : null;
     for (const o of raw.operations) o.agent = allow ? allow.includes(o.id) : true;
     if (b.authType && ['none', 'bearer', 'basic', 'header'].includes(b.authType)) raw.auth = { ...raw.auth, type: b.authType };
     const key = typeof b.key === 'string' ? b.key.trim() : '';
-    const old = taken ? rawConnector(raw.id)?.auth?.sealed : null;
+    const oldAuth = taken ? rawConnector(raw.id)?.auth : null;
+    const old = oldAuth?.sealed || null;
     if (raw.auth.type !== 'none') {
       if (key) raw.auth.sealed = seal(key);
-      else if (old) raw.auth.sealed = old;
-      else throw new ConnectorError(`${raw.name} asks for a key. Paste the key this server should use.`, 400);
+      else if (old) {
+        // The key on file belongs to the address it was typed for. Another scheme, host or port asks for it again.
+        const home = oldAuth.sealed_for ? String(oldAuth.sealed_for) : from;
+        if (home !== to)
+          throw new ConnectorError(
+            `${raw.name} was at ${home || 'no address'} and would now be at ${to}. The key on file is only used for the address it was typed for, so type the key for the new address.`,
+            409,
+            `كان ${raw.name} على ${home || 'بلا عنوان'} وسيصبح على ${to}. المفتاح المحفوظ لا يُستخدم إلا للعنوان الذي أُدخل من أجله، فأدخل مفتاح العنوان الجديد.`,
+            { existing: existingFor(taken!, raw.base_url) },
+          );
+        raw.auth.sealed = old;
+      } else throw new ConnectorError(`${raw.name} asks for a key. Paste the key this server should use.`, 400);
+      raw.auth.sealed_for = to;
       if (raw.auth.type === 'basic' && b.user) raw.auth.user = String(b.user);
     }
     const user = c.get('user');
@@ -141,7 +180,17 @@ connectorsRouter.post(
     registerConnectorTools();
     const reads = def.operations.filter((o) => o.agent && o.risk === 'read').length;
     const writes = def.operations.filter((o) => o.agent && o.risk !== 'read').length;
-    ledger({ actor: user.id, actorType: 'user', action: taken ? 'system.reconnected' : 'system.connected', subject: def.id, summary: `${user.name} connected ${def.name.en} (${new URL(def.baseUrl!).host}): Sullam may use ${reads} ${reads === 1 ? 'operation that reads' : 'operations that read'} and ${writes} that ${writes === 1 ? 'changes' : 'change'} it, each under the trust rules.`, data: { connector: def.id, operations: def.operations.length, reads, writes, specUrl: specUrl || null } });
+    const may = `Sullam may use ${reads} ${reads === 1 ? 'operation that reads' : 'operations that read'} and ${writes} that ${writes === 1 ? 'changes' : 'change'} it, each under the trust rules.`;
+    const newHost = new URL(def.baseUrl!).host;
+    if (taken) {
+      // A replaced connection: where it was, where it is now, and whether its key was typed again.
+      const oldHost = taken.baseUrl ? new URL(taken.baseUrl).host : null;
+      const moved = from !== to;
+      const keyTyped = !!key && raw.auth.type !== 'none';
+      const where = moved ? `its address was ${from || 'not set'} (${oldHost || 'no host'}) and is now ${to} (${newHost})` : `its address stays ${to} (${newHost})`;
+      const keyNote = raw.auth.type === 'none' ? 'it uses no key' : keyTyped ? 'a new key was typed' : 'the key on file was kept';
+      ledger({ actor: user.id, actorType: 'user', action: 'system.reconnected', subject: def.id, summary: `${user.name} connected ${def.name.en} again, replacing the earlier connection: ${where}; ${keyNote}. ${may}`, data: { connector: def.id, operations: def.operations.length, reads, writes, specUrl: specUrl || null, oldHost, newHost, oldAddress: from, newAddress: to, moved, keyTyped } });
+    } else ledger({ actor: user.id, actorType: 'user', action: 'system.connected', subject: def.id, summary: `${user.name} connected ${def.name.en} (${newHost}): ${may}`, data: { connector: def.id, operations: def.operations.length, reads, writes, specUrl: specUrl || null, newHost } });
     return { connector: view(def), skipped: d.skipped };
   }),
 );
