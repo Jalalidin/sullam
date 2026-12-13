@@ -10,7 +10,7 @@ approve the letter before it is issued.
 
 - `{{ref}}`, `{{date}}`, `{{applicant_name}}`, `{{business_name}}`, `{{business_name_ar}}`
 - `{{conditions}}` a numbered list; each condition has its own deadline
-- `{{fee_line}}`, `{{policy_refs}}`, `{{officer_name}}`, `{{section_head_name}}`
+- `{{fee_line}}`, `{{policy_refs}}`, `{{officer_name}}`, `{{approver_name}}`, `{{approver_title}}`
 
 ## 3 Letter text
 
@@ -36,4 +36,4 @@ Yours sincerely,
 {{officer_name}}
 Licensing Section, Wadi Al Noor Municipality
 
-Approved by: {{section_head_name}}, Head of Licensing Section
+Approved by: {{approver_name}}, {{approver_title}}
