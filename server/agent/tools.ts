@@ -146,6 +146,13 @@ export interface ToolDef {
    */
   sends?: (args: any) => { values: string[]; to: { en: string; ar: string }; tools: string } | null;
   /**
+   * The words this call sends out to be searched for (a web search). After outside text, words that came from
+   * what Sullam read here (a document, a record, a file, a note, a connected system) and from neither the person
+   * nor the web wait for the person, and so does an address in them that came from nowhere
+   * (server/agent/addresses.ts carriedWords).
+   */
+  words?: (args: any) => string | null;
+  /**
    * The most sensitive class the party this call reaches may receive (an outside MCP server, a live
    * connected system, a mail account Sullam writes to), and its name. Work more sensitive than that is
    * refused before anything is sent; work above Internal and within it asks every time, whatever was

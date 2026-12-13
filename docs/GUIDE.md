@@ -238,6 +238,11 @@ rail). It is small on purpose: one sentence per note, read at the start of every
   model at the highest class among them that a model allowed for the person may take. Anything above
   that is left out, and the review says how many. A note it writes takes the highest class of the
   notes and the conversation it came from, and its Ledger line records the class it was read at.
+  The review reads only the person's own lines of each conversation, not Sullam's replies or what a
+  routine or another program sent. A merge uses only the words of the notes it merges, and an add,
+  a replace or a retire quotes what the person said. A change to a pinned note or an instruction,
+  and a retire with nothing the person said behind it, start unticked with the reason beside them:
+  they happen only if the person ticks them, and with **Apply** such a review waits for the person.
 - **Shared notes.** In a team installation an administrator keeps notes and a brief that every
   conversation reads ("We close the books on the 25th"). Personal notes are never visible to
   anyone else.
@@ -393,7 +398,11 @@ and how to grow this into a vector database.
   API's own search, or the signed-in AI app on this computer), then any other model that can, then a
   search key (Brave Search, Tavily or your own SearXNG server) under **Settings → Tools and access**.
   Only the search words and page addresses leave the computer, and never from a conversation that
-  holds confidential material.
+  holds confidential material. Once a conversation has read outside text, search words that carry
+  names or numbers from what else Sullam read there (a Library document, a record, a file, a note),
+  and from neither you nor the web, wait for your OK on a card that shows the words, and so do search
+  words holding an address from nowhere. Every search that goes out is in the Ledger, with its words,
+  the engine that received them and the class of the work.
 - **Your folders.** In the desktop app, share a folder (**+ → Share a folder…** or **Settings → Tools
   and access**) and Sullam lists, finds and reads the files in it: PDF, Word, Excel, slides, images,
   recordings and text, cited like any source. It saves, changes or moves files there only when you
