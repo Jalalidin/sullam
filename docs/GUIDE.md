@@ -236,8 +236,9 @@ rail). It is small on purpose: one sentence per note, read at the start of every
   one, or sent on by a later step to anyone but its owner) reads only the shared notes, never its
   owner's own notes, brief or conversations, and saves nothing. A task a person scheduled for
   themselves reads their memory, but a note it saves waits under To review, and it forgets nothing.
-- **Class.** A note keeps the class of the work it came from. One saved in Confidential work is read
-  only in Confidential or Secret work, and only for someone whose clearance covers it; asked what it
+- **Class.** A note keeps the class of the work it came from. One saved in Confidential or Secret work
+  waits under To review, marked with its class, until the person keeps it; then it is read only in
+  work at that class or above, and only for someone whose clearance covers it. Asked what it
   remembers, Internal work says how many notes are kept at a higher class, not what they say. The
   Memory page shows each note's class. A class can be chosen when adding a note and changed later,
   never above the person's own clearance, and the Ledger records the change, not the note. Notes kept
