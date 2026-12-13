@@ -117,7 +117,7 @@ export function createSession(c: Context, userId: string, via = 'demo', deviceId
   if (HTTPS) hostSince();
   run('INSERT INTO sessions (id, user_id, created_at, expires_at, via, device_id) VALUES (?,?,?,?,?,?)', id, userId, now(), new Date(Date.now() + seconds * 1000).toISOString(), via, deviceId ?? null);
   putSessionCookie(c, id, seconds, phone);
-  run('UPDATE users SET last_seen = ? WHERE id = ?', now(), userId);
+  markSeen(userId);
   return id;
 }
 
@@ -176,6 +176,22 @@ function userFromToken(header?: string | null): User | undefined {
 }
 
 /** Resolves the user from the session cookie or an API token. Does not reject. */
+// ---- when a person was last here ----------------------------------------------------------
+// The overview's "active today" follows use, not sign-in: a session lasts seven days, so a person who signed
+// in on Sunday and works every day would stop counting on Monday. A request made with the person's session
+// writes the time, once every few minutes for each person. Two things are not use: the stream of live
+// updates, which an open tab left alone keeps going, and a program with a token.
+const SEEN_EVERY_MS = 5 * 60_000;
+const seenAt = new Map<string, number>();
+/** Notes that the person is here now. False when it was noted in the last few minutes. */
+export function markSeen(userId: string, at = Date.now()) {
+  if (at - (seenAt.get(userId) ?? 0) < SEEN_EVERY_MS) return false;
+  seenAt.set(userId, at);
+  run('UPDATE users SET last_seen = ? WHERE id = ?', new Date(at).toISOString(), userId);
+  return true;
+}
+const NOT_USE = new Set(['/api/events']);
+
 export const loadUser: MiddlewareHandler<AppEnv> = async (c, next) => {
   const { id: sid, carried } = sessionId(c);
   const door = c.get('door');
@@ -194,6 +210,7 @@ export const loadUser: MiddlewareHandler<AppEnv> = async (c, next) => {
       user = getUserById(s.user_id);
       c.set('session', sid);
       if (s.device_id) c.set('device', s.device_id);
+      if (user && !NOT_USE.has(c.req.path)) markSeen(user.id);
     }
   }
   // An API token is for programs on this computer or on a team server, never for the phone door.

@@ -97,6 +97,12 @@ const offsetAt = (ts: number, tz: string) => {
   const q = parts(ts, tz);
   return Date.UTC(q.y, q.mo - 1, q.d, q.h, q.mi, q.s) - Math.floor(ts / 1000) * 1000;
 };
+/** A moment's distance from UTC on this computer's clock (or tz), as it is written after a time: "+04:00", "-05:00". */
+export function offsetOf(at: Date | string | number, tz = TIME_ZONE) {
+  const min = Math.round(offsetAt(new Date(at).getTime(), tz) / 60_000);
+  const pad = (n: number) => String(n).padStart(2, '0');
+  return `${min < 0 ? '-' : '+'}${pad(Math.floor(Math.abs(min) / 60))}:${pad(Math.abs(min) % 60)}`;
+}
 /**
  * "2026-11-18T15:00" on this computer's clock (or tz) as a moment. With a zone written after it
  * ("…15:00Z", "…15:00+04:00", "…15:00+0400", "…15:00 +04") it is that exact moment, whatever the clock
