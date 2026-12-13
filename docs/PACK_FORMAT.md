@@ -331,9 +331,17 @@ other letters and the client can change it without touching the list.
 - Placeholders are the same as in letters: every field of the record (`{{total}}`), the linked
   record's title for a link, `{{date}}`, `{{officer_name}}`, plus `{{org_name}}` and `{{org_name_ar}}`.
   Use a formula field (`compute: customer.trn`) to bring in a value from a linked record.
+- `{{approver_name}}` and `{{approver_title}}` are the person who signed the record off in a workflow's
+  approval step (the last to sign, when there were several) and the job title on their own profile, in
+  the letter's language. Until every sign-off on the record is given, the whole line that holds them
+  reads "Approved by: awaiting approval" / "اعتمده: بانتظار الاعتماد". `{{section_head_name}}` is an
+  older name for `{{approver_name}}`. The same holds in workflow letters.
+- A placeholder the record cannot fill, or a sign-off not given yet, is named above the sheet in the
+  reader's language. Printing it then asks for a reason, which the ledger keeps with the copy.
 - Every print is written to the ledger as `document.issued`, with the copy number, so a second print
-  reads "Copy 2" and the history shows who printed what and when.
-- The pack checker (`node scripts/lint-pack.mts`) checks that the template exists in both languages and that `when` names real fields.
+  reads "Copy 2" and the history shows who printed what and when, and who had signed the record off.
+- The pack checker (`node scripts/lint-pack.mts`) checks that the template exists in both languages, that `when` names real fields,
+  and that every placeholder in the letter text is a field of the list, one of the values above, or one of its tables.
 
 ### Dashboards
 

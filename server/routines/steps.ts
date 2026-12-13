@@ -3,9 +3,9 @@
 import { getRecord, listRecords, type RecordRow } from '../records.ts';
 import { record as ledger } from '../ledger.ts';
 import { notify, resolveTargets } from '../notify.ts';
-import { getSetting, all } from '../db.ts';
+import { getSetting } from '../db.ts';
 import { getUserById } from '../auth.ts';
-import { canSee, recordHeld } from '../policy.ts';
+import { canSee, recordHeld, ROLE_INFO } from '../policy.ts';
 import type { User } from '../policy.ts';
 import { classRank } from '../config.ts';
 import { startJob, type StartedJob } from '../agent/api.ts';
@@ -22,7 +22,7 @@ import { both, describeConditions, duration, enCount, arCount, waitMs, type Lang
 import { toDEntity } from './define.ts';
 import { addWorkingDays, fill, getTemplate, letterValue, longDate, RESPOND_WORKING_DAYS } from './templates.ts';
 import { addWorkingDays as addWorkingDaysOn } from '../calendar.ts';
-import { deskMap, getRun } from './store.ts';
+import { deskMap, getRun, runsForRecord } from './store.ts';
 import { addTableVars } from '../modules/tables.ts';
 import { applyLetterLessons } from '../desks/letters.ts';
 import { approverIds, assigneeField, makersOf, notifyApprovers } from './approval.ts';
@@ -301,7 +301,45 @@ export function templateLetter(template: string, rec: RecordRow, owner: User) {
   const tpl = getTemplate(template);
   if (!tpl) return null;
   const ent = entityFor(rec.module, rec.entity);
-  return { title: tpl.title, en: fill(tpl.en || tpl.ar || '', messageVars(rec, ent, 'en', owner)), ar: fill(tpl.ar || tpl.en || '', messageVars(rec, ent, 'ar', owner)) };
+  const vars = { en: messageVars(rec, ent, 'en', owner), ar: messageVars(rec, ent, 'ar', owner) };
+  const en = letterText(tpl.en || tpl.ar || '', vars.en, 'en');
+  const ar = letterText(tpl.ar || tpl.en || '', vars.ar, 'ar');
+  return { title: tpl.title, en: en.text, ar: ar.text, approver: (vars.en.approver_id as string | undefined) || null, awaitingApproval: en.pending || ar.pending };
+}
+
+/**
+ * Who signed this record off: the person whose approval settled a workflow's sign-off step on it, the latest
+ * one that still counts (an edit to what they saw voids it). Null while nobody has, or while another sign-off
+ * on it is still waiting (issue 739).
+ */
+export function signedOffBy(recordId: string): { id: string; at: string } | null {
+  let best: { id: string; at: string } | null = null;
+  const runs = runsForRecord(recordId, 50);
+  // A sign-off still waiting (the Director's after the Section Head's, say): the record is not approved yet.
+  if (runs.some((r) => r.status === 'waiting' && r.steps.some((res, j) => r.def.steps[j]?.type === 'approval' && res?.status === 'waiting'))) return null;
+  for (const r of runs)
+    r.steps.forEach((res, j) => {
+      if (r.def.steps[j]?.type !== 'approval' || res?.status !== 'done') return;
+      for (const v of (res.data as ApprovalState | undefined)?.votes || [])
+        if (v.decision === 'approve' && !v.void && (!best || v.at > best.at)) best = { id: v.by, at: v.at };
+    });
+  return best;
+}
+
+/** Values a letter gets besides the record's fields and {{table.<id>}}: what a pack's templates may use. */
+export const LETTER_VALUES = ['title', 'id', 'officer_name', 'approver_name', 'approver_title', 'section_head_name', 'date', 'respond_by', 'today', 'org_name', 'org_name_ar'];
+const APPROVER_LINE = /^.*\{\{\s*(approver_name|approver_title|section_head_name)\s*\}\}.*$/gm;
+/** The approver line of a letter nobody has signed off yet. */
+export const AWAITING_APPROVAL: { en: string; ar: string } = { en: 'Approved by: awaiting approval', ar: 'اعتمده: بانتظار الاعتماد' };
+
+/**
+ * A template filled for a letter. While nobody has signed the record off, the line naming the approver says so
+ * in words, so no {{approver_name}} or a name picked by role reaches a letter.
+ */
+export function letterText(text: string, vars: Record<string, any>, lang: Lang) {
+  const pending = !vars.approver_name && APPROVER_LINE.test(text);
+  APPROVER_LINE.lastIndex = 0;
+  return { text: fill(pending ? text.replace(APPROVER_LINE, AWAITING_APPROVAL[lang]) : text, vars), pending };
 }
 
 /** Values for {{placeholders}}: every field formatted for the reader, plus dates and names. Earlier steps'
@@ -321,8 +359,16 @@ function messageVars(rec: RecordRow | null, ent: EntityDef | undefined, lang: La
   const af = assigneeField(ent);
   const officer = (af && rec?.data[af.id]) || owner.id;
   out.officer_name = personName(String(officer), lang) || owner.name;
-  const head = all<any>("SELECT id FROM users WHERE roles_json LIKE '%section_head%' ORDER BY name LIMIT 1")[0];
-  if (head) out.section_head_name = personName(head.id, lang);
+  // The approver is whoever signed this record off, with the job title from their own profile; never the first
+  // person of a role by name (issue 739). {{section_head_name}} is the older name for {{approver_name}}.
+  const signer = rec ? signedOffBy(rec.id) : null;
+  const who = signer ? getUserById(signer.id) : undefined;
+  if (signer && who) {
+    out.approver_id = signer.id;
+    out.approver_name = out.section_head_name = personName(signer.id, lang) || who.name;
+    const role = who.roles.map((r) => ROLE_INFO[r]).find(Boolean);
+    out.approver_title = (lang === 'ar' ? who.title_ar || who.title : who.title) || (role ? role[lang] : '');
+  }
   out.date = longDate(new Date(), lang);
   out.respond_by = longDate(addWorkingDays(new Date(), RESPOND_WORKING_DAYS), lang);
   out.today = new Date().toISOString().slice(0, 10);
@@ -359,7 +405,7 @@ async function composeMessage(s: Step, rec: RecordRow, ent: EntityDef | undefine
   if (s.template) {
     const tpl = getTemplate(s.template);
     if (!tpl) throw new StepError(`The template “${s.template}” is not in the library.`, `النموذج «${s.template}» غير موجود في المكتبة.`);
-    const l = applyLetterLessons(s.template, { en: fill(tpl.en || tpl.ar || '', vars.en), ar: fill(tpl.ar || tpl.en || '', vars.ar) });
+    const l = applyLetterLessons(s.template, { en: letterText(tpl.en || tpl.ar || '', vars.en, 'en').text, ar: letterText(tpl.ar || tpl.en || '', vars.ar, 'ar').text });
     const n = l.applied.length;
     return {
       subject: `${tpl.title.en} · ${rec.title}`,

@@ -415,11 +415,14 @@ function finish(
     respond_by: fmtDate(addWorkingDays(today, 15))[lang],
     appeal_by: fmtDate(addDays(today, 30))[lang],
     section_head_name: opts.sectionHead ? opts.sectionHead[lang] : '',
+    // The desk's letters are signed off by the Section Head; templates may name them either way.
+    approver_name: opts.sectionHead ? opts.sectionHead[lang] : '',
+    approver_title: lang === 'en' ? 'Head of Licensing Section' : 'رئيس قسم الترخيص',
   });
   const tpl = r.decision === 'approve' ? 'approval' : r.decision === 'approve_with_conditions' ? 'conditional-approval' : r.decision === 'reject' ? 'rejection' : 'request-info';
   const body = (lang: 'en' | 'ar') => {
     let t = template(dir, tpl, lang);
-    if (!opts.sectionHead) t = t.replace(/^.*\{\{section_head_name\}\}.*$/m, PENDING_SIGNOFF[lang]);
+    if (!opts.sectionHead) t = t.replace(/^.*\{\{\s*(section_head_name|approver_name|approver_title)\s*\}\}.*$/m, PENDING_SIGNOFF[lang]);
     return fill(t, common(lang));
   };
   const letter = {
