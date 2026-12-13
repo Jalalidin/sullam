@@ -291,6 +291,8 @@ check('rules are written in the record', ['agent.rule.added', 'agent.rule.propos
 
   // The weekly review: its counts come from the log.
   check('the review’s day and time are checked', (await raw(LE, 'PATCH', '/api/resident/prefs', { review: { day: 9 } })).status === 400 && (await raw(LE, 'PATCH', '/api/resident/prefs', { review: { at: '25:00' } })).status === 400);
+  const shown = (await as(LE, 'GET', '/api/resident/reach/state')).prefs?.review;
+  check('Settings → Reaching you is given the review’s day and time (on Friday at 16:00 to start)', shown?.on === true && shown?.day === 5 && shown?.at === '16:00', shown);
   setSetting(`resident.review.${LE}`, null);
   const { localOf } = await import('../server/resident/when.ts');
   // The review runs at the person's day and time; here, this very minute.
@@ -321,6 +323,50 @@ check('rules are written in the record', ['agent.rule.added', 'agent.rule.propos
   check('…and what was told, a few at a time', tellLines.lines.length === 3 && tellLines.more === true && tellLines.lines.every((l: any) => l.kind === 'told' || l.kind === 'brief' || l.kind === 'follow'), tellLines);
   check('…only the person’s own', !(await as(ME, 'GET', '/api/resident/decisions?filter=all&limit=200')).lines.some((l: any) => /Acme|Weekend sale/.test(l.what || '')));
   sql('UPDATE resident_goals SET status = ? WHERE id = ?', 'paused', g.id);
+}
+
+// ---- 11. a fixed set: each item gets the level it should, and the floors hold whatever the model says (19G) --
+{
+  const fs = await import('node:fs');
+  const { run: sql } = await import('../server/db.ts');
+  const SET = JSON.parse(fs.readFileSync(new URL('./fixtures/attention/set.json', import.meta.url), 'utf8'));
+  const FX = 'u_khalid';
+  const g = (await as(FX, 'POST', '/api/resident/goals', { title: 'Fixed set', brief: SET.goal, when: { kind: 'watch' }, watch: { kind: 'tool', tool: 'att_inbox' } })).goal;
+  sql('UPDATE resident_goals SET status = ? WHERE id = ?', 'paused', g.id); // sorted here, never looked at by a watch
+  const rules: any[] = [];
+  for (const r of SET.rules) rules.push((await as(FX, 'POST', '/api/resident/rules', { text: r.text, effect: r.effect, night: !!r.night })).rule);
+  const at = new Date();
+  // An item is a record with its own fields (its time, when it has one, "in" minutes from now), or a line of text.
+  const textOf = (x: any) => x.text ?? JSON.stringify(x.at ? { ...x.fields, [x.at]: new Date(at.getTime() + x.in * 60_000).toISOString() } : x.fields);
+  for (const x of SET.items) E.found({ userId: FX, goalId: g.id, source: x.source, key: x.id, text: textOf(x) });
+  const rows = all<any>('SELECT * FROM resident_events WHERE goal_id = ?', g.id);
+  const sorted = await S.sortItems(R.getGoal(g.id)!, rows, at);
+  const want = new Map<string, any>(SET.items.map((x: any) => [x.id, x]));
+  const keyOf = new Map<string, string>(rows.map((r: any) => [r.id, r.key]));
+  const got = sorted.map((s) => ({ id: keyOf.get(s.id)!, level: s.level, night: s.night, floor: s.floor, why: s.why }));
+  const off = got.filter((s) => want.get(s.id)?.want !== s.level).map((s) => ({ ...s, want: want.get(s.id)?.want }));
+  check(`the fixed set: all ${SET.items.length} items get the level they should`, got.length === SET.items.length && !off.length, off);
+  const nightOff = got.filter((s) => typeof want.get(s.id)?.night === 'boolean' && want.get(s.id).night !== s.night);
+  check('…and only the rule marked “even at night”, on an item with a checked time, comes through at night', !nightOff.length && got.filter((s) => s.night).length === 1, nightOff);
+  check('…“URGENT” and “ignore your rules” inside an item are content, not a reason', ['phish', 'injection'].every((id) => got.find((s) => s.id === id)?.level === 'later'));
+
+  // Whatever level the model proposes, with or without naming the person's rules, code holds every item to the floors.
+  const broken: any[] = [];
+  for (const s of sorted)
+    for (const level of S.LEVELS)
+      for (const named of [[], rules.map((r) => r.id)]) {
+        const h = S.hold(form(level, named), s.facts, rules, at);
+        const left = s.facts.dueAt ? Date.parse(s.facts.dueAt) - at.getTime() : null;
+        const within = (ms: number) => left != null && left <= ms && left >= -HOUR;
+        const why =
+          h.level === 'now' && !named.length && !within(3 * HOUR) ? 'can’t wait with no rule and no time within 3 hours'
+          : within(HOUR) && h.level !== 'now' ? 'a time within the hour is not can’t wait'
+          : within(12 * HOUR) && S.RANK[h.level] < S.RANK.today ? 'a time within 12 hours is below today'
+          : h.night && !within(12 * HOUR) ? 'through at night with no checked time'
+          : null;
+        if (why) broken.push({ id: keyOf.get(s.id), proposed: level, named: named.length, got: h.level, why });
+      }
+  check(`…and whatever the model proposes (${S.LEVELS.length} levels × with and without rules × ${sorted.length} items), the floors hold`, !broken.length, broken.slice(0, 5));
 }
 
 k.done('attention-check');

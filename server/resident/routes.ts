@@ -420,7 +420,7 @@ residentRouter.get('/reach/state', (c) => {
   const u = c.get('user');
   const p = getPrefs(u.id);
   return c.json({
-    prefs: { quiet: p.quiet, dailyCap: p.dailyCap, lapseHours: p.lapseHours, hideDetails: p.hideDetails },
+    prefs: { quiet: p.quiet, dailyCap: p.dailyCap, lapseHours: p.lapseHours, hideDetails: p.hideDetails, review: p.review },
     today: reachToday(u.id),
     channels: { mac: config.desktop, telegram: reachView(u.id).telegram, phones: subsOf(u.id).length },
   });

@@ -121,17 +121,49 @@ anything.
 - **Goals.** A standing instruction with a schedule (by hand, every few hours, daily, weekdays,
   weekly) or a watch: a shared folder, or a read-only connector tool such as an inbox or a
   calendar. A watch starts work only when something is new, and the work gets only the new items.
-  Starters: a morning brief, new mail, new files in a folder.
+  Starters: a morning brief, new mail, new files in a folder. What a watch finds is kept and counted
+  (the same item seen forty times is one item), so nothing is lost while Sullam is paused, busy or
+  restarting.
+- **Sorting what a watch finds (round 19).** On a goal with "Sort what it finds first" (on for new
+  watch goals), each new item is sorted before work starts: **Can't wait** starts at once and reaches
+  out, **Today** gets a draft ready and reports as usual, **Can wait** is one line in the morning
+  brief, **Set aside** is counted. Code holds the floors: only one of the person's own "tell me more"
+  rules, or a time Sullam can read from the item's own fields within three hours, makes something
+  Can't wait; words such as "URGENT" are only content. A time within twelve hours is at least Today,
+  whatever a "tell me less" rule says. If the sorting answer cannot be read, everything stays Today.
+  The rules are the person's own words, on Settings → Reaching you or said in a chat
+  (`set_attention_rule`); one offered by work that read outside text waits for Apply. People who had
+  watches before round 19 start with sorting only noting what it would do.
+- **The morning brief and one follow-up.** The brief (07:30 unless changed) says how many things need
+  the person today, each with its reason and "A draft waits for your OK", then what can wait, "Checked
+  and quiet: …", "Set aside: N", what could not be read, and yesterday's own work. Something already
+  told during the night reads "Told you at 01:05". A quiet day stays in Updates. An item for today
+  still unopened four waking hours after the brief reaches out once more.
+- **Learning in the open.** Things told carry Useful / Not useful (the bell and Telegram); opening one
+  counts as opened, and a day unread as ignored. Five alike from one sender offer a rule that changes
+  nothing until the person taps Apply. A weekly review in Updates (Friday 16:00 unless changed) says
+  what was told and how useful, what was set aside, what was asked and how it ended, and the rules on
+  offer. Settings → Reaching you shows the history with its reasons, and an assistant answers "why
+  didn't you tell me about …?" from it (`attention_log`).
 - **Router, workers, watchdog.** Every start (schedule, watch, phone, "Run now", a task handed
   over from the box) becomes a ticket with a frozen brief. At most two run at once per person, each
   in its own background task. Every minute the watchdog stops work that runs over its time, makes no
   progress for 12 minutes or repeats the same step, and starts work cut off by a restart once more.
 - **Needs you.** An assistant's approvals and questions are cards in its conversation, answered there; a
-  run that did not finish offers Try again and Set aside on its own line.
+  run that did not finish offers Try again and Set aside on its own line. A card says what will
+  happen and whether it can be undone, why now (the person's request, or the goal and what its watch
+  found) and what the work read before it. A step that would send a card number, a bank account, an
+  ID number, a password or a key outside always waits for the person, at any level, and so does a step
+  that touches one of their own "off limits" lines (Settings → Tools and access, changed at the Mac
+  only). A reply approved more than ten minutes earlier is not sent if the sender wrote again since.
 - **Reach on the phone.** The person makes their own Telegram bot, pastes its token and sends the
-  pairing code. Reports arrive there; approvals come with Approve and Decline buttons; a message to
-  the bot is answered and kept in a "Telegram" chat; `/status`, `/pause` and `/resume` work.
-  Sending anything outside still asks, wherever the answer comes from.
+  pairing code. Reports arrive there; approvals come with Approve and Decline buttons and show the
+  message or the input first (anything too long to read there, or hidden by "Hide details", can only
+  be declined there); a message to the bot is answered and kept in a "Telegram" chat; `/status`,
+  `/pause` and `/resume` work. Sending anything outside still asks, wherever the answer comes from.
+- **Quiet hours.** Nothing reaches out in the person's quiet hours except what they asked for in the
+  last 30 minutes and an item their own rule marked "even at night" raised to Can't wait with a
+  checked time. Requests for an OK and questions wait for the morning.
 
 ## Proactive Sullam
 

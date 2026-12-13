@@ -109,6 +109,14 @@ opencode, Hermes Agent or any other whole agent.
 | 16H | Assistants made directly at Act, said in the reply; missions with terms, parked steps and a daily limit, shown in the chat and on the Agent page | Built, in review |
 | 16I | "Prepare only" for sites whose terms forbid automation (Indeed and LinkedIn to start): Sullam fills everything in and the last step is the person's | Built, in review |
 | 16J | An acceptance check against a stand-in job site; a measured trial of the engine on the Claude plan | Planned |
+| **Round 19: knows when to speak** | | |
+| 19A | Nothing a watch finds is lost: found items are kept (one row, counted), a decision log, and the reach rule's reason on every notification | Built 13 Dec, in review |
+| 19B | Seven safety fixes: one yes is one send; an address counts as the person's only from their own words; scheduling after outside text asks; one label on everything read; keys masked in errors; one preview rule for every channel; paying is the person's own click | Built 13 Dec, in review |
+| 19C | Sorting between "something is new" and "start work": the person's rules in their words, floors and ceilings in code, shadow first for people who already had watches | Built 13 Dec, in review |
+| 19D | The morning brief says what needs you, what was checked and what was set aside; one follow-up; only the person's own "even at night" rule comes through quiet hours | Built 13 Dec, in review |
+| 19E | The approval card says everything: why now, what was read, whether it can be undone; what goes out is looked at; off limits in the person's words; the never list; Telegram shows what runs; an old yes is looked at again | Built 13 Dec, in review |
+| 19F | Learning in the open: Useful / Not useful, rules proposed from outcomes and applied only by the person, the weekly review, the history page, "why didn't you tell me?" answered from the log | Built 13 Dec, in review |
+| 19G | A fixed set of found items with the level each should get; replay of today's sorting over a copy of a real data folder | Built 13 Dec, in review |
 
 Two rounds carry the number 16, because they were built on two lines of work that were joined
 afterwards: row 16 (the person's own Safari and Chrome, 0.10.0; "stage 16" in the code) and rows
@@ -141,6 +149,14 @@ and says go before the next.
     daily limit and the sites are held by code, not by the model.
 12. The browser does not hide that a program drives it. Sites whose terms forbid automation get
     "prepare only": Sullam fills everything in and the person presses the last button.
+13. Round 19: quiet hours stay absolute. The only thing that comes through is an item the person's own
+    rule marked "even at night" raised to Can't wait, with a time code could check. None of the
+    products compared (Claude Duet as described, ChatGPT's dots, Grok's bot, Meta's Muse) documents a
+    built-in urgent class that overrides a night window. Requests for an OK and questions still wait.
+14. Round 19: paying is prepared by Sullam and pressed by the person, even after an OK.
+15. Round 19: sorting decides levels from facts code gathered; the model's words never make an item
+    Can't wait by themselves ("URGENT" in a subject line is content). Rules come only from the person,
+    or are offered (by work that read outside text, or by the weekly review) and wait for Apply.
 
 ## For the owner to decide outside the code
 
@@ -328,3 +344,34 @@ chooses Read pages or Read and act (Settings → Tools and access); `SULLAM_BROW
 it can only be switched off. No table: the profile is the state, and "Forget its sign-ins" clears it.
 Trial profiles (`SULLAM_USER_DATA`) now use a mock keychain and may fix the launch token
 (`SULLAM_TRIAL_LAUNCH_TOKEN`). Not done: the model seeing pictures; uploads; sign-in sites on servers.
+
+**Round 19 Sullam knows when to speak.** Drawn from "Build Your Own Duet", an independently compiled
+note (October 2026, not by Anthropic) that splits a proactive agent into an attention loop (watch,
+judge, speak) and a work loop (prepare, gate, learn), with defences under both.
+Watch: `server/resident/events.ts` (migration 270): `resident_events` (one row per goal and key,
+counted, with status, level, why, route, ticket and notice) and `resident_decisions` (append only: a
+look that found or failed, each item sorted, each held or dropped summary, each brief and follow-up,
+rules and outcomes). A look writes its events and its seen state in one transaction, then offers
+them; a refused ticket leaves them waiting with the reason (`watchers.ts`).
+Judge: `server/resident/sort.ts`, one batched call per look on the background model (`withBackground`,
+counted as `sorting`), items fenced as outside text. `hold()` sets the floors: Can't wait only by a loud
+rule or a checked time within 3 hours; a time within 12 hours is at least Today whatever a quiet rule
+says; an unreadable answer keeps everything for Today. Per goal `resident_goals.sorted` (273), per person
+`prefs.sorting` (on, shadow, off). Rules: `attention-rules.ts` (272), tool `set_attention_rule`.
+Speak: `reach.ts` `judge()` returns its reason (`notifications.push_reason`, 271); the brief and the
+follow-up in `remind.ts` read what sorting stored and call no model.
+Gate: `approvals.why_json` and `undo` (274), filled in `toolrun.ts` (`whyNow`, `requestApproval`);
+`outbound.ts` (`sensitive`, off limits); `rules.ts` `NEVER`; `ToolDef.undo` and `ToolDef.recheck`
+(`mail_send`); `telegram.ts` `whatRuns`.
+Learn: `review.ts` (outcomes, proposals after five alike, the weekly review in `prefs.review`, `explain`
+for the `attention_log` tool); `GET /api/resident/decisions` for `web/pages/agent/history.tsx`.
+Checks: `scripts/attention-check.mts` (with the fixed set in `scripts/fixtures/attention/set.json`),
+additions to `resident-check`, `reach-check`, `act-check`, `agent-check`, `browser-check`, `mcp-check`,
+`phone-check`, `route-access-check` and `skills-check`. The fixed set is held two ways: each of its 28 items
+must get its level from the offline model, and every level the model could propose, with and without the
+person's rules, must come out inside the floors. Replay by hand: `scripts/attention-replay.mts <data folder>
+[--offline]` (offline switches every other model off in the copy, since a background choice the person may
+not pick falls back to the default model).
+Not built: a cost per task and a monthly limit (Round 15); a health and finance consent tier; treating
+files in shared folders as outside text; a recheck for `calendar_change` (it needs the event as it was
+when the card was shown).
