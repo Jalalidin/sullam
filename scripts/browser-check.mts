@@ -157,6 +157,17 @@ const PAGES: Record<string, Snapshot> = {
     ],
   },
   'https://shop.example/2': { title: 'Shop page 2', url: 'https://shop.example/2', text: 'Second page of rooms.', items: [{ ref: 1, kind: 'link', label: 'Back home', href: 'https://shop.example/' }] },
+  // A team's page (section 3c): giving someone access and merging stay the person's own; accepting terms does not.
+  'https://team.example/': {
+    title: 'Team settings',
+    url: 'https://team.example/',
+    text: 'Members of the records team.',
+    items: [
+      { ref: 1, kind: 'button', label: 'Invite member' },
+      { ref: 2, kind: 'button', label: 'Merge pull request' },
+      { ref: 3, kind: 'button', label: 'Accept terms' },
+    ],
+  },
   // A page to apply on (section 3c).
   'https://jobs.example/': {
     title: 'Apply',
@@ -486,6 +497,16 @@ check('the same step three times on a page that does not change is still stopped
   const c3 = await run([open, { name: 'browser_click', arguments: { ref: 3 } }, { name: 'browser_click', arguments: { ref: 4 } }, { name: 'browser_click', arguments: { ref: 5 } }], () => ({ decision: 'reject' }));
   const why = c3.asked.map((a) => a.reason).join(' | ');
   check('signing in and deleting still go to the person, and paying is theirs to do; none goes to the second check', c3.asked.length === 2 && reviewed.length === seen && /sign in or create/.test(why) && /delete or cancel/.test(why) && /your own click/.test(c3.outs[1] || '') && !events.some((e) => e.startsWith('click')), { asked: c3.asked.length, reviewed: reviewed.length - seen, why, out: c3.outs[1] });
+
+  // Giving someone access, and approving or merging, are the person's own too; accepting terms the second check may judge.
+  const team = { name: 'browser_open', arguments: { url: 'https://team.example/' } };
+  const seenT = reviewed.length;
+  events.length = 0;
+  const cT = await run([team, { name: 'browser_click', arguments: { ref: 1 } }, { name: 'browser_click', arguments: { ref: 2 } }], () => ({ decision: 'reject' }));
+  const whyT = cT.asked.map((a) => a.reason).join(' | ');
+  check('giving someone access and merging go to the person, not the second check', cT.asked.length === 2 && reviewed.length === seenT && /give someone access/.test(whyT) && /approve or merge/.test(whyT) && !events.some((e) => /^click [12]/.test(e)), { asked: cT.asked.length, why: whyT, reviewed: reviewed.length - seenT, events });
+  const cA = await run([team, { name: 'browser_click', arguments: { ref: 3 } }]);
+  check('…while accepting terms is still looked at by the second check', reviewed.length === seenT + 1 && cA.asked.length === 0 && /accept terms/.test(reviewed[reviewed.length - 1] || ''), { reviewed: reviewed.length - seenT, asked: cA.asked.length });
 
   const c4 = await run([open, { name: 'browser_type', arguments: { ref: 1, text: 'api_key = Zx81Qm77LpRt4401kd' } }]);
   check('text shaped like a key or a password is never typed into a page', /looks like a password, a key or a card number/.test(c4.outs[1] || '') && !events.some((e) => /Zx81Qm77/.test(e)), c4.outs[1]);

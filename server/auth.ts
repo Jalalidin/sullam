@@ -52,6 +52,12 @@ export function getUserById(id: string): User | undefined {
 // administrator switched off (#414): they keep their roles and can be switched on again. Anything that lets a
 // person in, or acts for them, asks for the active person instead: a new way in cannot then forget to.
 registerMigration('236_user_disabled', 'ALTER TABLE users ADD COLUMN disabled_at TEXT; ALTER TABLE users ADD COLUMN disabled_by TEXT;');
+// A token may have an end: after it, it lets nothing in, and it is removed (#202). Tokens made before have none.
+registerMigration('320_api_token_expiry', 'ALTER TABLE api_tokens ADD COLUMN expires_at TEXT;');
+/** Whether a token row may still be used: it has no end, or its end has not come. */
+export const tokenLive = (t: { expires_at?: string | null }) => !t.expires_at || t.expires_at > now();
+/** When this server started: a temporary token made before it belongs to work that cannot still be running. */
+const STARTED_AT = now();
 
 /**
  * What the database keeps of a session: a hash of the cookie's value, as for API tokens. The database, or a backup
@@ -262,8 +268,14 @@ export async function freshBody(c: Context<AppEnv>): Promise<any> {
 /** The answer's status for the errors above. */
 export const actStatus = (e: unknown): 401 | 408 | null => (e instanceof ActorChanged ? 401 : e instanceof BodyTooSlow ? 408 : null);
 
-/** Removes expired sessions; run at start and every few hours so the table does not grow forever. */
+/**
+ * Removes expired sessions; run at start and every few hours so the table does not grow forever. Tokens past their
+ * end go too, and temporary ones (made for one piece of work, deleted when it ends) that were made before this
+ * server started: a stop or a crash in between left them behind.
+ */
 export function pruneSessions() {
+  run('DELETE FROM api_tokens WHERE expires_at IS NOT NULL AND expires_at <= ?', now());
+  run("DELETE FROM api_tokens WHERE name LIKE 'Temporary:%' AND created_at < ?", STARTED_AT);
   return run('DELETE FROM sessions WHERE expires_at < ?', now()).changes;
 }
 
@@ -300,7 +312,7 @@ function userFromToken(header?: string | null): User | undefined {
   const token = header.slice(7).trim();
   const hash = crypto.createHash('sha256').update(token).digest('hex');
   const t = get<any>('SELECT * FROM api_tokens WHERE token_hash = ?', hash);
-  if (!t) return undefined;
+  if (!t || !tokenLive(t)) return undefined;
   // Only tokens granted the api (or *) scope may call the REST API; /mcp and /a2a check their own scopes.
   const scopes: string[] = JSON.parse(t.scopes_json || '[]');
   if (!scopes.includes('api') && !scopes.includes('*')) return undefined;
@@ -450,10 +462,11 @@ export function requirePerm(permission: string): MiddlewareHandler<AppEnv> {
   };
 }
 
-export function newApiToken(userId: string, name: string, scopes: string[] = ['mcp']) {
+export function newApiToken(userId: string, name: string, scopes: string[] = ['mcp'], o: { expiresInMs?: number } = {}) {
   const token = 'sk_sullam_' + crypto.randomBytes(24).toString('base64url');
   const hash = crypto.createHash('sha256').update(token).digest('hex');
   const id = uid('tok_');
-  run('INSERT INTO api_tokens (id, name, token_hash, user_id, scopes_json, created_at) VALUES (?,?,?,?,?,?)', id, name, hash, userId, J(scopes), now());
+  const expires = o.expiresInMs ? new Date(Date.now() + o.expiresInMs).toISOString() : null;
+  run('INSERT INTO api_tokens (id, name, token_hash, user_id, scopes_json, created_at, expires_at) VALUES (?,?,?,?,?,?,?)', id, name, hash, userId, J(scopes), now(), expires);
   return { id, token };
 }

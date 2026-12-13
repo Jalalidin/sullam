@@ -780,6 +780,29 @@ const has = (u: { id: string }) => ({
   run('DELETE FROM sessions WHERE id = ?', sessionKey(before));
 }
 
+// ---- tokens with an end, and temporary ones left behind (#202) -----------------------------------------------
+{
+  const { tokenAuth } = await import('../server/integrations/store.ts');
+  const { pruneSessions } = await import('../server/auth.ts');
+  const whoBy = async (token: string) => {
+    const r = await k.app.fetch(new Request('http://x/api/me', { headers: { authorization: `Bearer ${token}` } }));
+    return ((await r.json().catch(() => null)) as any)?.user?.id ?? null;
+  };
+  const short = newApiToken('u_sara', 'Temporary: a check (job)', ['api', 'mcp'], { expiresInMs: 400 });
+  check('a token with an end works until then, on the REST API and MCP', (await whoBy(short.token)) === 'u_sara' && !!tokenAuth(`Bearer ${short.token}`, 'mcp'));
+  await new Promise((ok) => setTimeout(ok, 500));
+  check('…and after its end lets nothing in', (await whoBy(short.token)) === null && !tokenAuth(`Bearer ${short.token}`, 'mcp'));
+
+  const running = newApiToken('u_sara', 'Temporary: work running now', ['mcp']);
+  const program = newApiToken('u_sara', 'A program', ['mcp']);
+  const left = uid('tok_');
+  run('INSERT INTO api_tokens (id, name, token_hash, user_id, scopes_json, created_at) VALUES (?,?,?,?,?,?)', left, 'Temporary: work from before a stop', uid('h'), 'u_sara', '["mcp"]', '2026-01-01T00:00:00.000Z');
+  pruneSessions();
+  const has = (id: string) => !!get('SELECT 1 FROM api_tokens WHERE id = ?', id);
+  check('the clean-up removes tokens past their end and temporary ones made before this start, and keeps the rest', !has(short.id) && !has(left) && has(running.id) && has(program.id), { short: has(short.id), left: has(left), running: has(running.id), program: has(program.id) });
+  run('DELETE FROM api_tokens WHERE id IN (?, ?)', running.id, program.id);
+}
+
 // ---- a sign-in that arrived over https gets a Secure cookie (#199) ---------------------------------------------
 {
   const cookieOf = async (url: string, headers: Record<string, string> = {}) => {
