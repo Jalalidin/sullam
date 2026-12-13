@@ -84,6 +84,7 @@ const STEPS: Step[] = [
   inZone('resident-check', 'America/New_York'),
   check('agent-chat-check'),
   check('mcp-local-check'),
+  check('tool-pins-check'),
   check('browser-check'),
   check('mcp-check'),
   check('tool-names-check'),
