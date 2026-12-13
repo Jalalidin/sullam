@@ -438,4 +438,21 @@ const send = (to: string) => ({ name: 'act_send', arguments: { to } });
   check('the level can always be lowered', down.status === 200 && down.body.level === 'draft' && down.body.chosen === 'draft', down.body);
 }
 
+// ---- an approval decided after the person's access changed --------------------------------------------------
+{
+  const { run } = await import('../server/db.ts');
+  const { getUserById } = await import('../server/auth.ts');
+  const roles = JSON.stringify(getUserById(ME)!.roles);
+  const before = (ran.act_careful || []).length;
+  script('lowered', [{ name: 'act_careful', arguments: { to: 'lowered' } }]);
+  const lowered = await chat(ME, 'Tidy it up. [K:lowered]', (kind) => {
+    // While the card waits, an administrator gives them less (here straight in the database).
+    if (kind === 'approval') run(`UPDATE users SET roles_json = '["staff"]' WHERE id = ?`, ME);
+    return { decision: 'approve' };
+  });
+  run('UPDATE users SET roles_json = ? WHERE id = ?', roles, ME);
+  const step = lowered.steps.find((x: any) => x.tool === 'act_careful');
+  check("a step approved after the person's access changed is not done with the access they had", (ran.act_careful || []).length === before && step?.status === 'denied' && /access .* changed/.test(step?.detail || ''), { step: step && { status: step.status, detail: step.detail }, ran: ran.act_careful });
+}
+
 k.done('act-check');

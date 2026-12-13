@@ -15,6 +15,7 @@ import { can, ROLE_INFO, type User } from '../policy.ts';
 import { record, verifyChain } from '../ledger.ts';
 import { publish } from '../events.ts';
 import { notify } from '../notify.ts';
+import { forgetSignInsBy } from '../integrations/mcpAuth.ts';
 import { resetAll } from '../lifecycle.ts';
 import { listAliases, listConnections } from '../providers/store.ts';
 import { routingPreview } from '../providers/service.ts';
@@ -388,14 +389,17 @@ export function adminRoutes() {
       // A workflow acts under its publisher's authority: once that right is gone, theirs pause until a desk owner publishes them again.
       const publishes = (r: string[]) => can({ ...target, roles: r }, 'admin') || can({ ...target, roles: r }, 'routine.publish');
       const paused = publishes(target.roles) && !publishes(roles) ? pauseWorkflowsOf(target.id, { published: true }) : [];
+      // A connector they signed Sullam in to is used only while they manage connectors.
+      const signIns = can(target, 'admin') && !can({ ...target, roles }, 'admin') ? forgetSignInsBy(target.id).length : 0;
       const parts = [
         rolesChanged ? `roles ${target.roles.join(', ')} → ${roles.join(', ')}` : '',
         clearance !== target.clearance ? `clearance ${target.clearance} → ${clearance}` : '',
       ].filter(Boolean);
       const taken =
         (grants ? ` Their ${grants} "Always allow" ${grants === 1 ? 'choice was' : 'choices were'} taken back, so Sullam asks them again.` : '') +
-        (paused.length ? ` ${paused.length === 1 ? 'Their live workflow was' : `Their ${paused.length} live workflows were`} paused (${paused.map((w) => `“${w.name}”`).join(', ')}), since they may no longer publish.` : '');
-      record({ actor: me.id, actorType: 'user', action: 'identity.user.updated', subject: target.id, summary: `${me.name} changed ${target.name}'s ${parts.join('; ')}.${taken}`, data: { before: { roles: target.roles, clearance: target.clearance }, after: { roles, clearance }, ...(grants ? { grantsTaken: grants } : {}), ...(paused.length ? { workflowsPaused: paused.map((w) => w.id) } : {}) } });
+        (paused.length ? ` ${paused.length === 1 ? 'Their live workflow was' : `Their ${paused.length} live workflows were`} paused (${paused.map((w) => `“${w.name}”`).join(', ')}), since they may no longer publish.` : '') +
+        (signIns ? ` ${signIns === 1 ? 'Their sign-in to a connector was' : `Their sign-ins to ${signIns} connectors were`} cleared, since they no longer manage connectors.` : '');
+      record({ actor: me.id, actorType: 'user', action: 'identity.user.updated', subject: target.id, summary: `${me.name} changed ${target.name}'s ${parts.join('; ')}.${taken}`, data: { before: { roles: target.roles, clearance: target.clearance }, after: { roles, clearance }, ...(grants ? { grantsTaken: grants } : {}), ...(paused.length ? { workflowsPaused: paused.map((w) => w.id) } : {}), ...(signIns ? { connectorSignInsCleared: signIns } : {}) } });
       tellKeepers(me, target.id, `${me.name} changed ${target.name}'s access`, `${parts.join('; ')}.`);
       notify(target.id, { kind: 'info', title: 'Your access in Sullam changed', body: `${parts.join('; ')}${grants ? `. Sullam will ask again before what you had set to "Always allow".` : ''}`, href: '#/' });
       publish(`user:${target.id}`, 'me.changed', { roles, clearance });
