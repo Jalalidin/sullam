@@ -37,10 +37,20 @@ export const localDecl = (id?: string): LocalAgentDecl | undefined => config.age
 /** "package@version" when the local agent is started through npx from a package not on the computer yet. */
 export const downloadSpec = (d?: LocalAgentDecl) => (d?.download ? `${d.download.package}@${d.download.version}` : '');
 
-/** Why the local agent may not start yet: npx would download a package nobody agreed to. */
+/** Why a download through npx may never happen here: on a closed network it would reach npm on the internet. */
+export function closedDownload(decl?: LocalAgentDecl): string | null {
+  if (!decl?.download || config.egress !== 'local-only') return null;
+  return `${decl.name} is not on this computer, and this installation is local-only: starting it would download ${decl.download.package} ${decl.download.version} from npm on the internet. Install it on this computer first; then it starts without a download.`;
+}
+
+/** Why the local agent may not start yet: npx would download a package nobody agreed to, or on a closed network. */
 export function downloadBlock(a: OutsideAgent, decl?: LocalAgentDecl): string | null {
   const spec = downloadSpec(decl);
-  if (!spec || a.config.allowDownload === spec) return null;
+  if (!spec) return null;
+  // An admin's agreement does not open the network: local-only wins.
+  const closed = closedDownload(decl);
+  if (closed) return closed;
+  if (a.config.allowDownload === spec) return null;
   return `${decl!.name} first needs Sullam to download ${decl!.download!.package} ${decl!.download!.version} from npm, and no admin has agreed to that yet. An admin can agree in Settings → Outside agents.`;
 }
 

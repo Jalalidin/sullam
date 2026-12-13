@@ -277,6 +277,17 @@ Sullam listening on this computer only:
    config file, or `SULLAM_EGRESS_ALLOW=llm.gateway.example.gov`. Voice follows the same rule: calls and
    voice typing use the voice on this computer, and an xAI (Grok) or Gemini key is not used unless
    `api.x.ai` or `generativelanguage.googleapis.com` is allowed this way.
+4. Know what the setting does not govern. It covers every call Sullam's own server makes, and Sullam's
+   browser, whose every request goes through Sullam. It does not cover programs Sullam starts that
+   then make their own calls:
+   - local agents (Claude Code, Codex, Hermes and others started through the Agent Client Protocol)
+     talk to their own vendor with their own sign-in. An agent that is not installed is never
+     downloaded with npx on a local-only installation, even after an admin agreed; install it first;
+   - MCP servers and connectors started as a program on this computer;
+   - apps on the Mac that Sullam opens or uses on screen;
+   - the computer's own updates, and `npm install` or `npm run models:fetch` when you run them.
+
+   Block these at the network if they must not reach out.
 
 Without the models folder, search uses a built-in keyword-and-hash method and still works.
 
