@@ -238,6 +238,11 @@ rail). It is small on purpose: one sentence per note, read at the start of every
   model at the highest class among them that a model allowed for the person may take. Anything above
   that is left out, and the review says how many. A note it writes takes the highest class of the
   notes and the conversation it came from, and its Ledger line records the class it was read at.
+  The review reads only the person's own lines of each conversation, not Sullam's replies or what a
+  routine or another program sent. A merge uses only the words of the notes it merges, and an add,
+  a replace or a retire quotes what the person said. A change to a pinned note or an instruction,
+  and a retire with nothing the person said behind it, start unticked with the reason beside them:
+  they happen only if the person ticks them, and with **Apply** such a review waits for the person.
 - **Shared notes.** In a team installation an administrator keeps notes and a brief that every
   conversation reads ("We close the books on the 25th"). Personal notes are never visible to
   anyone else.
