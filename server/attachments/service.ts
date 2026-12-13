@@ -304,7 +304,8 @@ export function addLibrary(u: User, docId: string) {
     title: docTitle(d),
     doc_kind: d.kind,
     chunks: null,
-    meta: { ...slimMeta(d.meta || {}), passages: d.meta?.passages, version: d.version, collection: d.collection },
+    // source: where a Library document filed from a link or a chat came from, so it still counts as outside text here.
+    meta: { ...slimMeta(d.meta || {}), passages: d.meta?.passages, version: d.version, collection: d.collection, ...(d.meta?.source ? { source: d.meta.source } : {}) },
     classification: d.classification,
     library_doc: d.id,
   });

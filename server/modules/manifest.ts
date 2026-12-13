@@ -61,6 +61,8 @@ export interface FieldDef {
   format?: string; // autonumber pattern, e.g. "INV-{YYYY}-{seq:5}"
   start?: number; // autonumber first number
   help?: Bi;
+  /** Written by people outside the organisation (a citizen's question, an applicant's description): reading it is outside text. */
+  outside?: boolean;
 }
 
 /**
@@ -76,6 +78,24 @@ export interface RollupDef {
   field?: string; // the value summed; count needs none
   where: Cond[];
 }
+
+/**
+ * The fields of a list that people outside the organisation write, so that reading them is outside text
+ * (server/agent/outside.ts): every typed field when the list says `outside: true`, none when it says false,
+ * else the fields marked `outside: true`. A list that marks nothing counts its text fields, so a new app is
+ * held to the safe side until its author says which fields are the organisation's own.
+ */
+export function outsideFields(e: Pick<EntityDef, 'fields' | 'outside'>): FieldDef[] {
+  const typed = e.fields.filter((f) => !isAutomatic(f));
+  if (e.outside === false) return [];
+  if (e.outside === true) return typed;
+  const marked = e.fields.filter((f) => f.outside !== undefined);
+  return marked.length ? marked.filter((f) => f.outside === true) : typed.filter((f) => f.type === 'text' || f.type === 'longtext');
+}
+
+/** Whether a record holds text written outside the organisation: one of its outside fields has a value. */
+export const holdsOutsideText = (e: Pick<EntityDef, 'fields' | 'outside'>, data: Record<string, any>) =>
+  outsideFields(e).some((f) => data?.[f.id] != null && String(data[f.id]).trim() !== '');
 
 /** Fields Sullam fills in itself: people and the agent never type them. */
 export const isAutomatic = (f: FieldDef) => !!f.compute || !!f.rollup || f.type === 'autonumber';
@@ -112,6 +132,8 @@ export interface EntityDef {
   freeze?: Cond[]; // while these hold (a closed period), calculated fields keep their last values
   flow?: FlowDef; // the status moves people may make by hand; workflows make the rest
   merge?: MergeDef; // duplicates of one party or plot can be merged into a surviving record
+  /** true: every field is written outside the organisation; false: none is. Left out, see outsideFields. */
+  outside?: boolean;
 }
 
 /**
@@ -228,6 +250,7 @@ function normField(raw: any): FieldDef {
     f.notice = true;
   }
   if (raw.help) f.help = bi(raw.help);
+  if (typeof raw.outside === 'boolean') f.outside = raw.outside;
   if (type === 'money') f.currency = raw.currency || 'AED';
   if (type === 'ref') {
     const [a, b] = String(raw.entity || '').split('.');
@@ -320,6 +343,7 @@ function normEntity(raw: any, moduleClass: DataClass): EntityDef {
     fields,
     views,
     events: Array.isArray(raw.events) ? raw.events.map(String) : ['created', 'updated'],
+    ...(typeof raw.outside === 'boolean' ? { outside: raw.outside } : {}),
   };
   // related: { sort: total_score, order: desc, show: total_score, rank: true } ranks bids on an opportunity.
   if (raw.related && typeof raw.related === 'object') {
