@@ -230,7 +230,7 @@ export function registerProposeTool() {
       },
       required: ['name', 'instructions', 'reason'],
     },
-    risk: 'read',
+    risk: 'own',
     source: 'core',
     available: () => selfImproving(),
     preview: (a) => `Propose the skill /${String(a?.name || '').slice(0, 40)}`,

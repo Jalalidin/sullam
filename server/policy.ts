@@ -9,11 +9,16 @@ export const rungRank = (r: Rung | string) => Math.max(0, RUNGS.indexOf(r as Run
 
 /**
  * read     looks only (search, open, list)
+ * own      saves or starts something inside Sullam itself, for the person whose work it is: a memory note,
+ *          a reminder, a progress note, a file Sullam made, work handed to one of their agents. Nothing
+ *          outside Sullam changes, so it needs no approval in the person's own work at any rung; but it is not
+ *          reading: the emergency stop refuses it, an outside agent cannot run it directly, and it is offered
+ *          only where it is named (helpers never get it; Chat mode names the few it has).
  * draft    prepares something a person will review (draft letter, internal note)
  * write    changes a record or system state inside the organisation
  * external reaches outside the organisation (email an applicant, call a third-party API)
  */
-export type Risk = 'read' | 'draft' | 'write' | 'external';
+export type Risk = 'read' | 'own' | 'draft' | 'write' | 'external';
 
 export type Decision = 'allow' | 'approve' | 'deny';
 
@@ -75,6 +80,7 @@ export function decide({ risk, rung, alwaysApprove }: ToolDecisionInput): { deci
   const stop = getSetting<{ active: boolean; scope?: string; reason?: string }>('emergency_stop', { active: false });
   if (stop?.active && risk !== 'read') return { decision: 'deny', reason: 'Emergency stop is on. Only reading is allowed.' };
   if (risk === 'read') return { decision: 'allow', reason: 'Reading is allowed at every rung.' };
+  if (risk === 'own') return { decision: 'allow', reason: 'This only saves or starts something inside Sullam itself.' };
   if (rung === 'watch') return { decision: 'deny', reason: 'At Watch the agent only observes.' };
   if (alwaysApprove) return { decision: 'approve', reason: 'Policy requires a person to approve this action every time.' };
   if (risk === 'draft') {

@@ -39,7 +39,7 @@ const classWord = (c: DataClass | string | null | undefined) => CLASS_INFO[c as 
  * Null when `actor` may act on `target` (see mayActOn); otherwise the refusal to send back, in English and
  * Arabic, saying who can do it instead. `target` is a person, or a data class.
  */
-export function refuseActOn(actor: Pick<User, 'clearance'>, target: Pick<User, 'clearance' | 'name'> | DataClass): { error: string; error_ar: string } | null {
+export function refuseActOn(actor: Pick<User, 'clearance'>, target: Pick<User, 'clearance' | 'name' | 'name_ar'> | DataClass): { error: string; error_ar: string } | null {
   if (mayActOn(actor, target)) return null;
   const need = classWord(typeof target === 'string' ? target : target.clearance);
   const mine = classWord(actor.clearance);
@@ -50,8 +50,26 @@ export function refuseActOn(actor: Pick<User, 'clearance'>, target: Pick<User, '
     };
   return {
     error: `${target.name} is cleared to ${need.en}, above your own clearance (${mine.en}). Ask an administrator cleared to ${need.en}.`,
-    error_ar: `تصريح ${target.name} («${need.ar}») أعلى من تصريحكم («${mine.ar}»). اطلبوا ذلك من مسؤول يحمل تصريح «${need.ar}».`,
+    error_ar: `تصريح ${target.name_ar || target.name} («${need.ar}») أعلى من تصريحكم («${mine.ar}»). اطلبوا ذلك من مسؤول يحمل تصريح «${need.ar}».`,
   };
+}
+
+/**
+ * refuseActOn for a route: when `actor` may not act on `target`, also writes one line in the record saying who
+ * tried what on whom, so a refused try is seen as well as a done one. `tried` reads after "tried to".
+ */
+export function refuseAndRecord(actor: Pick<User, 'id' | 'name' | 'clearance'>, target: Pick<User, 'id' | 'clearance' | 'name' | 'name_ar'>, tried: string) {
+  const no = refuseActOn(actor, target);
+  if (no)
+    record({
+      actor: actor.id,
+      actorType: 'user',
+      action: 'identity.refused',
+      subject: target.id,
+      summary: `${actor.name} tried to ${tried} ${target.name}, who is cleared above them (${target.clearance}, theirs is ${actor.clearance}). Nothing was changed.`,
+      data: { tried, clearance: { actor: actor.clearance, target: target.clearance } },
+    });
+  return no;
 }
 
 // ---- ending a person's access ---------------------------------------------------------------------

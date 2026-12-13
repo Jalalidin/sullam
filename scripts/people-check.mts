@@ -34,6 +34,8 @@ const count = (sql: string, ...p: any[]) => Number(get<any>(sql, ...p)?.n || 0);
   const no = refuseActOn(at('internal') as any, { clearance: 'secret', name: 'Huda Example' } as any);
   check('the refusal names the person, both clearances and who can do it, in English', !!no && /Huda Example/.test(no.error) && /Secret/.test(no.error) && /Internal/.test(no.error) && /Ask an administrator cleared to Secret/.test(no.error), no);
   check('…and in Arabic', !!no && /Huda Example/.test(no.error_ar) && /سري للغاية/.test(no.error_ar) && /داخلي/.test(no.error_ar), no);
+  const named = refuseActOn(at('internal') as any, { clearance: 'secret', name: 'Huda Example', name_ar: 'هدى مثال' } as any);
+  check('…with the person\'s Arabic name where they have one', !!named && /هدى مثال/.test(named.error_ar) && !/Huda/.test(named.error_ar) && /Huda Example/.test(named.error), named);
   const data = refuseActOn(at('internal') as any, 'confidential');
   check('the refusal for data names the class in both languages', !!data && /Confidential/.test(data.error) && /سري/.test(data.error_ar), data);
 }
@@ -200,6 +202,115 @@ const has = (u: { id: string }) => ({
   check('…but are not an active person', !isActive(row) && getActiveUser(u.id) === undefined && getActiveUser('u_nobody') === undefined);
   const lines = all<any>("SELECT * FROM ledger WHERE action = 'identity.user.removed' AND subject = ?", u.id);
   check('one line in the record says who removed them and what was ended', lines.length === 1 && count("SELECT COUNT(*) AS n FROM ledger WHERE action = 'identity.user.removed'") === before + 1 && lines[0].actor === admin.id && /removed Dana Example/.test(lines[0].summary) && /Weekly reminder/.test(lines[0].summary) && /2 sessions/.test(lines[0].summary), lines.map((l) => l.summary));
+}
+
+// ---- the routes that act on a person ask the clearance rule first ---------------------------------------
+{
+  const add = (name: string, roles: string[], clearance: string) => upsertUser({ name, email: `${uid('p')}@example.org`, roles, groups: [], clearance: clearance as any, source: 'local' });
+  const low = add('Layla Example', ['admin'], 'internal'); // a platform admin cleared to Internal
+  const lowSec = add('Faisal Example', ['security_admin'], 'internal'); // manages people, not a platform admin
+  const peer = add('Hind Example', ['officer'], 'internal');
+  const below = add('Majid Example', ['staff'], 'public');
+  const above = add('Reem Example', ['officer'], 'confidential');
+  const top = add('Zayd Example', ['admin', 'security_admin'], 'secret');
+  const refusals = () => count("SELECT COUNT(*) AS n FROM ledger WHERE action = 'identity.refused'");
+  const rowOf = (u: { id: string }) => get<any>('SELECT roles_json, clearance, source FROM users WHERE id = ?', u.id);
+  const secret = (u: { id: string }) => get<any>('SELECT password_hash FROM user_secrets WHERE user_id = ?', u.id)?.password_hash;
+  const session = (u: { id: string }) => run('INSERT INTO sessions (id, user_id, created_at, expires_at, via) VALUES (?,?,?,?,?)', uid('s_'), u.id, now(), new Date(Date.now() + 3600_000).toISOString(), 'password');
+  const sessions = (u: { id: string }) => count('SELECT COUNT(*) AS n FROM sessions WHERE user_id = ?', u.id);
+  const tokens = (u: { id: string }) => count('SELECT COUNT(*) AS n FROM api_tokens WHERE user_id = ?', u.id);
+  const PW = 'A-temporary-pass-41';
+  const refused = (r: any, who: string) => r.status === 403 && new RegExp(who).test(r.body?.error || '') && new RegExp(who).test(r.body?.error_ar || '') && /Ask an administrator cleared to/.test(r.body.error) && /[\u0600-\u06FF]/.test(r.body.error_ar);
+
+  // Each way of acting on a person, tried by an administrator cleared below them.
+  for (const [who, target] of [
+    ['Zayd Example', top],
+    ['Reem Example', above],
+  ] as const) {
+    session(target);
+    const before = { row: rowOf(target), secret: secret(target), sessions: sessions(target), tokens: tokens(target), refusals: refusals() };
+    const pw = await raw(low.id, 'POST', `/api/admin/users/${target.id}/password`, { password: PW });
+    check(`a new password for ${who} (cleared above) is refused, in English and Arabic`, refused(pw, who) && secret(target) === before.secret, pw.body);
+    const lower = await raw(low.id, 'PATCH', `/api/admin/users/${target.id}`, { clearance: 'internal' });
+    check(`…so is lowering their clearance`, refused(lower, who) && rowOf(target).clearance === before.row.clearance, lower.body);
+    const roles = await raw(low.id, 'PATCH', `/api/admin/users/${target.id}`, { roles: ['staff'] });
+    check(`…changing their roles`, refused(roles, who) && rowOf(target).roles_json === before.row.roles_json, roles.body);
+    const out = await raw(low.id, 'POST', `/api/admin/users/${target.id}/signout`);
+    check(`…signing them out`, refused(out, who) && sessions(target) === before.sessions, out.body);
+    const gone = await raw(low.id, 'DELETE', `/api/admin/users/${target.id}`);
+    check(`…removing them`, refused(gone, who) && rowOf(target).source === 'local', gone.body);
+    const token = await raw(low.id, 'POST', '/api/integrations/tokens', { name: 'A program', userId: target.id });
+    check(`…and making an API token that acts as them`, refused(token, who) && !token.body?.token && tokens(target) === before.tokens, token.body);
+    check(`each of the six refusals is a line in the record`, refusals() === before.refusals + 6, refusals() - before.refusals);
+  }
+  {
+    const line = all<any>("SELECT * FROM ledger WHERE action = 'identity.refused' AND subject = ? ORDER BY seq", top.id)[0];
+    check('the line names who tried, whom, and that nothing changed', !!line && line.actor === low.id && /Layla Example tried to set a new password for Zayd Example/.test(line.summary) && /Nothing was changed/.test(line.summary), line?.summary);
+    const sec = await raw(lowSec.id, 'POST', `/api/admin/users/${above.id}/signout`);
+    check('the rule holds for anyone who manages people, not only platform admins', refused(sec, 'Reem Example'), sec.body);
+  }
+
+  // The same administrator can still help people at or below their own clearance.
+  for (const [who, target] of [
+    ['an equal', peer],
+    ['someone below', below],
+  ] as const) {
+    session(target);
+    const pw = await raw(low.id, 'POST', `/api/admin/users/${target.id}/password`, { password: PW });
+    check(`a new password for ${who} still works`, pw.status === 200 && !!secret(target), pw.body);
+    session(target);
+    const out = await raw(low.id, 'POST', `/api/admin/users/${target.id}/signout`);
+    check(`…signing them out`, out.status === 200 && sessions(target) === 0, out.body);
+    const roles = await raw(low.id, 'PATCH', `/api/admin/users/${target.id}`, { roles: ['officer', 'desk_owner'] });
+    check(`…changing their roles`, roles.status === 200 && rowOf(target).roles_json === '["officer","desk_owner"]', roles.body);
+    const token = await raw(low.id, 'POST', '/api/integrations/tokens', { name: 'A program', userId: target.id });
+    check(`…a token that acts as them`, token.status === 200 && !!token.body?.token, token.status);
+  }
+  {
+    const raise = await raw(low.id, 'PATCH', `/api/admin/users/${peer.id}`, { clearance: 'confidential' });
+    check('granting a clearance above your own is still refused, now in Arabic too', raise.status === 400 && /up to your own/.test(raise.body?.error || '') && /[\u0600-\u06FF]/.test(raise.body?.error_ar || '') && rowOf(peer).clearance === 'internal', raise.body);
+    const down = await raw(low.id, 'PATCH', `/api/admin/users/${peer.id}`, { clearance: 'public' });
+    check('lowering an equal is allowed', down.status === 200 && rowOf(peer).clearance === 'public', down.body);
+    const gone = await raw(low.id, 'DELETE', `/api/admin/users/${below.id}`);
+    check('removing someone below is allowed', gone.status === 200 && rowOf(below).source === 'removed', gone.body);
+    const mine = await raw(low.id, 'POST', '/api/integrations/tokens', { name: 'My own program' });
+    check('a token for yourself is allowed', mine.status === 200 && !!mine.body?.token, mine.status);
+  }
+
+  // An administrator cleared to Secret can do all of it.
+  {
+    session(above);
+    const pw = await raw(top.id, 'POST', `/api/admin/users/${above.id}/password`, { password: PW });
+    const out = await raw(top.id, 'POST', `/api/admin/users/${above.id}/signout`);
+    const lower = await raw(top.id, 'PATCH', `/api/admin/users/${above.id}`, { clearance: 'internal', roles: ['staff'] });
+    const gone = await raw(top.id, 'DELETE', `/api/admin/users/${above.id}`);
+    check('an administrator cleared to Secret can reset, sign out, change and remove the same person', pw.status === 200 && out.status === 200 && lower.status === 200 && gone.status === 200, [pw.status, out.status, lower.status, gone.status]);
+  }
+
+  // Someone must be left who can grant Secret again.
+  {
+    const others = all<any>("SELECT id, roles_json FROM users WHERE clearance = 'secret' AND source IS NOT 'removed' AND id != ?", top.id).filter((u) => JSON.parse(u.roles_json).includes('admin'));
+    check('the demonstration starts with one other platform admin cleared to Secret', others.length === 1 && others[0].id === 'u_aisha', others);
+    const one = await raw(top.id, 'PATCH', '/api/admin/users/u_aisha', { clearance: 'confidential' });
+    check('with two platform admins cleared to Secret, one may lower the other', one.status === 200 && rowOf({ id: 'u_aisha' }).clearance === 'confidential', one.body);
+    const last = (r: any) => r.status === 400 && /last platform admin cleared to Secret/.test(r.body?.error || '') && /سري للغاية/.test(r.body?.error_ar || '');
+    const self = await raw(top.id, 'PATCH', `/api/admin/users/${top.id}`, { clearance: 'confidential' });
+    check('the last one cannot lower their own clearance, with the reason in English and Arabic', last(self) && rowOf(top).clearance === 'secret', self.body);
+    const keeper = add('Nawal Example', ['security_admin'], 'secret'); // cleared to Secret, manages people, not a platform admin
+    const lowered = await raw(keeper.id, 'PATCH', `/api/admin/users/${top.id}`, { clearance: 'internal' });
+    check('…nor can anyone else lower it', last(lowered) && rowOf(top).clearance === 'secret', lowered.body);
+    // A second platform admin cleared to Secret, who then tries to take the role from the last one after losing their own clearance.
+    const second = add('Badr Example', ['admin'], 'secret');
+    const role = await raw(second.id, 'PATCH', `/api/admin/users/${top.id}`, { roles: ['staff'] });
+    check('with another one in place, the role can be taken away', role.status === 200 && rowOf(top).roles_json === '["staff"]', role.body);
+    const own = await raw(second.id, 'PATCH', `/api/admin/users/${second.id}`, { clearance: 'internal' });
+    check('…and that one is now the last, and stays', last(own) && rowOf(second).clearance === 'secret', own.body);
+    const same = await raw(second.id, 'PATCH', `/api/admin/users/${second.id}`, { clearance: 'secret' });
+    check('saving the last one unchanged is not refused', same.status === 200, same.body);
+    // Put the demonstration's own administrator back for the checks that follow.
+    const back = await raw(second.id, 'PATCH', '/api/admin/users/u_aisha', { clearance: 'secret' });
+    check('a platform admin cleared to Secret can grant Secret again', back.status === 200 && rowOf({ id: 'u_aisha' }).clearance === 'secret', back.body);
+  }
 }
 
 // ---- a person who left: nothing goes on in their name, and nothing waits for them ----------------------

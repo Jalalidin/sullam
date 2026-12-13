@@ -85,11 +85,22 @@ function builtins(policy: ExposurePolicy): ExposedTool[] {
 // The person's own apps on this Mac (calendar, notes, mail) are never offered to an outside agent.
 const isExposable = (t: ToolDef | undefined): t is ToolDef => !!t && t.source !== 'mcp' && t.source !== 'agent' && t.source !== 'personal' && !HIDDEN.has(t.name);
 
+/**
+ * Policy for a call that comes straight from an outside agent. As inside the harness, except that a tool
+ * which saves or starts something inside Sullam (risk 'own': a reminder, a file, work for one of the
+ * person's agents) is never run from here at any rung: nobody is in a conversation to see it, and the
+ * request's words are the outside agent's. It goes through start_job, where a person can see and approve it.
+ */
+function decideOutside(t: ToolDef, policy: ExposurePolicy) {
+  const d = decide({ risk: t.risk, rung: policy.rung, alwaysApprove: t.alwaysApprove });
+  return t.risk === 'own' && d.decision === 'allow' ? { decision: 'approve' as const, reason: 'This saves or starts something in Sullam, so a person approves it inside Sullam.' } : d;
+}
+
 /** The tools an outside agent sees for this person. Denied tools are left out entirely. */
 export function exposedTools(_user: User, policy: ExposurePolicy = getPolicy()): ExposedTool[] {
   const registry: ExposedTool[] = [];
   for (const t of listTools(isExposable).sort((a, b) => a.name.localeCompare(b.name))) {
-    const d = decide({ risk: t.risk, rung: policy.rung, alwaysApprove: t.alwaysApprove });
+    const d = decideOutside(t, policy);
     if (d.decision === 'deny') continue;
     registry.push({
       name: t.name,
@@ -228,7 +239,7 @@ async function callTool(auth: TokenAuth, name: string, args: any, policy: Exposu
     return textResult(`Not allowed: ${blocked}`, true);
   }
 
-  const d = decide({ risk: t.risk, rung: policy.rung, alwaysApprove: t.alwaysApprove });
+  const d = decideOutside(t, policy);
   if (d.decision !== 'allow') {
     let preview = '';
     try {
