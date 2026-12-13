@@ -3,7 +3,7 @@
 // reuse these streams with their own URLs and headers.
 import type { AudioIn, ChatMessage, ChatRequest, Connection, ModelInfo, ProviderAdapter, StreamEvent, ToolCall, Transcript, ContentPart } from './types.ts';
 import { dataUrl, describeError, fetchJson, FriendlyError, guardStream, httpError, joinUrl, newCallId, openStream, parseArgs, readSSE, safeJson, systemText, textOf, type PendingCall, imagesOf } from './http.ts';
-import { assertEgress } from '../integrations/egress.ts';
+import { assertEgress, egressFetch, EgressError } from '../integrations/egress.ts';
 import { resolveBaseUrl } from './catalog.ts';
 import { SEARCH_SYSTEM, readSearchReply, searchPrompt, type WebHit, type WebSearchOpts, type WebSearchOut } from './websearch.ts';
 
@@ -384,8 +384,9 @@ export async function openAITranscribe(url: string, headers: Record<string, stri
     const signal = opts.signal ? AbortSignal.any([opts.signal, AbortSignal.timeout(600_000)]) : AbortSignal.timeout(600_000);
     let res: Response;
     try {
-      res = await fetch(url, { method: 'POST', headers: { accept: 'application/json', ...headers }, body: form, signal });
+      res = await egressFetch(url, { method: 'POST', headers: { accept: 'application/json', ...headers }, body: form, signal });
     } catch (e) {
+      if (e instanceof EgressError) throw e;
       throw new FriendlyError(describeError(e, label));
     }
     if (!res.ok) {

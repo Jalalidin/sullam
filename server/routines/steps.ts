@@ -11,7 +11,7 @@ import { classRank } from '../config.ts';
 import { startJob, type StartedJob } from '../agent/api.ts';
 import { listTools } from '../agent/tools.ts';
 import { cutText } from '../agent/text.ts';
-import { egressCheck } from '../integrations/egress.ts';
+import { egressCheck, egressFetch } from '../integrations/egress.ts';
 import { addNoteAs, createRecordAs, entityFor, manifestFor, namer, personName, subtitleOf, updateRecordAs, validate, type Actor } from '../modules/registry.ts';
 import { insertOutbox } from '../modules/store.ts';
 import { contactOf, orgName } from '../modules/contact.ts';
@@ -979,7 +979,7 @@ export async function executeStep(s: Step, ctx: StepCtx): Promise<StepOutcome> {
         log(ctx, 'routine.webhook_held', `held a ${method} to ${host}: ${why.en}`, { url: s.url, method, request: payload });
         return { status: 'skipped', summary: { en: `Held: the ${method} to ${host} was not sent`, ar: `حُجز الطلب: لم يُرسل ${method} إلى ${host}` }, detail: why, preview };
       }
-      const res = await fetch(String(s.url), { method, headers: { 'content-type': 'application/json', 'x-sullam-routine': ctx.def.id }, body, signal: AbortSignal.timeout(10_000) }).catch((e) => {
+      const res = await egressFetch(String(s.url), { method, headers: { 'content-type': 'application/json', 'x-sullam-routine': ctx.def.id }, body, signal: AbortSignal.timeout(10_000) }).catch((e) => {
         throw new StepError(`Could not reach ${host}: ${(e as Error).message}`, `تعذر الوصول إلى ${host}.`);
       });
       log(ctx, 'routine.webhook_sent', `sent a ${method} to ${host} (HTTP ${res.status}).`, { url: s.url, method, status: res.status });

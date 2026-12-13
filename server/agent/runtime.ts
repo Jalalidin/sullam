@@ -115,7 +115,8 @@ export const deskCtx = (deskId: string | null | undefined, taskId: string | null
 /** What Sullam remembers about the person, as a block for the system prompt. Filled in by the memory feature. */
 /** agentId: which of the person's agents the work runs as, so its own notes are read too (none: their first agent). */
 /** opts.sharedOnly: only the notes shared with everyone, for work whose answer reaches other people (#834). */
-export type MemoryResolver = (user: User, request?: string, agentId?: string | null, hint?: unknown, opts?: { sharedOnly?: boolean; unattended?: boolean }) => string | null;
+/** opts.dataClass: the class of the work memory is read into; notes above it (or above the person's clearance) are left out. */
+export type MemoryResolver = (user: User, request?: string, agentId?: string | null, hint?: unknown, opts?: { sharedOnly?: boolean; unattended?: boolean; dataClass?: DataClass; clearance?: string }) => string | null;
 export let memoryResolver: MemoryResolver | null = null;
 // Stage 4A: work that may take a moment (the local model's reading of the request), done once before
 // the instructions are written; its result is handed to the resolver.

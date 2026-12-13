@@ -29,6 +29,7 @@ html.quick-page:not(.quick-window) .quick { padding-top: 18vh; }
 /* "Use clipboard" (stage 9C): a chip under the box, then what was copied with three requests. */
 .quick-chip { align-self: flex-start; display: inline-flex; align-items: center; gap: 6px; height: 28px; margin: 4px 14px 10px; padding: 0 12px; border: 1px solid var(--line); border-radius: var(--r-pill); background: transparent; color: var(--ink-2); font: inherit; font-size: var(--fs-small); cursor: pointer; }
 .quick-chip:hover { background: var(--fill); color: var(--ink); }
+.quick-from-link { display: flex; align-items: center; gap: 6px; margin: 4px 14px 6px; color: var(--ink-3); }
 .quick-clip { display: flex; align-items: center; gap: 6px; margin: 4px 14px 10px; }
 .quick-clip-text { flex: 1; min-width: 0; display: inline-flex; align-items: center; gap: 6px; color: var(--ink-3); font-size: var(--fs-small); }
 .quick-clip-text svg { flex: none; }

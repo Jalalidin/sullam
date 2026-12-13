@@ -2,7 +2,8 @@
 // or a cloud's metadata service is the same address when it is carried inside an IPv6 one (in dotted or
 // in hex form, behind a NAT64, 6to4 or Teredo prefix), and a name is judged by where it points. The same
 // reader (server/integrations/ip.ts) answers for the outbound rule, a person's own AI account and the
-// link reader, and the checked fetch applies the rule to every hop of a redirect.
+// link reader, and the checked fetch applies the rule to every hop of a redirect. Every call out of server/
+// goes through that fetch.
 // Usage: node --import tsx scripts/address-check.mts
 import fs from 'node:fs';
 import http from 'node:http';
@@ -225,6 +226,27 @@ r = await attempt('https://public.example.com/v1');
 const r2 = await attempt('http://ollama:11434/api');
 check('local-only: the checked fetch makes no call outside, directly or by redirect', r.refused && r.calls.length === 0 && r2.refused && r2.calls.length === 1, { r, r2 });
 (config as any).egress = 'open';
+
+// ---- every call out of server/ goes through the checked fetch ---------------------------------------------
+// A plain fetch( in server/ would skip the rule above: the address, where its name points and every
+// redirect. Each call goes through egressFetch, or says on its own line or the one above (`// egress: …`)
+// why it never leaves this Mac.
+{
+  const plain: string[] = [];
+  const files = (fs.readdirSync('server', { recursive: true }) as string[]).filter((f) => /\.(ts|mts|mjs)$/.test(f)).map((f) => path.join('server', f));
+  for (const f of files) {
+    if (f === path.join('server', 'integrations', 'egress.ts')) continue;
+    const lines = fs.readFileSync(f, 'utf8').split('\n');
+    lines.forEach((line, i) => {
+      if (/^\s*(\*|\/\/)/.test(line)) return;
+      const code = line.replace(/\/\/.*$/, '').replace(/(['"`])(?:\\.|(?!\1).)*\1/g, '""');
+      // A method of that name declared in a type (fetch(range: string, …): …) is not a call.
+      if (/^\s*fetch\(\s*\w+\??:/.test(code)) return;
+      if (/(?<![\w.$])fetch\(/.test(code) && !/\/\/ egress:/.test(line) && !/\/\/ egress:/.test(lines[i - 1] || '')) plain.push(`${f}:${i + 1}`);
+    });
+  }
+  check('every call out of server/ goes through the checked fetch, or says why it never leaves this Mac', plain.length === 0, plain);
+}
 
 globalThis.fetch = realFetch;
 setEgressLookup(null);

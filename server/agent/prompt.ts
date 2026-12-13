@@ -98,7 +98,7 @@ function splitMemory(block: string): { data: string; rules: string } {
 /** Memory's block for this job, read once when the job starts so the request stays identical from turn to turn. */
 function memoryOf(rt: Runtime): { data: string; rules: string } | null {
   if (!readsMemory(rt)) return null;
-  if (rt.memoryText === undefined) rt.memoryText = memoryResolver?.(rt.user, rt.job.mandate?.goal || rt.job.prompt, rt.job.mandate?.agent?.id, rt.memoryHint, { sharedOnly: sharedMemoryOnly(rt), unattended: rt.job.origin === 'routine' }) || null;
+  if (rt.memoryText === undefined) rt.memoryText = memoryResolver?.(rt.user, rt.job.mandate?.goal || rt.job.prompt, rt.job.mandate?.agent?.id, rt.memoryHint, { sharedOnly: sharedMemoryOnly(rt), unattended: rt.job.origin === 'routine', dataClass: rt.dataClass, clearance: rt.user.clearance }) || null;
   return rt.memoryText ? splitMemory(rt.memoryText) : null;
 }
 

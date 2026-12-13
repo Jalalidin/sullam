@@ -299,6 +299,7 @@ async function fetchOwn(k: Kept, pathPart: string): Promise<string> {
   const where = String(pathPart || '/');
   if (!where.startsWith('/') || where.startsWith('//') || where.length > 500) return 'Give a path on its own server, starting with /.';
   try {
+    // egress: this Mac's own port, one the person saw on the card (keep: true); never another host.
     const r = await fetch(`http://${addr}${where}`, { redirect: 'manual', signal: AbortSignal.timeout(8000) });
     const body = (await r.text()).slice(0, 3000);
     return `GET http://${addr}${where} → ${r.status} ${r.statusText}${r.headers.get('location') ? ` (to ${r.headers.get('location')})` : ''}\n${body}`;

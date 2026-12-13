@@ -10,7 +10,7 @@ import { config } from '../config.ts';
 import { getSetting, setSetting } from '../db.ts';
 import { record } from '../ledger.ts';
 import { publish } from '../events.ts';
-import { assertEgress } from '../integrations/egress.ts';
+import { assertEgress, egressFetch, EgressError } from '../integrations/egress.ts';
 import { FriendlyError, ProviderHttpError, guardStream, httpError } from '../providers/http.ts';
 import { PLAN_ERRORS, planErrorCode, responsesStream, type WireOpts } from '../providers/openai.ts';
 import { PERSONAL_CEILING, getConnection, listPersonalAliases, saveAlias, saveConnection } from '../providers/store.ts';
@@ -120,8 +120,9 @@ async function tokenCall(form: Record<string, string>): Promise<any> {
   assertEgress(TOKEN);
   let res: Response;
   try {
-    res = await fetch(TOKEN, { method: 'POST', headers: { 'content-type': 'application/x-www-form-urlencoded', accept: 'application/json' }, body: new URLSearchParams(form), signal: AbortSignal.timeout(20_000) });
+    res = await egressFetch(TOKEN, { method: 'POST', headers: { 'content-type': 'application/x-www-form-urlencoded', accept: 'application/json' }, body: new URLSearchParams(form), signal: AbortSignal.timeout(20_000) });
   } catch (e) {
+    if (e instanceof EgressError) throw e;
     throw new FriendlyError(`Could not reach ChatGPT sign-in: ${(e as Error).message}`);
   }
   const text = await res.text();
@@ -287,11 +288,11 @@ export async function signOut(conn: Connection): Promise<{ revoked: boolean }> {
   let revoked = !creds?.refresh_token;
   if (creds?.refresh_token) {
     try {
-      const disco = await fetch(`${ISSUER}/.well-known/openid-configuration`, { signal: AbortSignal.timeout(10_000) }).then((r) => r.json());
+      const disco = await egressFetch(`${ISSUER}/.well-known/openid-configuration`, { signal: AbortSignal.timeout(10_000) }).then((r) => r.json());
       const url = String(disco?.revocation_endpoint || '');
       if (url.startsWith(ISSUER)) {
         for (let i = 0; i < 3 && !revoked; i++) {
-          const res = await fetch(url, { method: 'POST', headers: { 'content-type': 'application/x-www-form-urlencoded' }, body: new URLSearchParams({ token: creds.refresh_token, token_type_hint: 'refresh_token', client_id: creds.client_id }), signal: AbortSignal.timeout(10_000) }).catch(() => null);
+          const res = await egressFetch(url, { method: 'POST', headers: { 'content-type': 'application/x-www-form-urlencoded' }, body: new URLSearchParams({ token: creds.refresh_token, token_type_hint: 'refresh_token', client_id: creds.client_id }), signal: AbortSignal.timeout(10_000) }).catch(() => null);
           if (res?.ok) revoked = true;
           else if (res && res.status < 500) break;
           else await new Promise((r) => setTimeout(r, 500 * 2 ** i));
@@ -310,7 +311,7 @@ export async function signOut(conn: Connection): Promise<{ revoked: boolean }> {
 async function planModels(token: string): Promise<ModelInfo[]> {
   const url = `${RESOURCE}/models`;
   assertEgress(url);
-  const res = await fetch(url, { headers: { authorization: `Bearer ${token}`, accept: 'application/json' }, signal: AbortSignal.timeout(20_000) });
+  const res = await egressFetch(url, { headers: { authorization: `Bearer ${token}`, accept: 'application/json' }, signal: AbortSignal.timeout(20_000) });
   if (!res.ok) throw await httpError(res, 'ChatGPT plan');
   const j: any = await res.json();
   const rows: any[] = Array.isArray(j?.models) ? j.models : Array.isArray(j?.data) ? j.data : [];

@@ -369,7 +369,7 @@ export async function reviewWork(job: A.JobRow, rated?: string): Promise<'skippe
       // A sensitive kind the person did not turn on, or one never kept (memory/special.ts, #72), is not proposed either.
       if (!t || !getPrefs(user.id).enabled || looksSecret(t) || refusalFor(t, getPrefs(user.id).special) || wasForgotten(user.id, t) || listNotes(user.id).some((n) => alike(n.text, t) >= 0.75)) return 'refused';
       // A note Sullam inferred waits for the person, as any note an agent proposes does.
-      insertNote({ userId: user.id, text: t, source: 'agent', threadId: job.thread_id, jobId: job.id, pending: true, proposedBy: 'after-work' });
+      insertNote({ userId: user.id, text: t, source: 'agent', threadId: job.thread_id, jobId: job.id, pending: true, proposedBy: 'after-work', dataClass: job.data_class });
       publish(`user:${user.id}`, 'memory.changed', { scope: 'personal' });
       ledger({ actor: user.id, actorType: 'agent', action: 'memory.proposed', subject: job.id, jobId: job.id, summary: `After a piece of work, Sullam proposed a note for ${user.name}'s memory.`, data: { after: 'work' } });
       return 'note';
