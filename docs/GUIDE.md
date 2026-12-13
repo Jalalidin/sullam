@@ -224,6 +224,15 @@ rail). It is small on purpose: one sentence per note, read at the start of every
 - **Shared notes.** In a team installation an administrator keeps notes and a brief that every
   conversation reads ("We close the books on the 25th"). Personal notes are never visible to
   anyone else.
+- **Sensitive details.** A note about health, religion or belief, ethnic origin, political views,
+  sexual life or biometrics is not saved, from a conversation, the Memory page, "About you" or the
+  memory review, unless the person turns that kind on under Sensitive details on the Memory page;
+  such a note then shows a lock with its kind. ID and passport numbers, visa or immigration status
+  and criminal records are never kept.
+- **Nobody present.** A workflow step whose answer reaches other people (on a record, written into
+  one, or sent on by a later step to anyone but its owner) reads only the shared notes, never its
+  owner's own notes, brief or conversations, and saves nothing. A task a person scheduled for
+  themselves reads their memory, but a note it saves waits under To review, and it forgets nothing.
 - **Limits.** Passwords, keys and card numbers are refused. The Ledger records that a note was
   saved, changed or removed, never what it says. Notes, briefs, an agent's name, instructions and
   journal, and a desk's rules reach the model as plain text: anything in them that reads as a tag or
@@ -428,8 +437,16 @@ is the first of the two ways in; the second, building a new system on Sullam as 
 
 1. **Connect** (Admin → Connected systems → Connect a system). Give the address of the system's API
    description (OpenAPI 3 or Swagger 2, as a link or pasted text). Sullam lists the operations it
-   found, sorted into "can read" and "can prepare changes" by HTTP method, and the administrator
-   switches on only the ones Sullam may use. The key is stored encrypted on this server and is never
+   found, each with what it is taken to do (reads, changes data, reaches people outside) and why: a
+   GET reads unless its name says it changes something (cancel, delete, approve, send, pay…), any
+   other method changes. The administrator can change that for each operation, now or later on the
+   connection, and each change is written to the Ledger with the old and new value. A description
+   may mark an operation with `x-sullam-risk: read | write | external`. It may always make an
+   operation stricter; a description the administrator pasted may also make it looser, but one
+   fetched from a link only suggests that, and the operation counts as a change until the
+   administrator accepts it. "May only read" keeps every operation that changes off, and Sullam
+   gets no tool for it until it is lifted. The administrator switches on only the operations Sullam
+   may use. The key is stored encrypted on this server and is never
    shown to a model. It is only ever sent to the address it was typed for (scheme, host and port).
    Connecting a description with the same name again replaces the connection only after the
    administrator confirms it, with the address it has now shown beside the new one; if the address
@@ -534,7 +551,10 @@ same permission, data-class and approval checks.
 - API keys and client secrets are encrypted at rest. The browser only ever sees the last four
   characters.
 - The ledger is hash-chained, and auditors can verify it.
-- **Admin → Emergency stop** stops every agent from changing anything, at once. A card that was
+- **Admin → Emergency stop** stops every agent from changing anything, at once. While it is on,
+  Sullam reads only what it holds and what is on this computer (the Library, records, memory, earlier
+  chats, shared folders, the person's own apps on this Mac); the web, Sullam's browser, connected apps,
+  live systems and outside agents are not reached. A card that was
   already waiting cannot be approved while the stop is on (it can still be declined); once the stop
   is released it can be approved as before. **Admin → Reset
   demo** restores the original pack before a new demo.

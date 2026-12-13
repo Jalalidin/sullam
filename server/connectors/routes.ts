@@ -16,7 +16,7 @@ import { DATA_CLASSES, seal, type DataClass } from '../config.ts';
 import { record as ledger } from '../ledger.ts';
 import { listTools } from '../agent/tools.ts';
 import { publicBase } from '../integrations/common.ts';
-import { originOf, type ConnectorDef } from './types.ts';
+import { OP_RISKS, originOf, type ConnectorDef, type OpRisk } from './types.ts';
 
 type Handler = (c: Context<AppEnv>) => any;
 const h = (fn: Handler) => async (c: Context<AppEnv>) => {
@@ -55,7 +55,8 @@ function view(d: ConnectorDef) {
     addedAt: d.addedAt || null,
     wrapped: !!d.envelope,
     counts: callCounts(d.id),
-    operations: d.operations.map((o) => ({ id: o.id, name: o.name, description: o.description || null, risk: o.risk, agent: o.agent, tool: o.agent ? toolName(d.id, o.id) : null, input: o.input ? { ...o.input, label: entityFor(o.input.module, o.input.entity)?.label || { en: o.input.entity } } : null, method: o.method, scenarios: o.simulate.cases.map((x) => x.label).filter(Boolean), inputs: inputKeys(o) })),
+    readOnly: !!d.readOnly,
+    operations: d.operations.map((o) => ({ id: o.id, name: o.name, description: o.description || null, risk: o.risk, riskFrom: o.riskFrom || null, riskSuggested: o.riskSuggested || null, agent: o.agent, tool: o.agent ? toolName(d.id, o.id) : null, input: o.input ? { ...o.input, label: entityFor(o.input.module, o.input.entity)?.label || { en: o.input.entity } } : null, method: o.method, scenarios: o.simulate.cases.map((x) => x.label).filter(Boolean), inputs: inputKeys(o) })),
     inbound: d.inbound.map((m) => ({ id: m.id, name: m.name, description: m.description || null, action: m.action, target: { ...m.target, label: entityFor(m.target.module, m.target.entity)?.label || { en: m.target.entity } }, path: `/api/inbound/${d.id}/${m.id}` })),
     inboundKey: d.inbound.length ? { name: d.inboundSecret || null, set: !!(d.inboundSecret && process.env[d.inboundSecret]) } : null,
     recent: recentCalls(d.id).map((c) => ({ id: c.id, at: c.at, operation: opLabel(d.id, c.operation).operation, inbound: c.operation.startsWith('in:'), ok: !!c.ok, ms: c.ms, error: c.error, record: c.record_id, byName: { en: actorName(c.by, 'en'), ar: actorName(c.by, 'ar') } })),
@@ -100,8 +101,32 @@ const preview = (raw: any) => ({
   auth: raw.auth?.type || 'none',
   authHeader: raw.auth?.header || null,
   wrapped: !!raw.envelope,
-  operations: (raw.operations as any[]).map((o) => ({ id: o.id, name: o.name, description: o.description || null, method: o.method, path: String(o.path).replace(/\{\{input\.([a-z0-9_]+)\}\}/g, '{$1}'), risk: o.risk, tag: o.tag || null, params: Object.keys(o.params || {}).length })),
+  operations: (raw.operations as any[]).map((o) => ({ id: o.id, name: o.name, description: o.description || null, method: o.method, path: String(o.path).replace(/\{\{input\.([a-z0-9_]+)\}\}/g, '{$1}'), risk: o.risk, riskFrom: o.risk_from || null, riskSuggested: o.risk_suggested || null, tag: o.tag || null, params: Object.keys(o.params || {}).length })),
 });
+// ---- what each operation is taken to do -------------------------------------------------------------
+const RISK_WORDS: Record<OpRisk, string> = { read: 'reads', write: 'changes data', external: 'reaches people outside' };
+const opName = (o: any) => (typeof o?.name === 'string' ? o.name : o?.name?.en || o?.id);
+/** What an administrator set an operation to (read, write or external), by operation id. */
+function riskChoices(v: unknown): Record<string, OpRisk> {
+  if (!v || typeof v !== 'object') return {};
+  for (const r of Object.values(v)) if (!OP_RISKS.includes(r as OpRisk)) throw new ConnectorError('Each operation reads, changes data or reaches people outside: read, write or external.', 400, 'كل عملية إما تقرأ أو تغيّر البيانات أو تصل إلى جهات خارجية: read أو write أو external.');
+  return v as Record<string, OpRisk>;
+}
+/** Sets what an administrator chose, accepting or setting aside a suggestion; returns each risk that changed. */
+function applyRisk(ops: any[], set: Record<string, OpRisk>) {
+  const changes: { op: string; name: string; from: OpRisk; to: OpRisk }[] = [];
+  for (const o of ops) {
+    const to = set[o.id];
+    if (!to) continue;
+    if (o.risk !== to) changes.push({ op: o.id, name: opName(o), from: o.risk, to });
+    o.risk = to;
+    o.risk_from = 'admin';
+    delete o.risk_suggested;
+  }
+  return changes;
+}
+const changedText = (changes: { name: string; from: OpRisk; to: OpRisk }[]) => changes.map((c) => `${c.name} now ${RISK_WORDS[c.to]} (was: ${RISK_WORDS[c.from]})`).join('; ');
+
 /**
  * The connection a description with the same short name would replace: its name, where it is now, and whether
  * the new address is another one (scheme, host or port). A key on file belongs to the address it was typed for.
@@ -153,6 +178,11 @@ connectorsRouter.post(
     // Which operations Sullam may use: reading by default; an administrator can also allow the ones that change things.
     const allow: string[] | null = Array.isArray(b.allow) ? b.allow.map(String) : null;
     for (const o of raw.operations) o.agent = allow ? allow.includes(o.id) : true;
+    // What the administrator set each operation to while connecting (accepting a suggestion is one of these),
+    // and "may only read": every operation that changes stays off.
+    const changes = applyRisk(raw.operations, riskChoices(b.risk));
+    if (b.readOnly === true) raw.read_only = true;
+    if (raw.read_only) for (const o of raw.operations) if (o.risk !== 'read') o.agent = false;
     if (b.authType && ['none', 'bearer', 'basic', 'header'].includes(b.authType)) raw.auth = { ...raw.auth, type: b.authType };
     const key = typeof b.key === 'string' ? b.key.trim() : '';
     const oldAuth = taken ? rawConnector(raw.id)?.auth : null;
@@ -181,7 +211,10 @@ connectorsRouter.post(
     registerConnectorTools();
     const reads = def.operations.filter((o) => o.agent && o.risk === 'read').length;
     const writes = def.operations.filter((o) => o.agent && o.risk !== 'read').length;
-    const may = `Sullam may use ${reads} ${reads === 1 ? 'operation that reads' : 'operations that read'} and ${writes} that ${writes === 1 ? 'changes' : 'change'} it, each under the trust rules.`;
+    const may =
+      `Sullam may use ${reads} ${reads === 1 ? 'operation that reads' : 'operations that read'} and ${writes} that ${writes === 1 ? 'changes' : 'change'} it, each under the trust rules.` +
+      (def.readOnly ? ' This connection may only read: every operation that changes is off.' : '') +
+      (changes.length ? ` Set by ${user.name}: ${changedText(changes)}.` : '');
     const newHost = new URL(def.baseUrl!).host;
     if (taken) {
       // A replaced connection: where it was, where it is now, and whether its key was typed again.
@@ -205,11 +238,29 @@ connectorsRouter.patch(
     if (!d || !raw || d.source !== 'user') throw new ConnectorError('Only a system connected from here can be changed from here.', 409);
     const b = await c.req.json().catch(() => ({}));
     const agent = b.agent && typeof b.agent === 'object' ? b.agent : {};
+    // What an operation is taken to do, as the administrator sets it; then "may only read".
+    const changes = applyRisk(raw.operations, riskChoices(b.risk));
+    const wasReadOnly = raw.read_only === true;
+    if (typeof b.readOnly === 'boolean') {
+      if (b.readOnly) raw.read_only = true;
+      else delete raw.read_only;
+    }
+    const readOnly = raw.read_only === true;
+    if (readOnly) {
+      const wants = raw.operations.filter((o: any) => o.risk !== 'read' && agent[o.id] === true);
+      if (wants.length) {
+        const names = wants.map(opName).join(', ');
+        throw new ConnectorError(`${d.name.en} may only read, so ${names} cannot be turned on. Lift “May only read” first, or mark the operation as one that reads.`, 409, `${d.name.ar || d.name.en} يقرأ فقط، لذا لا يمكن تشغيل ${names}. ارفع «يقرأ فقط» أولًا، أو علّم العملية بأنها تقرأ.`);
+      }
+    }
     for (const o of raw.operations) if (o.id in agent) o.agent = agent[o.id] === true;
+    if (readOnly) for (const o of raw.operations) if (o.risk !== 'read') o.agent = false;
     const def = upsertConnector(raw);
     registerConnectorTools();
     const user = c.get('user');
-    ledger({ actor: user.id, actorType: 'user', action: 'system.changed', subject: id, summary: `${user.name} changed which operations of ${def.name.en} Sullam may use.`, data: { connector: id, agent } });
+    if (changes.length) ledger({ actor: user.id, actorType: 'user', action: 'system.risk_changed', subject: id, summary: `${user.name} changed what ${changes.length === 1 ? 'an operation' : `${changes.length} operations`} of ${def.name.en} ${changes.length === 1 ? 'is' : 'are'} taken to do: ${changedText(changes)}.`, data: { connector: id, changes } });
+    const turned = readOnly !== wasReadOnly ? (readOnly ? ' It may only read now: every operation that changes is off.' : ' It may change things again; nothing was turned on by itself.') : '';
+    if (Object.keys(agent).length || turned) ledger({ actor: user.id, actorType: 'user', action: 'system.changed', subject: id, summary: `${user.name} changed which operations of ${def.name.en} Sullam may use.${turned}`, data: { connector: id, agent, readOnly } });
     return { connector: view(def) };
   }),
 );

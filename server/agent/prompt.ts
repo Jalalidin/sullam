@@ -19,10 +19,15 @@ const JOURNAL_CAP = 3_000;
 // ---- prompt -----------------------------------------------------------------------------------------
 /** A person's memory stays out of helpers' work and of work an outside agent handed over. */
 export const readsMemory = (rt: Runtime) => rt.job.origin !== 'a2a' && rt.job.origin !== 'mcp' && rt.job.origin !== 'helper';
+/**
+ * Work whose answer reaches other people (a workflow's step on a record, or one a later step passes on: the mandate's
+ * forOthers, set in routines/steps.ts) reads only the notes shared with everyone, never the person's own (#834).
+ */
+export const sharedMemoryOnly = (rt: Runtime) => !!rt.job.mandate?.forOthers;
 
 /** Memory's slower reading of the request, waited for once (it caps its own wait) before the instructions are written. */
 export async function prepareMemory(rt: Runtime) {
-  if (!memoryPrepare || !readsMemory(rt)) return;
+  if (!memoryPrepare || !readsMemory(rt) || sharedMemoryOnly(rt)) return;
   try {
     rt.memoryHint = await memoryPrepare(rt.user, rt.job.mandate?.goal || rt.job.prompt, rt.job.mandate?.agent?.id);
   } catch {
@@ -93,7 +98,7 @@ function splitMemory(block: string): { data: string; rules: string } {
 /** Memory's block for this job, read once when the job starts so the request stays identical from turn to turn. */
 function memoryOf(rt: Runtime): { data: string; rules: string } | null {
   if (!readsMemory(rt)) return null;
-  if (rt.memoryText === undefined) rt.memoryText = memoryResolver?.(rt.user, rt.job.mandate?.goal || rt.job.prompt, rt.job.mandate?.agent?.id, rt.memoryHint) || null;
+  if (rt.memoryText === undefined) rt.memoryText = memoryResolver?.(rt.user, rt.job.mandate?.goal || rt.job.prompt, rt.job.mandate?.agent?.id, rt.memoryHint, { sharedOnly: sharedMemoryOnly(rt), unattended: rt.job.origin === 'routine' }) || null;
   return rt.memoryText ? splitMemory(rt.memoryText) : null;
 }
 
