@@ -79,7 +79,7 @@
   "reply-limit-check": 14,
   "resident-check": 220,
   "route-access-check": 326,
-  "runner-check": 32,
+  "runner-check": 36,
   "screen-check": 70,
   "script-check": 20,
   "sealed-headers-check": 10,

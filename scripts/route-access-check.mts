@@ -503,8 +503,9 @@ for (const r of routes) {
     else if (res.status >= 200 && res.status < 300) {
       const ok = !!rule.okIf?.test(res);
       check(ok ? `B gets only their own answer from ${t.what}: ${key} → ${res.status} (${rule.okIf!.why})` : label, ok, extra);
-    } else if (rule.refusedAs && res.status === rule.refusedAs.status && rule.refusedAs.text.test(res.text)) {
-      check(`${label} (refused, with ${res.status} where 403 or 404 belongs)`, true);
+    } else if (rule.refusedAs && res.status === rule.refusedAs.status) {
+      const named = rule.refusedAs.text.test(res.text);
+      check(named ? `${label} (refused, with ${res.status} where 403 or 404 belongs)` : `${label} (${res.status}, but not the refusal this route is named for)`, named, extra);
     } else if (![401, 403, 404].includes(res.status)) {
       // Only a refusal counts (#570): a 400 or 415 for the body, a 409 or a redirect can come before the rule
       // that keeps B out is ever asked, so such an answer shows nothing about it. Give the rule a body that gets past.
