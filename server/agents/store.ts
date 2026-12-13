@@ -8,6 +8,7 @@
 import { registerMigration, all, get, run, now, uid, J, P } from '../db.ts';
 import { seal, unseal, type DataClass } from '../config.ts';
 import type { Risk } from '../policy.ts';
+import { openHeaders, sealHeaders, sealStoredHeaders } from '../sealed-headers.ts';
 
 registerMigration(
   '110_outside_agents',
@@ -20,6 +21,8 @@ CREATE TABLE outside_agents (
 );
 `,
 );
+// Header values carry keys: kept sealed like the token (#131).
+registerMigration('seal_headers_outside_agents', () => sealStoredHeaders('outside_agents'));
 
 export type AgentKind = 'acp' | 'a2a' | 'http' | 'openai-agent';
 export const AGENT_KINDS: AgentKind[] = ['acp', 'a2a', 'http', 'openai-agent'];
@@ -75,7 +78,7 @@ function toAgent(r: any): OutsideAgent {
     name: r.name,
     kind: r.kind,
     url: r.url || '',
-    headers: P(r.headers_json, {}) || {},
+    headers: openHeaders(r.headers_json, {}),
     config: P(r.config_json, {}) || {},
     enabled: !!r.enabled,
     residency: r.residency === 'on-premises' ? 'on-premises' : 'cloud',
@@ -127,7 +130,7 @@ export function saveAgent(a: AgentInput) {
   const id = prev?.id || a.id || uid('agt_');
   const sealed = a.token === undefined ? (prev?.token_sealed ?? null) : a.token ? seal(a.token) : null;
   const t = now();
-  const cols = [a.name, a.kind, a.url, sealed, J(a.headers), J(a.config), a.residency, a.maxClass, J(a.desks), J(a.roles), a.risk, a.askFirst ? 1 : 0, a.timeoutS, a.description];
+  const cols = [a.name, a.kind, a.url, sealed, sealHeaders(a.headers), J(a.config), a.residency, a.maxClass, J(a.desks), J(a.roles), a.risk, a.askFirst ? 1 : 0, a.timeoutS, a.description];
   if (prev) {
     run(
       'UPDATE outside_agents SET name=?, kind=?, url=?, token_sealed=?, headers_json=?, config_json=?, residency=?, max_class=?, desks_json=?, roles_json=?, risk=?, ask_first=?, timeout_s=?, description=?, enabled=?, updated_at=? WHERE id=?',

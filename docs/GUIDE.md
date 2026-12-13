@@ -554,8 +554,8 @@ same permission, data-class and approval checks.
   someone in the role or desk it names) can answer it, and only the person whose work it is
   answers its questions. An administrator sees that a card waits and for whom, not what it would
   do, and can stop the work.
-- API keys and client secrets are encrypted at rest. The browser only ever sees the last four
-  characters.
+- API keys, client secrets and custom header values are encrypted at rest. The browser only
+  ever sees the last four characters of a key, and only the names of headers.
 - The ledger is hash-chained, and auditors can verify it.
 - **Admin → Emergency stop** stops every agent from changing anything, at once. While it is on,
   Sullam reads only what it holds and what is on this computer (the Library, records, memory, earlier

@@ -298,6 +298,15 @@ let provider: http.Server | null = null;
   check('create-admin adds a platform admin cleared to the top', made.code === 0 && !!ops && JSON.parse(ops.roles_json).includes('admin') && ops.clearance === 'secret' && ops.source === 'local' && ops.name === 'Ops Person', { made, ops });
   const opsIn = await byPassword('ops@wadialnoor.example', tempPassword(made.out));
   check('…who signs in with the printed password and chooses their own', opsIn.status === 200 && opsIn.body?.mustChangePassword === true, opsIn.body);
+  // Until then, the session made with the temporary password reads who it is, chooses the new one, or signs out.
+  const onTemp = { cookie: opsIn.cookie };
+  const held = await call(onTemp, 'GET', '/api/threads');
+  const heldWrite = await call(onTemp, 'POST', '/api/chat', { prompt: 'Hello' });
+  check('…and until then the temporary password opens nothing else, saying why in both languages', held.status === 403 && heldWrite.status === 403 && held.body?.mustChangePassword === true && /new password first/.test(held.body?.error || '') && /كلمة مرور جديدة/.test(held.body?.error_ar || ''), { held, heldWrite: heldWrite.status });
+  check('…though it can read who it is', (await whoIs(onTemp)) === ops?.id);
+  const chose = await call(onTemp, 'POST', '/api/me/password', { current: tempPassword(made.out), next: 'harbour lantern seventeen walnut' });
+  const after = await call(onTemp, 'GET', '/api/threads');
+  check('…and choose a new password, after which the rest opens', chose.status === 200 && after.status === 200, { chose, after: after.status });
   check('…written to the ledger', JSON.parse(lines('identity.user.added', ops?.id).at(-1)?.data_json || '{}').source === 'cli');
   const taken = cli(['create-admin', emailOf(ADMIN)]);
   check('create-admin refuses an email someone has', taken.code === 1 && /already has this email/.test(taken.err), taken);

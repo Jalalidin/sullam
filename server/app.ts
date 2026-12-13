@@ -5,7 +5,7 @@ import { getCookie, setCookie } from 'hono/cookie';
 import { streamSSE } from 'hono/streaming';
 import { bodyLimit } from 'hono/body-limit';
 import { actStatus, loadUser, requireUser, destroySession, getUserById, onSessionsEnded, sameOriginWrites, stillFor, type AppEnv } from './auth.ts';
-import { registerSignIn, signInInfo, signInWays, workspaceKind } from './signin.ts';
+import { newPasswordFirst, registerSignIn, signInInfo, signInWays, workspaceKind } from './signin.ts';
 import { examples } from './workspace.ts';
 import { subscribe, topicAllowed, topicView, registerTopicGuard } from './events.ts';
 import { config, APP_VERSION } from './config.ts';
@@ -176,6 +176,8 @@ api.use('*', loadUser);
 api.use('*', phoneGate);
 // A change signed by the session cookie must come from Sullam's own pages (server/auth.ts).
 api.use('*', sameOriginWrites);
+// On a temporary password, choosing a new one comes first (server/signin.ts).
+api.use('*', newPasswordFirst);
 // JSON answers (library passages, ledger pages) shrink 5–10× on the wire; streams and files are left alone.
 api.use('*', compress({ contentTypeFilter: /^application\/json/ }));
 
