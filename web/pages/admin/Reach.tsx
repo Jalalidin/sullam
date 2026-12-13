@@ -7,7 +7,7 @@ import { useI18n } from '../../lib/i18n.tsx';
 import { Link } from '../../lib/router.tsx';
 import { useSession } from '../../lib/session.tsx';
 import { pushState, sendTest, turnOff, turnOn, type PushState } from '../../lib/push.ts';
-import { Icon, Loading, LoadError, Spinner, Switch, toast, toastError } from '../../ui/index.tsx';
+import { Icon, Loading, LoadError, Seg, Spinner, Switch, toast, toastError } from '../../ui/index.tsx';
 import { Head } from './shared.tsx';
 
 interface ReachState {
@@ -106,6 +106,8 @@ export function Reach() {
           </div>
         </section>
 
+        <Rules />
+
         <section className="card set-card">
           <ThisPhone phones={d.channels.phones || 0} onChange={() => void q.reload(true)} />
           <div className="set-row">
@@ -128,6 +130,107 @@ export function Reach() {
         </section>
       </div>
     </>
+  );
+}
+
+interface Rule {
+  id: string;
+  text: string;
+  effect: 'loud' | 'quiet';
+  night: boolean;
+  status: 'on' | 'proposed' | 'off';
+  why: string | null;
+  goalTitle: string | null;
+}
+type Sorting = 'on' | 'shadow' | 'off';
+
+/** The person's own rules for what reaches them, in their words (round 19), and whether sorting is on. */
+function Rules() {
+  const { t } = useI18n();
+  const q = useApi<{ rules: Rule[]; sorting: Sorting }>('resident/rules');
+  const [text, setText] = useState('');
+  const [effect, setEffect] = useState<'loud' | 'quiet'>('loud');
+  const [night, setNight] = useState(false);
+  const [busy, setBusy] = useState(false);
+  const act = async (fn: () => Promise<unknown>) => {
+    setBusy(true);
+    try {
+      await fn();
+      await q.reload(true);
+    } catch (e) {
+      toastError(e);
+    } finally {
+      setBusy(false);
+    }
+  };
+  const add = () =>
+    act(async () => {
+      await api('resident/rules', { body: { text, effect, night: effect === 'loud' && night } });
+      setText('');
+      setNight(false);
+    });
+  const d = q.data;
+  return (
+    <section className="card set-card">
+      <div className="set-row">
+        <div className="set-txt">
+          <b>{t('Sorting what your goals find', 'فرز ما تجده أهدافك')}</b>
+          <span>{t('Before work starts, each new thing gets a level: can’t wait, today, can wait, or set aside. Words like “urgent” in a message do not make it urgent.', 'قبل بدء العمل يأخذ كل جديد مستوى: لا يحتمل الانتظار، اليوم، يحتمل الانتظار، أو جانبًا. كلمات مثل «عاجل» في رسالة لا تجعلها عاجلة.')}</span>
+        </div>
+        {d && (
+          <Seg<Sorting>
+            options={[
+              { id: 'on', label: t('On', 'مفعّل') },
+              { id: 'shadow', label: t('Only note it', 'سجّل فقط') },
+              { id: 'off', label: t('Off', 'متوقف') },
+            ]}
+            value={d.sorting}
+            onChange={(v) => void act(() => api('resident/prefs', { method: 'PATCH', body: { sorting: v } }))}
+          />
+        )}
+      </div>
+      {d?.sorting === 'shadow' && <span className="tiny muted">{t('Everything is still worked on as before; the history says what sorting would have done.', 'يُعمل على كل شيء كما كان؛ ويذكر السجل ما كان الفرز سيفعله.')}</span>}
+      <div className="set-row">
+        <div className="set-txt">
+          <b>{t('Your rules', 'قواعدك')}</b>
+          <span>{t('In your own words. Only a rule marked “even at night” comes through quiet hours, and only for something with a time Sullam can check.', 'بكلماتك. لا تتجاوز ساعات الهدوء إلا قاعدة معلّمة «حتى ليلًا»، ولشيء له وقت يتحقق منه سُلّم فقط.')}</span>
+        </div>
+      </div>
+      {q.error && <LoadError error={q.error} onRetry={q.reload} />}
+      {d?.rules.map((r) => (
+        <div className="set-row" key={r.id}>
+          <Icon name={r.effect === 'loud' ? 'bell' : 'moon'} size={15} className="muted" />
+          <div className="set-txt">
+            <b dir="auto">{r.text}</b>
+            <span>
+              {r.effect === 'loud' ? t('Tell me more', 'أخبرني أكثر') : t('Tell me less', 'أخبرني أقل')}
+              {r.night ? t(' · even at night', ' · حتى ليلًا') : ''}
+              {r.goalTitle ? t(` · for ${r.goalTitle}`, ` · لـ ${r.goalTitle}`) : ''}
+              {r.status === 'proposed' ? t(' · offered, not in use until you apply it', ' · مقترحة، لا تُستعمل حتى تطبّقها') : ''}
+            </span>
+          </div>
+          {r.status === 'proposed' && (
+            <button className="btn sm primary" disabled={busy} onClick={() => void act(() => api(`resident/rules/${r.id}`, { method: 'PATCH', body: { status: 'on' } }))}>
+              {t('Apply', 'تطبيق')}
+            </button>
+          )}
+          <button className="btn sm ghost" disabled={busy} onClick={() => void act(() => api(`resident/rules/${r.id}`, { method: 'DELETE' }))}>
+            {r.status === 'proposed' ? t('Keep as is', 'أبقِ كما هو') : t('Remove', 'إزالة')}
+          </button>
+        </div>
+      ))}
+      <div className="set-row">
+        <input className="input" dir="auto" value={text} maxLength={300} onChange={(e) => setText(e.target.value)} placeholder={effect === 'loud' ? t('Mail from my director', 'بريد من مديري') : t('Newsletters and offers', 'النشرات والعروض')} aria-label={t('A new rule', 'قاعدة جديدة')} />
+        <select className="select" value={effect} onChange={(e) => setEffect(e.target.value as 'loud' | 'quiet')} aria-label={t('What it does', 'ما تفعله')}>
+          <option value="loud">{t('Tell me more', 'أخبرني أكثر')}</option>
+          <option value="quiet">{t('Tell me less', 'أخبرني أقل')}</option>
+        </select>
+        {effect === 'loud' && <Switch on={night} onChange={setNight} label={t('Even at night', 'حتى ليلًا')} />}
+        <button className="btn sm" disabled={busy || text.trim().length < 3} onClick={() => void add()}>
+          {t('Add', 'إضافة')}
+        </button>
+      </div>
+    </section>
   );
 }
 

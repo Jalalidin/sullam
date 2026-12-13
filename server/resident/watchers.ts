@@ -19,6 +19,8 @@ import { underPressure } from './upkeep.ts';
 import { tx } from '../db.ts';
 import * as E from './events.ts';
 import { onSettled } from './worker.ts';
+import { LEVEL_WORDS, RANK, ROUTE, sortItems, sortingFor } from './sort.ts';
+import type { Level } from './events.ts';
 
 // A run on what a watch found has ended: its items are marked worked, failed, or waiting again.
 onSettled((t) => {
@@ -149,27 +151,54 @@ export async function check(g: GoalRow): Promise<{ news: number; error?: string;
       R.saveWatchState(g.id, seen.state, null);
     });
     if (n) E.logDecision({ userId: g.user_id, kind: 'look', subject: g.id, decision: 'found', reason: `${n} new in ${seen.label}`, data: { count: n, label: seen.label } });
-    const r = offer(g, seen.label);
+    const r = await offer(g, seen.label);
     return { news: n, ...(r ? { ticket: r } : {}) };
   } finally {
     busy.delete(g.id);
   }
 }
 
-/** Asks for work on what a goal's watch found and nothing has yet. Refused, the items wait with the reason. */
-export function offer(g: GoalRow, label?: string): string | undefined {
+/** Asks for work on what a goal's watch found and nothing has yet. Refused, the items wait with the reason.
+ *  A goal that sorts first (sort.ts) has its new items sorted: with sorting on, only "now" and "today" start
+ *  work, "later" waits for the brief and "nothing" is set aside; in shadow, every item is worked as before and
+ *  the log says what sorting would have done. */
+export async function offer(g: GoalRow, label?: string): Promise<string | undefined> {
   const w = g.watch;
-  if (!w) return undefined;
+  if (!w || offering.has(g.id)) return undefined;
+  offering.add(g.id);
   try {
-    const items = E.waiting(g.id);
+    let items = E.waiting(g.id);
     if (!items.length) return undefined;
+    const mode = sortingFor(g);
+    if (mode !== 'off') {
+      const fresh = items.filter((e) => !e.sorted_at);
+      if (fresh.length) {
+        const sorted = await sortItems(g, fresh);
+        const at = new Date().toISOString();
+        for (const x of sorted) {
+          const route = mode === 'on' ? ROUTE[x.level] : `would be ${ROUTE[x.level]}`;
+          const status = mode === 'on' && x.level === 'later' ? 'later' : mode === 'on' && x.level === 'nothing' ? 'set_aside' : undefined;
+          E.setEvent(x.id, { level: x.level, why: x.why, facts: x.facts, sorted_at: at, route, night: x.night ? 1 : 0, ...(status ? { status } : {}) });
+          E.logDecision({ userId: g.user_id, kind: 'sort', subject: x.id, decision: mode === 'on' ? x.level : `would be ${x.level}`, reason: x.why, data: { goal: g.id, mode, floor: x.floor, night: x.night, form: x.form, facts: x.facts } });
+        }
+        items = E.waiting(g.id);
+      }
+      // With sorting on, only what was sorted starts work; the rest is sorted on the next offer.
+      if (mode === 'on') items = items.filter((e) => e.sorted_at).sort((a, b) => RANK[(b.level || 'today') as Level] - RANK[(a.level || 'today') as Level] || (a.first_seen < b.first_seen ? -1 : 1));
+      if (!items.length) return undefined;
+    }
     const take = items.slice(0, PER_TICKET);
     const more = items.length - take.length;
     const where = label || (w.kind === 'tool' ? w.label : w.sub) || (w.kind === 'folder' ? 'the folder' : 'the connection');
     const n = take.length;
     const why = w.kind === 'folder' ? `${n} new or changed file${n === 1 ? '' : 's'} in ${where}` : `${n} new item${n === 1 ? '' : 's'} in ${where}`;
-    const found = take.map((e) => e.text).join('\n') + (more > 0 ? `\n… and ${more} more, waiting for the next run` : '');
-    const r = submit({ userId: g.user_id, source: 'watch', goal: g, why, found });
+    // With sorting on, each line carries its level and why, for the worker to read.
+    const line = (e: E.EventRow) => (mode === 'on' && e.level && e.why ? `${e.text}\n  (${LEVEL_WORDS[e.level].en}: ${e.why})` : e.text);
+    const found = take.map(line).join('\n') + (more > 0 ? `\n… and ${more} more, waiting for the next run` : '');
+    const top = mode === 'on' ? take.reduce<Level>((m, e) => (RANK[(e.level || 'today') as Level] > RANK[m] ? ((e.level || 'today') as Level) : m), 'today') : null;
+    const night = mode === 'on' && take.some((e) => e.level === 'now' && !!e.night);
+    const mandate = { events: take.map((e) => e.id), ...(top === 'now' || top === 'today' ? { level: top } : {}), ...(night ? { night: true } : {}) };
+    const r = submit({ userId: g.user_id, source: 'watch', goal: g, why, found, extra: mandate });
     if ('ticket' in r) {
       E.queue(take.map((e) => e.id), r.ticket.id);
       return r.ticket.id;
@@ -177,9 +206,12 @@ export function offer(g: GoalRow, label?: string): string | undefined {
     if (E.hold(take.map((e) => e.id), r.skipped.en)) E.logDecision({ userId: g.user_id, kind: 'look', subject: g.id, decision: 'waiting', reason: r.skipped.en, data: { count: items.length } });
   } catch (e) {
     console.warn('[agent] offer', (e as Error).message);
+  } finally {
+    offering.delete(g.id);
   }
   return undefined;
 }
+const offering = new Set<string>();
 
 const due = (g: GoalRow, at: number) => {
   const st = R.watchState(g.id);
@@ -195,7 +227,7 @@ export async function tick(at = Date.now()) {
     if (!g.watch || R.isPaused(g.user_id)) continue;
     if (due(g, at)) await check(g);
     // Not due for a look, but items wait from before (paused, today's limit, a run still going): offer them.
-    else if (!busy.has(g.id) && !R.openTicketFor(g.id) && E.hasWaiting(g.id)) offer(g);
+    else if (!busy.has(g.id) && !R.openTicketFor(g.id) && E.hasWaiting(g.id)) await offer(g);
   }
 }
 

@@ -81,6 +81,7 @@ const EXACT: Record<string, Words> = {
 // The longest prefix wins, so "agent.goal." comes before "agent.".
 const FAMILY: [string, Words][] = [
   ['agent.goal.', { en: 'Goal', ar: 'هدف' }],
+  ['agent.rule.', { en: 'A rule for what reaches you', ar: 'قاعدة لما يصلك' }],
   ['agent.long.', { en: 'Long work', ar: 'عمل طويل' }],
   ['agent.ticket.', { en: 'Assistant task', ar: 'مهمة مساعد' }],
   ['agent.watchdog.loop', { en: 'Work stopped going round', ar: 'إيقاف عمل يدور في حلقة' }],

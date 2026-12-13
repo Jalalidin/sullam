@@ -32,6 +32,9 @@ export interface Prefs {
   maxAgents: number;
   /** ask: the assistant shows a card before it makes an agent. free: it makes one within the cap and says so, with Undo. */
   makeAgents: 'ask' | 'free';
+  /** Sorting what a watch finds before work starts (sort.ts): on, shadow (logged as "would be", delivery
+   *  unchanged) or off. Unset: shadow for people who had watches before round 19, on for everyone else. */
+  sorting?: 'on' | 'shadow' | 'off';
 }
 
 export const DEFAULTS: Prefs = {

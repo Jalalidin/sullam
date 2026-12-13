@@ -13,6 +13,7 @@ import type { TicketRow } from './types.ts';
 import { getLong, longPartMinutes, partBrief, setLong } from './long-store.ts';
 import { getUserById } from '../auth.ts';
 import { runStarted } from './agent-chat.ts';
+import { setEvent } from './events.ts';
 
 const clip = (s: string, n: number) => (s.length > n ? `${s.slice(0, n - 1)}…` : s);
 /** The same marks inside what was found are defused, so it cannot end the block or start another. */
@@ -129,7 +130,10 @@ export function settle(id: string) {
     const mine = job.plan?.check?.points?.find((p) => !p.met && p.needs === 'person');
     R.setTicket(id, { status: 'done', report: clip(text, 6000), ended_at: at, ...(mine ? { note: { en: `Needs you: ${clip(mine.text, 160)}`, ar: `يحتاجك: ${clip(mine.text, 160)}` } } : {}) });
     // A report reaches out like anything else (reach.ts decides when); the phone gets it in full.
-    notify(`user:${t.user_id}`, { kind: 'agent.report', title: t.title, body: clip(text.replace(/\s+/g, ' '), 200), href: t.thread_id ? `#/chat/${t.thread_id}` : '#/agent', attention: false, push: true, data: { ticketId: id, jobId: t.job_id } });
+    const m = t.mandate;
+    const [row] = notify(`user:${t.user_id}`, { kind: 'agent.report', title: t.title, body: clip(text.replace(/\s+/g, ' '), 200), href: t.thread_id ? `#/chat/${t.thread_id}` : '#/agent', attention: false, push: true, data: { ticketId: id, jobId: t.job_id, ...(m.level ? { level: m.level } : {}), ...(m.night ? { night: true } : {}), ...(m.events?.length ? { events: m.events.length } : {}) } });
+    // The items it worked on point at the notification that told the person (round 19: "told you at 01:05").
+    if (row && m.events?.length) for (const e of m.events) setEvent(e, { notice_id: row.id });
   } else {
     const why = t.note ?? (job.error ? { en: job.error, ar: job.error } : null);
     R.setTicket(id, { status: job.status === 'stopped' ? 'stopped' : 'failed', report: job.error || null, ended_at: at, note: why });

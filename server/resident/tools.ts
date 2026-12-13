@@ -6,7 +6,9 @@ import * as A from '../agent/store.ts';
 import { classRank, type DataClass } from '../config.ts';
 import { all } from '../db.ts';
 import { AgentError, addEntry, agentFor, closeEntry, getAgent, getEntry, listAgents } from './agents.ts';
-import { ticketForJob } from './store.ts';
+import { listGoals, ticketForJob } from './store.ts';
+import { record } from '../ledger.ts';
+import { addRule, readRule, RuleError } from './attention-rules.ts';
 import { insertReminder, ReminderError } from './notices.ts';
 import { offerReminder } from './notice.ts';
 import { briefItems, briefItemsFull } from './remind.ts';
@@ -250,6 +252,46 @@ export function registerResidentTools() {
         return { content: `Reminder set for ${l.date} ${l.time} (id ${r.id}).`, summary: `${text} · ${l.date} ${l.time}`, data: { id: r.id } };
       } catch (e) {
         if (e instanceof ReminderError) return { content: e.message, isError: true };
+        throw e;
+      }
+    },
+  });
+
+  registerTool({
+    name: 'set_attention_rule',
+    title: { en: 'Set a rule for what reaches you', ar: 'ضبط قاعدة لما يصلك' },
+    description:
+      'Keep one of the person\'s own rules for what reaches them from what their goals watch: "tell me at once about mail from my director" (loud), "tell me less about newsletters" (quiet). Use their words as they said them. night: true only when they said it may come through their quiet hours too ("even at night"). goal: a goal\'s name or id when the rule is for one goal only. Sorting reads the rules as written; the person sees and edits them under Settings → Reaching you.',
+    parameters: {
+      type: 'object',
+      properties: {
+        text: { type: 'string', description: 'The rule in the person\'s own words.' },
+        effect: { type: 'string', enum: ['loud', 'quiet'], description: 'loud: tell me more or at once. quiet: tell me less.' },
+        night: { type: 'boolean', description: 'Only for loud: it may come through quiet hours, when its time can be checked.' },
+        goal: { type: 'string', description: 'Optional: the goal it is for (name or id).' },
+      },
+      required: ['text', 'effect'],
+    },
+    risk: 'read',
+    source: 'core',
+    preview: (a) => `${a?.effect === 'quiet' ? 'Tell me less' : 'Tell me more'}: ${String(a?.text || '').slice(0, 70)}`,
+    handler: async (args, ctx) => {
+      const goals = listGoals(ctx.user.id);
+      const want = typeof args?.goal === 'string' ? args.goal.trim().toLowerCase() : '';
+      const goal = want ? goals.find((g) => g.id === args.goal || g.title.toLowerCase() === want) : undefined;
+      if (want && !goal) return { content: `No goal called "${args.goal}". The goals are: ${goals.map((g) => g.title).join(', ') || 'none'}.`, isError: true };
+      const r = readRule({ text: args?.text, effect: args?.effect, night: args?.night, goalId: goal?.id ?? null });
+      if (typeof r === 'string') return { content: r, isError: true };
+      // A rule is the person's. One that came from something read, or from work they did not start in a chat, is only offered.
+      const job = ctx.jobId ? A.getJob(ctx.jobId) : undefined;
+      const offered = !!readOutside(ctx.jobId) || job?.origin === 'agent';
+      try {
+        const rule = addRule({ userId: ctx.user.id, ...r, madeBy: offered ? 'work' : 'person', status: offered ? 'proposed' : 'on', why: offered ? 'Offered by work that read outside text or ran on its own' : null });
+        record({ actor: ctx.user.id, actorType: offered ? 'agent' : 'user', action: offered ? 'agent.rule.proposed' : 'agent.rule.added', subject: rule.id, jobId: ctx.jobId ?? undefined, summary: `${rule.effect === 'loud' ? 'Tell me more' : 'Tell me less'}: ${rule.text}` });
+        if (offered) return { content: `Offered, not set: "${rule.text}" waits under Settings → Reaching you until the person taps Apply. Tell them so.`, summary: `Offered: ${rule.text}`, data: { id: rule.id, status: rule.status } };
+        return { content: `Kept: "${rule.text}" (${rule.effect === 'loud' ? `tell me more${rule.night ? ', even at night' : ''}` : 'tell me less'}${goal ? `, for ${goal.title}` : ''}). It applies from the next thing a watch finds, on goals that sort first. The person can change it under Settings → Reaching you.`, summary: rule.text, data: { id: rule.id, status: rule.status } };
+      } catch (e) {
+        if (e instanceof RuleError) return { content: e.message, isError: true };
         throw e;
       }
     },

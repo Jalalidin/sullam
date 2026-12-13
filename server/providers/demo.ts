@@ -13,7 +13,7 @@ import { composeSystems, planSystems } from './demo-systems.ts';
 import { askedToRemember, noteFromSentence } from '../memory/phrases.ts';
 import { examples, isPersonal } from '../workspace.ts';
 import { isDemo } from '../demoFlag.ts';
-import { CHECK_HEAD, COMPACT_HEAD, MEETING_HEAD, REVIEW_HEAD, SUMMARY_HEAD } from '../agent/prompts.ts';
+import { CHECK_HEAD, COMPACT_HEAD, MEETING_HEAD, REVIEW_HEAD, SORT_HEAD, SUMMARY_HEAD } from '../agent/prompts.ts';
 import { getTool } from '../agent/tools.ts';
 import { cutText } from '../agent/text.ts';
 
@@ -637,6 +637,31 @@ async function* stream(out: string, signal?: AbortSignal): AsyncGenerator<Stream
 const block = (body: string, tag: string) => body.match(new RegExp(`<${tag}>\\n?([\\s\\S]*?)\\n?</${tag}>`))?.[1] ?? '';
 
 /** The offline model's check: every numbered point is judged met when the answer is not empty. */
+/**
+ * Sorting found items with no model (server/resident/sort.ts): an item that shares a word with one of the
+ * person's rules takes that rule; a loud rule makes it "now", a quiet one "later". A time of its own within
+ * 12 hours is "today"; mailing lists are "nothing"; the rest "later". Words in the item such as URGENT are
+ * read as content, as the instructions say. An item that asks for "[unreadable]" gets an answer that is not
+ * JSON, for the check that nothing is dropped then.
+ */
+function demoSort(body: string) {
+  if (/\[unreadable\]/.test(body)) return 'Here is how I would sort them: the first one looks important.';
+  const now = Date.parse(`${body.match(/^Now: \S+ (\d{4}-\d{2}-\d{2}) (\d{2}:\d{2})/m)?.slice(1, 3).join('T') || ''}`) || Date.now();
+  const rules = [...body.matchAll(/^\[(rule_[^\]]+)\] \((tell me more[^)]*|tell me less)\) (.+)$/gm)].map((m) => ({ id: m[1], loud: m[2].startsWith('tell me more'), words: m[3].toLowerCase().match(/[\p{L}\d]{4,}/gu) || [] }));
+  const items = [...body.matchAll(/<item id="([^"]+)"[^>]*due="([^"]+)"[^>]*>\n([\s\S]*?)\n<\/item>/g)].map((m) => {
+    const [, id, due, text] = m;
+    const low = text.toLowerCase();
+    const hit = rules.filter((r) => r.words.some((w) => low.includes(w)));
+    const loud = hit.find((r) => r.loud);
+    const quiet = hit.find((r) => !r.loud);
+    const left = due !== 'none' ? Date.parse(due) - now : NaN;
+    const level = loud ? 'now' : quiet ? 'later' : left >= -3_600_000 && left <= 12 * 3_600_000 ? 'today' : /newsletter|unsubscribe|offer|promotion|digest/.test(low) ? 'nothing' : 'later';
+    const why = loud ? 'It matches a rule of yours about what to tell you at once.' : quiet ? 'You asked to hear less about this.' : level === 'today' ? 'Its time is today.' : level === 'nothing' ? 'A mailing list, nothing to do.' : 'Worth a line in the next brief.';
+    return { id, level, why, deadline: due !== 'none' ? due : null, waiting: null, undoable: null, confidence: 0.6, rules: hit.map((r) => r.id) };
+  });
+  return JSON.stringify({ items });
+}
+
 function demoVerdict(body: string) {
   const n = block(body, 'points').split('\n').filter((l) => /^\d+\.\s/.test(l.trim())).length || 1;
   const answered = block(body, 'answer').trim().length > 0;
@@ -726,9 +751,9 @@ export const demoAdapter: ProviderAdapter = {
       const inputTokens = Math.round((req.messages.reduce((n, m) => n + text(m).length, 0) + (req.tools?.length ? JSON.stringify(req.tools).length : 0)) / 4);
       // Sullam's own housekeeping calls: the check before "done", the running summary of a long chat, meeting notes.
       const head = req.messages[0]?.role === 'system' ? text(req.messages[0]) : '';
-      if (head.startsWith(CHECK_HEAD) || head.startsWith(SUMMARY_HEAD) || head.startsWith(MEETING_HEAD) || head.startsWith(COMPACT_HEAD) || head.startsWith(REVIEW_HEAD)) {
+      if (head.startsWith(CHECK_HEAD) || head.startsWith(SUMMARY_HEAD) || head.startsWith(MEETING_HEAD) || head.startsWith(COMPACT_HEAD) || head.startsWith(REVIEW_HEAD) || head.startsWith(SORT_HEAD)) {
         const body = text(req.messages[req.messages.length - 1]);
-        const out = head.startsWith(REVIEW_HEAD) ? demoReview() : head.startsWith(CHECK_HEAD) ? demoVerdict(body) : head.startsWith(MEETING_HEAD) ? demoNotes(body) : head.startsWith(COMPACT_HEAD) ? demoCompact(body) : demoSummary(body);
+        const out = head.startsWith(SORT_HEAD) ? demoSort(body) : head.startsWith(REVIEW_HEAD) ? demoReview() : head.startsWith(CHECK_HEAD) ? demoVerdict(body) : head.startsWith(MEETING_HEAD) ? demoNotes(body) : head.startsWith(COMPACT_HEAD) ? demoCompact(body) : demoSummary(body);
         if (!(yield* stream(out, req.signal))) return;
         yield { type: 'usage', inputTokens, outputTokens: Math.round(out.length / 4) };
         yield { type: 'done', stopReason: 'stop' };

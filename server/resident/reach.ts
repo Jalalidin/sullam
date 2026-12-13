@@ -3,7 +3,8 @@
 //   1. nothing reaches out during their quiet hours, except what they asked for themself a moment ago;
 //      the rest waits, and when quiet hours end the waiting items go out (three or fewer one by one,
 //      more than that as one summary; approvals and questions always one by one);
-//   2. what needs their OK or their answer always reaches out outside quiet hours;
+//   2. what needs their OK or their answer, and work on what sorting found can't wait (sort.ts), always
+//      reaches out outside quiet hours;
 //   3. everything else (reports, reminders, the morning brief, failures) stops after the day's number.
 // server/notify.ts asks this rule for every notification (setReachRule); the channels register there.
 import { getUserById } from '../auth.ts';
@@ -52,7 +53,7 @@ export function awakeDeadline(p: Prefs, from: Date, hours: number): Date {
 
 // ---- the rule ---------------------------------------------------------------------------------------
 /** Why a notification went, waited or stayed in the bell. Kept on the notification (push_reason). */
-export type ReachReason = 'unwanted' | 'quiet' | 'asked' | 'needs' | 'within' | 'cap' | 'read' | 'summary' | 'gone' | 'after_quiet';
+export type ReachReason = 'unwanted' | 'quiet' | 'asked' | 'needs' | 'level' | 'within' | 'cap' | 'read' | 'summary' | 'gone' | 'after_quiet';
 /** The rule, with its reason. */
 export function judge(userId: string, n: NotifyInput, wants: boolean, at = new Date()): { reach: Reach; reason: ReachReason } {
   if (!wants) return { reach: 'silent', reason: 'unwanted' };
@@ -60,6 +61,9 @@ export function judge(userId: string, n: NotifyInput, wants: boolean, at = new D
   if (inQuiet(p, at) && !n.asked) return { reach: 'hold', reason: 'quiet' };
   if (n.asked) return { reach: 'now', reason: 'asked' };
   if (NEEDS.has(n.kind)) return { reach: 'now', reason: 'needs' };
+  // Work on something sorting found can't wait (a rule of the person's, or a checked time within hours):
+  // it is not held back by the day's number.
+  if (n.data?.level === 'now') return { reach: 'now', reason: 'level' };
   return takePush(userId, at) ? { reach: 'now', reason: 'within' } : { reach: 'silent', reason: 'cap' };
 }
 export function decide(userId: string, n: NotifyInput, wants: boolean, at = new Date()): Reach {

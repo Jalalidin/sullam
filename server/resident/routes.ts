@@ -28,8 +28,10 @@ import { LongError, resumeLong, startLong, stopLong, LONG_AT_ONCE } from './long
 import { getLong, listLong, longPartMinutes } from './long-store.ts';
 import { LONG_MAX_HOURS, MISSION_MAX_HOURS, OPEN_TICKET, type LongRow } from './types.ts';
 import { termsLines } from '../agent/missions.ts';
-import { all as dbAll } from '../db.ts';
+import { all as dbAll, run } from '../db.ts';
 import { ALWAYS_AFTER, backgroundOptions, getPrefs, setPrefs, type Prefs } from './prefs.ts';
+import { addRule, getRule, listRules, readRule, RuleError, setRule, type RuleRow } from './attention-rules.ts';
+import { sortingMode } from './sort.ts';
 import { concernsFor, noticeConcerns, setUpkeepPrefs, storageView, trimSteps } from './upkeep.ts';
 import { can } from '../policy.ts';
 import { reachToday } from './reach.ts';
@@ -152,6 +154,7 @@ function readGoal(b: any, userId: string, partial: boolean) {
   }
   if (b.maxMinutes !== undefined) out.maxMinutes = Math.min(120, Math.max(2, Math.round(Number(b.maxMinutes)) || 20));
   if (b.quiet !== undefined) out.quiet = !!b.quiet;
+  if (b.sorted !== undefined) out.sorted = !!b.sorted;
   return out;
 }
 
@@ -160,7 +163,7 @@ residentRouter.post('/goals', async (c) => {
   if (R.listGoals(u.id).length >= 40) return c.json({ error: 'You have 40 goals. Archive one first.' }, 400);
   const g = readGoal(await body(c), u.id, false);
   if (typeof g === 'string') return c.json({ error: g }, 400);
-  const goal = R.insertGoal({ userId: u.id, agentId: g.agentId ?? null, title: g.title, brief: g.brief, when: g.when, watch: g.watch ?? null, tools: g.tools ?? null, maxMinutes: g.maxMinutes, quiet: g.quiet });
+  const goal = R.insertGoal({ userId: u.id, agentId: g.agentId ?? null, title: g.title, brief: g.brief, when: g.when, watch: g.watch ?? null, tools: g.tools ?? null, maxMinutes: g.maxMinutes, quiet: g.quiet, sorted: g.sorted });
   record({ actor: u.id, actorType: 'user', action: 'agent.goal.created', subject: goal.id, summary: `Gave the agent a goal: ${goal.title}` });
   syncSchedules();
   if (goal.watch) void check(goal); // the first look notes what is there now
@@ -520,6 +523,10 @@ residentRouter.patch('/prefs', async (c) => {
     if (b.makeAgents !== 'ask' && b.makeAgents !== 'free') return c.json({ error: 'Choose ask or free.' }, 400);
     p.makeAgents = b.makeAgents;
   }
+  if (b.sorting !== undefined) {
+    if (!['on', 'shadow', 'off'].includes(b.sorting)) return c.json({ error: 'Sorting is on, shadow or off.' }, 400);
+    p.sorting = b.sorting;
+  }
   if (b.brief !== undefined) {
     const v = { ...getPrefs(u.id).brief, ...(b.brief || {}) };
     if (!HHMM.test(v.at)) return c.json({ error: 'The brief needs a time like 07:30.' }, 400);
@@ -528,6 +535,52 @@ residentRouter.patch('/prefs', async (c) => {
   const prefs = setPrefs(u.id, p);
   record({ actor: u.id, actorType: 'user', action: 'agent.prefs.changed', summary: 'Changed what the agent notices and how it reminds', data: { fields: Object.keys(p) } });
   return c.json({ prefs, target: targetFor(u.id), targets: targets(u.id), background: backgroundOptions(u.id), alwaysAfter: ALWAYS_AFTER });
+});
+
+// ---- the person's rules for what reaches them (round 19) ------------------------------------------------
+const ruleView = (r: RuleRow) => ({ ...r, goalTitle: r.goal_id ? R.getGoal(r.goal_id)?.title ?? null : null });
+residentRouter.get('/rules', (c) => {
+  const u = c.get('user');
+  return c.json({ rules: listRules(u.id).map(ruleView), sorting: sortingMode(u.id), sortingSet: getPrefs(u.id).sorting ?? null });
+});
+residentRouter.post('/rules', async (c) => {
+  const u = c.get('user');
+  const r = readRule(await body(c));
+  if (typeof r === 'string') return c.json({ error: r }, 400);
+  if (r.goalId && R.getGoal(r.goalId)?.user_id !== u.id) return c.json({ error: 'Pick one of your goals' }, 400);
+  try {
+    const rule = addRule({ userId: u.id, ...r });
+    record({ actor: u.id, actorType: 'user', action: 'agent.rule.added', subject: rule.id, summary: `${rule.effect === 'loud' ? 'Tell me more' : 'Tell me less'}: ${rule.text}` });
+    return c.json({ rule: ruleView(rule) });
+  } catch (e) {
+    if (e instanceof RuleError) return c.json({ error: e.message }, 400);
+    throw e;
+  }
+});
+residentRouter.patch('/rules/:id', async (c) => {
+  const u = c.get('user');
+  const r0 = getRule(c.req.param('id'));
+  if (!r0 || r0.user_id !== u.id) return c.json({ error: 'Rule not found' }, 404);
+  const b = await body(c);
+  const merged = readRule({ text: b.text ?? r0.text, effect: b.effect ?? r0.effect, night: b.night ?? r0.night, goalId: b.goalId !== undefined ? b.goalId : r0.goal_id });
+  if (typeof merged === 'string') return c.json({ error: merged }, 400);
+  if (merged.goalId && R.getGoal(merged.goalId)?.user_id !== u.id) return c.json({ error: 'Pick one of your goals' }, 400);
+  if (b.status !== undefined && !['on', 'off'].includes(b.status)) return c.json({ error: 'status must be on or off' }, 400);
+  // Applying a proposal is the person's tap: it becomes their rule.
+  const applied = r0.status === 'proposed' && b.status === 'on';
+  const rule = setRule(r0.id, { text: merged.text, effect: merged.effect, night: merged.night, goal_id: merged.goalId, ...(b.status ? { status: b.status } : {}) })!;
+  if (applied) run("UPDATE resident_rules SET made_by = 'person' WHERE id = ? AND made_by = 'work'", rule.id);
+  record({ actor: u.id, actorType: 'user', action: applied ? 'agent.rule.applied' : 'agent.rule.changed', subject: rule.id, summary: `${applied ? 'Applied' : 'Changed'} the rule: ${rule.text}${b.status === 'off' ? ' (off)' : ''}` });
+  return c.json({ rule: ruleView(getRule(rule.id)!) });
+});
+residentRouter.delete('/rules/:id', (c) => {
+  const u = c.get('user');
+  const r0 = getRule(c.req.param('id'));
+  if (!r0 || r0.user_id !== u.id) return c.json({ error: 'Rule not found' }, 404);
+  // Kept as off, so the history can still say which rule decided something.
+  setRule(r0.id, { status: 'off' });
+  record({ actor: u.id, actorType: 'user', action: 'agent.rule.removed', subject: r0.id, summary: `Removed the rule: ${r0.text}` });
+  return c.json({ ok: true });
 });
 
 // ---- reminders -----------------------------------------------------------------------------------------

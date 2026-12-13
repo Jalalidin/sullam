@@ -412,11 +412,12 @@ let approveTicket: any;
 }
 
 // 8. Watchers: a folder and a reading tool. The first look notes what is there; the next finds what is new.
+// These goals work on every item, as goals made before round 19 do; sorting first is attention-check's.
 {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'sullam-resident-folder-'));
   fs.writeFileSync(path.join(dir, 'old.txt'), 'already here');
   const grant = addGrant(ME, dir, 'Reports');
-  const gf = R.getGoal((await goal({ title: 'New reports', brief: 'Tell me about new reports [R:quiet]', when: { kind: 'watch' }, watch: { kind: 'folder', grantId: grant.id } })).id)!;
+  const gf = R.getGoal((await goal({ title: 'New reports', brief: 'Tell me about new reports [R:quiet]', when: { kind: 'watch' }, watch: { kind: 'folder', grantId: grant.id }, sorted: false })).id)!;
   await until(() => R.watchState(gf.id), 'the first look');
   check('the first look finds nothing new', !R.openTicketFor(gf.id) && !R.lastTicketFor(gf.id));
   fs.writeFileSync(path.join(dir, 'march.txt'), 'new report');
@@ -432,7 +433,7 @@ let approveTicket: any;
   check('the inbox is offered as mail to watch, the folder as a folder', src.tools.some((t: any) => t.name === 'res_inbox' && t.kind === 'mail') && src.folders.some((f: any) => f.id === grant.id), src);
   const writeWatch = await raw(ME, 'POST', '/api/resident/goals', { title: 'x', brief: 'x', when: { kind: 'watch' }, watch: { kind: 'tool', tool: 'res_write' } });
   check('a tool that changes things cannot be watched', writeWatch.status === 400, writeWatch);
-  const gm = R.getGoal((await goal({ title: 'Inbox', brief: 'Tell me what needs a reply [R:quiet]', when: { kind: 'watch' }, watch: { kind: 'tool', tool: 'res_inbox', label: 'Inbox' } })).id)!;
+  const gm = R.getGoal((await goal({ title: 'Inbox', brief: 'Tell me what needs a reply [R:quiet]', when: { kind: 'watch' }, watch: { kind: 'tool', tool: 'res_inbox', label: 'Inbox' }, sorted: false })).id)!;
   await until(() => R.watchState(gm.id), 'the first look');
   inbox = [...inbox, 'From the director: please review the budget by Sunday'];
   const m = await look(gm);

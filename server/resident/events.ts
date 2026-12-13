@@ -16,7 +16,7 @@ CREATE TABLE resident_events (
   id TEXT PRIMARY KEY, user_id TEXT NOT NULL, goal_id TEXT NOT NULL, source TEXT NOT NULL, key TEXT NOT NULL,
   text TEXT NOT NULL, first_seen TEXT NOT NULL, last_seen TEXT NOT NULL, count INTEGER NOT NULL DEFAULT 1,
   status TEXT NOT NULL DEFAULT 'waiting', wait_reason TEXT, level TEXT, why TEXT, route TEXT, facts_json TEXT,
-  ticket_id TEXT, notice_id TEXT, outcome TEXT, outcome_at TEXT, sorted_at TEXT,
+  ticket_id TEXT, notice_id TEXT, outcome TEXT, outcome_at TEXT, sorted_at TEXT, night INTEGER NOT NULL DEFAULT 0,
   UNIQUE (goal_id, key)
 );
 CREATE INDEX resident_events_goal ON resident_events(goal_id, status);
@@ -57,11 +57,13 @@ export interface EventRow {
   outcome: string | null;
   outcome_at: string | null;
   sorted_at: string | null;
+  /** Sorting found it under a loud rule of the person's marked "even at night", with a checked time. */
+  night: number;
 }
 const row = (r: any): EventRow => ({ ...r, facts: r.facts_json ? JSON.parse(r.facts_json) : null });
 
 /** Something a watch found. Seen again (the same key for the same goal: a file that changed again): one
- *  row, its count raised, waiting again. The watch's own "seen" state decides what is new; this keeps it. */
+ *  row, its count raised, waiting again and sorted again. The watch's own "seen" state decides what is new. */
 export function found(e: { userId: string; goalId: string; source: string; key: string; text: string; at?: string }) {
   const at = e.at ?? now();
   const text = e.text.slice(0, 2000);
@@ -69,7 +71,7 @@ export function found(e: { userId: string; goalId: string; source: string; key: 
     `INSERT INTO resident_events (id, user_id, goal_id, source, key, text, first_seen, last_seen, count, status)
      VALUES (?,?,?,?,?,?,?,?,1,'waiting')
      ON CONFLICT(goal_id, key) DO UPDATE SET
-       count = count + 1, last_seen = excluded.last_seen, status = 'waiting', text = excluded.text`,
+       count = count + 1, last_seen = excluded.last_seen, status = 'waiting', text = excluded.text, sorted_at = NULL, night = 0`,
     uid('ev_'),
     e.userId,
     e.goalId,
@@ -119,7 +121,7 @@ export function hold(ids: string[], reason: string): boolean {
 export function settleTicket(t: { id: string; goal_id: string | null }) {
   if (t.goal_id) reconcile(t.goal_id);
 }
-export function setEvent(id: string, p: Partial<Pick<EventRow, 'status' | 'level' | 'why' | 'route' | 'facts' | 'notice_id' | 'outcome' | 'outcome_at' | 'sorted_at' | 'ticket_id' | 'wait_reason'>>) {
+export function setEvent(id: string, p: Partial<Pick<EventRow, 'status' | 'level' | 'why' | 'route' | 'facts' | 'notice_id' | 'outcome' | 'outcome_at' | 'sorted_at' | 'ticket_id' | 'wait_reason' | 'night'>>) {
   const cols = Object.keys(p).map((k) => (k === 'facts' ? 'facts_json' : k));
   if (!cols.length) return;
   const vals = Object.entries(p).map(([k, v]) => (k === 'facts' ? J(v) : v ?? null));
