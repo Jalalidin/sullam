@@ -564,9 +564,11 @@ same permission, data-class and approval checks.
 - API keys, client secrets and custom header values are encrypted at rest. The browser only
   ever sees the last four characters of a key, and only the names of headers.
 - The ledger is hash-chained, and auditors can verify it. An entry about something above a reader's
-  clearance (a Secret document, a file or page from Confidential work, the start of a Secret question)
-  shows them who did it, when, its kind and its class, and nothing it names; the same holds in its
-  CSV export and as entries arrive live. Someone cleared to it sees it in full.
+  clearance (a Secret document, a Confidential record, a file or page from Confidential work, the
+  start of a Secret question) shows them who did it, when, its kind and its class, and nothing it
+  names; the same holds in its CSV export and as entries arrive live. Someone cleared to it sees it in
+  full. A change to a record is written with the fields that changed, never what was typed into them;
+  the record's own history keeps the values.
 - **Admin → Emergency stop** stops every agent from changing anything, at once. While it is on,
   Sullam reads only what it holds and what is on this computer (the Library, records, memory, earlier
   chats, shared folders, the person's own apps on this Mac); the web, Sullam's browser, connected apps,
