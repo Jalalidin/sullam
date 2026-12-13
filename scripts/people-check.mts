@@ -655,4 +655,52 @@ const has = (u: { id: string }) => ({
   check('someone else is still signed in', me.status === 200 && me.body?.user?.id === 'u_noura', me.status);
 }
 
+// ---- nobody raises their own access, and the others hear of every change ----------------------------------
+{
+  const sessionFor = (id: string) => {
+    const sid = uid('s_');
+    run('INSERT INTO sessions (id, user_id, created_at, expires_at, via) VALUES (?,?,?,?,?)', sid, id, now(), new Date(Date.now() + 3600_000).toISOString(), 'password');
+    return `sullam_session=${sid}`;
+  };
+  const as = async (id: string, method: string, path: string, body?: any) => {
+    const r = await k.app.fetch(new Request('http://x' + path, { method, headers: { cookie: sessionFor(id), 'content-type': 'application/json' }, body: body === undefined ? undefined : JSON.stringify(body) }));
+    return { status: r.status, body: (await r.json().catch(() => null)) as any };
+  };
+  const made: string[] = [];
+  const person = (name: string, roles: string[], clearance: string) => {
+    const u = upsertUser({ name, email: `${uid('p')}@example.org`, roles, groups: [], clearance: clearance as any, source: 'local' });
+    made.push(u.id);
+    return u;
+  };
+  const rolesOf = (id: string) => getUserById(id)!.roles.slice().sort();
+  const told = (id: string, like: string) => all<any>('SELECT title FROM notifications WHERE user_id = ? AND title LIKE ?', id, like).length;
+
+  const sec = person('Shamma Example', ['security_admin'], 'confidential');
+  const self = await as(sec.id, 'PATCH', `/api/admin/users/${sec.id}`, { roles: ['security_admin', 'director', 'desk_owner'] });
+  check('a security administrator cannot give themselves approval roles: 403, in English and Arabic', self.status === 403 && !!self.body?.error_ar && JSON.stringify(rolesOf(sec.id)) === '["security_admin"]', { self, roles: rolesOf(sec.id) });
+  const swap = await as(sec.id, 'PATCH', `/api/admin/users/${sec.id}`, { roles: ['director'] });
+  check('…nor swap their role for one', swap.status === 403 && JSON.stringify(rolesOf(sec.id)) === '["security_admin"]', swap.status);
+
+  const top = person('Yousef Example', ['admin', 'auditor'], 'secret');
+  const more = await as(top.id, 'PATCH', `/api/admin/users/${top.id}`, { roles: ['admin', 'auditor', 'director'] });
+  check('a platform admin cannot add a role to themselves either', more.status === 403 && !rolesOf(top.id).includes('director'), more.status);
+  const less = await as(top.id, 'PATCH', `/api/admin/users/${top.id}`, { roles: ['admin'] });
+  const lower = await as(top.id, 'PATCH', `/api/admin/users/${top.id}`, { clearance: 'confidential' });
+  check('…and can still lower their own roles and clearance', less.status === 200 && JSON.stringify(rolesOf(top.id)) === '["admin"]' && lower.status === 200 && getUserById(top.id)!.clearance === 'confidential', { less: less.status, lower: lower.status });
+
+  const officer = person('Rawda Example', ['officer'], 'internal');
+  const before = told('u_aisha', `%changed Rawda Example's access%`);
+  const grant = await as(sec.id, 'PATCH', `/api/admin/users/${officer.id}`, { roles: ['officer', 'section_head'] });
+  check('granting a role to someone else still works', grant.status === 200 && rolesOf(officer.id).includes('section_head'), grant.status);
+  check('…and every other administrator and security administrator hears of it, not the one who did it', told('u_aisha', `%changed Rawda Example's access%`) === before + 1 && told(top.id, `%changed Rawda Example's access%`) === 1 && told(sec.id, `%changed Rawda Example's access%`) === 0, { aisha: told('u_aisha', '%Rawda%'), top: told(top.id, '%Rawda%'), sec: told(sec.id, '%Rawda%') });
+  const add = await as(sec.id, 'POST', '/api/admin/users', { name: 'Mahra Example', email: `${uid('m')}@example.org`, roles: ['director'], clearance: 'internal', password: 'copper kettle river lantern 2026' });
+  if (add.body?.user?.id) made.push(add.body.user.id);
+  check('a person added is told to the others too', add.status === 200 && told('u_aisha', '%added Mahra Example%') === 1 && told(sec.id, '%added Mahra Example%') === 0, { add: add.status, aisha: told('u_aisha', '%Mahra%') });
+
+  for (const id of made) {
+    run("UPDATE users SET source = 'removed', roles_json = '[]' WHERE id = ?", id);
+    run('DELETE FROM sessions WHERE user_id = ?', id);
+  }
+}
+
 k.done('people-check');
