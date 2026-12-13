@@ -4,7 +4,7 @@ import type { Context, MiddlewareHandler } from 'hono';
 import { getCookie, setCookie, deleteCookie } from 'hono/cookie';
 import crypto from 'node:crypto';
 import { config, isLoopbackName, DATA_CLASSES, type DataClass } from './config.ts';
-import { all, get, run, now, uid, hydrate, J, getSetting, setSetting, registerMigration } from './db.ts';
+import { db, all, get, run, now, uid, hydrate, J, getSetting, setSetting, registerMigration } from './db.ts';
 import { can, type User } from './policy.ts';
 
 // door: how the request reached the desktop app's server (see server/phone/door.ts); unset on a team server.
@@ -58,6 +58,19 @@ registerMigration('320_api_token_expiry', 'ALTER TABLE api_tokens ADD COLUMN exp
 export const tokenLive = (t: { expires_at?: string | null }) => !t.expires_at || t.expires_at > now();
 /** When this server started: a temporary token made before it belongs to work that cannot still be running. */
 const STARTED_AT = now();
+
+/**
+ * What the database keeps of a session: a hash of the cookie's value, as for API tokens. The database, or a backup
+ * of it, holds nothing that works as a cookie. Everything on the server (the request's session, a live stream's,
+ * single sign-on's link) uses this key; only the cookie carries the value itself.
+ */
+export const sessionKey = (raw: string) => crypto.createHash('sha256').update(raw).digest('hex');
+// Sessions made before were hashed where they stand, so nobody is signed out by the change.
+db.function('sullam_session_key', { deterministic: true }, (raw) => sessionKey(String(raw)));
+registerMigration(
+  '319_sessions_hashed',
+  'UPDATE sessions SET id = sullam_session_key(id);',
+);
 
 /** False for a person who was removed or is switched off. */
 export const isActive = (row: { source?: string | null; disabled_at?: string | null } | null | undefined) => !!row && row.source !== 'removed' && !row.disabled_at;
@@ -150,12 +163,13 @@ function warnSecureOverHttp(c: Context) {
 export function createSession(c: Context, userId: string, via = 'demo', deviceId?: string) {
   // Every way in checks first and says why in its own words; this is the last guard, for a way in that forgot.
   if (!getActiveUser(userId)) throw new Error('This account cannot sign in.');
-  const id = crypto.randomBytes(24).toString('base64url');
+  const raw = crypto.randomBytes(24).toString('base64url');
+  const id = sessionKey(raw);
   const phone = c.get('door') === 'phone';
   const seconds = phone ? PHONE_SESSION_HOURS * 3600 : 7 * 24 * 3600;
   if (HTTPS) hostSince();
   run('INSERT INTO sessions (id, user_id, created_at, expires_at, via, device_id) VALUES (?,?,?,?,?,?)', id, userId, now(), new Date(Date.now() + seconds * 1000).toISOString(), via, deviceId ?? null);
-  putSessionCookie(c, id, seconds, phone);
+  putSessionCookie(c, raw, seconds, phone);
   markSeen(userId);
   return id;
 }
@@ -262,7 +276,8 @@ export function pruneSessions() {
 
 export function destroySession(c: Context) {
   // loadUser has read the session, under the old name too when it carried that over on this request.
-  const id = c.get('session') ?? getCookie(c, COOKIE);
+  const raw = getCookie(c, COOKIE);
+  const id = c.get('session') ?? (raw ? sessionKey(raw) : undefined);
   if (id) run('DELETE FROM sessions WHERE id = ?', id);
   deleteCookie(c, COOKIE, { path: '/', secure: HTTPS });
   if (COOKIE !== OLD_COOKIE) deleteCookie(c, OLD_COOKIE, { path: '/' });
@@ -322,7 +337,7 @@ export const loadUser: MiddlewareHandler<AppEnv> = async (c, next) => {
   const door = c.get('door');
   let user: User | undefined;
   if (sid) {
-    const s = get<any>('SELECT * FROM sessions WHERE id = ?', sid);
+    const s = get<any>('SELECT * FROM sessions WHERE id = ?', sessionKey(sid));
     // A session stays on the door it was made at: a phone's is useless on this computer and the
     // other way round. Revoking a phone deletes its sessions, so the next request is already refused.
     const fits = door === 'phone' ? !!s?.device_id : door === 'local' ? !s?.device_id : true;
@@ -333,7 +348,7 @@ export const loadUser: MiddlewareHandler<AppEnv> = async (c, next) => {
         deleteCookie(c, OLD_COOKIE, { path: '/' });
       }
       user = getActiveUser(s.user_id);
-      c.set('session', sid);
+      c.set('session', s.id);
       if (s.device_id) c.set('device', s.device_id);
       if (user && !NOT_USE.has(c.req.path)) markSeen(user.id);
     }

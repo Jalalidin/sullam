@@ -50,6 +50,9 @@ function changed(actor: string, action: string, subject: string, summary: string
 
 const ON_THIS_COMPUTER = 'Runs on this computer';
 
+/** A server's tools by every name a grant may be stored under: their names before and after a change, and their identity. */
+const serverGrants = (prev: McpServer, saved: McpServer) => [...prev.tools, ...saved.tools].flatMap((t) => [localToolName(prev, t.name), localToolName(saved, t.name), grantFor(saved, t.name)]);
+
 /** Never sends tokens, header values or environment values to the browser. */
 function serverView(s: McpServer) {
   const local = s.transport === 'stdio';
@@ -266,11 +269,14 @@ export function integrationRoutes() {
       // A risk raised takes away the "Always allow" people gave its tools at the lower one (#434): they are
       // asked again, and a tool now rated "sends outside" asks every time.
       const raised = RISKS.indexOf(saved.riskDefault || 'external') > RISKS.indexOf(prev.riskDefault || 'external');
-      const people = raised ? dropGrantsFor([...prev.tools, ...saved.tools].flatMap((t) => [localToolName(prev, t.name), localToolName(saved, t.name), grantFor(saved, t.name)])) : [];
+      // A new address (or program, for a connector on this computer) is another server (#130): what people
+      // allowed on the old one does not carry over. A new name is the same server, and keeps it.
+      const moved = prev.transport === 'stdio' ? prev.command !== saved.command || JSON.stringify(prev.args || []) !== JSON.stringify(saved.args || []) : prev.url !== saved.url;
+      const people = raised || moved ? dropGrantsFor(serverGrants(prev, saved), grantFor(saved, '')) : [];
       refreshServer(saved.id);
       const gone = people.length ? ` Took back "Always allow" on its tools from ${people.length} ${people.length === 1 ? 'person' : 'people'}.` : '';
       const cleared = saved.maxClass !== prev.maxClass ? ` (cleared for ${prev.maxClass} → ${saved.maxClass})` : '';
-      changed(c.get('user').id, 'integrations.mcp_server.updated', saved.id, `Updated ${saved.transport === 'stdio' ? 'connector' : 'outside MCP server'} ${saved.name}${s.token ? ' (new token)' : ''}${raised ? ` (risk ${prev.riskDefault} → ${saved.riskDefault})` : ''}${cleared}.${gone}`, { url: saved.url || undefined, command: saved.transport === 'stdio' ? serverView(saved).command : undefined, env: saved.envNames, riskDefault: saved.riskDefault, ...(raised ? { riskBefore: prev.riskDefault, grantsTakenFrom: people.length } : {}) });
+      changed(c.get('user').id, 'integrations.mcp_server.updated', saved.id, `Updated ${saved.transport === 'stdio' ? 'connector' : 'outside MCP server'} ${saved.name}${s.token ? ' (new token)' : ''}${moved ? ` (new address: ${whereText(saved)})` : ''}${raised ? ` (risk ${prev.riskDefault} → ${saved.riskDefault})` : ''}${cleared}.${gone}`, { url: saved.url || undefined, command: saved.transport === 'stdio' ? serverView(saved).command : undefined, env: saved.envNames, riskDefault: saved.riskDefault, ...(raised ? { riskBefore: prev.riskDefault } : {}), ...(moved ? { moved: true } : {}), ...(raised || moved ? { grantsTakenFrom: people.length } : {}) });
       return c.json({ server: serverView(getServer(saved.id)!), grantsTakenFrom: people.length });
     } catch (e) {
       return fail(c, e);
@@ -282,9 +288,12 @@ export function integrationRoutes() {
     if (!s) return c.json({ error: 'No such server.' }, 404);
     await disconnectServer(s.id);
     forgetSignIn(s.id);
+    // What people allowed on its tools goes with it (#130).
+    const people = dropGrantsFor(serverGrants(s, s), grantFor(s, ''));
     deleteServer(s.id);
-    changed(c.get('user').id, 'integrations.mcp_server.removed', s.id, `Removed ${s.transport === 'stdio' ? 'connector' : 'outside MCP server'} ${s.name} and its tools.`);
-    return c.json({ ok: true });
+    const gone = people.length ? ` Took back "Always allow" on its tools from ${people.length} ${people.length === 1 ? 'person' : 'people'}.` : '';
+    changed(c.get('user').id, 'integrations.mcp_server.removed', s.id, `Removed ${s.transport === 'stdio' ? 'connector' : 'outside MCP server'} ${s.name} and its tools.${gone}`, { grantsTakenFrom: people.length });
+    return c.json({ ok: true, grantsTakenFrom: people.length });
   });
 
   r.post('/servers/:id/connect', async (c) => {
