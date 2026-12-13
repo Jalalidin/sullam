@@ -40,6 +40,7 @@ import { requireUser, type AppEnv, getUserById } from '../auth.ts';
 import { classRank, config, type DataClass } from '../config.ts';
 import { getSetting, setSetting, uid } from '../db.ts';
 import { publish } from '../events.ts';
+import { assertEgress, egressCheck } from '../integrations/egress.ts';
 import { record } from '../ledger.ts';
 import { can, type User } from '../policy.ts';
 import { listConnections, PERSONAL_CEILING, RESIDENCY_CEILING } from '../providers/store.ts';
@@ -110,6 +111,11 @@ const LIVE_VOICES = ['Kore', 'Puck', 'Charon', 'Aoede', 'Fenrir', 'Leda', 'Orus'
 const XAI_VOICES = ['eve', 'ara', 'leo', 'rex', 'sal'];
 type LiveKind = 'gemini' | 'xai';
 const HOSTS: Record<LiveKind, string> = { gemini: LIVE_HOST, xai: XAI_HOST };
+/**
+ * Whether Sullam may call this realtime service at all: on an installation set to call only addresses inside
+ * its network (SULLAM_EGRESS=local-only), a cloud voice is not called, unless an administrator allowed it by name.
+ */
+const reachable = (kind: LiveKind) => !!standIn(kind) || egressCheck(HOSTS[kind]).ok;
 /** Tests point a realtime engine at a stand-in on this computer; nothing else is accepted here. */
 function standIn(kind: LiveKind = 'gemini'): string | null {
   const v = (kind === 'xai' ? process.env.SULLAM_VOICE_XAI_BASE : process.env.SULLAM_VOICE_LIVE_BASE) || '';
@@ -138,6 +144,7 @@ const HELD = 'This conversation holds material above what the realtime voice ser
 export function keyFor(u: { id: string }, kind: LiveKind): LiveKey | null {
   const test = standIn(kind);
   if (test) return { kind, key: 'stand-in', base: test, name: 'Stand-in', ceiling: (process.env.SULLAM_VOICE_TEST_CEILING as DataClass) || 'internal' };
+  if (!reachable(kind)) return null;
   for (const c of [...listConnections(true, u.id), ...listConnections(true)]) {
     if (c.kind !== kind || !c.enabled || !c.apiKey) continue;
     let base = (c.baseUrl || HOSTS[kind]).replace(/\/+$/, '');
@@ -165,7 +172,7 @@ export function liveConnectSrc(): string[] {
     if (s.engine !== 'auto' && s.engine !== kind) continue;
     const test = standIn(kind);
     if (test) out.push(test.replace(/^http/, 'ws'));
-    else if (all.some((c) => c.kind === kind && c.enabled && (c as any).hasKey)) out.push(HOSTS[kind].replace(/^https/, 'wss'));
+    else if (reachable(kind) && all.some((c) => c.kind === kind && c.enabled && (c as any).hasKey)) out.push(HOSTS[kind].replace(/^https/, 'wss'));
   }
   return [...new Set(out)];
 }
@@ -176,6 +183,7 @@ async function xaiVoices(key: LiveKey | null): Promise<string[]> {
   if (!key || key.key === 'stand-in') return XAI_VOICES;
   if (xaiVoiceList && Date.now() - xaiVoiceList.at < 86_400_000) return xaiVoiceList.ids;
   try {
+    assertEgress(key.base);
     const res = await fetch(`${key.base}/v1/tts/voices`, { headers: { authorization: `Bearer ${key.key}` }, signal: AbortSignal.timeout(5_000) });
     const data: any = res.ok ? await res.json() : null;
     const ids = Array.isArray(data?.voices) ? data.voices.map((v: any) => String(v?.voice_id || '').toLowerCase()).filter((v: string) => /^[a-z0-9_-]{2,40}$/.test(v)) : [];
@@ -360,6 +368,11 @@ function xaiSession(u: User, s: VoiceSettings, threadId: string | null) {
 async function xaiToken(live: LiveKey) {
   let res: Response;
   try {
+    assertEgress(live.base);
+  } catch (e) {
+    throw new LiveError((e as Error).message);
+  }
+  try {
     res = await fetch(`${live.base}/v1/realtime/client_secrets`, {
       method: 'POST',
       headers: { authorization: `Bearer ${live.key}`, 'content-type': 'application/json' },
@@ -406,6 +419,11 @@ async function liveToken(live: LiveKey, setup: ReturnType<typeof liveSetup>) {
   const now = Date.now();
   const expiresAt = new Date(now + 30 * 60_000).toISOString();
   const times = { uses: 1, expireTime: expiresAt, newSessionExpireTime: new Date(now + 90_000).toISOString() };
+  try {
+    assertEgress(live.base);
+  } catch (e) {
+    throw new LiveError((e as Error).message);
+  }
   const post = (body: unknown) =>
     fetch(`${live.base}/v1beta/auth_tokens`, { method: 'POST', headers: { 'x-goog-api-key': live.key, 'content-type': 'application/json' }, body: JSON.stringify(body), signal: AbortSignal.timeout(15_000) });
   let res: Response;
@@ -629,8 +647,9 @@ callRouter.get('/', async (c) => {
     ...s,
     active: e.engine,
     canEdit: can(u, 'admin'),
-    xai: { available: !!xai, connection: xai?.name || null, voices: await xaiVoices(xai) },
-    gemini: { available: !!gemini, connection: gemini?.name || null, voices: LIVE_VOICES },
+    // "blocked": Sullam is set to call only addresses inside its network, so this cloud voice is not used.
+    xai: { available: !!xai, blocked: !reachable('xai'), connection: xai?.name || null, voices: await xaiVoices(xai) },
+    gemini: { available: !!gemini, blocked: !reachable('gemini'), connection: gemini?.name || null, voices: LIVE_VOICES },
     local: {
       available: e.local,
       speech: canSay() ? 'system' : 'page',
@@ -697,7 +716,9 @@ callRouter.post('/session', async (c) => {
     return c.json(
       s.engine === 'local'
         ? { error: 'A call on this computer needs its speech model. Turn it on under Settings → Reading files.', reason: 'no-local' }
-        : s.engine === 'gemini' || s.engine === 'xai'
+        : (s.engine === 'gemini' || s.engine === 'xai') && !reachable(s.engine)
+          ? { error: `Sullam is set to call only addresses inside your network, so ${s.engine === 'xai' ? 'Grok' : 'Gemini'} cannot be used here. Set the voice to Automatic or On this computer in Settings → Voice.`, reason: 'blocked' }
+          : s.engine === 'gemini' || s.engine === 'xai'
           ? { error: `A call with ${s.engine === 'xai' ? 'Grok' : 'Gemini'} needs its key. Add it under Settings → AI models, or set the voice to Automatic in Settings → Voice.`, reason: 'none' }
           : { error: 'A call needs a voice. Download the voice for this computer in Settings → Voice, or add an xAI (Grok) or Gemini key under Settings → AI models.', reason: 'none' },
       409,
