@@ -205,3 +205,80 @@ export function shownTo(threadId: string | null | undefined, jobId: string | nul
     }
   return false;
 }
+
+// ---- search words ----------------------------------------------------------------------------------------
+// Search words leave Sullam too: the engine (a search key's provider, or the AI provider's own search) reads them.
+// Once a conversation has read outside text, a page can ask for a search built from what else Sullam read there
+// (a Library document, a record, a file, a note, a connected system). So words that came from that material, and
+// from neither the person nor the web, wait for the person, as an address does (ToolDef.words, toolrun.ts).
+
+/** Tools whose answers are the web's own: a search's results, a page, Sullam's browser. */
+const WEB_TOOL = /^(web_search|read_page|browser_)/;
+const TOKEN = /[\p{L}\p{N}](?:[\p{L}\p{N}]|[.,'’%-](?=[\p{L}\p{N}]))*%?/gu;
+/** The words in a text that can name something: any with a digit, and the rest of four letters or more. */
+function marks(t: string): Set<string> {
+  return new Set((squash(String(t || '')).match(TOKEN) || []).filter((w) => /\p{N}/u.test(w) || [...w].length >= 4));
+}
+
+/**
+ * The words of `text` that came from what Sullam read in this work or conversation and not from the person or the
+ * web: in a finished step of a tool that is not a web tool, in what came with a request (a file, a record), or in
+ * the person's notes, and in neither what the person wrote nor any web tool's answer. A word in none of them (the
+ * model's own) is not counted.
+ */
+export function carriedWords(threadId: string | null | undefined, jobId: string | null | undefined, text: string): string[] {
+  // Each word as it is spelled in `text`, for the card.
+  const spelled = new Map<string, string>();
+  for (const w of String(text || '').normalize('NFC').match(TOKEN) || []) if (!spelled.has(w.toLowerCase())) spelled.set(w.toLowerCase(), w);
+  const want = marks(text);
+  if (!want.size) return [];
+  const mine = marks(personWrote(threadId, jobId));
+  const left = new Set([...want].filter((w) => !mine.has(w)));
+  if (!left.size) return [];
+  const jobs = new Set(jobId ? jobLine(jobId) : []);
+  if (threadId) {
+    const ids = threadLine(threadId);
+    for (const r of all<{ id: string }>(`SELECT id FROM jobs WHERE thread_id IN (${ids.map(() => '?').join(',')}) ORDER BY created_at DESC LIMIT 50`, ...ids)) jobs.add(r.id);
+  }
+  const web = new Set<string>();
+  const read = new Set<string>();
+  const add = (into: Set<string>, t: string | null | undefined) => {
+    if (t) for (const w of marks(t)) if (left.has(w)) into.add(w);
+  };
+  const list = [...jobs];
+  const marksIn = list.map(() => '?').join(',');
+  if (list.length) {
+    // What each tool answered: in its step, and in what the model was shown of it.
+    for (const r of all<{ tool: string | null; result_json: string | null }>(`SELECT tool, result_json FROM job_steps WHERE job_id IN (${marksIn}) AND tool IS NOT NULL`, ...list))
+      add(WEB_TOOL.test(r.tool || '') ? web : read, r.result_json);
+    for (const r of all<{ data_json: string }>(`SELECT data_json FROM job_events WHERE job_id IN (${marksIn}) AND kind = 'msg' AND json_extract(data_json, '$.role') = 'tool'`, ...list)) {
+      let m: { name?: string; content?: unknown } = {};
+      try {
+        m = JSON.parse(r.data_json);
+      } catch {
+        continue;
+      }
+      add(WEB_TOOL.test(String(m.name || '')) ? web : read, typeof m.content === 'string' ? m.content : JSON.stringify(m.content ?? ''));
+    }
+    // What came with each request (an attached file, a record, a passage), beside the person's own words.
+    for (const r of all<{ prompt: string | null; user_id: string }>(`SELECT prompt, user_id FROM jobs WHERE id IN (${marksIn})`, ...list)) add(read, r.prompt);
+    // The person's notes, which every request reads.
+    const owner = S.getJob(list[0])?.user_id;
+    try {
+      if (owner) for (const r of all<{ text: string }>("SELECT text FROM memories WHERE owner IN (?, 'shared') AND status = 'active'", owner)) add(read, r.text);
+    } catch {
+      /* no memory on this installation */
+    }
+  }
+  if (threadId) {
+    const ids = threadLine(threadId);
+    for (const r of all<{ content: string | null }>(`SELECT content FROM messages WHERE role = 'user' AND thread_id IN (${ids.map(() => '?').join(',')})`, ...ids)) add(read, r.content);
+  }
+  return [...left].filter((w) => read.has(w) && !web.has(w)).map((w) => spelled.get(w) || w);
+}
+
+/** The first address in `text` that came from neither the person nor what a tool showed here (knownAddress). */
+export function freshAddressIn(threadId: string | null | undefined, jobId: string | null | undefined, text: string): string | null {
+  for (const u of String(text || '').match(URL_RE) || []) if (!knownAddress(threadId, jobId, u)) return u;
+  return null;
+}

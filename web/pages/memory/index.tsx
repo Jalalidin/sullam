@@ -51,6 +51,8 @@ interface Change {
   reason: string;
   source?: Src;
   before?: string[];
+  /** Waits for the person to tick it: pinned (a pinned note or an instruction), unproven (a retire without their words). */
+  hold?: 'pinned' | 'unproven';
 }
 interface Review {
   id: string;
@@ -685,7 +687,8 @@ function ToReview({ notes, onChanged }: { notes: Note[]; onChanged: () => void }
 /** A review in progress, or one waiting for the person: each proposed change can be left out. */
 function ReviewCard({ review, phase, onDone }: { review: Review; phase: string | null; onDone: () => void }) {
   const { t, num } = useI18n();
-  const [off, setOff] = useState<Set<number>>(new Set());
+  // A change held for the person starts unticked: it is applied only if they tick it.
+  const [off, setOff] = useState<Set<number>>(() => new Set(review.changes.flatMap((c, i) => (c.hold ? [i] : []))));
   const [busy, setBusy] = useState<'apply' | 'discard' | null>(null);
   const running = review.status === 'running';
   const step = Math.max(0, PHASES.indexOf((phase || 'reading') as (typeof PHASES)[number]));
@@ -780,6 +783,17 @@ function ReviewCard({ review, phase, onDone }: { review: Review; phase: string |
                       <p className="mem-after" dir="auto">
                         {c.op !== 'add' && <Icon name="arrow-right" size={14} />}
                         <span>{c.text}</span>
+                      </p>
+                    )}
+                    {c.op === 'merge' && !c.source && <p className="tiny muted">{t('Made only from the words of these notes.', 'مكتوبة بكلمات هذه الملاحظات وحدها.')}</p>}
+                    {c.hold && (
+                      <p className="mem-hold small" dir="auto">
+                        <Icon name="hand" size={13} />
+                        <span>
+                          {c.hold === 'pinned'
+                            ? t('You pinned this note, or it is an instruction: the review only suggests the change. Tick it to make it.', 'ثبّتَّ هذه الملاحظة أو هي تعليمة: المراجعة تقترح التغيير فقط. حدّده لإجرائه.')
+                            : t('Nothing you said shows this note is no longer true. Tick it only if you agree.', 'لا شيء مما قلته يُظهر أن هذه الملاحظة لم تعد صحيحة. حدّده فقط إن كنت توافق.')}
+                        </span>
                       </p>
                     )}
                     {c.source && (
