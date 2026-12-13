@@ -10,7 +10,7 @@ import { decide, RUNG_LABEL, stopAllows, type Decision, type Risk, type User } f
 import { getTool, listTools, type Citation, type ToolDef, type ToolResult } from '../agent/tools.ts';
 import { record } from '../ledger.ts';
 import { getPolicy, tokenAuth, type ExposurePolicy, type TokenAuth } from './store.ts';
-import { emergencyOn, handOff, HandoffError, isFinal, ownJob, packDesks, publicBase, tenantName, type JobView } from './common.ts';
+import { emergencyOn, handOff, HandoffError, insideFailure, internalError, isFinal, ownJob, packDesks, publicBase, tenantName, type JobView } from './common.ts';
 
 /** Newest first. 2026-07-28 is stateless (version in every request); 2025-11-25 uses initialize. */
 export const MCP_VERSIONS = ['2026-07-28', '2025-11-25'] as const;
@@ -265,7 +265,7 @@ async function callTool(auth: TokenAuth, name: string, args: any, policy: Exposu
   try {
     res = await withTimeout(t.handler(args, { ...ctx, signal: ctl }), TOOL_TIMEOUT_MS, signal);
   } catch (e) {
-    res = { content: `The tool failed: ${(e as Error).message}`, isError: true };
+    res = { content: `The tool failed: ${insideFailure(e) ? internalError(e, `mcp tool ${name}`) : (e as Error).message}`, isError: true };
   }
 
   // Personal data in the result (an ID number in an email) makes it the class it would raise a conversation to (issue 73).
@@ -400,7 +400,7 @@ export function mcpRoutes() {
       return c.json({ jsonrpc: '2.0', id, result });
     } catch (e) {
       if (e instanceof RpcError) return c.json(rpcErr(id, e.code, e.message, e.data));
-      return c.json(rpcErr(id, -32603, `Internal error: ${(e as Error).message}`));
+      return c.json(rpcErr(id, -32603, internalError(e, `mcp ${String(method).slice(0, 40)}`)));
     }
   });
 
