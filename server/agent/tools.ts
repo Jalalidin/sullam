@@ -78,6 +78,9 @@ export interface Place {
   label: { en: string; ar: string }; // "on example.com", "in Documents/Reports"
 }
 
+/** A reason for asking: plain English, or both languages when the card should show it to the person. */
+export type Reason = string | { en: string; ar: string };
+
 export interface ToolDef {
   name: string; // snake_case, unique, e.g. search_knowledge or crm_account_create
   title: { en: string; ar?: string }; // plain words for the step log
@@ -118,12 +121,18 @@ export interface ToolDef {
    */
   usable?: (u: User) => boolean;
   /**
+   * A core tool that has little to do for this person yet (list_folder with no folder shared): listed in one
+   * line under "More tools" instead of sent in full (round 15). Its note still tells the model why.
+   */
+  listed?: (u: User) => boolean;
+  /**
    * Whether this call needs the person's OK, decided per call instead of by the ladder alone: a reason
    * (shown on the card) to ask, or null when the person's own settings say it needs none. Reading-only
    * rungs and the emergency stop still refuse it first. Used where the rule depends on what the
    * conversation has read or on a setting (making an agent, server/resident/agent-tools.ts).
+   * Given in both languages, the reason is the card's own line in a personal workspace too (stage 16).
    */
-  asks?: (args: any, ctx: ToolContext) => string | null;
+  asks?: (args: any, ctx: ToolContext) => Reason | null;
   /**
    * For a tool with its own rule (asks): whether, at "Act and report", the second check may give the OK this
    * call needs instead of the person (server/agent/rules.ts). Left out, the person is asked.

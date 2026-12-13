@@ -1,7 +1,10 @@
 // Chat or Work, in the desktop app only. Chat is a plain conversation with the model: Sullam answers from
 // what it can read and changes nothing. Work is Sullam acting, on this Mac too: the sidebar adds the
 // assistants, the tasks and the places work happens, and messages may lead to actions (each still asks
-// first). On the web and the phone there is no choice to make: Sullam works.
+// first). On the web and the phone there are no tabs.
+// Besides the tabs, each conversation has its own Chat or Work mode (0.11.0, server/agent/toolrun.ts chatTool),
+// switched on Home and in the conversation's bar. A message from the Chat tab is answered only whatever that
+// mode, so the Chat tab shows no mode switch; a conversation started there is a Chat one.
 import { useSyncExternalStore } from 'react';
 import { isDesktop } from '../lib/desktop.ts';
 

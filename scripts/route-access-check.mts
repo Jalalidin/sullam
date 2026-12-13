@@ -49,6 +49,7 @@ const { insertRun, listImports } = await import('../server/imports/store.ts');
 const { upsertReview } = await import('../server/reviews/store.ts');
 const { importChats, parseExport } = await import('../server/agent/chat-import.ts');
 const { openIncident } = await import('../server/admin/incidents.ts');
+const { startKept, stopKept, keptFor } = await import('../server/mac/running.ts');
 
 const A = 'u_sara'; // officer, Citizen Inquiries desk, clearance internal
 const B = 'u_noura'; // officer, Licensing desk, clearance confidential
@@ -166,6 +167,14 @@ a.notice = insertNotice({ userId: A, threadId: a.thread, jobId: a.job, kind: 'ev
 a.reminder = insertReminder({ userId: A, text: `Remember ${MARK}`, dueAt: new Date(Date.now() + 86_400_000).toISOString(), source: 'manual' } as any).id;
 a.long = insertLong({ userId: A, agentId: null, title: `Long ${MARK}`, brief: MARK, hours: 2 }).id;
 setLong(a.long, { status: 'asking', asked_at: now() });
+// A command A's work keeps running (stage 17). It runs in macOS's own box, so only a Mac has a real one;
+// elsewhere the route is tried with the id a first command would have.
+const keptDir = fs.mkdtempSync(path.join(config.dataDir, 'kept-'));
+const keptOfA =
+  process.platform === 'darwin'
+    ? startKept({ userId: A, threadId: a.thread, jobId: a.job, command: 'sleep 300', cwd: keptDir, shown: 'a scratch folder', env: { PATH: '/usr/bin:/bin' }, profile: '(version 1)\n(allow default)\n', tmp: fs.mkdtempSync(path.join(keptDir, 'tmp-')) })
+    : null;
+a.kept = keptOfA?.id || 'c1';
 
 // Ids that are not A's but that the routes need: a library document B may not open, one B may, and a
 // document check for inquiries (the sample organisation has none), so the check reaches A's record.
@@ -228,6 +237,7 @@ const PROBES: Probe[] = [
   { path: '/api/questions/:id', what: "a question A's work asked A", ids: { id: a.question }, body: () => ({ answer: 'Yes' }) },
   { path: '/api/reviews/:id/overrule', what: "a step the second check refused in A's work", ids: { id: a.actionReview } },
   { path: '/api/attachments/:id', what: 'a file A attached', ids: { id: a.attachment }, body: () => ({ name: 'taken.txt' }) },
+  { path: '/api/mac/commands/:id', what: "a command A's work keeps running", ids: { id: a.kept } },
   { path: '/api/events/:id', what: "A's live connection", ids: { id: a.stream }, body: () => ({ topics: [`user:${A}`] }) },
   // Only a few settings are for everyone (branding, terms); everyone's preferences are stored beside them.
   { path: '/api/settings/:key', what: "A's preferences", ids: { key: `prefs:${A}` } },
@@ -452,6 +462,12 @@ for (const r of routes) {
       check(ok ? `B gets only their own answer from ${t.what}: ${key} → ${res.status} (${rule.okIf!.why})` : label, ok, extra);
     } else check(label, true);
   }
+}
+
+// B's try did not stop A's command, and it is still only A's; then the check ends it.
+if (keptOfA) {
+  check("A's command is still running after B's try, and is A's alone", keptOfA.status === 'running' && keptFor(A, keptOfA.id) === keptOfA && !keptFor(B, keptOfA.id), { status: keptOfA.status, why: keptOfA.why });
+  stopKept(keptOfA, 'the check is over');
 }
 
 // ---- every rule still matches a route -------------------------------------------------------------------

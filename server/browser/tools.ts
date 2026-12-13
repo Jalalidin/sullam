@@ -8,9 +8,13 @@
 // Just before any step on a numbered thing, the page is looked at again: what is clicked is what was read.
 import { createHash } from 'node:crypto';
 import fs from 'node:fs';
+import { ENTER, alsoDoes, kindOfWhy, riskyAr, riskyWhy, type RiskyKind } from '../agent/words.ts';
+export { riskyWhy };
+export type { RiskyKind };
 import { getSetting, setSetting } from '../db.ts';
 import { classRank } from '../config.ts';
 import { attachmentsMadeBy, getAttachment, threadAttachments, type AttachmentRow } from '../attachments/store.ts';
+import { originalOf } from '../attachments/service.ts';
 import { isPersonal } from '../workspace.ts';
 import { holdsSecret } from '../skills/package.ts';
 import { registerTool, type Place, type ToolContext, type ToolResult } from '../agent/tools.ts';
@@ -71,28 +75,12 @@ const result = (ctx: ToolContext, snap: P.Snapshot, s: P.Session, lead: string, 
 };
 const errText = (e: unknown) => (e instanceof Error ? e.message : String(e));
 
-export type RiskyKind = 'pay' | 'signin' | 'delete' | 'upload' | 'grant' | 'send';
-/** What a click, a key or a submit would do that always needs the person, in words, or ''. */
-const RISKY: [RegExp, string, RiskyKind][] = [
-  [/\b(pay|payment|checkout|check out|buy|purchase|place (an |the )?order|order now|donate|transfer|top ?up)\b|ادفع|دفع|شراء|اشتر|إتمام الطلب|تحويل/i, 'This would pay or buy something.', 'pay'],
-  [/\b(sign ?in|log ?in|sign ?up|register|create (an )?account|continue with (google|apple|microsoft|facebook))\b|تسجيل الدخول|دخول|إنشاء حساب|التسجيل/i, 'This would sign in or create an account.', 'signin'],
-  [/\b(delete|remove|erase|close (my )?account|cancel (my )?(account|subscription|order|booking)|unsubscribe)\b|حذف|إزالة|إلغاء الاشتراك|إغلاق الحساب/i, 'This would delete or cancel something.', 'delete'],
-  [/\b(upload|attach( a)? file)\b|رفع|إرفاق ملف/i, 'This would upload a file.', 'upload'],
-  [/\b(allow|grant|authori[sz]e|accept( all)?|agree|give access|connect (my )?account)\b|السماح|منح|أوافق|موافق|قبول/i, 'This would grant access or accept terms.', 'grant'],
-  [/\b(send|submit|post|publish|share|book( now)?|reserve|confirm|apply|subscribe)\b|إرسال|أرسل|نشر|حجز|تأكيد|تقديم|اشترك/i, 'This would send or submit something.', 'send'],
-];
-export function riskyWhy(words: string): string {
-  for (const [re, why] of RISKY) if (re.test(words)) return why;
-  return '';
-}
-/** Which kind of risky step a reason names; pressing Enter (its own sentences) sends. */
-const kindOfWhy = (why: string): RiskyKind => RISKY.find(([, w]) => w === why)?.[2] || 'send';
+// The words that make a step ask, and the kind of step they name, are one list for Sullam's own browser
+// and the person's own (server/agent/words.ts): riskyWhy, kindOfWhy, alsoDoes.
 /** At "Act and report" the second check may answer for these; the rest stay the person's own at every level. */
 const CHECKABLE = new Set<RiskyKind>(['send', 'upload', 'grant']);
 /** A button or link that opens a file picker says so: upload, attach, browse, choose a file. */
 const PICKS_FILE = /\b(upload|attach|browse)\b|\b(choose|select|add)\b.{0,20}\b(files?|documents?|cv|resume|résumé|photos?|images?|pictures?|attachments?)\b|رفع|إرفاق|اختر ملف|اختيار ملف|أضف ملف/i;
-/** What a button's words say it does besides putting a file in (send, pay, accept…), in words, or ''. */
-const alsoDoes = (words: string) => RISKY.find(([re, , k]) => k !== 'upload' && re.test(words))?.[1] || '';
 /**
  * Boxes to type in and lists to choose from: clicking one does nothing of itself, whatever its label says. Only the
  * kinds read from a real tag (reading.ts); a role a page sets ("combobox" on a button) is judged like any control.
@@ -206,11 +194,16 @@ function actTool(def: {
     resource: (args) => (args?.risky || args?.frameSite === NO_SITE ? null : sitePlace(String(args?.frameSite || args?.site || ''))),
     // Always a reason: the engine then skips the card where the person allowed this site
     // (and says so on the step), and only there. A risky step has no place, so it is always asked.
+    // The two everyday reasons are given in both languages for the card (stage 16).
     asks: (args, ctx) => {
-      if (args?.risky && args.prepareOnly) return `${args.risky} ${prepareOnly(args.frameSite) ? args.frameSite : args.site}’s terms do not allow programs to do this for you, so Sullam prepares it and this last step is yours.`;
-      if (args?.risky) return ctx.acting && CHECKABLE.has(args.riskyKind) ? `${args.risky} The second check looks at it first.` : `${args.risky} Sullam always asks before that, even on a site you allowed.`;
+      const risky = args?.risky ? String(args.risky) : '';
+      if (risky && args.prepareOnly) return `${risky} ${prepareOnly(args.frameSite) ? args.frameSite : args.site}’s terms do not allow programs to do this for you, so Sullam prepares it and this last step is yours.`;
+      // Read by the second check, not on a card: when the check leaves the step to the person, the card says so.
+      if (risky && ctx.acting && CHECKABLE.has(args.riskyKind)) return `${risky} The second check looks at it first.`;
+      if (risky) return { en: `${risky} Sullam always asks before that, even on a site you allowed.`, ar: `${riskyAr(risky)} يسألك سُلّم دائمًا قبل ذلك، حتى على موقع سمحت به.` };
       // At "Act and report" a plain step on a page (a link, a box, a choice) runs.
-      return ctx.acting ? null : `Sullam asks before it acts on ${args?.frameSite || args?.site || 'a website'}.`;
+      const where = args?.frameSite || args?.site;
+      return ctx.acting ? null : { en: `Sullam asks before it acts on ${where || 'a website'}.`, ar: `يسألك سُلّم قبل أن يتصرّف في ${where || 'موقع'}.` };
     },
     check: (args) => CHECKABLE.has(args?.riskyKind) && !args?.prepareOnly,
     preview: (args) => `${def.verb(args)} on ${args?.frameSite ? `${args.frameSite}, in a frame on ${args.site}` : args?.site || 'the page'}`,
@@ -244,8 +237,12 @@ const sizeOf = (n: number) => (n >= 1024 * 1024 ? `${(n / 1024 / 1024).toFixed(1
 function filesFor(ctx: ToolContext): AttachmentRow[] {
   const rows = [...(ctx.threadId ? threadAttachments(ctx.threadId) : []), ...(ctx.jobId ? attachmentsMadeBy(ctx.jobId) : [])];
   const seen = new Set<string>();
-  return rows.filter((a) => a.user_id === ctx.user.id && a.kind === 'file' && !!a.path && !seen.has(a.id) && !!seen.add(a.id));
+  // A file read from the person's own folders keeps no copy (round 15): it goes from where it is (fileFrom).
+  return rows.filter((a) => a.user_id === ctx.user.id && a.kind === 'file' && (!!a.path || !!a.meta?.localPath) && !seen.has(a.id) && !!seen.add(a.id));
 }
+/** Where a file's bytes are: Sullam's own copy, or the original it was read from while that is unchanged. */
+const fileFrom = (a: AttachmentRow) => a.path || originalOf(a);
+const movedText = (a: AttachmentRow) => `${a.meta?.localShown || a.name} has changed or moved since Sullam read it; read it again first.`;
 
 /**
  * Shows Sullam's browser window to the person, asks them to say Done, hides it again and reads the page:
@@ -534,6 +531,7 @@ export function registerBrowserTools() {
       const a = mine.find((x) => x.id.toLowerCase() === key) || mine.find((x) => x.name.toLowerCase() === key);
       if (!a) throw new Error(`No file “${out.file}” is attached in this conversation or made in this work. There ${mine.length === 1 ? 'is' : 'are'}: ${mine.map((x) => `${x.name} (${x.id})`).join(', ') || 'none'}. Sullam puts no other file on a website.`);
       if (classRank(a.classification as any) >= classRank('confidential')) throw new Error(`“${a.name}” is marked confidential, so Sullam does not put it on a website.`);
+      if (!a.path && !fileFrom(a)) throw new Error(movedText(a));
       out.file = a.name;
       out.fileId = a.id;
       out.fileSize = sizeOf(a.size);
@@ -542,8 +540,9 @@ export function registerBrowserTools() {
     risky: () => 'This would upload a file.',
     run: async (s, a, ctx) => {
       const row = getAttachment(String(a.fileId || ''));
-      if (!row || row.user_id !== ctx.user.id || !row.path || !fs.existsSync(row.path)) throw new Error(`The file “${a.file}” is no longer there.`);
-      return P.upload(s, a.ref, { name: row.name, mimeType: row.mime || 'application/octet-stream', buffer: fs.readFileSync(row.path) });
+      const from = row && row.user_id === ctx.user.id ? fileFrom(row) : null;
+      if (!row || !from || !fs.existsSync(from)) throw new Error(row && row.user_id === ctx.user.id && !row.path && row.meta?.localPath ? movedText(row) : `The file “${a.file}” is no longer there.`);
+      return P.upload(s, a.ref, { name: row.name, mimeType: row.mime || 'application/octet-stream', buffer: fs.readFileSync(from) });
     },
   });
   actTool({
@@ -560,7 +559,7 @@ export function registerBrowserTools() {
         : it && !['text box', 'textbox', 'searchbox', 'combobox'].includes(it.kind)
         ? `Number ${it.ref} is a ${it.kind}, not a box to type in.`
         : null,
-    risky: (it, a) => (a?.submit ? 'Pressing Enter would send what is filled in.' : ''),
+    risky: (it, a) => (a?.submit ? ENTER.en : ''),
     run: async (s, a) => {
       const snap = await P.typeInto(s, a.ref, String(a.text ?? ''));
       return a.submit ? P.press(s, 'Enter') : snap;
@@ -583,7 +582,7 @@ export function registerBrowserTools() {
     parameters: { type: 'object', properties: { key: { type: 'string', enum: Object.keys(P.KEYS) } }, required: ['key'] },
     verb: (a) => `Press ${a?.key}`,
     check: (_it, a) => (P.KEYS[String(a?.key)] ? null : `Sullam presses only these keys: ${Object.keys(P.KEYS).join(', ')}.`),
-    risky: (_it, a) => (a?.key === 'Enter' ? 'Pressing Enter could send what is filled in.' : ''),
+    risky: (_it, a) => (a?.key === 'Enter' ? ENTER.en : ''),
     run: async (s, a) => {
       const no = pressGuard(String(a.key), await P.focused(s));
       if (no) throw new Error(no);

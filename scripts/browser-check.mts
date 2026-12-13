@@ -113,11 +113,11 @@ registerAdapter({
 });
 let tagNo = 0;
 type Answer = (kind: 'approval' | 'question', item: any) => any;
-/** Runs the calls in one job; answers approvals and questions as they come. */
-async function run(calls: { name: string; arguments: any }[], answer: Answer = () => ({ decision: 'approve' })) {
+/** Runs the calls in one job; answers approvals and questions as they come. `more` is sent with the message (its files). */
+async function run(calls: { name: string; arguments: any }[], answer: Answer = () => ({ decision: 'approve' }), more: Record<string, unknown> = {}) {
   const tag = `b${++tagNo}`;
   SCRIPTS[tag] = calls;
-  const c = (await as(ME, 'POST', '/api/chat', { prompt: `[B:${tag}] use the browser` })) as { jobId: string };
+  const c = (await as(ME, 'POST', '/api/chat', { prompt: `[B:${tag}] use the browser`, ...more })) as { jobId: string };
   const done = new Set<string>();
   const asked: any[] = [];
   let d: any;
@@ -881,6 +881,34 @@ customElements.define('x-more', class extends HTMLElement {
       { name: 'browser_upload', arguments: { ref: 4, file: 'cv3.txt' } },
     ]);
     check('real browser: …nor through an "Upload" button that sends its form, nor a link to another page', /a button that sends its form/.test(np2.outs[2] || '') && /a link to another page/.test(np2.outs[3] || '') && !/Company careers/.test(np2.outs.join('\n')), { a: np2.outs[2], b: np2.outs[3] });
+
+    // A file Sullam read from the person's own folder keeps no copy (0.9.3): it goes in from where it is,
+    // while it is unchanged there, and not at all once it has changed.
+    const { addFile } = await import('../server/attachments/service.ts');
+    const { getUserById } = await import('../server/auth.ts');
+    const own = path.join(process.env.SULLAM_DATA_DIR!, 'cv-own.txt');
+    fs.writeFileSync(own, 'CV OF A TEST PERSON, from their own folder');
+    const read = await addFile(getUserById(ME)!, { name: 'cv-own.txt', buf: fs.readFileSync(own) }, { path: own, shown: '~/Documents/cv-own.txt', mtime: fs.statSync(own).mtimeMs });
+    const fromFolder = await run(
+      [
+        { name: 'browser_open', arguments: { url: `${base}/job` } },
+        { name: 'browser_upload', arguments: { ref: nFile, file: 'cv-own.txt' } },
+        { name: 'browser_click', arguments: { ref: nSend } },
+      ],
+      undefined,
+      { attachments: [read.id] },
+    );
+    check('real browser: a file read from the person’s own folder, of which Sullam keeps no copy, goes into the file field from where it is', !read.path && /^Done: Put the file “cv-own\.txt”/.test(fromFolder.outs[1] || '') && /file cv-own\.txt; content arrived/.test(fromFolder.outs[2] || ''), { path: read.path, outs: fromFolder.outs.slice(1).map((x) => x.slice(0, 300)) });
+    fs.writeFileSync(own, 'CV OF A TEST PERSON, changed since it was read');
+    const stale = await run(
+      [
+        { name: 'browser_open', arguments: { url: `${base}/job` } },
+        { name: 'browser_upload', arguments: { ref: nFile, file: 'cv-own.txt' } },
+      ],
+      undefined,
+      { threadId: fromFolder.d.job.thread_id },
+    );
+    check('real browser: …and once that file has changed it is not put on the site: it is to be read again', /has changed or moved since Sullam read it; read it again first/.test(stale.outs[1] || '') && !stale.asked.some((a) => a.tool === 'browser_upload'), { out: (stale.outs[1] || '').slice(0, 300), asked: stale.asked.map((a) => a.tool) });
 
     const boxed = await run([{ name: 'browser_open', arguments: { url: `${base}/sandboxed` } }, { name: 'browser_click', arguments: { ref: 1 } }], () => ({ decision: 'reject' }));
     const boxedCard = boxed.asked.find((a) => a.tool === 'browser_click');

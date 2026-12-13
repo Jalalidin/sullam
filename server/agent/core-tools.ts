@@ -23,7 +23,7 @@ export function registerCoreTools() {
         done_when: {
           type: 'array',
           items: { type: 'string' },
-          description: 'One to three plain statements that are true when the work is finished and can be checked from what was done, e.g. "The renewal letter is drafted for approval".',
+          description: 'One to three checkable statements, true once the work is finished, e.g. "The renewal letter is drafted for approval".',
         },
       },
       required: ['steps'],
@@ -47,7 +47,7 @@ export function registerCoreTools() {
     name: 'search_chats',
     title: { en: 'Search earlier chats', ar: 'البحث في المحادثات السابقة' },
     description:
-      'Search the text of the person’s earlier conversations with you, when they refer to something discussed before ("what did we decide about…", "the list you made last week"). Returns matching conversations with short excerpts and a link to each.',
+      'Search the text of the person’s earlier conversations with you, when they refer to something discussed before ("what did we decide about…"). Returns matching conversations with short excerpts, their ids and a link to each.',
     parameters: { type: 'object', properties: { query: { type: 'string', description: 'A few words to look for.' } }, required: ['query'] },
     risk: 'read',
     source: 'core',
@@ -105,6 +105,25 @@ export function registerCoreTools() {
       const options = Array.isArray(args?.options) && args.options.length ? args.options : [{ id: 'yes', label: 'Yes', recommended: true }, { id: 'no', label: 'No' }];
       return askPerson(ctx, { question: String(args?.question || 'How should I continue?'), why: args?.why ? String(args.why) : undefined, options });
     },
+  });
+
+  // Chat mode (round 18): a request that needs files, apps, the screen, browsers or commands gets a button
+  // under the answer that switches the conversation to Work and carries on (toolrun.ts chatTool).
+  registerTool({
+    name: 'offer_work',
+    title: { en: 'Offer to continue in Work', ar: 'اقتراح المتابعة في وضع العمل' },
+    description:
+      'This conversation is in Chat mode. When a request needs what only Work mode has (the person’s files and folders, apps, the screen, browsers, commands, sending or deleting, or long work with a plan), call this once: the person gets a button that continues in Work. Then say in one sentence what you would do there.',
+    parameters: { type: 'object', properties: { why: { type: 'string', description: 'What Work mode would let you do here, in a few words.' } } },
+    risk: 'read',
+    source: 'core',
+    outside: false,
+    preview: (a) => (a?.why ? `Offered Work mode: ${String(a.why).slice(0, 80)}` : 'Offered Work mode'),
+    handler: async (args) => ({
+      content: 'The person now sees a "Continue in Work" button under your answer. Call no more tools; say in one sentence what you would do in Work mode.',
+      summary: 'Offered Work mode',
+      data: { summary: { en: 'Offered Work mode', ar: 'اقترح وضع العمل' }, ...(args?.why ? { why: String(args.why).slice(0, 200) } : {}) },
+    }),
   });
 
   registerTool({

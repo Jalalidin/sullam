@@ -109,6 +109,7 @@ const STEPS: Step[] = [
   check('script-check', { mac: true }),
   check('screen-check', { mac: true }),
   check('secret-check', { mac: true }),
+  check('mode-check', { mac: true }),
   check('meeting-check'),
   check('project-check'),
   check('backup-check'),

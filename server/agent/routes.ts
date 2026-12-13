@@ -37,6 +37,9 @@ import { publish } from '../events.ts';
 import { isPersonal } from '../workspace.ts';
 import { removeThreadFiles } from '../attachments/service.ts';
 
+/** Tools that use the screen: their steps are approved at the Mac only. */
+const SCREEN_TOOLS = new Set(['screen_read', 'screen_act']);
+
 
 
 
@@ -197,6 +200,12 @@ router.patch('/threads/:id', async (c) => {
   const t = S.getThread(c.req.param('id'));
   if (!t || t.user_id !== u.id) return c.json({ error: 'Conversation not found' }, 404);
   const b = await c.req.json().catch(() => ({}));
+  // Chat or Work (round 18): only a chat or a branch is switched; a task always works and a side chat only talks.
+  if (b.mode !== undefined) {
+    if (!S.isThreadMode(b.mode)) return c.json({ error: 'The mode is chat or work.' }, 400);
+    if (!S.modeChoosable(t.kind)) return c.json({ error: u.locale === 'ar' ? 'لا يمكن تغيير وضع هذه المحادثة.' : 'This conversation’s mode cannot be changed.' }, 400);
+    if (b.mode !== t.mode) S.setThreadMode(t.id, b.mode);
+  }
   S.touchThread(t.id, {
     title: b.title ? String(b.title).slice(0, 120) : undefined,
     pinned: b.pinned === undefined ? undefined : b.pinned ? 1 : 0,
@@ -398,6 +407,16 @@ router.post('/chat', async (c) => {
   // Typed in the Sullam window on this Mac (not through the phone door): screen control may start (stage 14).
   const atMac = macActOn() && !onPhone(c) && !chatOnly;
   const asked = b.rung || sk.skills.length || isEffort(b.effort) || b.voice || b.web || atMac ? { ...(b.rung ? { rung: b.rung as Rung } : {}), ...(isEffort(b.effort) ? { effort: b.effort as Effort } : {}), ...(sk.skills.length ? { skills: sk.skills } : {}), ...(b.voice ? { spoken: true } : {}), ...(b.web === true ? { web: true } : {}), ...(atMac ? { atMac: true } : {}) } : undefined;
+  // Chat or Work (round 18). A new conversation starts in the mode sent (Work when none is); "Continue in
+  // Work" switches an existing one and carries on in the same request.
+  const mode = S.isThreadMode(b.mode) ? b.mode : undefined;
+  if (mode && b.threadId) {
+    const t = S.getThread(String(b.threadId));
+    if (t && t.user_id === u.id && S.modeChoosable(t.kind) && t.mode !== mode) {
+      S.setThreadMode(t.id, mode);
+      publish(`user:${u.id}`, 'thread.changed', { id: t.id });
+    }
+  }
   try {
     const started = await startJob({
       projectId: project?.id ?? null,
@@ -408,6 +427,7 @@ router.post('/chat', async (c) => {
       threadId: b.threadId || null,
       sideOf: b.sideOf ? String(b.sideOf) : null,
       task: !!b.task && !chatOnly,
+      mode: b.threadId ? undefined : mode,
       deskId: b.deskId || null,
       aliasId: b.aliasId || null,
       origin: 'chat',
@@ -608,6 +628,9 @@ router.post('/approvals/:id', async (c) => {
   if (b.decision !== 'approve' && b.decision !== 'reject' && b.decision !== 'takeover') return c.json({ error: 'decision must be approve, reject or takeover' }, 400);
   // Switching something on widens what Sullam may do: that card is answered at the computer it runs on (server/agent/ready.ts).
   if (b.decision === 'approve' && onPhone(c) && MAC_ONLY_TOOLS.has(S.getApproval(c.req.param('id'))?.tool || '')) return c.json(MAC_ONLY_ERROR, 403);
+  // Sullam uses the screen only while the person is at the Mac (stage 16): its steps are approved there.
+  // Declining works anywhere.
+  if (b.decision !== 'reject' && onPhone(c) && SCREEN_TOOLS.has(S.getApproval(c.req.param('id'))?.tool || '')) return c.json({ ...MAC_ONLY_ERROR, error: 'Approve this at your Mac: Sullam uses the screen only while you are there. You can decline it here.' }, 403);
   const r = decideApproval(c.get('user'), c.req.param('id'), b.decision, b.note ? String(b.note).slice(0, 500) : undefined, !!b.applySimilar, b.edits, b.always === 'place' ? 'place' : !!b.always);
   return 'error' in r ? err(c, r as any) : c.json(r);
 });

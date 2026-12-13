@@ -94,7 +94,10 @@ opencode, Hermes Agent or any other whole agent.
 | 12 | Mail through the Mac's Mail app, then IMAP accounts; suggested connectors (0.8.0) | Done 30 Nov |
 | 13 | Commands in a box and "free, asks on risky steps" (0.8.0); the home folder, copy and Trash, opening, AppleScript to one app, where an address came from, the outside-text badge (0.9.0) | Done 30 Nov |
 | 14 | Hardening (no RunAsNode: the server and helpers as utility processes, fuses off), then attended screen control (0.9.1) | Done 1 Dec |
-| 15 | Cost, disk and the phone: a monthly limit, a Today card, a send queue (0.9.3; 0.9.2 took Sullam's key out of the keychain) | Planned |
+| 15 | Cost, disk and the phone: smaller requests, the nightly review on the small model, a monthly limit, no copies of files read, a Today card, Share, a send queue (0.9.3; 0.9.2 took Sullam's key out of the keychain) | Done 2 Dec |
+| 16 | The person's own Safari and Chrome through the screen: page addresses, site by site per task, risky steps always asked, the helper re-checking the page before each step, cards with the real reason, screen steps approved at the Mac (0.10.0) | Built 2 Dec; real browsers not yet tried |
+| 17 | Commands that keep running (a local server, a watcher): started with a card, listening on this Mac only, listed with Stop, ended for sure when Sullam quits (0.10.1) | Built 3 Dec; not yet tried in your folders |
+| 18 | Chat mode and Work mode: a mode per conversation, Chat by default; Chat answers and does small things in the person's own apps with fewer tools; "Continue in Work" when a request needs more; Work keeps the panel beside (0.11.0) | Built 12 Dec; not yet tried with a connected model |
 | **Round 16: takes a task and runs it** | | |
 | 16A | How far Sullam goes, per person: Draft or "Act and report", raised at the computer only; the rules in one place; the "same step twice" guard counts the page | Built, in review |
 | 16B | The second check: a separate model decides steps that reach outside, from the person's own words; pauses after repeated refusals; "Do it anyway" once, at the computer | Built, in review |
@@ -106,6 +109,10 @@ opencode, Hermes Agent or any other whole agent.
 | 16H | Assistants made directly at Act, said in the reply; missions with terms, parked steps and a daily limit, shown in the chat and on the Agent page | Built, in review |
 | 16I | "Prepare only" for sites whose terms forbid automation (Indeed and LinkedIn to start): Sullam fills everything in and the last step is the person's | Built, in review |
 | 16J | An acceptance check against a stand-in job site; a measured trial of the engine on the Claude plan | Planned |
+
+Two rounds carry the number 16, because they were built on two lines of work that were joined
+afterwards: row 16 (the person's own Safari and Chrome, 0.10.0; "stage 16" in the code) and rows
+16A to 16J ("takes a task and runs it"; "round 16" in the code).
 
 Rounds 3 to 5 can change order. After each round the owner sees what changed and how to try it,
 and says go before the next.
@@ -148,7 +155,7 @@ and says go before the next.
 
 - Rebuilding on another agent.
 - A vendor library under the adapters, unless the trial in 1A passes its bar.
-- Controlling other apps or the screen, the person's own Chrome, payments, CAPTCHAs.
+- A browser extension, tabs in the background, payments, CAPTCHAs. (Other apps, the screen and the person's own Safari and Chrome came in stages 14 and 16, attended.)
 - Slides and PDF, pictures, backup (listed in `docs/REVIEW_2026-11.md`).
 
 ## Design notes

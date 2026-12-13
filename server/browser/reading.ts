@@ -2,6 +2,7 @@
 // the things on the page a person could use, each given a number (kept on the element as data-sullam-ref so
 // a later step finds it again). On a real Chrome it runs once in every frame, numbering on from frame to
 // frame, and looks inside components (open shadow roots) as well.
+import { SECRET } from '../agent/words.ts';
 
 export interface Item {
   ref: number;
@@ -69,7 +70,7 @@ export const focusedJs = `(() => {
  * `max` how many things it may still number, `deep` whether to look inside components.
  */
 export const readingJs = (start = 0, max = MAX_ITEMS, deep = false) => `(() => {
-  const SECRET = /pass(word|code)?|pwd|card.?(number|no)|cc.?num|cvv|cvc|csc|security.?code|expir|iban|one.?time|otp|pin\\b/i;
+  const SECRET = new RegExp(${JSON.stringify(SECRET.source)}, 'i');
   const DEEP = ${deep ? 'true' : 'false'};
   const visible = (el) => {
     const r = el.getBoundingClientRect();
