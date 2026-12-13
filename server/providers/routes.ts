@@ -4,13 +4,16 @@
 import { plainError } from '../errors.ts';
 import { factsFor, setAdminFacts, snapshotDate } from './facts.ts';
 import { Hono, type Context } from 'hono';
+import dns from 'node:dns/promises';
 import { requirePerm, requireUser, type AppEnv } from '../auth.ts';
-import { can } from '../policy.ts';
+import { can, type User } from '../policy.ts';
 import { classRank, DATA_CLASSES, type DataClass } from '../config.ts';
-import { setSetting } from '../db.ts';
+import { all, setSetting } from '../db.ts';
+import { notify } from '../notify.ts';
 import { record } from '../ledger.ts';
 import { publish } from '../events.ts';
-import { CLASS_INFO, PRESETS, PROVIDERS, PURPOSE_INFO, RESIDENCY_INFO, providerInfo } from './catalog.ts';
+import { CLASS_INFO, PRESETS, PROVIDERS, PURPOSE_INFO, RESIDENCY_INFO, providerInfo, resolveBaseUrl } from './catalog.ts';
+import { route } from './router.ts';
 import { RESIDENCY_CEILING, PERSONAL_CEILING, deleteAlias, deleteConnection, getAlias, getConnection, listAliases, listConnections, listPersonalAliases, saveAlias, saveConnection } from './store.ts';
 import { BUILTIN_CONNECTION, DEFAULT_ALIAS, availableFor, classAtMost, connectionMap, getModelsPolicy, listModelsFor, routingPreview, safeAlias, safeConnection, testConnection, type ModelsPolicy } from './service.ts';
 import { isLocalHost, personalUrlProblem } from '../integrations/egress.ts';
@@ -22,7 +25,41 @@ const KINDS = new Set(PROVIDERS.map((p) => p.kind));
 const RESIDENCIES = new Set(Object.keys(RESIDENCY_INFO));
 const PURPOSES = new Set(Object.keys(PURPOSE_INFO));
 
-class BadRequest extends Error {}
+class BadRequest extends Error {
+  constructor(
+    message: string,
+    public ar?: string,
+    public extra?: Record<string, any>,
+  ) {
+    super(message);
+  }
+}
+/** The connection or model name is cleared above the person changing it: answered 403. */
+class AboveOwn extends BadRequest {}
+
+const classWords = (c: DataClass) => ({ en: CLASS_INFO[c]?.label.en || c, ar: CLASS_INFO[c]?.label.ar || c });
+/**
+ * A model may be let take work up to the clearance of the person setting it up, as a person may be given clearance
+ * only up to the giver's own: otherwise someone could send work above their clearance to an address they read.
+ */
+function notAbove(me: User, asked: DataClass, what: 'connection' | 'model') {
+  if (classRank(asked) <= classRank(me.clearance)) return;
+  const mine = classWords(me.clearance);
+  throw new BadRequest(
+    `You can let a ${what === 'connection' ? 'connection' : 'model name'} take work up to your own clearance (${mine.en}). Ask an administrator cleared to ${classWords(asked).en}.`,
+    `يمكنكم السماح ${what === 'connection' ? 'لاتصال' : 'لاسم نموذج'} بتلقّي عمل حتى مستوى اطلاعكم («${mine.ar}»). اطلبوا ذلك من مسؤول مخوّل بمستوى «${classWords(asked).ar}».`,
+  );
+}
+/** Changing or removing a connection or model name that takes work above one's own clearance is refused. */
+function mayChange(me: User, maxClass: DataClass, name: string) {
+  if (classRank(maxClass) <= classRank(me.clearance)) return;
+  const was = classWords(maxClass);
+  const mine = classWords(me.clearance);
+  throw new AboveOwn(
+    `${name} takes work up to ${was.en}, above your own clearance (${mine.en}). Ask an administrator cleared to ${was.en}.`,
+    `يتلقّى ${name} عملًا حتى مستوى «${was.ar}»، وهو أعلى من مستوى اطلاعكم («${mine.ar}»). اطلبوا ذلك من مسؤول مخوّل بمستوى «${was.ar}».`,
+  );
+}
 const str = (v: any, max = 500) => (typeof v === 'string' ? v.trim().slice(0, max) : '');
 
 function cleanExtra(v: any): Record<string, any> {
@@ -47,7 +84,7 @@ function cleanHeaders(v: any): Record<string, string> | null {
 }
 
 /** Validates a connection draft from the browser, merged onto the stored row when editing. */
-function readConnection(body: any, existing?: Connection): Partial<Connection> & { kind: ProviderKind; name: string; apiKey?: string | null; keepKey?: boolean } {
+function readConnection(body: any, existing?: Connection, me?: User): Partial<Connection> & { kind: ProviderKind; name: string; apiKey?: string | null; keepKey?: boolean } {
   const kind = (body.kind ?? existing?.kind) as ProviderKind;
   if (!KINDS.has(kind)) throw new BadRequest('Unknown provider kind.');
   const info = providerInfo(kind)!;
@@ -62,6 +99,11 @@ function readConnection(body: any, existing?: Connection): Partial<Connection> &
   let maxClass = (body.maxClass ?? existing?.maxClass ?? info.maxClass) as DataClass;
   if (!DATA_CLASSES.includes(maxClass)) throw new BadRequest('Unknown data class.');
   maxClass = classAtMost(maxClass, RESIDENCY_CEILING[residency]);
+  if (me) {
+    // Asked for above one's own clearance: refused, with why. Left to the provider's default: kept within it.
+    if (body.maxClass !== undefined) notAbove(me, maxClass, 'connection');
+    maxClass = classAtMost(maxClass, me.clearance);
+  }
   const extra = body.extra !== undefined ? cleanExtra(body.extra) : existing?.extra || {};
   for (const f of info.fields) if (f.required && !extra[f.id]) throw new BadRequest(`${f.label.en} is required.`);
   if (kind === 'custom-http') {
@@ -85,7 +127,7 @@ function readConnection(body: any, existing?: Connection): Partial<Connection> &
   };
 }
 
-function readAlias(body: any, existing?: Alias, owner?: string | null): Partial<Alias> & { name: string; purpose: Alias['purpose']; connectionId: string; model: string } {
+function readAlias(body: any, existing?: Alias, owner?: string | null, me?: User): Partial<Alias> & { name: string; purpose: Alias['purpose']; connectionId: string; model: string } {
   const name = str(body.name ?? existing?.name, 60);
   if (!name) throw new BadRequest('Give the model a name people will recognise.');
   const purpose = (body.purpose ?? existing?.purpose ?? 'agent') as Alias['purpose'];
@@ -98,6 +140,10 @@ function readAlias(body: any, existing?: Alias, owner?: string | null): Partial<
   let maxClass = (body.maxClass ?? existing?.maxClass ?? conn.maxClass) as DataClass;
   if (!DATA_CLASSES.includes(maxClass)) throw new BadRequest('Unknown data class.');
   maxClass = classAtMost(maxClass, conn.maxClass);
+  if (me) {
+    if (body.maxClass !== undefined) notAbove(me, maxClass, 'model');
+    maxClass = classAtMost(maxClass, me.clearance);
+  }
   const fallbackAliasId = body.fallbackAliasId !== undefined ? str(body.fallbackAliasId, 80) || null : (existing?.fallbackAliasId ?? null);
   if (fallbackAliasId && (fallbackAliasId === existing?.id || !getAlias(fallbackAliasId))) throw new BadRequest('Choose a different fallback.');
   return { id: existing?.id, name, purpose, connectionId, model, maxClass, isDefault: body.isDefault !== undefined ? !!body.isDefault : !!existing?.isDefault, fallbackAliasId, owner: owner ?? null };
@@ -106,7 +152,99 @@ function readAlias(body: any, existing?: Alias, owner?: string | null): Partial<
 async function json(c: Context) {
   return c.req.json().catch(() => ({}));
 }
-const fail = (c: Context, e: unknown) => c.json({ error: plainError(e, undefined, `${c.req.method} ${c.req.path}`) }, e instanceof BadRequest ? 400 : 500);
+const fail = (c: Context, e: unknown) =>
+  c.json(
+    { error: plainError(e, undefined, `${c.req.method} ${c.req.path}`), ...(e instanceof BadRequest ? { ...(e.ar ? { error_ar: e.ar } : {}), ...(e.extra || {}) } : {}) },
+    e instanceof AboveOwn ? 403 : e instanceof BadRequest ? 400 : 500,
+  );
+
+/**
+ * A model said to run on this server or inside the network whose address Sullam cannot place there (a public
+ * name, or one that points outside): its host, which the person saving it must type to confirm. Null when the
+ * address is inside, or nothing about where it runs changed.
+ */
+async function outsideHost(draft: Pick<Connection, 'kind' | 'baseUrl' | 'extra' | 'residency'>, existing?: Connection): Promise<string | null> {
+  if (draft.residency !== 'on-box' && draft.residency !== 'client-network') return null;
+  const url = resolveBaseUrl(draft as Connection);
+  if (!url) return null;
+  if (existing && existing.residency === draft.residency && resolveBaseUrl(existing) === url) return null;
+  let host = '';
+  try {
+    host = new URL(url).hostname.replace(/^\[|\]$/g, '').toLowerCase();
+  } catch {
+    return null;
+  }
+  if (isLocalHost(host)) return null;
+  // A name: inside when every address it points at is.
+  if (!/^[\d.]+$/.test(host) && !host.includes(':')) {
+    try {
+      const addrs = await Promise.race([dns.lookup(host, { all: true }), new Promise<never>((_, no) => setTimeout(() => no(new Error('slow')), 1500).unref())]);
+      if (addrs.length && addrs.every((a) => isLocalHost(a.address))) return null;
+    } catch {
+      /* not resolved here: it cannot be placed inside */
+    }
+  }
+  return host;
+}
+const RESIDENCY_WORDS: Record<string, { en: string; ar: string }> = { 'on-box': { en: 'on this server', ar: 'على هذا الخادم' }, 'client-network': { en: 'inside your network', ar: 'داخل شبكتكم' } };
+/** Throws unless the host is confirmed (typed) in the request; answers the host when it was. */
+function confirmedOutside(body: any, host: string | null, residency: Residency): string | null {
+  if (!host) return null;
+  if (typeof body.confirmAddress === 'string' && body.confirmAddress.trim().toLowerCase() === host) return host;
+  const w = RESIDENCY_WORDS[residency];
+  throw new BadRequest(
+    `${host} is not on this server or inside your network, as far as Sullam can tell, yet the model is said to run ${w.en}. Where a model runs decides the most sensitive work it may take. If it really runs there, type ${host} to confirm.`,
+    `لا يبدو أن ${host} على هذا الخادم أو داخل شبكتكم، مع أن النموذج موصوف بأنه يعمل ${w.ar}. ومكان عمل النموذج يحدّد أعلى فئة بيانات يجوز أن يتلقاها. إن كان يعمل هناك فعلًا فاكتبوا ${host} للتأكيد.`,
+    { confirmAddress: host },
+  );
+}
+
+/** Which model takes Secret work, for each purpose: noted before and after each change by an administrator. */
+function secretRoutes(): Record<string, string> {
+  const out: Record<string, string> = {};
+  for (const purpose of Object.keys(PURPOSE_INFO)) {
+    try {
+      const d = route({ purpose: purpose as Alias['purpose'], dataClass: 'secret' });
+      out[purpose] = `${d.alias.name} (${d.model}) on ${d.connection.name}, ${resolveBaseUrl(d.connection) || 'built in'}`;
+    } catch {
+      out[purpose] = 'none';
+    }
+  }
+  return out;
+}
+const defaultAlias = () => listAliases().find((a) => a.isDefault && !a.owner) || null;
+
+/**
+ * After an administrator's change to models: a new default is recorded with what it was before, and a change
+ * to which model takes Secret work is recorded and told to every other administrator cleared to Secret.
+ */
+function noteRouting(me: User, before: { secret: Record<string, string>; def: Alias | null }) {
+  const def = defaultAlias();
+  if ((def?.id || null) !== (before.def?.id || null))
+    record({
+      actor: me.id,
+      actorType: 'user',
+      action: 'models.default.changed',
+      subject: def?.id || 'none',
+      summary: `${me.name} made "${def?.name || 'none'}" the default model, instead of "${before.def?.name || 'none'}".`,
+      data: { before: before.def ? { id: before.def.id, name: before.def.name, model: before.def.model } : null, after: def ? { id: def.id, name: def.name, model: def.model } : null },
+    });
+  const now = secretRoutes();
+  const moved = Object.keys(now).filter((p) => now[p] !== before.secret[p]);
+  if (!moved.length) return;
+  const lines = moved.map((p) => `${PURPOSE_INFO[p]?.en || p}: ${before.secret[p]} → ${now[p]}`);
+  record({ actor: me.id, actorType: 'user', action: 'models.secret_route.changed', subject: 'secret', summary: `${me.name} changed which model takes Secret work. ${lines.join('; ')}.`, data: { before: before.secret, after: now } });
+  for (const a of all<any>("SELECT id, locale FROM users WHERE id != ? AND roles_json LIKE '%\"admin\"%' AND clearance = 'secret' AND source != 'removed' AND disabled_at IS NULL", me.id)) {
+    const ar = a.locale === 'ar';
+    notify(a.id, {
+      kind: 'info',
+      title: ar ? `غيّر ${me.name_ar || me.name} النموذج الذي يتلقّى العمل السري` : `${me.name} changed which model takes Secret work`,
+      body: lines.join('\n'),
+      href: '#/settings/models',
+      attention: true,
+    });
+  }
+}
 
 function adminList() {
   const conns = connectionMap(null);
@@ -136,6 +274,13 @@ function mayUse(c: Context<AppEnv>, conn: Connection | undefined) {
 
 export function modelRoutes() {
   const r = new Hono<AppEnv>();
+  /** Around an administrator's change: what the default and the Secret route were, then noteRouting. */
+  const watched = async (c: Context<AppEnv>, next: () => Promise<void>) => {
+    const me = c.get('user');
+    const before = { secret: secretRoutes(), def: defaultAlias() };
+    await next();
+    if (me && c.res.status < 300) noteRouting(me, before);
+  };
 
   // ---- everyone -----------------------------------------------------------
   r.get('/available', requireUser, (c) => c.json(availableFor(c.get('user').id)));
@@ -168,38 +313,50 @@ export function modelRoutes() {
     return c.json({ policy: next });
   });
 
-  r.post('/connections', requirePerm('models'), async (c) => {
+  r.post('/connections', requirePerm('models'), watched, async (c) => {
     try {
+      const me = c.get('user');
       const body = await json(c);
-      const draft = readConnection(body);
+      const draft = readConnection(body, undefined, me);
+      if (body.alias?.maxClass !== undefined && DATA_CLASSES.includes(body.alias.maxClass)) notAbove(me, body.alias.maxClass, 'model');
+      const outside = confirmedOutside(body, await outsideHost(draft as Connection), draft.residency!);
       const conn = saveConnection(draft);
       let alias: Alias | undefined;
-      if (body.alias?.model || body.alias?.name) alias = saveAlias(readAlias({ ...body.alias, connectionId: conn.id }));
-      changed(c.get('user').id, 'models.connection.added', conn.id, `Connected ${conn.name} (${conn.kind}, ${conn.residency.replace(/-/g, ' ')}, up to ${conn.maxClass}).`, { kind: conn.kind, residency: conn.residency, maxClass: conn.maxClass, alias: alias?.id, isDefault: alias?.isDefault === true });
+      if (body.alias?.model || body.alias?.name) alias = saveAlias(readAlias({ ...body.alias, connectionId: conn.id }, undefined, null, me));
+      changed(me.id, 'models.connection.added', conn.id, `Connected ${conn.name} (${conn.kind}, ${conn.residency.replace(/-/g, ' ')}, up to ${conn.maxClass}).${outside ? ` It is said to run ${RESIDENCY_WORDS[conn.residency].en} at ${outside}, which Sullam cannot place there; ${me.name} confirmed it by typing the address.` : ''}`, { kind: conn.kind, residency: conn.residency, maxClass: conn.maxClass, alias: alias?.id, isDefault: alias?.isDefault === true, ...(outside ? { outsideConfirmed: outside } : {}) });
       return c.json({ connection: safeConnection(getConnection(conn.id)!), alias }, 201);
     } catch (e) {
       return fail(c, e);
     }
   });
 
-  r.patch('/connections/:id', requirePerm('models'), async (c) => {
+  r.patch('/connections/:id', requirePerm('models'), watched, async (c) => {
     const existing = getConnection(c.req.param('id'));
     if (!existing || existing.owner) return c.json({ error: 'Not found.' }, 404);
     try {
+      const me = c.get('user');
+      mayChange(me, existing.maxClass, existing.name);
       const body = await json(c);
       if (existing.id === BUILTIN_CONNECTION && body.enabled === false && !listAliases().some((a) => a.connectionId !== BUILTIN_CONNECTION)) throw new BadRequest('The built-in model is the only one connected; add another before turning it off.');
-      const conn = saveConnection(readConnection(body, existing));
+      const draft = readConnection(body, existing, me);
+      const outside = confirmedOutside(body, await outsideHost(draft as Connection, existing), draft.residency!);
+      const conn = saveConnection(draft);
       const what = body.enabled !== undefined && Object.keys(body).length === 1 ? (conn.enabled ? 'Turned on' : 'Turned off') : 'Updated';
-      changed(c.get('user').id, 'models.connection.updated', conn.id, `${what} ${conn.name}${body.apiKey ? ' (new key)' : ''}.`, { residency: conn.residency, maxClass: conn.maxClass, enabled: conn.enabled });
+      changed(me.id, 'models.connection.updated', conn.id, `${what} ${conn.name}${body.apiKey ? ' (new key)' : ''}.${outside ? ` It is said to run ${RESIDENCY_WORDS[conn.residency].en} at ${outside}, which Sullam cannot place there; ${me.name} confirmed it by typing the address.` : ''}`, { residency: conn.residency, maxClass: conn.maxClass, enabled: conn.enabled, ...(outside ? { outsideConfirmed: outside } : {}) });
       return c.json({ connection: safeConnection(getConnection(conn.id)!) });
     } catch (e) {
       return fail(c, e);
     }
   });
 
-  r.delete('/connections/:id', requirePerm('models'), (c) => {
+  r.delete('/connections/:id', requirePerm('models'), watched, (c) => {
     const existing = getConnection(c.req.param('id'));
     if (!existing || existing.owner) return c.json({ error: 'Not found.' }, 404);
+    try {
+      mayChange(c.get('user'), existing.maxClass, existing.name);
+    } catch (e) {
+      return fail(c, e);
+    }
     if (existing.id === BUILTIN_CONNECTION) return c.json({ error: 'The built-in model cannot be removed. You can turn it off once another model is connected.' }, 400);
     deleteConnection(existing.id);
     changed(c.get('user').id, 'models.connection.removed', existing.id, `Removed ${existing.name} and its model names.`);
@@ -268,9 +425,9 @@ export function modelRoutes() {
     return c.json({ ok: true, facts: factsFor(conn, model) });
   });
 
-  r.post('/aliases', requirePerm('models'), async (c) => {
+  r.post('/aliases', requirePerm('models'), watched, async (c) => {
     try {
-      const a = saveAlias(readAlias(await json(c)));
+      const a = saveAlias(readAlias(await json(c), undefined, null, c.get('user')));
       changed(c.get('user').id, 'models.alias.added', a.id, `Added model name "${a.name}" → ${a.model}${a.isDefault ? ' (default)' : ''}.`, a);
       return c.json({ alias: a }, 201);
     } catch (e) {
@@ -278,13 +435,14 @@ export function modelRoutes() {
     }
   });
 
-  r.patch('/aliases/:id', requirePerm('models'), async (c) => {
+  r.patch('/aliases/:id', requirePerm('models'), watched, async (c) => {
     const existing = getAlias(c.req.param('id'));
     if (!existing || existing.owner) return c.json({ error: 'Not found.' }, 404);
     try {
+      mayChange(c.get('user'), existing.maxClass, `"${existing.name}"`);
       const body = await json(c);
       if (existing.isDefault && body.isDefault === false) throw new BadRequest('Make another model the default instead.');
-      const a = saveAlias(readAlias(body, existing));
+      const a = saveAlias(readAlias(body, existing, null, c.get('user')));
       changed(c.get('user').id, 'models.alias.updated', a.id, `Updated model name "${a.name}" → ${a.model}${a.isDefault ? ' (default)' : ''}.`, a);
       return c.json({ alias: a });
     } catch (e) {
@@ -292,9 +450,14 @@ export function modelRoutes() {
     }
   });
 
-  r.delete('/aliases/:id', requirePerm('models'), (c) => {
+  r.delete('/aliases/:id', requirePerm('models'), watched, (c) => {
     const existing = getAlias(c.req.param('id'));
     if (!existing || existing.owner) return c.json({ error: 'Not found.' }, 404);
+    try {
+      mayChange(c.get('user'), existing.maxClass, `"${existing.name}"`);
+    } catch (e) {
+      return fail(c, e);
+    }
     if (existing.id === DEFAULT_ALIAS || existing.isDefault) return c.json({ error: 'This is the default model. Make another model the default first.' }, 400);
     deleteAlias(existing.id);
     changed(c.get('user').id, 'models.alias.removed', existing.id, `Removed model name "${existing.name}".`);

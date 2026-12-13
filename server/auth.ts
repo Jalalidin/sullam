@@ -199,6 +199,50 @@ export function stillFor(sessionId: string | undefined, opened: Pick<User, 'id' 
   return !!u && u.clearance === opened.clearance && same(u.roles, opened.roles);
 }
 
+/** The person acting signed out, or lost access, while their request was arriving: answered 401. */
+export class ActorChanged extends Error {
+  readonly ar = 'تغيّرت صلاحياتكم أثناء وصول هذا الطلب. سجّلوا الدخول من جديد وتحقّقوا قبل أن تحاولوا مرة أخرى.';
+  constructor() {
+    super('Your access changed while this request was arriving. Sign in again and check before you try again.');
+  }
+}
+/** The body of a request took too long to arrive: answered 408. */
+export class BodyTooSlow extends Error {
+  readonly ar = 'استغرق وصول الطلب وقتًا طويلًا. حاولوا مرة أخرى.';
+  constructor() {
+    super('The request took too long to arrive. Try again.');
+  }
+}
+let bodyWaitMs = 10_000;
+/** For checks: how long freshBody waits for a body. */
+export const setBodyWaitForTests = (ms: number) => void (bodyWaitMs = ms);
+
+/** Throws ActorChanged when the person acting no longer has the session, roles and clearance the request began with. */
+export function mustStillAct(c: Context<AppEnv>) {
+  const me = c.get('user');
+  if (me && !stillFor(c.get('session'), me)) throw new ActorChanged();
+}
+
+/**
+ * A request's JSON body (an empty object when there is none), for a route that changes who may do what. A body
+ * can take long to arrive, so it is given at most ten seconds, and then the person acting is asked about again:
+ * a request that began before they were signed out, removed or given other roles or clearance does not then
+ * complete with what they had.
+ */
+export async function freshBody(c: Context<AppEnv>): Promise<any> {
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  const late = new Promise<never>((_, no) => (timer = setTimeout(() => no(new BodyTooSlow()), bodyWaitMs)));
+  try {
+    const body = await Promise.race([c.req.json().catch(() => ({})), late]);
+    mustStillAct(c);
+    return body;
+  } finally {
+    clearTimeout(timer);
+  }
+}
+/** The answer's status for the errors above. */
+export const actStatus = (e: unknown): 401 | 408 | null => (e instanceof ActorChanged ? 401 : e instanceof BodyTooSlow ? 408 : null);
+
 /** Removes expired sessions; run at start and every few hours so the table does not grow forever. */
 export function pruneSessions() {
   return run('DELETE FROM sessions WHERE expires_at < ?', now()).changes;

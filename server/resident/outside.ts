@@ -7,7 +7,7 @@
 // work reached). A notice that names no job still has a conversation: a mission's, a reminder's, a report's, or
 // the one its link opens. A summary takes the highest class of what it sums up.
 import { classRank, type DataClass } from '../config.ts';
-import { all, get } from '../db.ts';
+import { all, get, getSetting } from '../db.ts';
 import { getActiveUser, getUserById } from '../auth.ts';
 import { publish } from '../events.ts';
 import { onPush, type NoticeRow } from '../notify.ts';
@@ -17,8 +17,18 @@ import { getPrefs } from './prefs.ts';
 
 /** The highest class whose words may show on a lock screen or a banner. Above it, a fixed line. */
 export const OUTSIDE_MAX: DataClass = 'internal';
+/**
+ * The organisation's rule for chat apps (Telegram), set in Settings → Reaching you: off, or allowed with the
+ * words of work up to Internal (the default) or up to Confidential. Secret work's words never go there.
+ */
+export type ChatApps = 'off' | 'internal' | 'confidential';
+export const CHAT_APPS: ChatApps[] = ['off', 'internal', 'confidential'];
+export const chatApps = (): ChatApps => {
+  const v = getSetting<string>('chat_apps', 'internal');
+  return v === 'off' || v === 'confidential' ? v : 'internal';
+};
 /** The highest class whose words may go to a chat app. */
-export const chatCeiling = (): DataClass => OUTSIDE_MAX;
+export const chatCeiling = (): DataClass => (chatApps() === 'confidential' ? 'confidential' : 'internal');
 
 const T = (userId: string, en: string, ar: string) => (getUserById(userId)?.locale === 'ar' ? ar : en);
 
