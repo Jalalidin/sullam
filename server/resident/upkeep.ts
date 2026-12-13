@@ -1,7 +1,8 @@
 // Upkeep: keeps Sullam within bounds on this computer and says plainly when something is wrong.
 // - Trim: the step details (tool arguments and results) of work that ended more than 30 days ago are
 //   cleared. Answers, reports, step titles, sources, undo data for file changes and the activity record
-//   are kept. A switch in Settings → Overview turns it off.
+//   are kept, except a title or summary that quotes what a step was given to save, write or send
+//   (server/agent/transcript.ts). A switch in Settings → Overview turns it off.
 // - Limits: the database file and this process's memory are measured. Past the memory limit, background
 //   work (goals, watches, noticing) waits in line until memory is back under it; what the person asks
 //   for still runs.
@@ -9,7 +10,7 @@
 //   model not answering, the phone link failing, the database growing fast or large, memory. Shown on
 //   the Agent page; each new one is also one quiet notification, read again when it clears.
 // Nothing here calls a model, and no sealed key is ever read: connections are checked by their status.
-import { trimEvents } from '../agent/transcript.ts';
+import { KEEP_RESULT, trimEvents, trimStep } from '../agent/transcript.ts';
 import fs from 'node:fs';
 import path from 'node:path';
 import { getUserById, listUsers } from '../auth.ts';
@@ -32,8 +33,6 @@ const DB_WARN_MB = () => Math.max(1, Number(env.SULLAM_DB_WARN_MB) || 2048);
 const GROWTH_WARN_MB = () => Math.max(1, Number(env.SULLAM_DB_GROWTH_MB) || 200);
 const RSS_LIMIT_MB = () => Math.max(64, Number(env.SULLAM_RSS_LIMIT_MB) || 1536);
 const TICK = () => Math.max(1000, Number(env.SULLAM_UPKEEP_TICK_MS) || 10 * 60_000);
-/** Steps of files written, moved, copied or put in the Trash keep their result: it is what Undo needs. */
-const KEEP_RESULT = ['write_file', 'move_file', 'copy_file', 'trash_file'];
 /** Earlier versions of changed files (server/folders/tools.ts) are kept this long, then removed. */
 const UNDO_KEEP_DAYS = () => Math.max(1, Number(env.SULLAM_UNDO_KEEP_DAYS) || 90);
 /** Three failures in a row is a pattern, not bad luck. */
@@ -106,20 +105,10 @@ export function trimSteps(at = new Date(), force = false): TrimResult | null {
     if (!ids.length) break;
     db.exec('BEGIN');
     try {
+      // Steps of files written, moved, copied or put in the Trash keep their result: it is what Undo needs. A title,
+      // detail or summary that quotes what the step was given to save, write or send says only which tool ran.
       for (const r of ids) {
-        run(
-          `UPDATE job_steps SET args_json = NULL,
-             result_json = CASE
-               WHEN IFNULL(tool, '') IN (${KEEP_RESULT.map(() => '?').join(',')}) THEN result_json
-               WHEN result_json IS NULL THEN NULL
-               WHEN NOT json_valid(result_json) THEN json_object('trimmed', 1)
-               WHEN json_extract(result_json, '$.summary') IS NOT NULL THEN json_object('summary', json_extract(result_json, '$.summary'), 'trimmed', 1)
-               ELSE json_object('trimmed', 1) END,
-             detail = CASE WHEN length(detail) > 501 THEN substr(detail, 1, 500) || '…' ELSE detail END
-           WHERE id = ?`,
-          ...KEEP_RESULT,
-          r.id,
-        );
+        trimStep(r.id);
         jobs.add(r.job_id);
       }
       db.exec('COMMIT');
