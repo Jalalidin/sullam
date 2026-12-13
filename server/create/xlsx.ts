@@ -35,7 +35,7 @@ interface Out {
 }
 
 /** One cell as Excel stores it. */
-function cellXml(ref: string, v: Cell, head: boolean): Out {
+function cellXml(ref: string, v: Cell, head: boolean, reference: boolean): Out {
   if (v == null || v === '') return { xml: '', width: 0 };
   const style = (s: number) => (head ? ` s="${S.header}"` : s ? ` s="${s}"` : '');
   if (typeof v === 'number' && Number.isFinite(v)) return { xml: `<c r="${ref}"${style(0)}><v>${v}</v></c>`, width: String(v).length, val: v };
@@ -45,7 +45,7 @@ function cellXml(ref: string, v: Cell, head: boolean): Out {
   if (!head) {
     if (/^=[^=]/.test(t)) return { xml: '', width: 10, formula: t.slice(1) };
     // Long digit strings (phone numbers, IDs) and numbers with a leading zero stay as text.
-    if (/^-?(0|[1-9]\d{0,10})(\.\d+)?$/.test(t)) return { xml: `<c r="${ref}"><v>${Number(t)}</v></c>`, width: t.length, val: Number(t) };
+    if (!(reference && t.includes('.')) && /^-?(0|[1-9]\d{0,10})(\.\d+)?$/.test(t)) return { xml: `<c r="${ref}"><v>${Number(t)}</v></c>`, width: t.length, val: Number(t) };
     const th = /^(-?)(\d{1,3}(?:,\d{3})+)(\.\d+)?$/.exec(t);
     if (th) {
       const n = Number(th[1] + th[2].replace(/,/g, '') + (th[3] || ''));
@@ -100,10 +100,18 @@ export async function makeXlsx(sheets: SheetIn[], o: { title: string; author?: s
     const cols = Math.max(0, ...rows.map((r) => r.length));
     // A first row of words over a table is a header: bold, kept in view, with a filter.
     const head = rows.length > 1 && rows[0].length > 0 && rows[0].every((c) => typeof c === 'string' && c.trim() && !/^-?[\d,.]+%?$/.test(c.trim()));
+    // In a register, 4.1 and 4.10 can name different clauses. A multi-part
+    // identifier like 2.10.1 also signals a reference column without a heading.
+    const references = new Set<number>();
+    const label = /^(clause|article|version|reference|المادة|البند|الإصدار|المرجع)$/i;
+    rows.forEach((row, ri) => row.forEach((v, ci) => {
+      if (typeof v !== 'string') return;
+      if (head ? ri === 0 && label.test(v.trim()) : /^\d+(?:\.\d+){2,}$/.test(v.trim())) references.add(ci);
+    }));
     const widths = new Array(cols).fill(0);
     const grid = rows.map((r, ri) =>
       r.map((v, ci) => {
-        const c = cellXml(`${colName(ci)}${ri + 1}`, v, head && ri === 0);
+        const c = cellXml(`${colName(ci)}${ri + 1}`, v, head && ri === 0, references.has(ci));
         widths[ci] = Math.max(widths[ci], c.width + (head && ri === 0 ? 2 : 0));
         return c;
       }),
