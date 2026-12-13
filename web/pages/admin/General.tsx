@@ -40,6 +40,19 @@ export function General() {
       width: 440,
       render: () => <ChangePassword has={!!me?.hasPassword} onDone={reload} />,
     });
+  // Single sign-on links to an account with a password only when its owner, signed in with that password, asks.
+  const sso = !!me?.signIn?.sso && !me?.demo && me?.door !== 'phone' && (me?.ssoLinked || me?.hasPassword);
+  const [linking, setLinking] = useState(false);
+  const linkSso = async () => {
+    setLinking(true);
+    try {
+      const r = await api<{ url: string }>('auth/oidc/link', { body: {} });
+      window.location.assign(r.url);
+    } catch (e) {
+      setLinking(false);
+      toastError(e);
+    }
+  };
 
   return (
     <>
@@ -138,6 +151,24 @@ export function General() {
                 <Icon name="key-round" />
                 {me?.hasPassword ? t('Change password', 'تغيير كلمة المرور') : t('Set a password', 'تعيين كلمة مرور')}
               </button>
+            </div>
+          )}
+          {sso && (
+            <div className="set-row">
+              <div className="set-txt">
+                <b>{t('Single sign-on', 'الدخول الموحّد')}</b>
+                <span>
+                  {me?.ssoLinked
+                    ? t('Linked: you can also sign in with your organisation account.', 'مرتبط: يمكنك الدخول أيضًا بحساب المؤسسة.')
+                    : t('Link your organisation account to sign in with it as well as your password.', 'اربط حساب المؤسسة لتدخل به إلى جانب كلمة المرور.')}
+                </span>
+              </div>
+              {!me?.ssoLinked && (
+                <button className="btn" onClick={linkSso} disabled={linking}>
+                  <Icon name="link" />
+                  {t('Link single sign-on', 'ربط الدخول الموحّد')}
+                </button>
+              )}
             </div>
           )}
         </section>

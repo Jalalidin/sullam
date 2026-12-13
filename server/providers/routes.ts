@@ -5,7 +5,7 @@ import { plainError } from '../errors.ts';
 import { factsFor, setAdminFacts, snapshotDate } from './facts.ts';
 import { Hono, type Context } from 'hono';
 import dns from 'node:dns/promises';
-import { requirePerm, requireUser, type AppEnv } from '../auth.ts';
+import { actStatus, freshBody, mustStillAct, requirePerm, requireUser, type AppEnv } from '../auth.ts';
 import { can, type User } from '../policy.ts';
 import { classRank, DATA_CLASSES, type DataClass } from '../config.ts';
 import { all, setSetting } from '../db.ts';
@@ -149,14 +149,17 @@ function readAlias(body: any, existing?: Alias, owner?: string | null, me?: User
   return { id: existing?.id, name, purpose, connectionId, model, maxClass, isDefault: body.isDefault !== undefined ? !!body.isDefault : !!existing?.isDefault, fallbackAliasId, owner: owner ?? null };
 }
 
-async function json(c: Context) {
-  return c.req.json().catch(() => ({}));
-}
-const fail = (c: Context, e: unknown) =>
-  c.json(
+// A body is waited for at most ten seconds, and then the person sending it is asked about again: a change begun
+// before they were signed out, removed or given other roles or clearance does not complete with what they had.
+const json = (c: Context) => freshBody(c as Context<AppEnv>);
+const fail = (c: Context, e: unknown) => {
+  const changed = actStatus(e);
+  if (changed) return c.json({ error: (e as Error).message, error_ar: (e as { ar: string }).ar }, changed);
+  return c.json(
     { error: plainError(e, undefined, `${c.req.method} ${c.req.path}`), ...(e instanceof BadRequest ? { ...(e.ar ? { error_ar: e.ar } : {}), ...(e.extra || {}) } : {}) },
     e instanceof AboveOwn ? 403 : e instanceof BadRequest ? 400 : 500,
   );
+};
 
 /**
  * A model said to run on this server or inside the network whose address Sullam cannot place there (a public
@@ -320,6 +323,7 @@ export function modelRoutes() {
       const draft = readConnection(body, undefined, me);
       if (body.alias?.maxClass !== undefined && DATA_CLASSES.includes(body.alias.maxClass)) notAbove(me, body.alias.maxClass, 'model');
       const outside = confirmedOutside(body, await outsideHost(draft as Connection), draft.residency!);
+      mustStillAct(c); // looking the address up waits too
       const conn = saveConnection(draft);
       let alias: Alias | undefined;
       if (body.alias?.model || body.alias?.name) alias = saveAlias(readAlias({ ...body.alias, connectionId: conn.id }, undefined, null, me));
@@ -340,6 +344,7 @@ export function modelRoutes() {
       if (existing.id === BUILTIN_CONNECTION && body.enabled === false && !listAliases().some((a) => a.connectionId !== BUILTIN_CONNECTION)) throw new BadRequest('The built-in model is the only one connected; add another before turning it off.');
       const draft = readConnection(body, existing, me);
       const outside = confirmedOutside(body, await outsideHost(draft as Connection, existing), draft.residency!);
+      mustStillAct(c);
       const conn = saveConnection(draft);
       const what = body.enabled !== undefined && Object.keys(body).length === 1 ? (conn.enabled ? 'Turned on' : 'Turned off') : 'Updated';
       changed(me.id, 'models.connection.updated', conn.id, `${what} ${conn.name}${body.apiKey ? ' (new key)' : ''}.${outside ? ` It is said to run ${RESIDENCY_WORDS[conn.residency].en} at ${outside}, which Sullam cannot place there; ${me.name} confirmed it by typing the address.` : ''}`, { residency: conn.residency, maxClass: conn.maxClass, enabled: conn.enabled, ...(outside ? { outsideConfirmed: outside } : {}) });
