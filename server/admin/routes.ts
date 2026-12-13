@@ -3,6 +3,7 @@
 // and labels in notice.ts, under /api/admin/notice; the register of AI uses in register.ts, under /api/admin/register;
 // incidents and their deadlines in incidents.ts, under /api/admin/incidents (#287);
 // the records of processing and impact assessments in processing.ts, under /api/admin/processing.
+import { clearGrants, narrowed } from '../agent/always.ts';
 import { plainError } from '../errors.ts';
 import { Hono, type Context } from 'hono';
 import { config, DATA_CLASSES, classRank, APP_VERSION, type DataClass } from '../config.ts';
@@ -251,12 +252,15 @@ export function adminRoutes() {
       const rolesChanged = roles.join(',') !== target.roles.join(',');
       if (!rolesChanged && clearance === target.clearance) return c.json({ user: userRow(hydrate(get('SELECT * FROM users WHERE id = ?', target.id))) });
       run('UPDATE users SET roles_json = ?, clearance = ? WHERE id = ?', JSON.stringify(roles), clearance, target.id);
+      // Less access takes back the "Always allow" choices given with more (#434): the person is asked again.
+      const grants = narrowed(target, { roles, clearance }) ? clearGrants(target.id) : 0;
       const parts = [
         rolesChanged ? `roles ${target.roles.join(', ')} → ${roles.join(', ')}` : '',
         clearance !== target.clearance ? `clearance ${target.clearance} → ${clearance}` : '',
       ].filter(Boolean);
-      record({ actor: me.id, actorType: 'user', action: 'identity.user.updated', subject: target.id, summary: `${me.name} changed ${target.name}'s ${parts.join('; ')}.`, data: { before: { roles: target.roles, clearance: target.clearance }, after: { roles, clearance } } });
-      notify(target.id, { kind: 'info', title: 'Your access in Sullam changed', body: parts.join('; '), href: '#/' });
+      const taken = grants ? ` Their ${grants} "Always allow" ${grants === 1 ? 'choice was' : 'choices were'} taken back, so Sullam asks them again.` : '';
+      record({ actor: me.id, actorType: 'user', action: 'identity.user.updated', subject: target.id, summary: `${me.name} changed ${target.name}'s ${parts.join('; ')}.${taken}`, data: { before: { roles: target.roles, clearance: target.clearance }, after: { roles, clearance }, ...(grants ? { grantsTaken: grants } : {}) } });
+      notify(target.id, { kind: 'info', title: 'Your access in Sullam changed', body: `${parts.join('; ')}${grants ? `. Sullam will ask again before what you had set to "Always allow".` : ''}`, href: '#/' });
       publish(`user:${target.id}`, 'me.changed', { roles, clearance });
       return c.json({ user: userRow(hydrate(get('SELECT * FROM users WHERE id = ?', target.id))) });
     } catch (e) {

@@ -12,7 +12,7 @@
 //   --list               names the checks the run would start, one a line, and starts none
 //   SULLAM_CHECK_TIMEOUT_MIN=N  gives every check N minutes instead, its own limit included (0: no limit)
 //   npm run test:core   the core checks
-//   npm test            the core checks, plus the ladder and any organisation's own pack in packs/ (git-ignored)
+//   npm test            the core checks, plus any organisation's own pack in packs/ (git-ignored)
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
@@ -139,13 +139,14 @@ const STEPS: Step[] = [
   check('check-style', { env: {} }),
   check('toast-check', { env: {} }),
   check('runner-check', { env: {} }),
+  // What Sullam may do on its own, and when an "Always allow" stops counting (#434): on every pull request.
+  check('ladder-check'),
   // Alone: they time things.
   check('speed-check', { alone: true }),
   check('soak-check', { alone: true, limitMin: 15 }),
   check('presence-check', { env: {}, alone: true }),
   check('voice-local-check', { env: {}, alone: true }),
-  // Only with --full: the ladder practice, and each organisation's own pack found in packs/.
-  check('ladder-check', { full: true }),
+  // Only with --full: each organisation's own pack found in packs/.
   ...ownPacks.flatMap(ownPackSteps),
 ];
 
