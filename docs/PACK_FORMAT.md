@@ -37,6 +37,7 @@ terms:            # optional renames shown in the UI, both languages
 theme:
   accent: "#1f4e79"                    # optional: the client's brand colour; leave it out for Sullam's own ink and amber
   logoText: "WN"
+  letterArabicSide: right              # optional: right (default) or left, the Arabic column of a bilingual printed document
   product: { en: Sullam, ar: سُلّم }   # optional: a client product name; sign-in then adds "powered by Sullam"
   tagline: { en: "...", ar: "..." }    # optional: replaces the sign-in headline
   lead: { en: "...", ar: "..." }       # optional: replaces the sign-in paragraph
@@ -328,6 +329,12 @@ other letters and the client can change it without touching the list.
 
 - The record page lists the documents whose `when` holds. Opening one shows an A4 sheet with the
   letterhead and both languages side by side; Print opens the browser's print dialog.
+- The sheet is the same whoever prints it. A bilingual one puts its Arabic on the side the organisation
+  chose (`theme.letterArabicSide`, or Settings → Branding) and labels Number, Date and Copy in both
+  languages; an `en` or `ar` one is in that language only, whatever the screen's language.
+- A document is dated when its original is printed: `{{date}}` and the sheet's Date stay that day on
+  every copy, and a copy adds a line saying when and by whom it was printed. Until the original is
+  printed it shows today's date, marked as a draft.
 - Placeholders are the same as in letters: every field of the record (`{{total}}`), the linked
   record's title for a link, `{{date}}`, `{{officer_name}}`, plus `{{org_name}}` and `{{org_name_ar}}`.
   Use a formula field (`compute: customer.trn`) to bring in a value from a linked record.

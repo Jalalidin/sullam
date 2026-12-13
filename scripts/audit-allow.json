@@ -1,0 +1,16 @@
+[
+  {
+    "package": "tar",
+    "onlyUnder": [
+      "onnxruntime-node"
+    ],
+    "why": "Only onnxruntime-node depends on it, and only for its install script (script/install.js), which unpacks the GPU files it downloads. npm 11 runs no dependency's install script unless package.json allows it, and allowScripts denies this one (#585), so tar is never run. Forcing tar 8 could break that script where an older npm still runs it. Gone when onnxruntime-node moves to tar 8.",
+    "reviewBy": "2027-03-31"
+  },
+  {
+    "package": "dompurify",
+    "onlyUnder": [],
+    "why": "GHSA-hrxw-jjj6-2g2j needs SAFE_FOR_TEMPLATES and a template engine that compiles the sanitized DOM (Vue, AngularJS). Sullam calls DOMPurify only in web/ui/markdown.tsx, without that option, and renders with React. 3.5 changes sanitize's return type, so the update needs a change in web/ui/markdown.tsx, which a security lane is working in; update it when that is done.",
+    "reviewBy": "2027-01-31"
+  }
+]

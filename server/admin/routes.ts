@@ -460,6 +460,10 @@ export function adminRoutes() {
         next.accent = body.accent.toLowerCase();
       }
       if (body.showPoweredBy !== undefined) next.showPoweredBy = !!body.showPoweredBy;
+      if (body.letterArabicSide !== undefined) {
+        if (body.letterArabicSide !== 'right' && body.letterArabicSide !== 'left') throw new BadRequest('The Arabic side of a letter is right or left.');
+        next.letterArabicSide = body.letterArabicSide;
+      }
       if (!next.orgName) throw new BadRequest('The organisation name cannot be empty.');
       setSetting('branding', next);
       const me = c.get('user');
