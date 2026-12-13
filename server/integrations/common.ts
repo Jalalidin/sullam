@@ -8,6 +8,8 @@ import { threadDataClasses } from '../agent/store.ts';
 import { trimSlash } from '../providers/http.ts';
 import type { User } from '../policy.ts';
 import { getPolicy } from './store.ts';
+import { looksTechnical } from '../errors.ts';
+import crypto from 'node:crypto';
 
 export const publicBase = () => trimSlash(config.server.publicUrl);
 export const tenantName = () => getSetting<any>('tenant', config.tenant)?.name || config.tenant.name;
@@ -102,12 +104,33 @@ export function ownJob(jobId: string, user: User, tokenId: string): JobView | nu
 
 export class HandoffError extends Error {}
 
+/**
+ * A failure inside Sullam, as opposed to a sentence written for the caller ("you already have 3 jobs working",
+ * "unknown desk"): a database or system error (by its code), a runtime error (by its class), or text that
+ * reads as technical. An outside agent never sees its text (internalError).
+ */
+export function insideFailure(e: unknown): boolean {
+  const x = e as { name?: unknown; code?: unknown; message?: unknown } | null;
+  const name = String(x?.name ?? '');
+  return /^(?:ERR_|SQLITE)/.test(String(x?.code ?? '')) || (!!name && name !== 'Error') || looksTechnical(String(x?.message ?? e ?? ''));
+}
+
+/** What an outside agent is told about a failure inside Sullam: a reference to quote. The failure itself goes to the server log under that reference. */
+export function internalError(e: unknown, where: string): string {
+  const ref = crypto.randomUUID().replace(/-/g, '').slice(0, 8);
+  console.error(`[sullam] ${where}: internal error, reference ${ref}:`, e);
+  return `Internal error in Sullam (reference ${ref}). The administrator can find it in the server log.`;
+}
+
 /** The A2A states a task list may be narrowed to, as Sullam's job statuses (anything else is working). */
 const STATES: Record<string, string[] | 'working'> = {
   completed: ['done'],
   failed: ['failed'],
   canceled: ['stopped'],
   submitted: ['queued'],
+  // Waiting for a person in Sullam (an approval or a question): the caller cannot give that input itself.
+  'input-required': ['waiting'],
+  input_required: ['waiting'],
   working: 'working',
 };
 
@@ -121,7 +144,7 @@ export function tokenJobs(user: User, tokenId: string, origin: 'mcp' | 'a2a', o:
   if (o.contextId) where.push('thread_id = ?'), args.push(o.contextId);
   const st = o.state ? STATES[o.state.toLowerCase().replace(/^task_state_/, '').replace('cancelled', 'canceled')] : undefined;
   if (o.state && !st) throw new HandoffError(`Unknown status "${o.state.slice(0, 40)}".`);
-  if (st === 'working') where.push("status NOT IN ('done','failed','stopped','queued')");
+  if (st === 'working') where.push("status NOT IN ('done','failed','stopped','queued','waiting')");
   else if (st) where.push(`status IN (${st.map(() => '?').join(',')})`), args.push(...st);
   let total = 0;
   let rows: { id: string; created_at: string; rowid: number }[] = [];
@@ -203,6 +226,8 @@ export async function handOff(input: {
       outside: [`an outside agent (token "${input.tokenName}")`],
     });
   } catch (e) {
+    // A sentence for the caller passes; a failure inside Sullam is answered by the endpoint with a reference.
+    if (insideFailure(e)) throw e;
     throw new HandoffError((e as Error).message);
   }
   // Never leave an unhandled rejection behind when we stop waiting.
