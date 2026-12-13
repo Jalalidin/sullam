@@ -112,6 +112,7 @@ const STEPS: Step[] = [
   check('link-check'),
   check('stored-file-check'),
   check('unpack-check'),
+  check('body-check'),
   check('folder-check'),
   check('mac-check'),
   check('mail-check'),
