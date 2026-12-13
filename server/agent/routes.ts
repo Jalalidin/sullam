@@ -78,7 +78,7 @@ for (const p of ['/threads', '/chat', '/jobs', '/approvals', '/questions', '/act
   router.use(`${p}/*`, requireUser);
 }
 
-const err = (c: any, r: { error: string; status: number }) => c.json({ error: r.error }, r.status);
+const err = (c: any, r: { error: string; status: number; ar?: string }) => c.json({ error: r.error, ...(r.ar ? { ar: r.ar } : {}) }, r.status);
 
 // ---- threads -----------------------------------------------------------------------------------------
 router.get('/threads', (c) => {

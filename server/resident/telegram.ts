@@ -533,7 +533,7 @@ async function handle(userId: string, u: any) {
       said = T(userId, 'It is too long to read here: open Sullam to read all of it and say yes.', 'إنه أطول من أن يُقرأ هنا: افتح سُلّم لتقرأه كله وتوافق.');
     } else if (kind === 'ap') {
       const r: any = decideApproval(user, id, choice === 'y' ? 'approve' : 'reject', 'From Telegram');
-      said = r.error ? r.error : choice === 'y' ? T(userId, 'Approved', 'تمت الموافقة') : T(userId, 'Declined', 'تم الرفض');
+      said = r.error ? (r.ar ? T(userId, r.error, r.ar) : r.error) : choice === 'y' ? T(userId, 'Approved', 'تمت الموافقة') : T(userId, 'Declined', 'تم الرفض');
     } else if (kind === 'q') {
       const q = A.getQuestion(id);
       const opt = q?.options[Number(choice)];
