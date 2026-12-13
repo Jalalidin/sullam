@@ -19,6 +19,7 @@ process.env.SULLAM_MAX_JOBS_PER_PERSON = '0';
 const seen = { register: 0, authorize: 0, token: 0, refresh: 0, discover: 0, initialize: 0 };
 let valid = new Set<string>();
 let refreshOk = true;
+let lastBearer: string | null = null; // what the last call to the server carried
 const codes = new Map<string, { challenge: string; redirect: string }>();
 const waiting = new Map<string, (msg: any) => void>();
 let elicitNo = 0;
@@ -94,6 +95,7 @@ const fake = http.createServer(async (req, res) => {
   if (req.method === 'GET') return void (res.writeHead(405), res.end());
   if (req.method === 'DELETE') return void (res.writeHead(200), res.end());
   const bearer = /^Bearer (.+)$/.exec(req.headers.authorization || '')?.[1] || '';
+  lastBearer = bearer;
   if (!valid.has(bearer)) {
     res.writeHead(401, { 'www-authenticate': `Bearer resource_metadata="${base}/.well-known/oauth-protected-resource/mcp"`, 'content-type': 'application/json' });
     return res.end(JSON.stringify({ error: 'invalid_token' }));
@@ -341,6 +343,65 @@ refreshOk = true;
 // 5. Sign out forgets the sign-in.
 const so = await as(ADMIN, 'POST', `/api/integrations/servers/${id}/signout`, {});
 check('Sign out forgets the sign-in and disconnects', so.server.enabled === false && so.server.signIn.signedIn === false && all('SELECT * FROM mcp_auth').length === 0, so.server);
+
+// 5b. A sign-in is used only while the person who made it may hold the connector.
+{
+  const { run, now, uid } = await import('../server/db.ts');
+  const { upsertUser } = await import('../server/auth.ts');
+  /** An administrator of their own, signed in to Sullam. */
+  const newAdmin = (name: string) => {
+    const u = upsertUser({ name, email: `${uid('a')}@example.org`, roles: ['admin'], groups: [], clearance: 'secret', source: 'local' });
+    const sid = uid('s_');
+    run('INSERT INTO sessions (id, user_id, created_at, expires_at, via) VALUES (?,?,?,?,?)', sid, u.id, now(), new Date(Date.now() + 3600_000).toISOString(), 'password');
+    cookies[u.id] = `sullam_session=${sid}`;
+    return u.id;
+  };
+  const signInAs = async (who: string) => {
+    valid = new Set();
+    const s = await as(who, 'POST', `/api/integrations/servers/${id}/signin`, {});
+    const hop = await fetch(s.url, { redirect: 'manual' });
+    await raw(null, 'GET', `/oauth/mcp/callback${new URL(hop.headers.get('location')!).search}`);
+    await as(ADMIN, 'POST', `/api/integrations/servers/${id}/connect`, {});
+    return all<any>('SELECT signed_in_by FROM mcp_auth WHERE server_id = ?', id)[0]?.signed_in_by === who;
+  };
+  const view = async () => (await as(ADMIN, 'GET', '/api/integrations/servers')).servers.find((s: any) => s.id === id);
+  const kept = () => !!all<any>('SELECT tokens_sealed FROM mcp_auth WHERE server_id = ?', id)[0]?.tokens_sealed;
+  /** A call by someone else, and what the server saw it carry. */
+  const call = async (text: string) => {
+    lastBearer = null;
+    const r = await use('mcp__docs__echo', { text });
+    return { ok: new RegExp(`ECHO ${text}`).test(r.out), carried: lastBearer, out: r.out };
+  };
+
+  const hamda = newAdmin('Hamda Example');
+  const signed = await signInAs(hamda);
+  const first = await call('first');
+  check('another administrator signs the connector in, and calls go through with that sign-in', signed && first.ok && first.carried === 'tok-A', { signed, first });
+
+  const demoted = await raw(ADMIN, 'PATCH', `/api/admin/users/${hamda}`, { roles: ['officer'] });
+  const afterDemote = await call('after demotion');
+  const v3 = await view();
+  const line = all<any>("SELECT summary FROM ledger WHERE action = 'identity.user.updated' AND subject = ? ORDER BY seq DESC LIMIT 1", hamda)[0];
+  check('once they no longer manage connectors, their sign-in is cleared and nobody\'s call carries it', demoted.status === 200 && !kept() && !afterDemote.ok && afterDemote.carried !== 'tok-A' && v3.signIn.signedIn === false, { demoted: demoted.status, kept: kept(), afterDemote, signIn: v3.signIn });
+  check('…the record says so, and the call asks for signing in again', /sign-in to a connector was cleared/.test(line?.summary || '') && /signed in to again/.test(afterDemote.out), { line, out: afterDemote.out });
+
+  const mouza = newAdmin('Mouza Example');
+  await signInAs(mouza);
+  const removed = await raw(ADMIN, 'DELETE', `/api/admin/users/${mouza}`);
+  const afterRemove = await call('after removal');
+  check('removing the person who signed it in clears the sign-in too', removed.status === 200 && !kept() && !afterRemove.ok && afterRemove.carried !== 'tok-A', { removed: removed.status, kept: kept(), afterRemove });
+
+  // Changed where Sullam did not see it (here, straight in the database): the sign-in is kept, and not used.
+  const latifa = newAdmin('Latifa Example');
+  await signInAs(latifa);
+  run("UPDATE users SET roles_json = '[\"officer\"]' WHERE id = ?", latifa);
+  const unseen = await call('unseen change');
+  const v4 = await view();
+  check('a signer who lost the right where Sullam did not see it: their sign-in is not used, and the page asks for signing in', !unseen.ok && unseen.carried !== 'tok-A' && v4.signIn.signedIn === false, { unseen, signIn: v4.signIn });
+
+  run("UPDATE users SET source = 'removed', roles_json = '[]' WHERE id IN (?, ?)", hamda, latifa);
+  await as(ADMIN, 'POST', `/api/integrations/servers/${id}/signout`, {});
+}
 
 // 6. Every request and redirect is checked against the network rule.
 let blocked = '';
