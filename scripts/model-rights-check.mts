@@ -113,6 +113,13 @@ check('nobody else\'s notices, and nothing for people who are not administrators
   const late = await add.send();
   check('an administrator removed while their new connection was on its way: it is refused (401), in English and Arabic, and nothing is saved', removed.status === 200 && late.status === 401 && !!late.body?.error_ar && !named('Late Box'), { removed: removed.status, late });
 
+  // Switched off (#414) instead of removed: the same.
+  admin('u_hessa', 'Hessa Example', 'secret');
+  const add2 = await slow(sessionFor('u_hessa'), 'POST', '/api/models/connections', server('Off Box', 'http://127.0.0.1:18091/v1', { maxClass: 'secret' }));
+  const off2 = await raw(AISHA, 'POST', '/api/admin/users/u_hessa/disable', {});
+  const late2 = await add2.send();
+  check('…and one switched off meanwhile: refused (401), nothing saved', off2.status === 200 && late2.status === 401 && !named('Off Box'), { off: off2.status, late2 });
+
   admin('u_hind', 'Hind Example', 'secret');
   const was = getModelsPolicy().userPicker;
   const pol = await slow(sessionFor('u_hind'), 'PUT', '/api/models/policy', { userPicker: !was });
