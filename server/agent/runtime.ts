@@ -74,7 +74,8 @@ export interface FirstStepInput {
   /** The tools this job may use. */
   tools: string[];
 }
-export type FirstStep = (i: FirstStepInput) => { name: string; arguments: Record<string, unknown> } | null;
+/** title: what its step says, so the person sees it was not the model's own choice. */
+export type FirstStep = (i: FirstStepInput) => { name: string; arguments: Record<string, unknown>; title?: { en: string; ar: string } } | null;
 
 /**
  * How long a request from work nobody is watching waits (server/resident/reach.ts, from the person's
@@ -172,6 +173,7 @@ export interface Runtime {
   model?: RouteDecision; // the model the latest turn ran on
   timing?: S.JobTiming; // how long the person waited, in ms from the moment they asked
   thought?: string; // what the model has thought so far in this turn, when it shows its thinking
+  opening?: { callId: string; en: string; ar: string }; // the id of the call made before the model started, and what its step says
   ranAt?: number; // when the loop started (or picked up again) in this process
   waited?: number; // ms spent since then waiting for a person, which does not count against the time limit
   ended: Promise<void>; // settles when the job ends, however it ends

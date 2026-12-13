@@ -4,6 +4,7 @@
 // results and the best pages are in the first request, so the answer comes in one step instead of three.
 import type { Feature } from '../feature.ts';
 import { setFirstStep } from '../agent/harness.ts';
+import { getSetting } from '../db.ts';
 import { webRouter } from './routes.ts';
 import { registerWebTools } from './tools.ts';
 import { fastSearch, webSettings } from './search.ts';
@@ -28,9 +29,14 @@ export const feature: Feature = {
     api.route('/web', webRouter);
     setFirstStep(({ user, prompt, web, tools }) => {
       if (!tools.includes('web_search') || !webSettings().enabled) return null;
-      if (!web && !(needsWeb(prompt) && fastSearch(user))) return null;
+      // The person can turn the search Sullam makes by itself off (Settings → General); "Web" on a message still asks for one.
+      const auto = getSetting<Record<string, any>>(`prefs:${user.id}`, {}).searchFirst !== false;
+      if (!web && !(auto && needsWeb(prompt) && fastSearch(user))) return null;
       const query = prompt.replace(/\s+/g, ' ').trim().slice(0, 300);
-      return query ? { name: 'web_search', arguments: { query } } : null;
+      if (!query) return null;
+      // The words are set apart (first-strong isolate) so a question in the other language keeps its own order.
+      const words = `\u2068${query}\u2069`;
+      return { name: 'web_search', arguments: { query }, title: { en: `Searched the web before answering: “${words}”`, ar: `بحث في الويب قبل الإجابة: «${words}»` } };
     });
   },
 };
