@@ -70,6 +70,11 @@ export interface ToolResult {
    * list is worked out again before the next model turn.
    */
   retool?: boolean;
+  /**
+   * An error whose text is the outside source's own words (a server's error message, a system's error
+   * answer): it counts as outside text like a result does, so the conversation is marked (outside.ts).
+   */
+  fromSource?: boolean;
 }
 
 /** A place a tool call touches: what it touches (`value`) and what "Always allow" there would cover (`scope`). */
