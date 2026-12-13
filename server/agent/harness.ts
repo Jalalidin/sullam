@@ -39,7 +39,7 @@ import { halt } from './decisions.ts';
 import { checkDone, repairNote } from './donecheck.ts';
 import { foldThread, handoffNote, keepVersion, sideContext, threadHistory, titleThread } from './upkeep.ts';
 import { clip, cutText, estimateTokens, isArabicChar, workName, WorkName } from './text.ts';
-import { className, cleared, viewedOnce } from './clearance.ts';
+import { className, cleared, highestClass, viewedOnce } from './clearance.ts';
 // Parts moved to their own files (stage 9E); importers of harness.ts keep their names.
 export { answerQuestion, decideApproval, haltJob, lapse, mayDecide, placeOf, startLapses, stopJob, stopLapses } from './decisions.ts';
 export { cleanNext, cleanTitle, suggestNext, titleThread } from './upkeep.ts';
@@ -326,7 +326,15 @@ export function sideStep(ctx: ToolContext, s: { verb: string; title: string; tit
 /** The highest data level this job has touched so far. */
 /** The model this job's latest turn ran on, so a tool can use the same provider (web search does). */
 export const jobModel = (ctx: ToolContext): RouteDecision | null => (ctx.jobId ? live.get(ctx.jobId)?.model : undefined) || null;
-export const jobDataClass = (ctx: ToolContext): DataClass => (ctx.jobId ? live.get(ctx.jobId)?.dataClass : undefined) || 'internal';
+/**
+ * How sensitive the work a tool runs in is: what this work has read so far (its running class, or its row once
+ * it has ended) and what its conversation already holds. A guard that keeps confidential material from leaving
+ * (the web, the browser, outside agents) and work handed on from here both ask this.
+ */
+export const jobDataClass = (ctx: ToolContext): DataClass => {
+  const own = ctx.jobId ? (live.get(ctx.jobId)?.dataClass ?? S.getJob(ctx.jobId)?.data_class) : null;
+  return highestClass([own, ctx.threadId ? S.threadClass(ctx.threadId) : null]);
+};
 
 // ---- the loop ---------------------------------------------------------------------------------------
 function rungFor(input: StartJobInput, desk: DeskContext | null): Rung {
@@ -1778,6 +1786,10 @@ export async function startChatJob(input: StartJobInput): Promise<StartedJob> {
   let job = S.insertJob({
     thread_id: thread.id,
     user_id: user.id,
+    // A conversation is as sensitive as the most sensitive work in it (a branch: the answers it copied; a side
+    // chat: the conversation it reads), and everything said there comes back as history: the next message starts
+    // at that class, as does work handed on from sensitive work (dataClass). Never lower; it can only rise.
+    data_class: highestClass([S.threadClass(thread.id), input.dataClass]),
     desk_id: input.deskId ?? thread.desk_id ?? null,
     task_id: input.taskId ?? null,
     title: clip(input.title || asked, 90),
@@ -1787,15 +1799,15 @@ export async function startChatJob(input: StartJobInput): Promise<StartedJob> {
     mandate,
     background: input.background || task ? 1 : 0,
   });
-  for (const src of input.outside || []) markOutside(job, src);
+  for (const src of input.outside || []) markOutside(job, src, { request: true });
   if (carry?.plan?.steps?.length) job = S.updateJob(job.id, { plan: { steps: carry.plan.steps, ...(carry.plan.doneWhen?.length ? { doneWhen: carry.plan.doneWhen } : {}) } });
   const history = threadHistory(thread.id, job.id);
   const skills = input.mandate?.skills?.map(({ id, slug, name, icon }) => ({ id, slug, name, icon }));
   // Not the person's own words: a routine, one of their agents, another program, a desk task, or Sullam carrying on alone.
   const from = sentFor(input);
   const meta =
-    skills?.length || input.mandate?.effort || input.mandate?.spoken || input.secondOpinion || earlierVersion || from
-      ? { ...(skills?.length ? { skills } : {}), ...(input.mandate?.effort ? { effort: input.mandate.effort } : {}), ...(input.mandate?.spoken ? { voice: true } : {}), ...(input.secondOpinion ? { secondOpinion: input.secondOpinion } : {}), ...(earlierVersion ? { edited: { earlier: earlierVersion } } : {}), ...(from ? { from } : {}) }
+    skills?.length || input.mandate?.effort || input.mandate?.spoken || input.mandate?.heard || input.secondOpinion || earlierVersion || from
+      ? { ...(skills?.length ? { skills } : {}), ...(input.mandate?.effort ? { effort: input.mandate.effort } : {}), ...(input.mandate?.spoken ? { voice: true } : {}), ...(input.mandate?.heard ? { heard: input.mandate.heard } : {}), ...(input.secondOpinion ? { secondOpinion: input.secondOpinion } : {}), ...(earlierVersion ? { edited: { earlier: earlierVersion } } : {}), ...(from ? { from } : {}) }
       : null;
   const um = S.addMessage({ threadId: thread.id, role: 'user', content: input.display?.trim() || input.prompt, jobId: job.id, attachments: attached.map((a) => ({ ...attachmentBrief(a), sent: true, threadId: thread.id })), meta });
   linkToMessage(attached, thread.id, um.id);

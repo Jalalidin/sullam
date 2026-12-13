@@ -3,12 +3,14 @@
 //   /api/records/...  one record: detail, update, notes, custom actions, files
 import { plainError } from '../errors.ts';
 import fs from 'node:fs';
+import path from 'node:path';
 import { Hono, type Context } from 'hono';
 import { requireUser, requirePerm, type AppEnv } from '../auth.ts';
 import { all, get } from '../db.ts';
 import { can, canSee, type User } from '../policy.ts';
 import { record as ledger } from '../ledger.ts';
 import { sendFile } from '../files.ts';
+import { MIME } from '../kb/ingest.ts';
 import { getRecordFor, listRecords, recordHistory, countRecords, type RecordRow } from '../records.ts';
 import { formatValue, getEntity, getField, normalizeManifest, pick, toneOf, type EntityDef, type Manifest } from './manifest.ts';
 import {
@@ -257,13 +259,20 @@ function refTitles(user: User, e: EntityDef, records: RecordRow[]) {
 export const recordsRouter = new Hono<AppEnv>();
 recordsRouter.use('*', requireUser);
 
+// A record file's type comes from its name, never from what the uploader's browser claimed.
+const typeOfName = (name: string) => MIME[path.extname(name).toLowerCase()] || 'application/octet-stream';
+// The record's file fields that hold this file. Its id written in a text field, or anywhere else, is not one.
+const holdsFile = (r: RecordRow, id: string) =>
+  (entityFor(r.module, r.entity)?.fields || []).some((f) => f.type === 'file' && [r.data?.[f.id]].flat().some((v) => (v && typeof v === 'object' ? v.id : v) === id));
+
 recordsRouter.post('/files', async (c) => {
   const user = c.get('user');
   const body = await c.req.parseBody().catch(() => ({}) as any);
   const f = (body as any).file;
   if (!f || typeof f === 'string') return c.json({ error: 'Choose a file to upload.' }, 400);
   if (f.size > 15 * 1024 * 1024) return c.json({ error: 'Files are limited to 15 MB in this demo.' }, 400);
-  const saved = saveFile(f.name || 'file', f.type || 'application/octet-stream', new Uint8Array(await f.arrayBuffer()), user.id);
+  const name = f.name || 'file';
+  const saved = saveFile(name, typeOfName(name), new Uint8Array(await f.arrayBuffer()), user.id);
   return c.json({ file: saved });
 });
 
@@ -273,10 +282,13 @@ recordsRouter.get('/files/:id', (c) => {
   if (!file) return c.json({ error: 'File not found.' }, 404);
   const owners = all<any>('SELECT id FROM records WHERE data_json LIKE ?', `%${file.id}%`);
   const uploader = get<any>('SELECT by FROM record_files WHERE id = ?', file.id)?.by;
-  const allowed = uploader === user.id || owners.some((r) => !!getRecordFor(user, r.id));
+  const allowed = uploader === user.id || owners.some((r) => {
+    const rec = getRecordFor(user, r.id);
+    return !!rec && holdsFile(rec, file.id);
+  });
   if (!allowed || !fs.existsSync(file.path)) return c.json({ error: 'File not found.' }, 404);
-  // The type is what the uploader's browser claimed, so only safe types open inline (an HTML file would run in Sullam's origin).
-  return sendFile(c.req.raw, file.path, { type: file.mime || 'application/octet-stream', name: file.name, inline: true });
+  // The type comes from the name (files kept before this may still hold a claimed one); sendFile opens only a short list inline.
+  return sendFile(c.req.raw, file.path, { type: typeOfName(file.name), name: file.name, inline: true });
 });
 
 function hasTable(name: string) {

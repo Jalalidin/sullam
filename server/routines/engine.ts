@@ -6,14 +6,14 @@ import { ensureDatedFormulasFresh } from '../modules/derive.ts';
 import { Cron } from 'croner';
 import { subscribe, publish, type BusEvent } from '../events.ts';
 import { getSetting, now } from '../db.ts';
-import { getUserById } from '../auth.ts';
+import { getActiveUser, getUserById } from '../auth.ts';
 import { ownBlocked } from '../usage/store.ts';
 import { record as ledger } from '../ledger.ts';
 import { notify } from '../notify.ts';
 import { getRecord, getRecordFor, listRecords, type RecordRow } from '../records.ts';
-import { canSee, type User } from '../policy.ts';
+import { can, canSee, type User } from '../policy.ts';
 import { addNoteAs, entityFor, personName, updateRecordAs, ValidationError, type Actor } from '../modules/registry.ts';
-import { activeRunFor, claimEscalation, claimWaitingRun, createRun, dueRuns, getRoutine, getRun, interruptedRuns, listRoutineRows, saveRun, type RunRow } from './store.ts';
+import { activeRunFor, claimEscalation, claimWaitingRun, createRun, dueRuns, getRoutine, getRun, interruptedRuns, listRoutineRows, liveWaitingRuns, saveRun, type RunRow } from './store.ts';
 import { evaluate, executeStep, handleFailure, money, seriesValue, StepError, type StepOutcome } from './steps.ts';
 import { localToday } from '../modules/compute.ts';
 import { describeConditions, duration } from './describe.ts';
@@ -122,7 +122,7 @@ export async function runSchedule(def: RoutineDef): Promise<RunRow[]> {
   ensureDatedFormulasFresh();
   const sc = def.trigger.each ? scopeOf(def) : null;
   if (!sc?.ent) return [await (await startRun(def, { trigger, mode: 'live' })).done];
-  const owner = getUserById(def.owner);
+  const owner = getActiveUser(def.owner);
   if (!owner) return [await (await startRun(def, { trigger, mode: 'live' })).done];
   const due = listRecords(owner, { module: sc.module, entity: sc.entity, order: 'created', limit: 5000 })
     .filter((r) => !activeRunFor(def.id, r.id) && evaluate(def.check, r, sc.ent).passed)
@@ -239,6 +239,81 @@ function finish(run: RunRow, status: RunRow['status'], error?: Bi | null) {
   return run;
 }
 
+// ---- when the owner may no longer act ---------------------------------------------------------------
+// A workflow acts under the authority of the person who published it (its owner). Once they leave (removed
+// or switched off) or lose the right to publish, nothing starts or goes on in their name: runs are skipped
+// or stopped with the reason, and a desk owner who publishes the workflow again takes it over.
+
+/**
+ * Whether a workflow does more than a person's own task: a task set up from a chat only asks Sullam as its
+ * owner and tells its owner, which anyone may have; anything else needed the right to publish.
+ */
+export const needsPublisher = (def: Pick<RoutineDef, 'steps'>) => def.steps.some((s: any) => !(s.type === 'run_agent' || (s.type === 'notify' && s.to === 'owner')));
+
+/** Why the workflow may not act in its owner's name now; null while it may (or when the owner row is gone). */
+export function ownerGone(def: Pick<RoutineDef, 'owner' | 'steps'>): Bi | null {
+  const row = getUserById(def.owner);
+  if (!row) return null; // "no longer exists" is said where the owner is read
+  const ar = row.name_ar || row.name;
+  if (!getActiveUser(def.owner))
+    return {
+      en: `${row.name} no longer has access to Sullam, so the workflow does not act in their name. A desk owner can publish it again to take it over.`,
+      ar: `لم يعد لدى ${ar} وصول إلى سُلّم، لذا لا يعمل سير العمل باسمه. يمكن لمالك المكتب نشره من جديد ليتولاه.`,
+    };
+  if (needsPublisher(def) && !can(row, 'admin') && !can(row, 'routine.publish'))
+    return {
+      en: `${row.name} no longer holds the right to publish workflows, so the workflow does not act in their name. A desk owner can publish it again to take it over.`,
+      ar: `لم يعد ${ar} مخوَّلًا بنشر مسارات العمل، لذا لا يعمل سير العمل باسمه. يمكن لمالك المكتب نشره من جديد ليتولاه.`,
+    };
+  return null;
+}
+
+/** Ends a run that waited, without its remaining steps, saying why. */
+function stopFor(run: RunRow, why: Bi) {
+  markRest(run, run.cursor);
+  finish(run, 'stopped', why);
+  if (run.mode === 'live') routineLedger(run.def, 'routine.run.stopped', `stopped: ${why.en}`, run, { owner: run.def.owner });
+  return run;
+}
+
+/**
+ * A person left (removed or switched off): their own waiting runs stop, since going on would act in their
+ * name, and a sign-off waiting for them in someone else's run is passed on, so it does not wait for nobody.
+ * Returns how many of each.
+ */
+export function settleRunsOf(userId: string): { stopped: number; passedOn: number } {
+  let stopped = 0;
+  let passedOn = 0;
+  for (const listed of liveWaitingRuns()) {
+    if (executing.has(listed.id)) continue;
+    const r = getRun(listed.id);
+    if (!r || r.status !== 'waiting') continue;
+    if (r.def.owner === userId) {
+      const gone = ownerGone(r.def);
+      if (gone) {
+        stopFor(r, gone);
+        stopped++;
+      }
+      continue;
+    }
+    const w = waitingApproval(r);
+    if (!w || !deciders(w.state).includes(userId)) continue;
+    const st = w.state;
+    const rec = r.record_id ? getRecord(r.record_id) || null : null;
+    // Whoever the step escalates to, or else the workflow's owner, answers in their place.
+    const already = new Set([...deciders(st), ...st.votes.map((v) => v.by)]);
+    const to = approverIds(w.step.escalate_to ? [w.step.escalate_to] : ['owner'], r.def, rec).filter((id) => id !== userId && !already.has(id) && !(st.makers || []).includes(id));
+    st.escalated = { to: [...(st.escalated?.to || []), ...to], at: now() };
+    r.steps[w.index] = { ...r.steps[w.index], data: st, summary: waitingSummary(st) };
+    saveRun(r);
+    if (to.length) notifyApprovers(to, { def: r.def, step: w.step, rec, runId: r.id, dueAt: null, reason: 'escalated', from: [userId] });
+    routineLedger(r.def, 'routine.signoff_escalated', to.length ? `sign-off waiting for ${names([userId], 'en')}, who left; passed to ${names(to, 'en')}.` : `sign-off waiting for ${names([userId], 'en')}, who left; no one to pass it to.`, r, { step: w.index, late: [userId], to, left: true });
+    publish('global', 'routine.signoff', { routineId: r.routine_id, runId: r.id, recordId: r.record_id });
+    passedOn++;
+  }
+  return { stopped, passedOn };
+}
+
 /**
  * Starts a run. The returned promise resolves once the run is created and its first check is known;
  * `done` resolves when the run finishes, starts waiting, or stops.
@@ -249,6 +324,12 @@ export async function startRun(def: RoutineDef, o: StartOpts): Promise<{ run: Ru
   const owner = getUserById(def.owner);
   if (!owner) {
     finish(run, 'failed', { en: 'The workflow owner no longer exists. Ask a desk owner to publish it again.', ar: 'مالك سير العمل لم يعد موجودًا. اطلب من مالك المكتب نشره من جديد.' });
+    return settled(run);
+  }
+  const gone = ownerGone(def);
+  if (gone) {
+    finish(run, 'skipped', gone);
+    if (o.mode === 'live') routineLedger(def, 'routine.run.skipped', `did not run: ${gone.en}`, run, { owner: def.owner });
     return settled(run);
   }
   if (o.mode === 'live') {
@@ -292,6 +373,9 @@ export async function startRun(def: RoutineDef, o: StartOpts): Promise<{ run: Ru
 
 async function continueRun(run: RunRow): Promise<RunRow> {
   if (executing.has(run.id)) return run;
+  // A run that waited (a timer, a sign-off) goes on in its owner's name only while they may still act.
+  const gone = ownerGone(run.def);
+  if (gone) return stopFor(run, gone);
   executing.add(run.id);
   const def = run.def;
   const dry = run.mode === 'dry';

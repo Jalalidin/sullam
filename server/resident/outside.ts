@@ -8,7 +8,7 @@
 // the one its link opens. A summary takes the highest class of what it sums up.
 import { classRank, type DataClass } from '../config.ts';
 import { all, get } from '../db.ts';
-import { getUserById } from '../auth.ts';
+import { getActiveUser, getUserById } from '../auth.ts';
 import { publish } from '../events.ts';
 import { onPush, type NoticeRow } from '../notify.ts';
 import { highestClass } from '../agent/clearance.ts';
@@ -120,7 +120,9 @@ export function bannerText(n: NoticeRow, o: Outside = outside(n)) {
 }
 
 // The Mac's banner is given these words by the server, never the notice itself: the page does not choose.
+// Someone who has left is shown nothing, as on every other channel.
 onPush((n) => {
+  if (!getActiveUser(n.user_id)) return;
   const { title, body } = bannerText(n);
   publish(`user:${n.user_id}`, 'notification.banner', { id: n.id, title, body, href: n.href || null });
 });
