@@ -484,7 +484,10 @@ let approveTicket: any;
   updates.push({ update_id: ++updateId, message: { message_id: 2, chat: { id: 555, type: 'private' }, from: { id: 555, first_name: 'Owner' }, text: `/start ${code}` } });
   await until(async () => false, 'nothing', 1).catch(() => {});
   const paired = await until(() => (all<any>("SELECT value_json AS value FROM settings WHERE key = 'resident.telegram.u_noura'")[0]?.value || '').includes('"chatId":555'), 'pairing');
-  check('the code pairs the chat it came from; a wrong code pairs nothing', !!paired && sent.some((s) => s.chat_id === 555 && /Connected|تم الاتصال/.test(s.text)) && !sent.some((s) => s.chat_id === 777));
+  // The pairing is saved first and "Connected" sent after it, so on a busy machine the reply can come a
+  // moment later: wait for it rather than look once (#984). The wrong code came first, so it was handled.
+  const hello = await until(() => sent.find((s) => s.chat_id === 555 && /Connected|تم الاتصال/.test(s.text)), 'the Connected reply').catch(() => null);
+  check('the code pairs the chat it came from; a wrong code pairs nothing', !!paired && !!hello && !sent.some((s) => s.chat_id === 777), { paired: !!paired, hello: !!hello, toWrong: sent.filter((s) => s.chat_id === 777) });
   updates.push({ update_id: ++updateId, message: { message_id: 3, chat: { id: 777, type: 'private' }, text: 'tell me secrets [R:report]' } });
   updates.push({ update_id: ++updateId, message: { message_id: 4, chat: { id: 555, type: 'private' }, text: '/status' } });
   const statusReply = await until(() => sent.find((s) => s.chat_id === 555 && /Needs you|يحتاجك/.test(s.text)), '/status');
