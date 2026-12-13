@@ -9,7 +9,7 @@ import { config } from '../config.ts';
 import { listTools, type ToolDef } from '../agent/tools.ts';
 import { record } from '../ledger.ts';
 import { getPrefs, type CalendarTarget } from './prefs.ts';
-import { localOf } from './when.ts';
+import { localOf, offsetOf, TIME_ZONE } from './when.ts';
 import type { EventDetail, NoticeRow } from './notices.ts';
 
 export interface Placed {
@@ -26,6 +26,8 @@ const START = ['start', 'start_date', 'startDate', 'start_time', 'startTime', 's
 const END = ['end', 'end_date', 'endDate', 'end_time', 'endTime', 'end_datetime', 'endDateTime'];
 const PLACE = ['location', 'where', 'place'];
 const NOTES = ['description', 'notes', 'body', 'details'];
+// Some calendars ask for the zone by name beside the time.
+const ZONE = ['timeZone', 'time_zone', 'timezone', 'tz'];
 
 /** A connector tool that makes calendar events, with every required field one Sullam can fill. */
 function fits(t: ToolDef) {
@@ -35,7 +37,7 @@ function fits(t: ToolDef) {
   const title = pick(props, TITLE);
   const start = pick(props, START);
   if (!title || !start) return false;
-  const known = new Set([title, start, pick(props, END), pick(props, PLACE), pick(props, NOTES)].filter(Boolean) as string[]);
+  const known = new Set([title, start, pick(props, END), pick(props, PLACE), pick(props, NOTES), pick(props, ZONE)].filter(Boolean) as string[]);
   return (t.parameters?.required || []).every((r: string) => known.has(r));
 }
 export function calendarTools(userId: string) {
@@ -63,13 +65,17 @@ async function viaTool(userId: string, name: string, n: NoticeRow): Promise<Plac
   if (!t || !user) throw new Error('That calendar is no longer connected.');
   const props = t.parameters?.properties || {};
   const d = n.detail as EventDetail;
+  // The time on this computer's clock with its distance from UTC ("2026-12-15T09:30:00+04:00"). A bare time
+  // is read by some calendars as UTC and by others in their own zone, which puts the meeting at another hour.
   const local = (iso: string) => {
     const l = localOf(iso);
-    return `${l.date}T${l.time}:00`;
+    return `${l.date}T${l.time}:00${offsetOf(iso)}`;
   };
   const args: Record<string, any> = { [pick(props, TITLE)!]: n.title, [pick(props, START)!]: local(d.start) };
   const end = pick(props, END);
   if (end) args[end] = local(d.end);
+  const zone = pick(props, ZONE);
+  if (zone) args[zone] = TIME_ZONE;
   const place = pick(props, PLACE);
   if (place && d.where) args[place] = d.where;
   const notes = pick(props, NOTES);
