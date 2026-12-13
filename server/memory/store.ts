@@ -644,11 +644,17 @@ export interface Src {
   quote: string;
   at: string;
 }
+/**
+ * Why a change waits for the person to tick it (it is never applied by itself, nor by "apply" without picks):
+ * pinned, it touches a pinned note or an instruction; unproven, a retire with no words of the person's that
+ * show the note is no longer true.
+ */
+export type Hold = 'pinned' | 'unproven';
 export type Change =
-  | { op: 'merge'; ids: string[]; text: string; kind: Kind; reason: string; source?: Src; before?: string[] }
-  | { op: 'replace'; ids: string[]; text: string; kind: Kind; reason: string; source?: Src; before?: string[] }
-  | { op: 'add'; text: string; kind: Kind; reason: string; source: Src }
-  | { op: 'retire'; ids: string[]; reason: string; before?: string[] };
+  | { op: 'merge'; ids: string[]; text: string; kind: Kind; reason: string; source?: Src; before?: string[]; hold?: Hold }
+  | { op: 'replace'; ids: string[]; text: string; kind: Kind; reason: string; source?: Src; before?: string[]; hold?: Hold }
+  | { op: 'add'; text: string; kind: Kind; reason: string; source: Src; hold?: Hold }
+  | { op: 'retire'; ids: string[]; reason: string; source?: Src; before?: string[]; hold?: Hold };
 
 export interface Dream {
   id: string;
