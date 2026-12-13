@@ -655,4 +655,53 @@ const has = (u: { id: string }) => ({
   check('someone else is still signed in', me.status === 200 && me.body?.user?.id === 'u_noura', me.status);
 }
 
+// ---- live streams: entries reach only the people they are about, and one person holds at most 20 -----------
+{
+  const { record } = await import('../server/ledger.ts');
+  const signIn = async (id: string) => {
+    const r = await k.app.fetch(new Request('http://x/api/auth/demo', { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ userId: id }) }));
+    return (r.headers.get('set-cookie') || '').split(';')[0];
+  };
+  const listen = async (cookie: string) => {
+    const ctl = new AbortController();
+    const res = await k.app.fetch(new Request('http://x/api/events', { headers: { cookie }, signal: ctl.signal }));
+    const reader = res.body!.getReader();
+    let said = '';
+    let over = false;
+    let reading: Promise<ReadableStreamReadResult<Uint8Array>> | null = null;
+    const read = async (until: (s: string) => boolean, ms: number) => {
+      for (const end = Date.now() + ms; !until(said) && !over && Date.now() < end; ) {
+        reading ||= reader.read();
+        const r = await Promise.race([reading, new Promise<null>((ok) => setTimeout(() => ok(null), 50))]);
+        if (!r) continue;
+        reading = null;
+        if (r.done) over = true;
+        else said += new TextDecoder().decode(r.value);
+      }
+    };
+    await read((s) => /event: ready/.test(s), 3000);
+    return {
+      hears: async (word: string) => (await read((s) => s.includes(word), 1000), said.includes(word)),
+      closes: async () => (await read(() => false, 600), over),
+      stop: () => (ctl.abort(), reader.cancel().catch(() => {})),
+    };
+  };
+
+  const noura = await listen(await signIn('u_noura'));
+  record({ actor: 'u_khalid', actorType: 'user', action: 'check.someone_else', summary: 'Someone else did something.' });
+  check('someone who does not read the whole record hears nothing of a new entry about someone else', !(await noura.hears('check.someone_else')));
+  record({ actor: 'u_noura', actorType: 'user', action: 'check.her_own', summary: 'She did something.' });
+  check('…and hears that one about them was added', await noura.hears('check.her_own'));
+  noura.stop();
+
+  const cookie = await signIn('u_noura');
+  const open: Awaited<ReturnType<typeof listen>>[] = [];
+  for (let i = 0; i < 21; i++) open.push(await listen(cookie));
+  const oldest = await open[0].closes();
+  const next = await open[1].closes();
+  const newest = await open[20].closes();
+  check('a 21st live stream for one person closes their oldest, and the rest stay open', oldest && !next && !newest, { oldest, next, newest });
+  for (const l of open) l.stop();
+}
+
 k.done('people-check');

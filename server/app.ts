@@ -218,6 +218,8 @@ api.patch('/me/prefs', requireUser, async (c) => {
 // ---- live events (SSE) ---------------------------------------------------
 const MAX_TOPICS = 16;
 const MAX_QUEUED = 500;
+/** Live streams one person may have open at once (tabs, windows, devices): a new one closes their oldest. */
+const MAX_STREAMS_PER_PERSON = 20;
 // Each open stream can take more topics without being opened again (POST /events/:id/topics): a page
 // that starts following a job adds it to the line it already has, instead of a second connection.
 const MAX_ADDED = 48;
@@ -262,6 +264,11 @@ api.get('/events', requireUser, (c) => {
       wake?.();
     };
     const offs = [subscribe([...topics], deliver)];
+    const theirs = [...streams].filter(([, s]) => s.userId === u.id);
+    for (const [old, s] of theirs.slice(0, Math.max(0, theirs.length - MAX_STREAMS_PER_PERSON + 1))) {
+      streams.delete(old);
+      s.end();
+    }
     streams.set(id, {
       userId: u.id,
       session,
