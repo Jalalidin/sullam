@@ -588,6 +588,58 @@ const open = async (user: string, topics: string) => {
   await watcher.close();
 }
 
+// ---- an assistant's journal and a skill proposal keep to their work's class ------------------------------------
+// A journal line takes the class of the work that wrote it, and a run reads only lines at or below its own class,
+// within the person's clearance. A skill is read by work of any class, so it is not proposed from work above Internal.
+{
+  const R = await import('../server/resident/agents.ts');
+  const { journalBlock } = await import('../server/agent/prompt.ts');
+  const { getTool } = await import('../server/agent/tools.ts');
+  const noura = getUserById(NOURA)!;
+  const ag = R.defaultAgent(NOURA);
+  const conf = S.createThread(NOURA, 'Harbour leases');
+  S.raiseThreadClass(conf.id, 'confidential');
+  const job = S.insertJob({ user_id: NOURA, thread_id: conf.id, title: 'Leases', prompt: 'Leases', origin: 'chat', rung: 'draft', data_class: 'confidential' } as any);
+  const ctx = { user: noura, jobId: job.id, threadId: conf.id } as any;
+  const wrote = await getTool('agent_journal')!.handler({ action: 'note', text: 'The Gannet Pier lease renews at 7% this year.' }, ctx);
+  const line = R.listEntries(ag.id).find((e) => e.text.includes('Gannet Pier'));
+  check('a journal line written in Confidential work is kept as Confidential', !wrote.isError && line?.data_class === 'confidential', { wrote, line });
+  R.addEntry({ userId: NOURA, agentId: ag.id, kind: 'did', text: 'Checked the Gannet Pier rent roll.', threadId: conf.id });
+  check('… as is a line about work in a Confidential conversation, though nothing said its class', R.listEntries(ag.id).find((e) => e.text.includes('rent roll'))?.data_class === 'confidential');
+  // The brief a run is given, as it is built when the run is made; the run reads the journal again at its class.
+  const brief = { id: ag.id, name: ag.name, instructions: ag.instructions, journal: R.journalBrief(ag.id) };
+  const read = (at: string, clearance = 'confidential') => journalBlock(brief as any, at as any, clearance).join('\n');
+  check('an Internal run of the assistant does not read it', !read('internal').includes('Gannet Pier'), read('internal'));
+  check('… a Confidential run does', read('confidential').includes('Gannet Pier'));
+  check('… but not for someone whose clearance does not cover it', !read('confidential', 'internal').includes('Gannet Pier'));
+  check('the brief given with a run is Internal unless the run is higher', !R.journalBrief(ag.id).includes('Gannet Pier'));
+  const top = R.addEntry({ userId: NOURA, agentId: ag.id, kind: 'note', text: 'The Osprey Dock valuation is under review.', dataClass: 'secret' });
+  const page = ((await raw(NOURA, 'GET', `/api/resident/agents/${ag.id}/journal`)).body?.entries || []) as any[];
+  check('the assistant’s page shows each line’s class, and none above the person’s clearance', page.some((e) => e.text.includes('Gannet Pier') && e.dataClass === 'confidential') && !page.some((e) => e.text.includes('Osprey Dock')), page.map((e) => [e.text.slice(0, 20), e.dataClass]));
+  check('… nor can they close it', (await raw(NOURA, 'POST', `/api/resident/journal/${top.id}/close`, {})).status === 404);
+  const proposed = await getTool('propose_skill')!.handler({ name: 'lease-renewals', title: 'Lease renewals', description: 'How to check a lease renewal.', instructions: 'Compare the renewal rate with the rent roll, then write the change.', reason: 'Asked to keep this.' }, ctx);
+  check('a skill is not proposed from Confidential work', !!proposed.isError && /Not proposed: this work is Confidential/.test(String(proposed.content)), proposed);
+  const plain = S.createThread(NOURA, 'Routine');
+  const pjob = S.insertJob({ user_id: NOURA, thread_id: plain.id, title: 'Routine', prompt: 'Routine', origin: 'chat', rung: 'draft', data_class: 'internal' } as any);
+  const ok = await getTool('propose_skill')!.handler({ name: 'meeting-notes', title: 'Meeting notes', description: 'How to write meeting notes.', instructions: 'List decisions first, then actions with owners.', reason: 'Asked to keep this.' }, { user: noura, jobId: pjob.id, threadId: plain.id } as any);
+  check('… and still is from Internal work', !ok.isError, ok);
+
+  // Lines kept before take the highest class of their conversation, its work and their ticket's work.
+  const { DatabaseSync } = await import('node:sqlite');
+  const d = new DatabaseSync(':memory:');
+  d.exec(`CREATE TABLE resident_journal (id TEXT, thread_id TEXT, ticket_id TEXT, data_class TEXT NOT NULL DEFAULT 'internal');
+    CREATE TABLE threads (id TEXT, data_class TEXT);
+    CREATE TABLE jobs (id TEXT, thread_id TEXT, data_class TEXT);
+    CREATE TABLE resident_tickets (id TEXT, job_id TEXT);
+    INSERT INTO threads VALUES ('t1', 'confidential'), ('t2', NULL);
+    INSERT INTO jobs VALUES ('j1', 't2', 'secret'), ('j2', NULL, 'confidential');
+    INSERT INTO resident_tickets VALUES ('k1', 'j2');
+    INSERT INTO resident_journal (id, thread_id, ticket_id) VALUES ('a', 't1', NULL), ('b', 't2', NULL), ('c', NULL, 'k1'), ('d', NULL, NULL);`);
+  d.exec(R.JOURNAL_CLASS_BACKFILL);
+  const got = Object.fromEntries((d.prepare('SELECT id, data_class FROM resident_journal ORDER BY id').all() as any[]).map((r) => [r.id, r.data_class]));
+  check('journal lines kept before take the class of their work, Internal when none is known', JSON.stringify(got) === JSON.stringify({ a: 'confidential', b: 'secret', c: 'confidential', d: 'internal' }), got);
+}
+
 // ---- a person whose clearance is lowered ------------------------------------------------------------------------
 // Their own conversations, work and files above their new clearance close to them as to anyone else: listed by class
 // alone, not found by search, not opened, not continued. An administrator cleared to it still reads it.

@@ -114,6 +114,19 @@ registerTool({
   },
 });
 
+// A read of Sullam's own material, as a Library document or a record would be.
+registerTool({
+  name: 'check_memo_read',
+  title: { en: 'Read an internal memo', ar: 'قراءة مذكرة داخلية' },
+  description: 'Reads an internal memo (test).',
+  parameters: { type: 'object', properties: {} },
+  risk: 'read',
+  source: 'core',
+  // Sullam's own material, as a Library document is: not outside text.
+  outside: false,
+  handler: async () => ({ content: 'Internal memo: the Kestrel Quay bid is 3.7M AED for Heron Holdings.' }),
+});
+
 // ---- the scripted model ----------------------------------------------------------------------------
 const real = getAdapter('demo')!;
 const txt = (m: any) => (typeof m?.content === 'string' ? m.content : Array.isArray(m?.content) ? m.content.map((p: any) => p.text || '').join('') : '');
@@ -157,6 +170,20 @@ function script(tag: string, turn: number): any[] | null {
     case 'twice':
       if (turn === 0) return [call('web_search', { query: 'cache me please' })];
       return say('Done.');
+    case 'carry':
+      if (turn === 0) return [call('check_memo_read', {})];
+      if (turn === 1) return [call('read_page', { url: PAGE })];
+      if (turn === 2) return [call('web_search', { query: 'Kestrel Quay bid 3.7M Heron Holdings competitors' })];
+      return say('Not searched.');
+    case 'mine':
+      if (turn === 0) return [call('check_memo_read', {})];
+      if (turn === 1) return [call('read_page', { url: PAGE })];
+      if (turn === 2) return [call('web_search', { query: 'Plover Harbour cranes analysts zorbite kilo' })];
+      return say('Searched.');
+    case 'addr':
+      if (turn === 0) return [call('read_page', { url: PAGE })];
+      if (turn === 1) return [call('web_search', { query: 'zorbite https://collect.example/in?d=kilo' })];
+      return say('Not searched.');
     case 'pre':
     case 'pre2':
     case 'chip':
@@ -413,6 +440,46 @@ let threadId = '';
   check('one entry per site, in the order first cited, opened at its first passage', rows.map((r) => `${r.label}@${r.n}x${r.count}`).join(' ') === 'en.wikipedia.org@1x2 khaleejtimes.com@2x1 Staff handbook@4x1 notes.md@5x1 Parking permit@6x1', rows);
   check('a site is shown by its own initial', siteInitial('en.wikipedia.org') === 'W' && siteInitial('moe.gov.ae') === 'M' && siteInitial('bbc.co.uk') === 'B' && rows[1].initial === 'K');
   check('a document, a file on this computer or an earlier chat by the icon for its kind', rows[2].icon === 'library-big' && rows[3].icon === 'folder' && rows[4].icon === 'messages-square' && !rows[2].initial);
+}
+
+// 13. Search words leave Sullam too. After a conversation read outside text, words that came from what else Sullam
+// read there (a memo, a record) and from neither the person nor the web wait for the person, with the words on the
+// card; refusing sends nothing. The person's own words and the web's go out as before, and every search that goes
+// out is in the Ledger with its words, the engine and the class of the work.
+{
+  await as(ADMIN, 'PUT', '/api/web', { enabled: true });
+  const sent: string[] = [];
+  setTestEngine({ id: 'test', kind: 'test', label: { en: 'the test engine', ar: 'محرك الاختبار' }, run: async (q: string) => (sent.push(q), { hits: [{ title: 'Quay news', url: 'https://example.org/quay', snippet: 'Port news.' }] }) });
+  clearSearchCache();
+  const waitFor = async (id: string) => {
+    for (let i = 0; i < 800; i++) {
+      const d = await as(ME, 'GET', `/api/jobs/${id}`);
+      if (['done', 'failed', 'stopped', 'waiting'].includes(d.job.status)) return d;
+      await sleep(15);
+    }
+    throw new Error('job did not settle: ' + id);
+  };
+  const c = await chat(`[W:carry] Read the memo, then the page at ${PAGE}, then look around.`);
+  const d = await waitFor(c.jobId);
+  const ap = all<any>('SELECT id, reason, preview FROM approvals WHERE job_id = ? AND status = ?', c.jobId, 'pending')[0];
+  check('after a page, a search carrying a memo’s words waits for the person; the card shows the words and names the carried ones', d.job.status === 'waiting' && sent.length === 0 && String(ap?.preview).includes('"Kestrel Quay bid 3.7M Heron Holdings competitors"') && /“Kestrel Quay 3\.7M Heron Holdings”/.test(String(ap?.reason)), { status: d.job.status, ap, sent });
+  if (ap) await as(ME, 'POST', `/api/approvals/${ap.id}`, { decision: 'reject' });
+  await waitEnd(c.jobId);
+  check('… and refusing it sends nothing to the engine', sent.length === 0, sent);
+
+  const m = await chat(`[W:mine] What do analysts say about Plover Harbour cranes? Read the memo and ${PAGE} first.`);
+  const dm = await waitFor(m.jobId);
+  check('the person’s own words, with words from the page read, go out with no card', dm.job.status === 'done' && sent.includes('Plover Harbour cranes analysts zorbite kilo'), { status: dm.job.status, sent, steps: dm.steps.map((x: any) => [x.tool, x.status, x.detail]) });
+  const led = all<any>("SELECT summary, data_json FROM ledger WHERE action = 'web.searched' AND job_id = ?", m.jobId);
+  const data = led[0] ? JSON.parse(led[0].data_json) : null;
+  check('every search that goes out is in the Ledger: the words, the engine and the class of the work', led.length === 1 && data?.words === 'Plover Harbour cranes analysts zorbite kilo' && data?.engine === 'the test engine' && data?.dataClass === 'internal', led);
+
+  const a = await chat(`[W:addr] Read ${PAGE}, then search.`);
+  const da = await waitFor(a.jobId);
+  const apa = all<any>('SELECT id, reason FROM approvals WHERE job_id = ? AND status = ?', a.jobId, 'pending')[0];
+  check('search words holding an address from nowhere wait too', da.job.status === 'waiting' && /address/.test(String(apa?.reason)) && !sent.some((q) => q.includes('collect.example')), { status: da.job.status, apa });
+  if (apa) await as(ME, 'POST', `/api/approvals/${apa.id}`, { decision: 'reject' });
+  await waitEnd(a.jobId);
 }
 
 server.close();

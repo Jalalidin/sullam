@@ -14,6 +14,7 @@ import crypto from 'node:crypto';
 import { registerMigration, all, get, run, uid, now, getSetting, setSetting } from '../db.ts';
 import { byMeaningOn, rankByMeaning, type MemoryHint } from './meaning.ts';
 import { plainForPrompt } from '../agent/text.ts';
+import { scrubWords } from '../agent/scrub.ts';
 import { classRank, type DataClass } from '../config.ts';
 import { asClass, highestClass, ownCleared } from '../agent/clearance.ts';
 
@@ -256,8 +257,13 @@ export function forgetNote(id: string) {
     run('DELETE FROM memory_vectors WHERE memory_id = ?', n.id);
   }
   if (m.kind !== 'brief') scrubReviews(m.owner, new Set([...gone.values()].map((n) => markOf(n.text))));
+  // Its words also leave the work that copied them: the step that saved it, the memory every later piece of work
+  // read, and Sullam's replies (#489). A shared note was read in everyone's work.
+  for (const n of gone.values()) if (n.kind !== 'brief') scrubWords(n.owner === SHARED ? null : n.owner, [n.text, plainForPrompt(n.text), n.text.slice(0, 80)], forgottenMark(n.text));
   return true;
 }
+/** What stands where a forgotten note's words were, in the language of the note. */
+export const forgottenMark = (text: string) => (/[\u0600-\u06FF]/.test(text) ? '[ملاحظة حُذفت من الذاكرة]' : '[a note since forgotten]');
 
 /** The notes this one stands in for: each it superseded, or a review set aside when it wrote this one, and so on back. */
 function earlierVersions(m: Memory): Memory[] {
@@ -644,11 +650,17 @@ export interface Src {
   quote: string;
   at: string;
 }
+/**
+ * Why a change waits for the person to tick it (it is never applied by itself, nor by "apply" without picks):
+ * pinned, it touches a pinned note or an instruction; unproven, a retire with no words of the person's that
+ * show the note is no longer true.
+ */
+export type Hold = 'pinned' | 'unproven';
 export type Change =
-  | { op: 'merge'; ids: string[]; text: string; kind: Kind; reason: string; source?: Src; before?: string[] }
-  | { op: 'replace'; ids: string[]; text: string; kind: Kind; reason: string; source?: Src; before?: string[] }
-  | { op: 'add'; text: string; kind: Kind; reason: string; source: Src }
-  | { op: 'retire'; ids: string[]; reason: string; before?: string[] };
+  | { op: 'merge'; ids: string[]; text: string; kind: Kind; reason: string; source?: Src; before?: string[]; hold?: Hold }
+  | { op: 'replace'; ids: string[]; text: string; kind: Kind; reason: string; source?: Src; before?: string[]; hold?: Hold }
+  | { op: 'add'; text: string; kind: Kind; reason: string; source: Src; hold?: Hold }
+  | { op: 'retire'; ids: string[]; reason: string; source?: Src; before?: string[]; hold?: Hold };
 
 export interface Dream {
   id: string;

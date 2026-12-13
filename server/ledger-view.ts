@@ -52,6 +52,7 @@ const VERBS: Record<string, string> = {
   'attachment.classified': 'marked a file {c}',
   'attachment.lowered': 'lowered the class of a file that was {c}',
   'web.page_read': 'read a web page in {c} work',
+  'web.searched': 'searched the web in {c} work',
   'file.made': 'made a {c} file',
   'record.created': 'created a {c} record',
   'record.updated': 'changed a {c} record',

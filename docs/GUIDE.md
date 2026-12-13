@@ -114,8 +114,9 @@ anything.
   shows there live, then as its report. A check that found nothing leaves no trace. The assistant's
   name at the top opens its details beside the conversation: how it acts, its goals, its browser
   while it works, its journal and its files. A journal line written after its work read outside
-  text waits there for the person's Keep or Drop, and no run reads it until it is kept. Sullam's
-  own details also hold reminders, long work,
+  text waits there for the person's Keep or Drop, and no run reads it until it is kept. A line keeps
+  the class of the work that wrote it, shown beside it: a run reads only lines at or below its own
+  class, and only for someone whose clearance covers them. Sullam's own details also hold reminders, long work,
   the phone and the rules for adding assistants. The "+" beside "Assistants" adds a helper with a
   name, its one job and a picture; its conversation opens with a one-line greeting.
 - **Chat and Work (desktop app only).** Two tabs under Sullam's name at the top of the sidebar.
@@ -222,7 +223,10 @@ rail). It is small on purpose: one sentence per note, read at the start of every
   the conversation it came from. "What do you remember about me?" lists them and "forget …" removes
   one for good, once Sullam knows exactly which: when more than one note could be meant, it lists
   them and asks, and it removes none on a few shared words. Notes can also be added, edited, pinned
-  and removed on the page.
+  and removed on the page. A forgotten note's words also leave the work that copied them (the step
+  that saved it, the memory later work read, and Sullam's replies); the step still shows that a note
+  was saved and forgotten. The person's own messages stay as they wrote them until they delete the
+  conversation.
 - **About you.** A free-text brief the person writes. Sullam reads it first.
 - **Memory review.** Sullam re-reads recent conversations next to what it already remembers and
   proposes changes: merge two notes that say the same thing, replace a note when something newer
@@ -234,6 +238,11 @@ rail). It is small on purpose: one sentence per note, read at the start of every
   model at the highest class among them that a model allowed for the person may take. Anything above
   that is left out, and the review says how many. A note it writes takes the highest class of the
   notes and the conversation it came from, and its Ledger line records the class it was read at.
+  The review reads only the person's own lines of each conversation, not Sullam's replies or what a
+  routine or another program sent. A merge uses only the words of the notes it merges, and an add,
+  a replace or a retire quotes what the person said. A change to a pinned note or an instruction,
+  and a retire with nothing the person said behind it, start unticked with the reason beside them:
+  they happen only if the person ticks them, and with **Apply** such a review waits for the person.
 - **Shared notes.** In a team installation an administrator keeps notes and a brief that every
   conversation reads ("We close the books on the 25th"). Personal notes are never visible to
   anyone else.
@@ -308,7 +317,8 @@ and how to grow this into a vector database.
   `/plan-week`. Typing "/" lists the skills the person may use;
   one message can use up to three. Packs install the organisation's skills, and people can write up
   to 40 of their own in **Skills**; only administrators can share one with everyone. A skill shapes
-  the request and the instructions, never what the person is allowed to do.
+  the request and the instructions, never what the person is allowed to do. Sullam proposes a skill
+  only from Internal work: a skill is read by work of any class, so what it says must be fit for it.
 - **"@" mentions.** A record adds its reference, a Library document is attached, a desk sends the
   job to that desk, and a colleague is named in the request.
 - **"+" menu.** Files and photos (⌘U), the Library, skills and the desk; under **More**, a web
@@ -388,7 +398,11 @@ and how to grow this into a vector database.
   API's own search, or the signed-in AI app on this computer), then any other model that can, then a
   search key (Brave Search, Tavily or your own SearXNG server) under **Settings → Tools and access**.
   Only the search words and page addresses leave the computer, and never from a conversation that
-  holds confidential material.
+  holds confidential material. Once a conversation has read outside text, search words that carry
+  names or numbers from what else Sullam read there (a Library document, a record, a file, a note),
+  and from neither you nor the web, wait for your OK on a card that shows the words, and so do search
+  words holding an address from nowhere. Every search that goes out is in the Ledger, with its words,
+  the engine that received them and the class of the work.
 - **Your folders.** In the desktop app, share a folder (**+ → Share a folder…** or **Settings → Tools
   and access**) and Sullam lists, finds and reads the files in it: PDF, Word, Excel, slides, images,
   recordings and text, cited like any source. It saves, changes or moves files there only when you

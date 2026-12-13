@@ -20,6 +20,7 @@ const clip = (s: string, n: number) => (s.length > n ? `${s.slice(0, n - 1)}…`
 // Whether this work or conversation read outside text: stored when it happens (server/agent/outside.ts).
 export { readOutside, outsideInThread } from '../agent/outside.ts';
 import { chatsReadOutside, importLabel, outsideInThread, readOutside } from '../agent/outside.ts';
+import { jobDataClass } from '../agent/harness.ts';
 /** What was read is as sensitive as the conversation it came from. */
 function touch(ctx: ToolContext, threadId: string) {
   let top: DataClass | null = null;
@@ -196,7 +197,7 @@ export function registerResidentTools() {
       // the person's instruction (round 19).
       const marked = pending || readOutside(ctx.jobId) ? `[written after reading outside text] ${text}` : text;
       try {
-        const e = addEntry({ userId: ctx.user.id, agentId: ag.id, kind: action as 'note' | 'promise' | 'open', text: marked, threadId: ctx.threadId, ticketId: ctx.jobId ? ticketForJob(ctx.jobId)?.id : null, dueAt: due, pending });
+        const e = addEntry({ userId: ctx.user.id, agentId: ag.id, kind: action as 'note' | 'promise' | 'open', text: marked, threadId: ctx.threadId, ticketId: ctx.jobId ? ticketForJob(ctx.jobId)?.id : null, dueAt: due, pending, dataClass: jobDataClass(ctx) });
         if (pending) return { content: `Not in ${ag.name}'s journal yet: this work read outside text, so the line waits for the person on ${ag.name}'s page (id ${e.id}). Runs do not see it until they keep it.`, summary: `Waits for the person: ${text}`, data: { id: e.id, pending: true } };
         return { content: `Kept in ${ag.name}'s journal (id ${e.id}).`, summary: e.text, data: { id: e.id } };
       } catch (err) {
