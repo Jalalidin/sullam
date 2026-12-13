@@ -28,7 +28,7 @@ import { forgetTelegram } from '../resident/telegram.ts';
 import * as Goals from '../resident/store.ts';
 import { syncSchedules } from '../resident/schedule.ts';
 import { deskMap, listRoutineRows, rotateHookToken, saveRoutine } from '../routines/store.ts';
-import { refreshSchedules, settleRunsOf } from '../routines/engine.ts';
+import { needsPublisher, refreshSchedules, settleRunsOf } from '../routines/engine.ts';
 import { notify } from '../notify.ts';
 
 // ---- who may act on whom -----------------------------------------------------------------------
@@ -117,11 +117,14 @@ export function endAccess(userId: string, o: EndAccess): AccessEnded {
  * A live workflow acts under the authority of the person who published it. Pauses every live one of theirs
  * (nothing starts it) and gives each of their workflows a new web address secret, so a copy of the old one
  * starts nothing once someone publishes it again. The desk's owner is told, so they can take it over.
+ * With `published`, only workflows that needed the right to publish (see needsPublisher).
  */
-export function pauseWorkflowsOf(userId: string): { id: string; name: string }[] {
+export function pauseWorkflowsOf(userId: string, o: { published?: boolean } = {}): { id: string; name: string }[] {
   const paused: { id: string; name: string; desk: string | null }[] = [];
   for (const d of listRoutineRows()) {
     if (d.owner !== userId) continue;
+    // Losing only the right to publish leaves a person's own tasks (ask Sullam, tell me) running.
+    if (o.published && !needsPublisher(d)) continue;
     if (d.status === 'live') {
       saveRoutine(d.id, { status: 'paused' }, false);
       paused.push({ id: d.id, name: d.name?.en || d.id, desk: d.desk_id });

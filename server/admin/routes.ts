@@ -311,7 +311,7 @@ export function adminRoutes() {
       const grants = narrowed(target, { roles, clearance }) ? clearGrants(target.id) : 0;
       // A workflow acts under its publisher's authority: once that right is gone, theirs pause until a desk owner publishes them again.
       const publishes = (r: string[]) => can({ ...target, roles: r }, 'admin') || can({ ...target, roles: r }, 'routine.publish');
-      const paused = publishes(target.roles) && !publishes(roles) ? pauseWorkflowsOf(target.id) : [];
+      const paused = publishes(target.roles) && !publishes(roles) ? pauseWorkflowsOf(target.id, { published: true }) : [];
       const parts = [
         rolesChanged ? `roles ${target.roles.join(', ')} → ${roles.join(', ')}` : '',
         clearance !== target.clearance ? `clearance ${target.clearance} → ${clearance}` : '',

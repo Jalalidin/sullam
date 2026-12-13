@@ -244,8 +244,14 @@ function finish(run: RunRow, status: RunRow['status'], error?: Bi | null) {
 // or switched off) or lose the right to publish, nothing starts or goes on in their name: runs are skipped
 // or stopped with the reason, and a desk owner who publishes the workflow again takes it over.
 
+/**
+ * Whether a workflow does more than a person's own task: a task set up from a chat only asks Sullam as its
+ * owner and tells its owner, which anyone may have; anything else needed the right to publish.
+ */
+export const needsPublisher = (def: Pick<RoutineDef, 'steps'>) => def.steps.some((s: any) => !(s.type === 'run_agent' || (s.type === 'notify' && s.to === 'owner')));
+
 /** Why the workflow may not act in its owner's name now; null while it may (or when the owner row is gone). */
-export function ownerGone(def: Pick<RoutineDef, 'owner'>): Bi | null {
+export function ownerGone(def: Pick<RoutineDef, 'owner' | 'steps'>): Bi | null {
   const row = getUserById(def.owner);
   if (!row) return null; // "no longer exists" is said where the owner is read
   const ar = row.name_ar || row.name;
@@ -254,7 +260,7 @@ export function ownerGone(def: Pick<RoutineDef, 'owner'>): Bi | null {
       en: `${row.name} no longer has access to Sullam, so the workflow does not act in their name. A desk owner can publish it again to take it over.`,
       ar: `لم يعد لدى ${ar} وصول إلى سُلّم، لذا لا يعمل سير العمل باسمه. يمكن لمالك المكتب نشره من جديد ليتولاه.`,
     };
-  if (!can(row, 'admin') && !can(row, 'routine.publish'))
+  if (needsPublisher(def) && !can(row, 'admin') && !can(row, 'routine.publish'))
     return {
       en: `${row.name} no longer holds the right to publish workflows, so the workflow does not act in their name. A desk owner can publish it again to take it over.`,
       ar: `لم يعد ${ar} مخوَّلًا بنشر مسارات العمل، لذا لا يعمل سير العمل باسمه. يمكن لمالك المكتب نشره من جديد ليتولاه.`,

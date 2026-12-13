@@ -214,6 +214,7 @@ const has = (u: { id: string }) => ({
   const flow = (owner: string, name: string, steps: any[], trigger: any = { type: 'manual' }, status = 'live') =>
     Rt.insertRoutine({ id: uid('rt_'), name: { en: name, ar: name }, desk_id: 'licensing', owner, status, trigger, check: [], steps, faces: [], source: 'user', published_by: owner, published_at: now() } as any);
   const signoff = (approvers: string[]) => [{ type: 'approval', approvers }];
+  const tellOthers = [{ type: 'notify', to: 'role:director', title: { en: 'Update' }, content: 'Done.' }]; // needs the right to publish
   const notes = (u: string, like: string) => count('SELECT COUNT(*) AS n FROM notifications WHERE user_id = ? AND title LIKE ?', u, like);
 
   // Before: a person with the right to publish, a waiting run of theirs, and a sign-off of someone else's that waits for them.
@@ -256,23 +257,32 @@ const has = (u: { id: string }) => ({
   const off = (await (await E.startRun(qFlow, { trigger: { type: 'manual' }, mode: 'live' })).done) as any;
   check('a switched-off owner\'s run is skipped', off.status === 'skipped' && Rt.getRoutine(qFlow.id)?.status === 'paused', off.status);
   const r2 = person('Obaid Example');
-  const rFlow = flow(r2.id, 'Weekly list', []);
+  const rFlow = flow(r2.id, 'Weekly list', tellOthers);
   run("UPDATE users SET roles_json = '[\"staff\"]' WHERE id = ?", r2.id);
   const lowered = (await (await E.startRun(rFlow, { trigger: { type: 'manual' }, mode: 'live' })).done) as any;
   check('an owner who no longer holds the right to publish: their run is skipped, saying why', lowered.status === 'skipped' && /right to publish/.test(lowered.error?.en || ''), lowered.error);
+  // A task of their own, set up from a chat (ask Sullam, tell me), needs no right to publish and keeps running.
+  const own2 = flow(r2.id, 'My morning brief', [{ type: 'run_agent', prompt: 'Brief me.', output: 'result' }, { type: 'notify', to: 'owner', title: { en: 'Brief' }, content: 'result' }]);
+  const gate = E.ownerGone(Rt.getRoutine(own2.id)!);
+  check('…but a task of their own from a chat is not held back', gate === null, gate);
 
   // Taking away the right to publish, from Admin → People, pauses what they published.
   const s3 = person('Mahra Example');
-  const sFlow = flow(s3.id, 'Monthly list', []);
+  const sFlow = flow(s3.id, 'Monthly list', tellOthers);
   const keep = flow(s3.id, 'Kept draft', [], { type: 'manual' }, 'draft');
   const toldBefore = notes(deskOwner!, 'Workflow paused:%');
   const demote = await raw('u_aisha', 'PATCH', `/api/admin/users/${s3.id}`, { roles: ['officer'] });
   const said = all<any>("SELECT summary FROM ledger WHERE action = 'identity.user.updated' AND subject = ?", s3.id)[0]?.summary || '';
   check('losing the right to publish pauses their live workflows, says so and tells the desk\'s owner', demote.status === 200 && Rt.getRoutine(sFlow.id)?.status === 'paused' && Rt.getRoutine(keep.id)?.status === 'draft' && /live workflow was paused \(“Monthly list”\)/.test(said) && notes(deskOwner!, 'Workflow paused:%') === toldBefore + 1, { status: demote.status, said });
   const r4 = person('Saeed Example');
-  const kept = flow(r4.id, 'Still live', []);
+  const kept = flow(r4.id, 'Still live', tellOthers);
   const same = await raw('u_aisha', 'PATCH', `/api/admin/users/${r4.id}`, { roles: ['desk_owner', 'officer'] });
   check('…and keeping it leaves them live', same.status === 200 && Rt.getRoutine(kept.id)?.status === 'live', same.status);
+  const s5 = person('Latifa Example');
+  const task = flow(s5.id, 'My daily list', [{ type: 'run_agent', prompt: 'List what is due.', output: 'result' }, { type: 'notify', to: 'owner', title: { en: 'Due' }, content: 'result' }]);
+  const desk = flow(s5.id, 'Desk follow-up', tellOthers);
+  await raw('u_aisha', 'PATCH', `/api/admin/users/${s5.id}`, { roles: ['officer'] });
+  check('…and a task of their own from a chat keeps running', Rt.getRoutine(task.id)?.status === 'live' && Rt.getRoutine(desk.id)?.status === 'paused');
 
   // Their phone link and Sullam's own work for them.
   setSetting(`resident.telegram.${p.id}`, { token: seal('123:made-up'), bot: { id: 1, username: 'example_bot' }, chatId: 555, connectedAt: now() });
