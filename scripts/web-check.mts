@@ -194,6 +194,9 @@ function script(tag: string, turn: number): any[] | null {
     case 'typed3':
       if (turn === 0) return [call('web_search', { query: 'zorbite market price' })];
       return say('Searched.');
+    case 'typed4':
+      if (turn === 0) return [call('web_search', { query: '[W:typed4] Tell me about zorbite', site: 'example.org' })];
+      return say('Searched.');
   }
   return null;
 }
@@ -507,6 +510,12 @@ let threadId = '';
   const f = await chat('[W:typed2] What is the zorbite price today?');
   const df = await settle(f.jobId);
   check('the search before answering, with the person’s own words, still goes with no card', df.job.status === 'done' && sent.includes('[W:typed2] What is the zorbite price today?'), { status: df.job.status, sent });
+  const s4 = await chat('[W:typed4] Tell me about zorbite');
+  const d4 = await settle(s4.jobId);
+  const ap4 = all<any>('SELECT id FROM approvals WHERE job_id = ? AND status = ?', s4.jobId, 'pending')[0];
+  check('… but the person’s words with a site Sullam added wait too', d4.job.status === 'waiting' && !!ap4 && !sent.some((q) => q.includes('typed4')), { status: d4.job.status, sent });
+  if (ap4) await as(ME, 'POST', `/api/approvals/${ap4.id}`, { decision: 'reject' });
+  await waitEnd(s4.jobId);
 
   await as(ADMIN, 'PUT', '/api/web', { typedOnly: false });
   const o = await chat('[W:typed3] Find out what zorbite sells for.');
