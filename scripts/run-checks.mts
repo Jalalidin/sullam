@@ -102,6 +102,7 @@ const STEPS: Step[] = [
   check('acp-check'),
   check('phone-check'),
   check('origin-check'),
+  check('sso-check'),
   check('route-access-check'),
   check('people-check'),
   check('setup-check'),
