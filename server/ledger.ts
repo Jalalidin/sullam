@@ -50,9 +50,19 @@ export function record(e: LedgerInput) {
     return { seq: Number(res.lastInsertRowid), prev, hash };
   });
   const entry = { seq, at, ...e, hash, prev_hash: prev };
-  // Full entries go only to ledger readers; everyone else learns that something was appended.
+  // Full entries go only to ledger readers. The people an entry is about (who did it, whose work it was part of)
+  // learn that something was appended to what they see of the record; nobody else does. A demo reset is told to
+  // everyone: pages reload what the pack set up.
   publish('ledger', 'ledger.appended', entry);
-  publish('global', 'ledger.appended', { seq: entry.seq, action: entry.action, at });
+  const brief = { seq: entry.seq, action: entry.action, at };
+  if (e.action === 'tenant.seeded') publish('global', 'ledger.appended', brief);
+  else {
+    const about = new Set<string>();
+    if (e.actorType === 'user') about.add(e.actor);
+    const owner = e.jobId ? get<{ user_id: string }>('SELECT user_id FROM jobs WHERE id = ?', e.jobId)?.user_id : null;
+    if (owner) about.add(owner);
+    for (const id of about) publish(`user:${id}`, 'ledger.appended', brief);
+  }
   return entry;
 }
 
