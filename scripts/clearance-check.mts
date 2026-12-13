@@ -12,6 +12,9 @@
 // - another person's conversation (its page, side chats, files, a file in it, its live stream) opens only for an
 //   administrator whose clearance covers what it holds, never one brought in from an export, and an opening that
 //   is allowed is written to the activity record (#14).
+// - a file Sullam makes (create_file, run_code) takes the class of the work that made it and of the conversation
+//   it was asked in; marking it lower asks why and is written to the activity record as a lowering; filing it
+//   into the Library keeps its class and, above Internal, files it for the person alone unless they choose.
 // Usage: SULLAM_DEMO_FAST=1 node --import tsx scripts/clearance-check.mts
 import { bootKit } from './kit.mts';
 
@@ -345,6 +348,26 @@ const open = async (user: string, topics: string) => {
     check('one cleared for the parent sees which conversation it came from', top.body?.parent?.id === t.id, top.body?.parent);
   }
 
+  // A side chat can reach a higher class than the conversation it was asked beside. Someone else reading the
+  // conversation is shown only the side chats they may open too, on its page and in its list of side chats.
+  {
+    const t = S.createThread(KHALID, `Beside ${MARK}`);
+    const j = S.insertJob({ user_id: KHALID, thread_id: t.id, title: 'Work', prompt: 'Plain', origin: 'chat', rung: 'draft', data_class: 'internal' } as any);
+    S.addMessage({ threadId: t.id, role: 'user', content: 'Plain', jobId: j.id });
+    const side = S.createThread(KHALID, `Aside on the ${MARK} bid`, null, { kind: 'side', parentId: t.id });
+    const sj = S.insertJob({ user_id: KHALID, thread_id: side.id, title: 'Work', prompt: 'Aside', origin: 'chat', rung: 'draft', data_class: 'secret' } as any);
+    S.addMessage({ threadId: side.id, role: 'user', content: 'Aside', jobId: sj.id });
+    const named = (r: any) => JSON.stringify(r.body?.sides || []).includes(side.id) || r.text.includes(`Aside on the ${MARK}`);
+    const low = [await raw('u_admin_low', 'GET', `/api/threads/${t.id}`), await raw('u_admin_low', 'GET', `/api/threads/${t.id}/sides`)];
+    check('an administrator cleared to Internal opens an Internal conversation that has a Secret side chat', low.every((r) => r.status === 200), low.map((r) => r.status));
+    check('… and is not shown that side chat, on the page or in the list of side chats', !low.some(named));
+    check('… nor opens it', (await raw('u_admin_low', 'GET', `/api/threads/${side.id}`)).status === 403);
+    const top = [await raw(AISHA, 'GET', `/api/threads/${t.id}`), await raw(AISHA, 'GET', `/api/threads/${t.id}/sides`)];
+    check('an administrator cleared to Secret is shown it', top.every((r) => r.status === 200 && named(r)));
+    const own = [await raw(KHALID, 'GET', `/api/threads/${t.id}`), await raw(KHALID, 'GET', `/api/threads/${t.id}/sides`)];
+    check('its owner is shown it', own.every((r) => r.status === 200 && named(r)));
+  }
+
   // Nobody else opens it, whatever their clearance: an auditor, a colleague.
   {
     const res = await Promise.all(['u_omar', NOURA].flatMap((id) => ROUTES('internal').map((p) => raw(id, 'GET', p))));
@@ -376,6 +399,88 @@ const open = async (user: string, topics: string) => {
     check('once it rises above their clearance, nothing more of it is sent; its owner hears it', !/after it rose/.test(follower.text()) && /after it rose/.test(owner.text()), follower.text().slice(-300));
     await follower.close();
     await owner.close();
+  }
+}
+
+// ---- files Sullam makes ------------------------------------------------------------------------------------------
+{
+  const A = await import('../server/attachments/store.ts');
+  const { addMade, MADE_CLASS_BACKFILL } = await import('../server/attachments/service.ts');
+  const MARK = 'kestrel-ledger';
+  const madeIn = (jobId: string) => all<any>("SELECT * FROM attachments WHERE json_extract(meta_json, '$.madeBy') = ?", jobId).map((r) => A.getAttachment(r.id)!);
+  const make = [{ name: 'create_file', arguments: { name: 'Brief.md', content: `# Brief\nThe terms for ${MARK}.` } }];
+
+  // In a conversation, through the model: a file made after reading a Confidential attachment is Confidential.
+  k.script('made1', make);
+  const memo = (await k.as(NOURA, 'POST', '/api/attachments/text', { text: `Board memo on ${MARK}: the terms.`, name: 'memo' })).attachment;
+  await k.as(NOURA, 'PATCH', `/api/attachments/${memo.id}`, { classification: 'confidential' });
+  const run1 = await k.chat(NOURA, '[K:made1] Make a brief of the memo', undefined, { attachments: [memo.id] });
+  const [conf] = madeIn(run1.jobId);
+  check('work that read a Confidential file is Confidential', run1.job.data_class === 'confidential', run1.job.data_class);
+  check('a file it makes with create_file is stored as Confidential, not Internal', conf?.classification === 'confidential', conf?.classification);
+  const brief = (await k.as(NOURA, 'GET', `/api/attachments/${conf.id}`)).attachment;
+  check('and its card says so, with the class it came from', brief.classification === 'confidential' && brief.inherited === 'confidential', brief);
+
+  // Work that stayed Internal makes an Internal file, as before.
+  k.script('made2', make);
+  const run2 = await k.chat(NOURA, '[K:made2] Make a brief');
+  const [plain] = madeIn(run2.jobId);
+  check('a file made in work that stayed Internal is Internal, with nothing inherited', run2.job.data_class === 'internal' && plain?.classification === 'internal' && !(await k.as(NOURA, 'GET', `/api/attachments/${plain.id}`)).attachment.inherited, [run2.job.data_class, plain?.classification]);
+
+  // run_code keeps its files through the same door (addMade): Secret work makes a Secret file.
+  {
+    const t = S.createThread(AISHA, 'Numbers');
+    const j = S.insertJob({ user_id: AISHA, thread_id: t.id, title: 'Work', prompt: 'Work', origin: 'chat', rung: 'draft', data_class: 'secret' } as any);
+    const a = await addMade(getUserById(AISHA)!, { name: 'totals.csv', buf: Buffer.from(`item,amount\n${MARK},7\n`), text: '' }, j.id);
+    check('a file made in Secret work is Secret', a.classification === 'secret' && a.meta?.inherited === 'secret', a.classification);
+    // An Internal step in a conversation that already reached Confidential: what it makes may carry what was said.
+    const t2 = S.createThread(NOURA, 'Follow-up');
+    S.insertJob({ user_id: NOURA, thread_id: t2.id, title: 'Work', prompt: 'Earlier', origin: 'chat', rung: 'draft', data_class: 'confidential' } as any);
+    const j2 = S.insertJob({ user_id: NOURA, thread_id: t2.id, title: 'Work', prompt: 'Now', origin: 'chat', rung: 'draft', data_class: 'internal' } as any);
+    const b = await addMade(getUserById(NOURA)!, { name: 'notes.md', buf: Buffer.from(`# Notes on ${MARK}`), text: '' }, j2.id);
+    check('a file made in a Confidential conversation is Confidential, even from a later Internal step', b.classification === 'confidential', b.classification);
+  }
+
+  // Marking it lower is a decision of its own: it asks why, and the record keeps it as a lowering.
+  {
+    const r = await raw(NOURA, 'PATCH', `/api/attachments/${conf.id}`, { classification: 'internal' });
+    check('marking a Confidential made file Internal without a reason is refused, and says why', r.status === 400 && /made from work that was Confidential|صُنع هذا الملف من عمل مصنّف سري\./.test(r.body?.error || ''), r);
+    check('… and it stays Confidential', A.getAttachment(conf.id)!.classification === 'confidential');
+    const ok = await raw(NOURA, 'PATCH', `/api/attachments/${conf.id}`, { classification: 'internal', reason: 'Only the public headings are left in it' });
+    const line = all<any>("SELECT * FROM ledger WHERE action = 'attachment.lowered' AND subject = ?", conf.id);
+    check('with a reason it is lowered', ok.status === 200 && ok.body?.attachment?.classification === 'internal', ok);
+    check('and the activity record says it was lowered, from what, to what and why', line.length === 1 && /from Confidential to Internal/.test(line[0].summary) && /public headings/.test(line[0].summary), line[0]?.summary);
+    const shown = (await k.as(NOURA, 'GET', `/api/threads/${run1.threadId}`)).messages.flatMap((m: any) => m.attachments || []).find((x: any) => x.id === conf.id);
+    check('the card under the answer shows the class it has now', shown?.classification === 'internal' && shown?.inherited === 'confidential', shown);
+    const up = await raw(NOURA, 'PATCH', `/api/attachments/${conf.id}`, { classification: 'confidential' });
+    check('raising it back needs no reason', up.status === 200 && up.body?.attachment?.classification === 'confidential');
+  }
+
+  // Into the Library: it keeps its class; above Internal it is the person's alone unless they choose everyone.
+  {
+    const d1 = await raw(NOURA, 'POST', `/api/attachments/${conf.id}/to-library`, {});
+    const doc1 = all<any>('SELECT * FROM kb_documents WHERE id = ?', d1.body?.document?.id)[0];
+    check('filed into the Library with no choice made, a Confidential made file stays Confidential and is the person’s alone', d1.status === 200 && doc1?.classification === 'confidential' && JSON.parse(doc1?.acl_json || '[]').join() === `user:${NOURA}`, [d1.status, doc1?.classification, doc1?.acl_json]);
+    const d2 = await raw(NOURA, 'POST', `/api/attachments/${conf.id}/to-library`, { access: 'all' });
+    const doc2 = all<any>('SELECT * FROM kb_documents WHERE id = ?', d2.body?.document?.id)[0];
+    check('filed for everyone, it keeps its class', d2.status === 200 && doc2?.classification === 'confidential', [d2.status, doc2?.classification]);
+    const sara = await raw(SARA, 'GET', `/api/library/file/${d2.body?.document?.id}`);
+    check('someone cleared only to Internal cannot open its Library copy', sara.status === 404 && !String(sara.text).includes(MARK), sara.status);
+    const own = await raw(NOURA, 'GET', `/api/library/file/${d2.body?.document?.id}`);
+    check('its owner can', own.status === 200 && String(own.text).includes(MARK), own.status);
+    const d3 = await raw(NOURA, 'POST', `/api/attachments/${plain.id}/to-library`, {});
+    const doc3 = all<any>('SELECT * FROM kb_documents WHERE id = ?', d3.body?.document?.id)[0];
+    check('an Internal file filed with no choice made is for everyone, as before', d3.status === 200 && JSON.parse(doc3?.acl_json || '[]').join() === 'all', doc3?.acl_json);
+  }
+
+  // Files made before this rule: each takes the class its work reached.
+  {
+    const j = S.insertJob({ user_id: NOURA, thread_id: null, title: 'Work', prompt: 'Old', origin: 'chat', rung: 'draft', data_class: 'confidential' } as any);
+    const old = A.insertAttachment({ user_id: NOURA, kind: 'file', name: 'old.md', ext: '.md', mime: 'text/markdown', size: 10, sha256: 'old', path: null, url: null, final_url: null, title: null, doc_kind: 'md', chunks: [], meta: { made: true, madeBy: j.id }, classification: 'internal', library_doc: null });
+    const kept = A.insertAttachment({ user_id: NOURA, kind: 'file', name: 'kept.md', ext: '.md', mime: 'text/markdown', size: 10, sha256: 'kept', path: null, url: null, final_url: null, title: null, doc_kind: 'md', chunks: [], meta: { made: true, madeBy: run2.jobId }, classification: 'internal', library_doc: null });
+    run(MADE_CLASS_BACKFILL);
+    check('a file made earlier in Confidential work is raised to Confidential', A.getAttachment(old.id)!.classification === 'confidential' && A.getAttachment(old.id)!.meta?.inherited === 'confidential', A.getAttachment(old.id));
+    check('one made in Internal work is left as it was', A.getAttachment(kept.id)!.classification === 'internal');
   }
 }
 

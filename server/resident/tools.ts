@@ -169,7 +169,7 @@ export function registerResidentTools() {
       },
       required: ['action'],
     },
-    risk: 'read',
+    risk: 'own',
     source: 'core',
     preview: (a) => (a?.action === 'close' ? 'Closed an item in the journal' : `Journal (${a?.action}): ${String(a?.text || '').slice(0, 70)}`),
     handler: async (args, ctx) => {
@@ -225,7 +225,7 @@ export function registerResidentTools() {
       },
       required: ['text', 'due'],
     },
-    risk: 'read',
+    risk: 'own',
     source: 'core',
     preview: (a) => `Set a reminder: ${String(a?.text || '').slice(0, 70)}`,
     handler: async (args, ctx) => {
@@ -268,7 +268,7 @@ export function registerResidentTools() {
       },
       required: ['done', 'next'],
     },
-    risk: 'read',
+    risk: 'own',
     source: 'core',
     preview: () => 'Save the progress note',
     handler: async (args, ctx) => {

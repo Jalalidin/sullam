@@ -25,6 +25,7 @@ import { submit } from './router.ts';
 import * as R from './store.ts';
 import { ticketForJob } from './store.ts';
 import { agentOfJob, outsideInThread } from './tools.ts';
+import { markOutside, outsideSources } from '../agent/outside.ts';
 import { onSettled } from './worker.ts';
 import { syncSchedules } from './schedule.ts';
 import type { AgentRow, When } from './types.ts';
@@ -178,7 +179,7 @@ export function registerAgentTools() {
       },
       required: ['agent', 'request'],
     },
-    risk: 'read',
+    risk: 'own',
     source: 'core',
     preview: (a) => `Hand to ${clip(a?.agent, 40)}: ${clip(a?.title || a?.request, 70)}`,
     handler: async (args, ctx) => {
@@ -195,7 +196,9 @@ export function registerAgentTools() {
       if (mine?.mandate.from) return { content: 'This work was itself handed over, so it cannot be handed on. Finish it, or say in your report what is left for the person.', isError: true };
       const handed = ctx.jobId ? A.listSteps(ctx.jobId).filter((s: any) => s.tool === 'hand_to_agent' && s.status === 'done').length : 0;
       if (handed >= HANDED_PER_JOB) return { content: `You have handed over ${HANDED_PER_JOB} requests in this piece of work, which is the limit.`, isError: true };
-      const r = submit({ userId: ctx.user.id, source: 'manual', why: `Handed over by ${me.name}`, brief: request, title: clip(args?.title, 120) || request.slice(0, 80), agentId: to.id, from: ctx.threadId ? { threadId: ctx.threadId, agent: me.name } : undefined });
+      // What this conversation read from outside goes with the request: the other agent's work is held as this one is.
+      const outside = outsideSources(ctx.threadId, ctx.jobId);
+      const r = submit({ userId: ctx.user.id, source: 'manual', why: `Handed over by ${me.name}`, brief: request, title: clip(args?.title, 120) || request.slice(0, 80), agentId: to.id, from: ctx.threadId ? { threadId: ctx.threadId, agent: me.name } : undefined, outside });
       if ('skipped' in r) return { content: `${to.name} could not take it: ${r.skipped.en}.`, isError: true };
       return { content: `Handed to ${to.name}. Its report will arrive in this conversation when it is done. Tell the person in one line and do not do the same work yourself.`, summary: `${to.name}: ${r.ticket.title}`, data: { ticketId: r.ticket.id, agentId: to.id } };
     },
@@ -256,6 +259,8 @@ export function registerAgentTools() {
     const body = t.status === 'done' ? String(t.report || '').trim().slice(0, 1800) || 'Done, with nothing to report.' : `It did not finish (${t.note?.en || t.status}).`;
     const link = t.thread_id ? `\n\n[Open ${who}'s work](#/chat/${t.thread_id})` : '';
     const msg = A.addMessage({ threadId: thread.id, role: 'assistant', content: `**${who}** on “${t.title}”:\n\n${body}${link}`, meta: { agent: { id: t.agent_id, name: who }, ticketId: t.id } as any });
+    // A report written after reading outside text brings that text into the conversation it lands in.
+    if (t.job_id) for (const src of outsideSources(null, t.job_id)) markOutside({ id: `${t.job_id}:report`, thread_id: thread.id }, src);
     publish(`thread:${thread.id}`, 'message.added', msg);
   });
 }
