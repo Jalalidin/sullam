@@ -10,7 +10,7 @@ import { decide, RUNG_LABEL, stopAllows, type Decision, type Risk, type User } f
 import { getTool, listTools, type Citation, type ToolDef, type ToolResult } from '../agent/tools.ts';
 import { record } from '../ledger.ts';
 import { getPolicy, tokenAuth, type ExposurePolicy, type TokenAuth } from './store.ts';
-import { emergencyOn, handOff, HandoffError, insideFailure, internalError, isFinal, originOk, ownJob, packDesks, publicBase, tenantName, type JobView } from './common.ts';
+import { PROMPT_LIMIT, emergencyOn, handOff, HandoffError, insideFailure, internalError, isFinal, originOk, ownJob, packDesks, publicBase, tenantName, type JobView } from './common.ts';
 
 /** Newest first. 2026-07-28 is stateless (version in every request); 2025-11-25 uses initialize. */
 export const MCP_VERSIONS = ['2026-07-28', '2025-11-25'] as const;
@@ -49,11 +49,12 @@ function builtins(policy: ExposurePolicy): ExposedTool[] {
       description:
         `Give a whole task to Sullam's agent for ${tenantName()}. It works with the organisation's own sources and tools, at the ${rung} rung: ` +
         'anything that changes records or reaches outside waits for a person to approve inside Sullam. ' +
-        'Waits up to wait_seconds for the answer, then returns the job id and a link; use job_status to check later.',
+        'Waits up to wait_seconds for the answer, then returns the job id and a link; use job_status to check later. ' +
+        `The prompt may be up to ${PROMPT_LIMIT.toLocaleString('en')} characters; a longer one is refused, not cut.`,
       inputSchema: {
         type: 'object',
         properties: {
-          prompt: { type: 'string', description: 'What you need, in plain words (English or Arabic).' },
+          prompt: { type: 'string', maxLength: PROMPT_LIMIT, description: 'What you need, in plain words (English or Arabic).' },
           title: { type: 'string', description: 'Optional short title shown in Sullam.' },
           ...(desks.length
             ? { desk: { type: 'string', enum: desks.map((d) => d.id), description: 'Optional desk to work at: ' + desks.map((d) => `${d.id} (${d.name.en})`).join(', ') + '.' } }
