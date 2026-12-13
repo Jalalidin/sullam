@@ -49,8 +49,9 @@ export function Reach() {
             <ol>
               <li>{t('Everything goes to Updates (the bell) at once, without a sound.', 'كل شيء يذهب إلى التنبيهات (الجرس) فورًا ودون صوت.')}</li>
               <li>{t('It reaches out (a banner on this Mac, your phone, Telegram) only outside quiet hours.', 'لا يتواصل معك (تنبيه على هذا الجهاز، هاتفك، تيليجرام) إلا خارج ساعات الهدوء.')}</li>
-              <li>{t('What needs your OK or your answer always comes. Everything else stops after the day’s number.', 'ما يحتاج موافقتك أو إجابتك يصل دائمًا. وما عداه يتوقف بعد العدد اليومي.')}</li>
-              <li>{t('In quiet hours only what you asked for in the last 30 minutes comes through. The rest waits; afterwards up to three things come one by one, more as one summary.', 'في ساعات الهدوء لا يصل إلا ما طلبته في آخر 30 دقيقة. وينتظر الباقي؛ ثم يصل حتى ثلاثة أمور واحدًا تلو الآخر، وأكثر من ذلك في ملخص واحد.')}</li>
+              <li>{t('What needs your OK or your answer always comes, and so does what can’t wait. Everything else stops after the day’s number.', 'ما يحتاج موافقتك أو إجابتك يصل دائمًا، وكذلك ما لا يحتمل الانتظار. وما عداه يتوقف بعد العدد اليومي.')}</li>
+              <li>{t('In quiet hours only what you asked for in the last 30 minutes comes through, and what can’t wait under a rule of yours marked “even at night”, when it has a time Sullam can check. The rest waits; afterwards up to three things come one by one, more as one summary.', 'في ساعات الهدوء لا يصل إلا ما طلبته في آخر 30 دقيقة، وما لا يحتمل الانتظار بقاعدة لك معلّمة «حتى ليلًا» حين يكون له وقت يتحقق منه سُلّم. وينتظر الباقي؛ ثم يصل حتى ثلاثة أمور واحدًا تلو الآخر، وأكثر من ذلك في ملخص واحد.')}</li>
+              <li>{t('Each morning the brief says what needs you, what was checked and is quiet, and what was set aside. On a quiet day it stays in Updates. Anything for today still unopened four waking hours later reaches you once more.', 'كل صباح يذكر الموجز ما يحتاجك، وما فُحص ولا جديد فيه، وما تُرك جانبًا. وفي اليوم الهادئ يبقى في التنبيهات. وما كان لليوم ولم يُفتح بعد أربع ساعات يقظة يصلك مرة أخرى.')}</li>
               <li>{t('Answer on one device and the others stop asking.', 'أجب من جهاز واحد فتتوقف البقية عن السؤال.')}</li>
             </ol>
             <span className="tiny muted">

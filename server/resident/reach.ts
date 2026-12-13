@@ -1,6 +1,7 @@
 // One rule for when Sullam reaches out (the Mac's banner, the phone's notifications, Telegram). Every
 // notification is written to the bell at once, without a sound. Then, for one person:
-//   1. nothing reaches out during their quiet hours, except what they asked for themself a moment ago;
+//   1. nothing reaches out during their quiet hours, except what they asked for themself a moment ago and
+//      work that can't wait under a rule of theirs marked "even at night" (with a checked time, sort.ts);
 //      the rest waits, and when quiet hours end the waiting items go out (three or fewer one by one,
 //      more than that as one summary; approvals and questions always one by one);
 //   2. what needs their OK or their answer, and work on what sorting found can't wait (sort.ts), always
@@ -53,12 +54,18 @@ export function awakeDeadline(p: Prefs, from: Date, hours: number): Date {
 
 // ---- the rule ---------------------------------------------------------------------------------------
 /** Why a notification went, waited or stayed in the bell. Kept on the notification (push_reason). */
-export type ReachReason = 'unwanted' | 'quiet' | 'asked' | 'needs' | 'level' | 'within' | 'cap' | 'read' | 'summary' | 'gone' | 'after_quiet';
+export type ReachReason = 'unwanted' | 'quiet' | 'night' | 'asked' | 'needs' | 'level' | 'within' | 'cap' | 'read' | 'summary' | 'gone' | 'after_quiet';
 /** The rule, with its reason. */
 export function judge(userId: string, n: NotifyInput, wants: boolean, at = new Date()): { reach: Reach; reason: ReachReason } {
   if (!wants) return { reach: 'silent', reason: 'unwanted' };
   const p = getPrefs(userId);
-  if (inQuiet(p, at) && !n.asked) return { reach: 'hold', reason: 'quiet' };
+  if (inQuiet(p, at) && !n.asked) {
+    // One thing besides what the person just asked for comes through quiet hours: work that can't wait
+    // under a rule they wrote themselves and marked "even at night", on an item with a time Sullam checked
+    // (sort.ts). Approvals and questions still wait for the morning.
+    if (n.data?.night === true && n.data?.level === 'now' && !NEEDS.has(n.kind)) return { reach: 'now', reason: 'night' };
+    return { reach: 'hold', reason: 'quiet' };
+  }
   if (n.asked) return { reach: 'now', reason: 'asked' };
   if (NEEDS.has(n.kind)) return { reach: 'now', reason: 'needs' };
   // Work on something sorting found can't wait (a rule of the person's, or a checked time within hours):

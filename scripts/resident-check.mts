@@ -1061,7 +1061,8 @@ let approveTicket: any;
     await RM.tick();
     const b = heard.slice(h0).find((x) => x.kind === 'brief');
     const lines = String(b?.body || '').split('\n');
-    check('the morning brief lists the day in order: meeting, reminder, then what is owed', b?.title === 'يومك' && /Standup$/.test(lines[0]) && /Pick up the keys$/.test(lines[1]) && /Reply to Sara$/.test(lines[2]) && (lines.length === 3 || /موافقتك$/.test(lines[3])) && b.push === true, b);
+    // After the day come one line each for what the goals' watches checked (round 19), never another day item.
+    check('the morning brief lists the day in order: meeting, reminder, then what is owed', b?.title === 'يومك' && /Standup$/.test(lines[0]) && /Pick up the keys$/.test(lines[1]) && /Reply to Sara$/.test(lines[2]) && !lines.slice(3).some((l) => /Standup|Pick up the keys|Reply to Sara/.test(l)) && b.push === true, b);
     const h1 = heard.length;
     await RM.tick();
     check('once a day', !heard.slice(h1).some((x) => x.kind === 'brief'));

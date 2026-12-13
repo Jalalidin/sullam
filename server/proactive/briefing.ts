@@ -177,7 +177,6 @@ export function briefingFor(user: User) {
       cap: s.cap,
       capNote: s.capNote,
       budget: s.budget,
-      quiet: s.quiet,
       briefing: s.briefing,
       pushesToday: pushesSince(user.id, new Date(`${today}T00:00:00+04:00`).toISOString()),
       stop: stopActive(),

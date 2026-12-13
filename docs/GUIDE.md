@@ -142,7 +142,8 @@ rung and reports (`do`).
 
 - **Morning briefing.** Every weekday at 07:30 each person gets "Needs your OK", "Done for you" and
   "For your information", plus a heartbeat line. Only high-severity findings may interrupt between
-  briefings, never during quiet hours (20:00–07:00) and at most three times a day.
+  briefings, never during the person's own quiet hours (Settings → Reaching you, 22:00–07:00 unless
+  they change it) and at most as many times a day as an administrator sets (three to start with).
 - **One-tap answers.** Approve, Always do this, Discuss, Not now and Never for this. Every answer
   goes to the ledger.
 - **Guard.** Every step Sullam takes on its own passes the emergency stop, the master switch, the

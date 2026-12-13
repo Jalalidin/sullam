@@ -41,7 +41,7 @@ CREATE TABLE proactive_deliveries (
 const SETTINGS_KEY = 'proactive.settings';
 const tunable = (): TunableSettings => {
   const s = getSetting<Partial<TunableSettings>>(SETTINGS_KEY, {}) || {};
-  return { budget: s.budget ?? DEFAULT_SETTINGS.budget, quiet: { ...DEFAULT_SETTINGS.quiet, ...(s.quiet || {}) }, briefing: s.briefing || DEFAULT_SETTINGS.briefing };
+  return { budget: s.budget ?? DEFAULT_SETTINGS.budget, briefing: s.briefing || DEFAULT_SETTINGS.briefing };
 };
 /** The tunable settings plus the installation's initiative and cap, which admins cannot raise here. */
 export function getSettings(): Settings {
@@ -50,7 +50,7 @@ export function getSettings(): Settings {
 }
 export function saveSettings(patch: Partial<TunableSettings>) {
   const cur = tunable();
-  setSetting(SETTINGS_KEY, { budget: patch.budget ?? cur.budget, quiet: patch.quiet || cur.quiet, briefing: patch.briefing || cur.briefing });
+  setSetting(SETTINGS_KEY, { budget: patch.budget ?? cur.budget, briefing: patch.briefing || cur.briefing });
   return getSettings();
 }
 
