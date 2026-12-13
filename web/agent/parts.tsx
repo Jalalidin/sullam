@@ -13,6 +13,7 @@ import { useJob, type Approval, type JobBrief, type Question, type Step } from '
 import { openCitations } from './SourceReader.tsx';
 import { DraftLetter, useDraftEdit } from './DraftLetter.tsx';
 import { FileChange } from './FileChange.tsx';
+import { SECTIONS, sectionText } from '../pages/admin/shared.tsx';
 
 const VERB_ICON: Record<string, string> = {
   read: 'book-open',
@@ -507,6 +508,13 @@ function PutBack({ s }: { s: Step }) {
 }
 
 // ---- approvals and questions ---------------------------------------------------------------------
+/** The Settings page that holds "Always allow", named as the person's own Settings name it (#57). */
+function toolsPage(personal: boolean): { en: string; ar: string } {
+  const s = SECTIONS.find((x) => x.id === 'tools');
+  const l = s ? sectionText(s, personal).label : { en: 'Tools and access', ar: 'الأدوات والصلاحيات' };
+  return { en: `Settings → ${l.en}`, ar: `الإعدادات ← ${l.ar}` };
+}
+
 export function ApprovalCard({ a, onDone }: { a: Approval; onDone?: () => void }) {
   const { t, rel, num, lang } = useI18n();
   const when = (iso: string) => new Intl.DateTimeFormat(lang === 'ar' ? 'ar-AE-u-nu-latn' : 'en-GB', { weekday: 'short', hour: '2-digit', minute: '2-digit' }).format(new Date(iso));
@@ -515,6 +523,8 @@ export function ApprovalCard({ a, onDone }: { a: Approval; onDone?: () => void }
   const [details, setDetails] = useState(false);
   const [similar, setSimilar] = useState(false);
   const [busy, setBusy] = useState<string | null>(null);
+  // What "Also allow" covers: this tool, later in this job.
+  const tool = a.toolTitle || { en: a.tool, ar: a.tool };
   const edit = useDraftEdit(a.draft);
   const editedFields = Object.keys(a.edited || {});
   const decide = async (decision: 'approve' | 'reject' | 'takeover', always: boolean | 'place' = false) => {
@@ -525,11 +535,11 @@ export function ApprovalCard({ a, onDone }: { a: Approval; onDone?: () => void }
       edit.cancel();
       toast(
         always === 'place' && a.place
-          ? t(`Allowed. Sullam will not ask again for this ${a.place.en}; elsewhere it still asks. Change this under Settings → Tools and access.`, `تم السماح. لن يسأل سُلّم مجددًا عن هذا ${a.place.ar}، ويسأل في غيره. يمكنك تغيير ذلك من الإعدادات ← الأدوات والوصول.`)
+          ? t(`Allowed. Sullam will not ask again for this ${a.place.en}; elsewhere it still asks. Change this under ${page.en}.`, `تم السماح. لن يسأل سُلّم مجددًا عن هذا ${a.place.ar}، ويسأل في غيره. يمكنك تغيير ذلك من ${page.ar}.`)
           : always
           ? a.tool === 'run_code'
-            ? t('Allowed. Sullam will not ask again before running code. Change this under Settings → Tools and access.', 'تم السماح. لن يسأل سُلّم مجددًا قبل تشغيل الشيفرة. يمكنك تغيير ذلك من الإعدادات ← الأدوات والوصول.')
-            : t('Allowed. Sullam will not ask again before this tool. Change this under Settings → Tools and access.', 'تم السماح. لن يسأل سُلّم مجددًا قبل هذه الأداة. يمكنك تغيير ذلك من الإعدادات ← الأدوات والوصول.')
+            ? t(`Allowed. Sullam will not ask again before running code. Change this under ${page.en}.`, `تم السماح. لن يسأل سُلّم مجددًا قبل تشغيل الشيفرة. يمكنك تغيير ذلك من ${page.ar}.`)
+            : t(`Allowed. Sullam will not ask again before this tool. Change this under ${page.en}.`, `تم السماح. لن يسأل سُلّم مجددًا قبل هذه الأداة. يمكنك تغيير ذلك من ${page.ar}.`)
           : decision === 'takeover'
           ? t('Sullam’s browser window is open for you. Do the step there, then press Done.', 'نافذة متصفح سُلّم مفتوحة لك. نفّذ الخطوة فيها، ثم اضغط «تم».')
           : decision === 'approve'
@@ -572,6 +582,8 @@ export function ApprovalCard({ a, onDone }: { a: Approval; onDone?: () => void }
   // While the emergency stop is on nothing can be approved; declining and doing it oneself still work.
   const stopped = !!me?.emergency?.active;
   const personal = me?.workspace?.kind === 'personal';
+  // The Settings page "Always allow" is changed on, as this person's Settings names it.
+  const page = toolsPage(personal);
   // In a personal workspace the reason is plain; a team keeps the policy's own words for its record.
   // A tool's own reason, given in both languages (why this step in particular), is shown to both.
   const why = a.reason_ar ? t(a.reason, a.reason_ar) : personal ? personalReason(a.risk, t, a.tool) : a.reason;
@@ -718,7 +730,7 @@ export function ApprovalCard({ a, onDone }: { a: Approval; onDone?: () => void }
               </button>
             )}
             {a.remember && !a.place && !a.personDoes && !onPhone() && !edit.editing && (
-              <button type="button" className="btn sm" disabled={!!busy || stopped} onClick={() => decide('approve', true)} title={a.tool === 'run_code' ? t('Do not ask again before running code. You can change this in Settings → Permissions.', 'لا تسأل مجددًا قبل تشغيل الشيفرة. يمكنك تغيير ذلك من الإعدادات ← الأذونات.') : /^(write|move|save)_file$/.test(a.tool) ? t('Do not ask again before changing files in folders you shared. You can change this in Settings → Permissions.', 'لا تسأل مجددًا قبل تغيير الملفات في المجلدات التي شاركتها. يمكنك تغيير ذلك من الإعدادات ← الأذونات.') : t('Do not ask again before this tool. You can change this in Settings → Permissions.', 'لا تسأل مجددًا قبل هذه الأداة. يمكنك تغيير ذلك من الإعدادات ← الأذونات.')}>
+              <button type="button" className="btn sm" disabled={!!busy || stopped} onClick={() => decide('approve', true)} title={a.tool === 'run_code' ? t(`Do not ask again before running code. You can change this in ${page.en}.`, `لا تسأل مجددًا قبل تشغيل الشيفرة. يمكنك تغيير ذلك من ${page.ar}.`) : /^(write|move|save)_file$/.test(a.tool) ? t(`Do not ask again before changing files in folders you shared. You can change this in ${page.en}.`, `لا تسأل مجددًا قبل تغيير الملفات في المجلدات التي شاركتها. يمكنك تغيير ذلك من ${page.ar}.`) : t(`Do not ask again before this tool. You can change this in ${page.en}.`, `لا تسأل مجددًا قبل هذه الأداة. يمكنك تغيير ذلك من ${page.ar}.`)}>
                 {busy === 'always' ? <Spinner /> : <Icon name="check-check" />}
                 {t('Always allow this', 'اسمح بهذا دائمًا')}
               </button>
@@ -744,14 +756,14 @@ export function ApprovalCard({ a, onDone }: { a: Approval; onDone?: () => void }
               {a.personDoes
                 ? t('This last step is yours. Sullam never presses it, even with your OK.', 'هذه الخطوة الأخيرة لك. لا يضغطها سُلّم أبدًا، حتى بموافقتك.')
                 : similar
-                  ? t('This approval also covers similar actions in this job.', 'تشمل هذه الموافقة الإجراءات المماثلة في هذه المهمة أيضًا.')
+                  ? t(`This approval also covers any later “${tool.en}” in this job, until it reads something from outside.`, `تشمل هذه الموافقة أيضًا أي «${tool.ar}» لاحق في هذه المهمة، إلى أن تقرأ شيئًا من الخارج.`)
                   : t('This approval covers only what is shown here.', 'تشمل هذه الموافقة ما يظهر هنا فقط.')}
             </span>
             {/* Adding or changing an agent, and every send or step that reaches outside, is asked each time: one yes never covers the next one. */}
             {a.similar !== false && !a.personDoes && !EACH_TIME.has(a.tool) && (
               <label className="check">
                 <input type="checkbox" checked={similar} onChange={(e) => setSimilar(e.target.checked)} />
-                {t('Also allow similar actions in this job', 'السماح أيضًا بالإجراءات المماثلة في هذه المهمة')}
+                {t(`Also allow any later “${tool.en}” in this job`, `السماح أيضًا بأي «${tool.ar}» لاحق في هذه المهمة`)}
               </label>
             )}
           </div>
