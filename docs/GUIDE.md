@@ -397,7 +397,9 @@ and how to grow this into a vector database.
   the best pages and cites them like any source. It searches with the model the chat runs on (an
   API's own search, or the signed-in AI app on this computer), then any other model that can, then a
   search key (Brave Search, Tavily or your own SearXNG server) under **Settings → Tools and access**.
-  Only the search words and page addresses leave the computer, and never from a conversation that
+  There an administrator can also take **Search words only from what people type**: a search Sullam
+  wrote then waits for the person's OK, and only the search before answering, made with the words of
+  their own question, goes without one. Only the search words and page addresses leave the computer, and never from a conversation that
   holds confidential material. Once a conversation has read outside text, search words that carry
   names or numbers from what else Sullam read there (a Library document, a record, a file, a note),
   and from neither you nor the web, wait for your OK on a card that shows the words, and so do search

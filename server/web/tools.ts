@@ -10,6 +10,7 @@ import { LinkError } from '../attachments/fetchLink.ts';
 import { knownAddress } from '../agent/addresses.ts';
 import { outsideSources } from '../agent/outside.ts';
 import { attachToThread, threadAttachments } from '../attachments/store.ts';
+import { getJob } from '../agent/store.ts';
 import { webSearch, webSettings, WebSearchError } from './search.ts';
 import { record } from '../ledger.ts';
 import { quickRead } from './read.ts';
@@ -69,6 +70,22 @@ function searched(ctx: ToolContext, words: string, site: string | null | undefin
   });
 }
 
+// An organisation can take search words only from what people type (Settings → Tools and access). Then the only
+// search that goes without the person is the one made before answering, with the words of their own message; any
+// search the model wrote waits for them, and the handler refuses one that no person approved.
+const TYPED_ONLY = {
+  en: 'Your organisation takes search words only from what people type, so a search Sullam wrote waits for your OK.',
+  ar: 'تأخذ جهتكم كلمات البحث مما يكتبه الناس فقط، لذا ينتظر بحثٌ كتبه سُلّم موافقتك.',
+};
+/** The words are the person's own message, as the search before answering sends it. */
+function typedBy(ctx: ToolContext, words: string) {
+  const job = ctx.jobId ? getJob(ctx.jobId) : null;
+  if (!words || job?.origin !== 'chat') return false;
+  const said = String(job.prompt || '').replace(/\s+/g, ' ').trim();
+  return words === said.slice(0, 300) || words === said.slice(0, 400);
+}
+const typedOnlyHolds = (ctx: ToolContext, words: string) => !!webSettings().typedOnly && !typedBy(ctx, words);
+
 export function registerWebTools() {
   registerTool({
     name: 'web_search',
@@ -92,11 +109,14 @@ export function registerWebTools() {
     guard: (_args, ctx) => confidentialHere(ctx),
     // What leaves: after outside text, words from what Sullam read here wait for the person (server/agent/toolrun.ts).
     words: (a) => searchWords(a),
+    // With search words only from what people type, a search the model wrote is the person's to say yes to.
+    holds: (a, ctx) => (typedOnlyHolds(ctx, searchWords(a)) ? TYPED_ONLY : null),
     // The card shows the words exactly as they would be sent.
     preview: (a) => `Search the web for "${searchWords(a)}"${siteOf(a?.site) ? ` on ${siteOf(a.site)}` : ''}`,
     handler: async (args, ctx) => {
       const query = searchWords(args);
       if (!query) return fail('Give query: the words to search for.', 'No search words', 'لا توجد كلمات بحث');
+      if (!ctx.personApproved && typedOnlyHolds(ctx, query)) return fail('Not searched: your organisation takes search words only from what people type. Ask the person for the words to search with.', 'Not searched: search words only from what people type', 'لم يُبحث: كلمات البحث مما يكتبه الناس فقط');
       const count = Math.min(10, Math.max(1, Number.isInteger(args?.count) ? args.count : 6));
       const site = siteOf(args?.site);
       const recency = RECENCY.includes(args?.recency) ? (args.recency as Recency) : undefined;
