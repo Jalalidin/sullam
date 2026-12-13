@@ -14,7 +14,7 @@ import { jobDataClass } from '../agent/harness.ts';
 import { AttachError, MAX_FILE, addFile, citationFor, fileOf, partsOf, pickParts } from '../attachments/service.ts';
 import { attachToThread, mergeMeta, threadAttachments, type AttachmentRow } from '../attachments/store.ts';
 import { uid } from '../db.ts';
-import { FolderError, dayText, grantsFor, holdsKey, inside, listDir, resolvePath, secretName, shownPath, sizeText, unguarded, walk, type Resolved } from './access.ts';
+import { FolderError, autoRuns, dayText, grantsFor, holdsKey, inside, listDir, resolvePath, secretName, shownPath, sizeText, unguarded, walk, type Resolved } from './access.ts';
 import { MacError, helperOn, mac } from '../mac/helper.ts';
 import type { Place } from '../agent/tools.ts';
 
@@ -75,6 +75,35 @@ const fold = (s: string) =>
     .toLowerCase();
 
 const MAX_WRITE = 2 * 1024 * 1024;
+
+
+/**
+ * A change to a file that other programs run by themselves is the person's to look at every time, whatever
+ * they allowed always (ToolDef.holds). Judged by the name given and by where it really leads.
+ */
+function autoRunHold(ctx: ToolContext, ...raws: unknown[]): { en: string; ar: string } | null {
+  for (const raw of raws) {
+    if (raw == null || raw === '') continue;
+    let shown = String(raw);
+    const paths = [shown];
+    try {
+      const r = resolvePath(ctx.user, raw, { write: true });
+      shown = r.shown;
+      paths.push(r.abs);
+      if (r.stat) paths.push(fs.realpathSync(r.abs));
+    } catch {
+      // Not a path Sullam may change: the tool itself refuses it.
+    }
+    if (paths.some(autoRuns))
+      return {
+        en: `${shown} is a file that other programs run by themselves (a shell, an editor, git, an installer or the Mac), so Sullam asks before every change to it, whatever you allowed always.`,
+        ar: `${shown} ملف تشغّله برامج أخرى من تلقاء نفسها (الصدفة أو محرر أو git أو مثبّت أو الماك)، لذا يسأل سُلّم قبل كل تغيير فيه، مهما سمحت دائمًا.`,
+      };
+  }
+  return null;
+}
+/** Where a move, a copy or a save lands: the path given, or a file of that name inside the folder given. */
+const landing = (to: unknown, name: unknown) => (to && name ? path.join(String(to), path.basename(String(name))) : null);
 
 export function registerFolderTools() {
   registerTool({
@@ -317,6 +346,7 @@ export function registerFolderTools() {
       },
       required: ['path', 'content'],
     },
+    holds: (a, ctx) => autoRunHold(ctx, a?.path),
     risk: 'write',
     // "Always allow" covers every change in shared folders (Settings → Permissions).
     remember: true,
@@ -407,6 +437,7 @@ export function registerFolderTools() {
       },
       required: ['from', 'to'],
     },
+    holds: (a, ctx) => autoRunHold(ctx, a?.to, landing(a?.to, a?.from)),
     risk: 'write',
     // "Always allow" covers every change in shared folders (Settings → Permissions).
     remember: true,
@@ -472,6 +503,7 @@ export function registerFolderTools() {
       },
       required: ['file', 'to'],
     },
+    holds: (a, ctx) => autoRunHold(ctx, a?.to, landing(a?.to, a?.file)),
     risk: 'write',
     // "Always allow" covers every change in shared folders (Settings → Permissions).
     remember: true,
@@ -538,6 +570,7 @@ export function registerFolderTools() {
       },
       required: ['from', 'to'],
     },
+    holds: (a, ctx) => autoRunHold(ctx, a?.to, landing(a?.to, a?.from)),
     risk: 'write',
     remember: true,
     resource: (a, ctx) => folderPlace(ctx.user, a?.to),
