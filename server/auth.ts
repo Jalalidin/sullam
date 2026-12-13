@@ -146,6 +146,9 @@ export function upsertUser(u: Partial<User> & { id?: string; email?: string; nam
 
 // Said once per run: a Secure cookie set on a page that reached Sullam over plain http, from another computer.
 let warnedSecureOverHttp = false;
+/** Whether this request reached Sullam over https: straight, or through a proxy that says so in x-forwarded-proto. */
+const overHttps = (c: Context) => new URL(c.req.url).protocol === 'https:' || (c.req.header('x-forwarded-proto') || '').split(',')[0].trim().toLowerCase() === 'https';
+
 function warnSecureOverHttp(c: Context) {
   if (warnedSecureOverHttp) return;
   const url = new URL(c.req.url);
@@ -178,8 +181,10 @@ function putSessionCookie(c: Context, id: string, seconds: number, phone: boolea
   // Secure whenever the page is served over https (the session cookie never travels in clear): always
   // on the phone door, and on an installation whose public address is https. The phone's is Strict as
   // well: its pages are public and every call is to this same site, so nothing is lost.
-  const secure = phone || HTTPS;
-  if (secure && !phone) warnSecureOverHttp(c);
+  // A request that arrived over https gets a Secure cookie too, whatever the public address says (#199). A proxy
+  // that claims https for a plain http browser only keeps that browser's own cookie from coming back.
+  const secure = phone || HTTPS || overHttps(c);
+  if (HTTPS && !phone) warnSecureOverHttp(c);
   setCookie(c, COOKIE, id, { httpOnly: true, sameSite: phone ? 'Strict' : 'Lax', path: '/', maxAge: seconds, secure });
 }
 
@@ -279,7 +284,7 @@ export function destroySession(c: Context) {
   const raw = getCookie(c, COOKIE);
   const id = c.get('session') ?? (raw ? sessionKey(raw) : undefined);
   if (id) run('DELETE FROM sessions WHERE id = ?', id);
-  deleteCookie(c, COOKIE, { path: '/', secure: HTTPS });
+  deleteCookie(c, COOKIE, { path: '/', secure: HTTPS || overHttps(c) });
   if (COOKIE !== OLD_COOKIE) deleteCookie(c, OLD_COOKIE, { path: '/' });
 }
 
