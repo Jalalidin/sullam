@@ -926,6 +926,11 @@ function projected(st: LoopState): number {
 }
 
 const FLUSH_NOTE = 'The earlier steps of this work are about to be summarised to make room. If there is anything you will need later that is not yet saved (a finding, a decision, a figure), save it now with agent_journal or remember, then carry on.';
+/** Work above Internal keeps what it needs in its own steps: memory and the journal are read by lower work. */
+const flushNote = (c: DataClass) =>
+  classRank(c) > classRank('internal')
+    ? `The earlier steps of this work are about to be summarised to make room. This work is ${className(c)}, so do not save its findings to memory or to your journal, which other work reads. Write anything you will need later (a finding, a decision, a figure) in your next message, where the summary keeps it, then carry on.`
+    : FLUSH_NOTE;
 const FULL_EN = 'This work filled what the model can hold, even after summarising its earlier steps. Continue carries it on from a summary of what was done.';
 const FULL_AR = 'ملأ هذا العمل ما يتسع له النموذج حتى بعد تلخيص خطواته السابقة. «تابِع» يكمله من ملخص لما أُنجز.';
 // The model declined (its own refusal stop): said as that, not as a step limit or an empty answer, with
@@ -1008,7 +1013,7 @@ async function makeRoom(rt: Runtime, st: LoopState, d: RouteDecision, appendOnly
   // 3. An agent's own work saves what it will need before its steps are summarised.
   if (job.mandate?.autonomous && config.agentLoop.flushBeforeCompact && !st.flushed && !force) {
     st.flushed = true;
-    append(rt, st, { role: 'user', content: FLUSH_NOTE });
+    append(rt, st, { role: 'user', content: flushNote(rt.dataClass) });
     checkpoint(rt, st);
     return 'waits';
   }

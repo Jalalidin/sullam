@@ -10,6 +10,7 @@ import { isService } from '../policy.ts';
 import { jobDataClass, setMemoryResolver } from '../agent/harness.ts';
 import type { ToolContext } from '../agent/tools.ts';
 import { className, highestClass, ownCleared } from '../agent/clearance.ts';
+import { classRank } from '../config.ts';
 import { registerTool } from '../agent/tools.ts';
 import { startDream } from './dream.ts';
 import { memoryRouter } from './routes.ts';
@@ -100,13 +101,17 @@ function registerMemoryTools() {
       const beside = near.length ? ` Kept beside a related note: "${near[0].text}".` : '';
       const kind = (KINDS as readonly string[]).includes(args?.kind) ? (args.kind as Kind) : undefined;
       const dataClass = highestClass([at, replaces ? list.find((n) => n.id === replaces)?.data_class : null]);
-      // Notes that must wait: they are kept, not read, until the person says yes on the Memory page.
-      if (outside || unattended || (proposes && !own)) {
+      // Notes that must wait: they are kept, not read, until the person says yes on the Memory page. A note from
+      // work above Internal waits too, so the person sees what of that work goes into memory, and at which class.
+      const above = classRank(dataClass) > classRank('internal');
+      if (outside || unattended || above || (proposes && !own)) {
         if (listPending(ctx.user.id).length >= LIMITS.pending) return { content: 'Too many notes are already waiting for the person. Tell them to look at Memory, under "To review".', isError: true };
         const m = insertNote({ userId: ctx.user.id, kind, text, source: 'agent', threadId: ctx.threadId, jobId: ctx.jobId, agentId: own ? agent.id : null, pending: true, proposedBy: agent.id, replaces, dataClass });
         publish(`user:${ctx.user.id}`, 'memory.changed', { scope: 'personal' });
         return {
-          content: outside
+          content: above && !outside && !unattended
+            ? `Not saved yet: this work is ${className(dataClass)}, so the note waits for the person under Memory, "To review", marked ${className(dataClass)}: "${m.text}". Once kept, only ${className(dataClass)} work reads it. Tell them in one line that it is waiting there for their OK.`
+            : outside
             ? `Not saved yet: this conversation read outside content, so the note waits for the person under Memory, "To review": "${m.text}". Tell them in one line that it is waiting there for their OK.`
             : unattended
               ? `Not saved yet: this is a workflow's run and nobody is in the conversation, so the note waits for the person under Memory, "To review": "${m.text}". Mention it in your report.`

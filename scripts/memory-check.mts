@@ -679,8 +679,13 @@ check('a review cannot run while memory is paused', /switched off/.test(await fa
   const start = await ask(KHALID, 'Hello there.');
   raiseThreadClass(start.threadId, 'confidential');
   await askIn(KHALID, start.threadId, `Remember that ${SECRETISH}.`);
+  const held = await as(KHALID, 'GET', '/api/memory');
+  const waiting = (held.pending as any[]).find((n) => n.text.includes('Harbour Gate'));
+  check('a note from Confidential work waits for the person under To review, marked Confidential', waiting?.dataClass === 'confidential' && !(held.notes as any[]).some((n) => n.text.includes('Harbour Gate')), held.pending);
+  check('… and is read nowhere while it waits', !memoryBlock(KHALID, 'tender', null, null, { dataClass: 'confidential', clearance: 'confidential' })?.includes('Harbour Gate'));
+  await as(KHALID, 'POST', `/api/memory/notes/${waiting.id}/accept`, {});
   const kept = ((await as(KHALID, 'GET', '/api/memory')).notes as any[]).find((n) => n.text.includes('Harbour Gate'));
-  check('a note saved in Confidential work is kept as Confidential, and the Memory page says so', kept?.dataClass === 'confidential', kept);
+  check('once kept, it is Confidential, and the Memory page says so', kept?.dataClass === 'confidential', kept);
   const k = getUserById(KHALID)!;
   const at = (dataClass: string, clearance: string = k.clearance) => memoryBlock(KHALID, 'tender', null, null, { dataClass: dataClass as any, clearance }) || '';
   check('it is not read into Internal work', !at('internal').includes('Harbour Gate') && at('internal').includes('<memory>'), at('internal'));
@@ -715,6 +720,9 @@ check('a review cannot run while memory is paused', /switched off/.test(await fa
   check('a person cleared lower no longer sees their notes above it', !JSON.stringify(seenLow).includes('Harbour Gate') && JSON.stringify(seenLow).includes('Board papers'));
   check('… nor can change or forget them', /404/.test(await fails(() => as(KHALID, 'PATCH', `/api/memory/notes/${kept.id}`, { text: 'Changed.' }))) && /404/.test(await fails(() => as(KHALID, 'DELETE', `/api/memory/notes/${kept.id}`))));
   check('… and they are kept', getMemory(kept.id)?.status === 'active');
+  const recalledDown = (await ask(KHALID, 'What do you remember about me?')).answer;
+  check('… nor recalled, and nothing hints that a note is kept above their clearance', !recalledDown.includes('Harbour Gate') && !/higher class/.test(recalledDown), recalledDown);
+  check('… nor read into their work at any class', !at('confidential', 'internal').includes('Harbour Gate') && !at('secret', 'internal').includes('Harbour Gate'));
   await as(ADMIN, 'PATCH', `/api/admin/users/${KHALID}`, { clearance: 'confidential' });
 
   // Notes kept before classes take the highest class of the work and the conversation they came from.
