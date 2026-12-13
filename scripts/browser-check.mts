@@ -366,7 +366,10 @@ const a3 = await run(
   () => ({ decision: 'reject' }),
 );
 const reasons = a3.asked.map((a) => `${a.preview} | ${a.reason}`);
-check('paying asks even on an allowed site', reasons.some((r) => /Pay now/.test(r) && /pay or buy something/.test(r) && /even on a site you allowed/.test(r)), reasons);
+// Round 19: paying is the person's own click. With no window to hand it over in, it is not asked for: it is
+// refused, with the address, and the work goes on.
+const payStep = a3.steps.find((x: any) => x.tool === 'browser_click' && /Pay now/.test(x.title || x.detail || '')) || a3.steps.filter((x: any) => x.tool === 'browser_click')[0];
+check('paying is never asked for where no window can be shown: refused, with where to do it, and nothing is clicked', !reasons.some((r) => /Pay now/.test(r)) && payStep?.status === 'denied' && /your own click/.test(payStep?.detail || '') && /open shop\.example/.test(a3.outs[1] || '') && !events.some((e) => e.startsWith('click 6')), { reasons, step: payStep && [payStep.status, payStep.detail], out: a3.outs[1] });
 check('signing in asks even on an allowed site', reasons.some((r) => /Sign in/.test(r) && /sign in or create an account/.test(r)), reasons);
 check('typing and pressing Enter asks; pressing Enter alone asks', reasons.some((r) => /and press Enter/.test(r)) && reasons.some((r) => /^Press Enter/.test(r)), reasons);
 check('a risky step’s card does not offer Always allow on the site', a3.asked.every((a) => !a.place), a3.asked.map((a) => a.place));
@@ -439,7 +442,7 @@ check('the same step three times on a page that does not change is still stopped
   events.length = 0;
   const c3 = await run([open, { name: 'browser_click', arguments: { ref: 3 } }, { name: 'browser_click', arguments: { ref: 4 } }, { name: 'browser_click', arguments: { ref: 5 } }], () => ({ decision: 'reject' }));
   const why = c3.asked.map((a) => a.reason).join(' | ');
-  check('paying, signing in and deleting still go to the person, never to the second check', c3.asked.length === 3 && reviewed.length === seen && /pay or buy/.test(why) && /sign in or create/.test(why) && /delete or cancel/.test(why) && !events.some((e) => e.startsWith('click')), { asked: c3.asked.length, reviewed: reviewed.length - seen, why });
+  check('signing in and deleting still go to the person, and paying is theirs to do; none goes to the second check', c3.asked.length === 2 && reviewed.length === seen && /sign in or create/.test(why) && /delete or cancel/.test(why) && /your own click/.test(c3.outs[1] || '') && !events.some((e) => e.startsWith('click')), { asked: c3.asked.length, reviewed: reviewed.length - seen, why, out: c3.outs[1] });
 
   const c4 = await run([open, { name: 'browser_type', arguments: { ref: 1, text: 'api_key = Zx81Qm77LpRt4401kd' } }]);
   check('text shaped like a key or a password is never typed into a page', /looks like a password, a key or a card number/.test(c4.outs[1] || '') && !events.some((e) => /Zx81Qm77/.test(e)), c4.outs[1]);
@@ -564,6 +567,24 @@ check('its owner sees it; someone else does not', mine.status === 200 && mine.ty
     return { decision: 'reject' };
   });
   check('where no window can be shown, the card does not offer it', refused === 1 && r2.asked[0]?.canTakeOver === false && !events.some((e) => e.startsWith('click 8')), r2.asked[0]);
+
+  // Round 19: a pay button is never pressed by Sullam, with or without an OK. Where the window can be shown,
+  // the card offers only "I'll do it myself" or Decline; an approval sent anyway is refused.
+  fake.canShow = true;
+  events.length = 0;
+  shown.length = 0;
+  let tried: { status: number; error?: string } | null = null;
+  const p1 = await run([{ name: 'browser_open', arguments: { url: 'https://shop.example/' } }, { name: 'browser_click', arguments: { ref: 6 } }], async (k, x) => {
+    if (k !== 'approval') return { optionId: 'done' };
+    const r = await raw(ME, 'POST', `/api/approvals/${x.id}`, { decision: 'approve' });
+    tried = { status: r.status, error: r.body?.error };
+    return x.canTakeOver ? { decision: 'takeover' } : { decision: 'reject' };
+  });
+  const payCard = p1.asked.find((a) => a.tool === 'browser_click');
+  check('a pay step’s card says it is the person’s, and offers no Approve', !!payCard?.personDoes && /your own click/.test(payCard.personDoes) && payCard.similar === false && payCard.canTakeOver === true, payCard);
+  check('an OK sent for it anyway is refused, and Sullam presses nothing', (tried as any)?.status === 409 && /I'll do it myself/.test((tried as any)?.error || '') && !events.some((e) => e.startsWith('click 6')), { tried, events });
+  check('the person does it themselves in the window', /yourself/.test(shown[0] || '') && /did this step themselves/.test(p1.outs[1] || ''), { shown, out: p1.outs[1] });
+  fake.canShow = false;
 }
 
 // 4c. Looking at the page as a picture (stage 9B): only a model that sees pictures gets it, and the record of what

@@ -23,6 +23,8 @@ import { missionLive } from './missions.ts';
 import { answerAndTell, tellWork } from './tell.ts';
 import { MAC_ONLY_ERROR, MAC_ONLY_TOOLS, onPhone } from '../phone/door.ts';
 import { getTool, listTools } from './tools.ts';
+import { NEVER, similarCovers } from './rules.ts';
+import { OFF_LIMITS_LINE, OFF_LIMITS_MAX, offLimitsOf, setOffLimits } from './outbound.ts';
 import { chatMandate } from './toolrun.ts';
 import { skillsFor } from '../skills/store.ts';
 import { get } from '../db.ts';
@@ -62,8 +64,9 @@ function offerPlace(u: any, a: { status: string; assignee: string; tool: string;
 }
 
 function offerAlways(userId: string, a: { status: string; assignee: string; tool: string; job_id?: string }) {
-  if (a.status !== 'pending' || a.assignee !== `user:${userId}` || !getTool(a.tool)?.remember || isAlwaysAllowed(userId, a.tool) || readOutsideText(a)) return false;
+  // Sending outside always asks (always.ts), so a standing yes for it would keep nothing: it is not offered.
   const row = rungOf(a.tool);
+  if (a.status !== 'pending' || a.assignee !== `user:${userId}` || row === 'send_outside' || !getTool(a.tool)?.remember || isAlwaysAllowed(userId, a.tool) || readOutsideText(a)) return false;
   const kind = row === 'change_files' ? ['write_file', 'move_file', 'save_file'] : [a.tool];
   return S.countApproved(userId, kind) >= 3;
 }
@@ -493,7 +496,7 @@ router.post('/chat/warm', async (c) => {
 
 // ---- jobs --------------------------------------------------------------------------------------------
 /** An approval as the web shows it: whether this person may decide it, and the names around it. */
-export const approvalView = (u: any, a: S.ApprovalRow) => ({ ...a, canDecide: a.status === 'pending' && mayDecide(u, a), canTakeOver: a.status === 'pending' && S.getJob(a.job_id)?.user_id === u.id && !!getTool(a.tool || '')?.takeOver?.can(a.job_id), remember: offerAlways(u.id, a), place: offerPlace(u, a), assigneeName: assigneeName(a.assignee), decidedByName: a.decided_by ? getUserById(a.decided_by)?.name : null });
+export const approvalView = (u: any, a: S.ApprovalRow) => ({ ...a, similar: similarCovers(getTool(a.tool || '')), personDoes: getTool(a.tool || '')?.personDoes?.(a.args) || null, canDecide: a.status === 'pending' && mayDecide(u, a), canTakeOver: a.status === 'pending' && S.getJob(a.job_id)?.user_id === u.id && !!getTool(a.tool || '')?.takeOver?.can(a.job_id), remember: offerAlways(u.id, a), place: offerPlace(u, a), assigneeName: assigneeName(a.assignee), decidedByName: a.decided_by ? getUserById(a.decided_by)?.name : null });
 
 function assigneeName(p: string) {
   if (p.startsWith('user:')) return getUserById(p.slice(5))?.name || p;
@@ -674,7 +677,7 @@ router.get('/approvals', (c) => {
     return !!j && canViewJob(u, j);
   };
   const rows = c.req.query('mine') === '1' || !can(u, 'admin') ? (status === 'pending' ? myApprovals(u) : S.listApprovals('status = ?', status).filter(mine)) : S.listApprovals('status = ?', status).filter((a) => mine(a) || others(a));
-  return c.json({ approvals: rows.map((a) => ({ ...a, canDecide: a.status === 'pending' && mayDecide(u, a), remember: offerAlways(u.id, a), place: offerPlace(u, a), assigneeName: assigneeName(a.assignee), job: (() => { const j = S.getJob(a.job_id); return j ? jobBrief(j) : null; })() })) });
+  return c.json({ approvals: rows.map((a) => ({ ...a, similar: similarCovers(getTool(a.tool || '')), personDoes: getTool(a.tool || '')?.personDoes?.(a.args) || null, canDecide: a.status === 'pending' && mayDecide(u, a), remember: offerAlways(u.id, a), place: offerPlace(u, a), assigneeName: assigneeName(a.assignee), job: (() => { const j = S.getJob(a.job_id); return j ? jobBrief(j) : null; })() })) });
 });
 
 router.post('/approvals/:id', async (c) => {
@@ -750,6 +753,23 @@ router.put('/act/level', async (c) => {
   if (b.level === 'act') resumeReviews(u.id);
   record({ actor: u.id, actorType: 'user', action: 'act.level', subject: u.id, summary: `${u.name} set how far Sullam goes in their own work: ${b.level === 'act' ? RUNG_LABEL.act.en : RUNG_LABEL.draft.en}`, data: { level: b.level } });
   return c.json(levelFor(u.id));
+});
+
+// What Sullam never does itself, at any level (rules.ts NEVER): Settings shows the same list the code enforces.
+router.get('/act/never', (c) => c.json({ never: NEVER.map(({ id, en, ar }) => ({ id, en, ar })) }));
+// Off limits, in the person's own words (outbound.ts): read anywhere, changed at the computer Sullam runs on.
+router.get('/act/offlimits', (c) => c.json({ lines: offLimitsOf(c.get('user').id), max: OFF_LIMITS_MAX, maxLine: OFF_LIMITS_LINE }));
+router.put('/act/offlimits', async (c) => {
+  const u = c.get('user');
+  const b = (await c.req.json().catch(() => ({}))) as any;
+  let lines: string[];
+  try {
+    lines = setOffLimits(u.id, b?.lines);
+  } catch (e) {
+    return c.json({ error: (e as Error).message }, 400);
+  }
+  record({ actor: u.id, actorType: 'user', action: 'act.offlimits', subject: u.id, summary: `${u.name} set what is off limits for Sullam (${lines.length} line${lines.length === 1 ? '' : 's'})`, data: { count: lines.length } });
+  return c.json({ lines, max: OFF_LIMITS_MAX, maxLine: OFF_LIMITS_LINE });
 });
 
 // The ready check (server/agent/ready.ts): what this installation has that a switch turns on, and its state

@@ -4,6 +4,7 @@
 //   <module>_<entity>_create {data}                  write  (the Trust Ladder asks a person at low rungs)
 //   <module>_<entity>_update {id, patch}             write
 // plus each custom tool in the manifest under its own id, e.g. send_letter {id, letter?} (external, always asks).
+import { outsideHead } from '../agent/outside.ts';
 import { contactOf } from './contact.ts';
 import { registerTool, unregisterTools, getTool, type ToolContext, type ToolResult } from '../agent/tools.ts';
 import { canSee, type User } from '../policy.ts';
@@ -152,7 +153,7 @@ function registerEntityTools(m: Manifest, e: EntityDef) {
         return { id: r.id, title: r.title, status: r.status, cite: n, line: `${r.title} · ${statusLabel(e, r, lang) || '—'} — ${shortSummary(e, r, lang)}` };
       });
       return {
-        content: items.map((i) => i.line).join('\n'),
+        content: `${outsideHead(`the ${e.plural.en.toLowerCase()} records`)}\n${items.map((i) => i.line).join('\n')}`,
         summary: `Found ${rows.length} ${rows.length === 1 ? e.label.en.toLowerCase() : e.plural.en.toLowerCase()}${rows.length > shown.length ? `, showing ${shown.length}` : ''}`,
         data: { total: rows.length, items },
       };
@@ -172,7 +173,7 @@ function registerEntityTools(m: Manifest, e: EntityDef) {
       const r = find(ctx, args?.id);
       if (!r) return fail(`No ${e.label.en.toLowerCase()} “${args?.id}” that you can open.`);
       touch(ctx, r);
-      return { content: describeRecord(e, r), summary: `Opened ${r.title}`, data: { id: r.id, title: r.title, status: r.status } };
+      return { content: `${outsideHead(`the ${e.label.en.toLowerCase()} record`)}\n${describeRecord(e, r)}`, summary: `Opened ${r.title}`, data: { id: r.id, title: r.title, status: r.status } };
     },
   });
 
@@ -252,7 +253,7 @@ function registerEntityTools(m: Manifest, e: EntityDef) {
         const v = boards.find((x) => x.id === args?.view) || boards[0];
         const d = computeDashboard(ctx.user, v.dashboard!, sourceResolver(m, e.id, manifestFor));
         ctx.touchClass(e.classification);
-        return { content: `${v.label.en} (${new Date().toISOString().slice(0, 10)})\n${dashboardText(d)}`, summary: `Read ${v.label.en}`, data: { view: v.id, cards: d.cards.length } };
+        return { content: `${outsideHead(v.label.en)}\n${v.label.en} (${new Date().toISOString().slice(0, 10)})\n${dashboardText(d)}`, summary: `Read ${v.label.en}`, data: { view: v.id, cards: d.cards.length } };
       },
     });
 }

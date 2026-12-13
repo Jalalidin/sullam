@@ -53,6 +53,10 @@ export function fixedLine(n: Pick<NoticeRow, 'user_id' | 'kind'>) {
       return T(u, 'Your day', 'يومك');
     case 'summary':
       return T(u, 'Some things wait for you in Sullam', 'أمور تنتظرك في سُلّم');
+    case 'agent.followup':
+      return T(u, 'Still waiting for you', 'ما زال بانتظارك');
+    case 'review':
+      return T(u, 'Your week with Sullam', 'أسبوعك مع سُلّم');
     default:
       return T(u, 'Something new in Sullam', 'جديد في سُلّم');
   }

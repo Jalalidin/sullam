@@ -306,6 +306,14 @@ check('the most used come first', /^ {2}- extra-skill-29: /m.test((catalogue(me)
   await as(NOURA, 'POST', `/api/messages/${ans.id}/rate`, { rating: 'down', note: 'Always give the fee in dirhams first' });
   for (let i = 0; i < 200 && asked.length === before; i++) await new Promise((r) => setTimeout(r, 25));
   check('a thumbs down later is a correction the reviewer reads', settled.some((x) => x.startsWith(`rated-down:${chat.data.jobId}:Always give`)) && /thumbs down: Always give the fee in dirhams first/.test(asked.at(-1) || ''), asked.at(-1)?.slice(-200));
+  // A draft the person edited before approving (round 19): the reviewer reads what Sullam wrote and what they sent.
+  setSetting('skills.learn.u_noura', { day: '', reviews: 0, since: 0 });
+  const eJob = workJob({ tools: 1, user: NOURA });
+  const eAp = A.insertApproval({ job_id: eJob.id, step_id: null, tool: 'mail_send', args: { to: 'sam@example.com' }, preview: 'Send an email to sam@example.com', risk: 'external', reason: 'r', assignee: `user:${NOURA}`, desk_id: null, draft: { to: 'sam@example.com', subject: 'Renewals', body: 'Dear Sam, please find the renewals.', editable: ['subject', 'body'] } } as any);
+  A.decideApprovalRow(eAp.id, 'approved', NOURA, null, false, { body: 'Hi Sam, the renewals are below.' });
+  const nAsked = asked.length;
+  await L.reviewWork(eJob);
+  check('an edited draft is a correction the reviewer reads, with what Sullam wrote and what was sent', asked.length === nAsked + 1 && /edited the text before approving: Send an email to sam@example\.com\. Sullam wrote the text as “Dear Sam, please find the renewals\.”; they sent “Hi Sam, the renewals are below\.”/.test(asked.at(-1) || ''), asked.at(-1)?.slice(-400));
   L.setLearnReviewer(null);
 
   // Overnight: a skill nobody used in two months, or one that repeats another, is proposed to step aside.

@@ -49,6 +49,8 @@ export interface Goal {
   watch: Watch | null;
   max_minutes: number;
   quiet: boolean;
+  /** What its watch finds is sorted first: only what matters starts work. */
+  sorted?: boolean;
   status: 'on' | 'off' | 'archived';
   whenText: Bi;
   next: string | null;
@@ -338,6 +340,8 @@ function GoalForm({ goal, template, agents, owner, onClose, onSaved }: { goal?: 
   const [when, setWhen] = useState<When>(goal?.when ?? template?.when ?? { kind: 'weekdays', at: '07:30' });
   const [watch, setWatch] = useState<Watch | null>(goal?.watch ?? null);
   const [quiet, setQuiet] = useState(goal?.quiet ?? template?.quiet ?? false);
+  // New goals that watch something sort what they find; older ones keep working on every item until switched.
+  const [sorted, setSorted] = useState(goal?.sorted ?? true);
   const [minutes, setMinutes] = useState(goal?.max_minutes ?? 20);
   const [busy, setBusy] = useState(false);
   const want = template?.watch;
@@ -363,7 +367,7 @@ function GoalForm({ goal, template, agents, owner, onClose, onSaved }: { goal?: 
   const save = async () => {
     setBusy(true);
     try {
-      const body = { title, brief, when, watch: when.kind === 'watch' ? watch : null, quiet, maxMinutes: minutes, ...(agents.length > 1 ? { agentId: agentId || null } : {}) };
+      const body = { title, brief, when, watch: when.kind === 'watch' ? watch : null, quiet, ...(when.kind === 'watch' ? { sorted } : {}), maxMinutes: minutes, ...(agents.length > 1 ? { agentId: agentId || null } : {}) };
       if (goal) await api(`resident/goals/${goal.id}`, { method: 'PATCH', body });
       else await api('resident/goals', { body });
       toast(goal ? t('Goal changed', 'تم تعديل الهدف') : t('Goal added', 'تمت إضافة الهدف'), { tone: 'ok' });
@@ -483,6 +487,15 @@ function GoalForm({ goal, template, agents, owner, onClose, onSaved }: { goal?: 
             <span className="tiny muted">{t('Runs with nothing new end quietly, with no notice.', 'المرات التي لا جديد فيها تنتهي بهدوء دون تنبيه.')}</span>
           </span>
         </label>
+        {when.kind === 'watch' && (
+          <label className="ag2-check">
+            <Switch on={sorted} onChange={setSorted} label={t('Sort what it finds first', 'افرز ما يجده أولًا')} />
+            <span>
+              <b>{t('Sort what it finds first', 'افرز ما يجده أولًا')}</b>
+              <span className="tiny muted">{t('Only what needs you today starts work. What can wait goes in the morning brief; the rest is set aside and counted.', 'لا يبدأ العمل إلا على ما يحتاجك اليوم. ما يحتمل الانتظار يذهب إلى موجز الصباح، والباقي يُترك جانبًا ويُعدّ.')}</span>
+            </span>
+          </label>
+        )}
         <Field label={t('Time limit', 'المهلة')} hint={t('The assistant is stopped if one run takes longer.', 'يُوقَف المساعد إذا استغرق تشغيل واحد وقتًا أطول.')}>
           <select className="select" value={minutes} onChange={(e) => setMinutes(Number(e.target.value))}>
             {[5, 10, 20, 30, 60, 120].map((m) => (
