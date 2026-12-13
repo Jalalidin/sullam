@@ -153,6 +153,7 @@ export interface WriteMeta {
   jobId?: string | null;
   note?: string;
   silent?: boolean; // seed loading: no events
+  noWorkflows?: boolean; // a past record brought in by an import: its created event starts no workflow
   rewrite?: boolean; // seed loading: correct stored values in place, without a new version
   at?: string; // seed loading: when the record really arrived (ISO, in the past)
 }
@@ -182,7 +183,7 @@ export function createRecord(
   );
   run('INSERT INTO record_history (record_id, version, at, by, by_type, job_id, change_json, note) VALUES (?,?,?,?,?,?,?,?)', id, 1, at, meta.by, meta.byType || 'user', meta.jobId || null, J({ created: input.data }), meta.note || null);
   const rec = getRecord(id)!;
-  if (!meta.silent) publish('records', `${input.module}.${input.entity}.created`, { record: rec, by: meta.by, byType: meta.byType || 'user', jobId: meta.jobId });
+  if (!meta.silent) publish('records', `${input.module}.${input.entity}.created`, { record: rec, by: meta.by, byType: meta.byType || 'user', jobId: meta.jobId, ...(meta.noWorkflows ? { noWorkflows: true } : {}) });
   // Sample data is recalculated in one pass after loading (modules/index.ts), not record by record.
   if (!meta.silent) afterWrite?.(rec, Object.keys(input.data), null);
   return rec;

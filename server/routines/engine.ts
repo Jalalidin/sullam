@@ -196,6 +196,8 @@ function onRecordEvent(ev: BusEvent) {
   if (on !== 'created' && on !== 'updated') return;
   const rec = ev.data?.record as RecordRow | undefined;
   if (!rec) return;
+  // A past record brought in by an import is not new work: nothing starts on it (issue 787).
+  if (on === 'created' && ev.data?.noWorkflows) return;
   const by = String(ev.data?.by || '');
   // A sign-off covers the figures its approver saw: an edit to one of them voids it (before any new run starts).
   if (on === 'updated') checkSignoffs(rec.id, new Set(Object.keys(ev.data?.diff || {})));
