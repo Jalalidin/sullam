@@ -13,6 +13,7 @@ const EXACT: Record<string, Words> = {
   'job.helpers': { en: 'Helpers asked', ar: 'طُلب مساعدون' },
   'job.class_raised': { en: 'Data class raised by what was found', ar: 'رُفع تصنيف البيانات بسبب ما وُجد' },
   'tool.executed': { en: 'A step Sullam took', ar: 'خطوة نفّذها سُلّم' },
+  'text.hidden_removed': { en: 'Characters nobody sees taken out', ar: 'حُذفت أحرف لا تُرى' },
   'tool.always': { en: 'Always allowed', ar: 'مسموح دائمًا' },
   'approval.decided': { en: 'A decision', ar: 'قرار' },
   'approval.lapsed': { en: 'A request ran out', ar: 'انتهت مهلة طلب' },

@@ -10,6 +10,7 @@ import { classRank, config, type DataClass } from '../config.ts';
 import { publish } from '../events.ts';
 import { notify } from '../notify.ts';
 import { record as ledger } from '../ledger.ts';
+import { stripHidden } from '../invisible.ts';
 import { getUserById, stillFor } from '../auth.ts';
 import * as S from './store.ts';
 import { changedWords, withEdits, type Draft, type DraftEdits } from '../drafts.ts';
@@ -854,14 +855,44 @@ export async function runTool(rt: Runtime, call: ToolCall, callId: string | null
   }
   // Something was switched on: the tools for this work are worked out again (here, and before the next model turn).
   if (res.retool && !res.isError) rt.offered = undefined;
+  // Text from outside (a page, a file someone sent, a connector's answer) reaches the model without the characters
+  // nobody sees: tag characters can carry a message a person never reads, and direction overrides reorder what is
+  // shown. The marks Arabic, Persian and the Indic scripts need stay (server/invisible.ts). The step says how many went.
+  const from = outsideOf(t, args, res);
+  let hidden = 0;
+  if (from && typeof res.content === 'string') {
+    const clean = stripHidden(res.content);
+    if (clean.removed) {
+      hidden = clean.removed;
+      res = { ...res, content: clean.text };
+    }
+  }
   const prior = S.getStep(st.id);
   const keepDetail = takenBy ? `${takenBy} did this step themselves · ` : prior?.detail && /^(Approved|Allowed)/.test(prior.detail) ? `${prior.detail} · ` : '';
+  const said = res.data?.summary && typeof res.data.summary === 'object' ? res.data.summary : null;
+  const hiddenEn = hidden ? `${hidden} ${hidden === 1 ? 'character' : 'characters'} nobody sees taken out` : '';
+  const hiddenAr = hidden ? `حُذفت أحرف لا تُرى (${hidden})` : '';
   editStep(rt, st.id, {
     status: res.isError ? 'error' : 'done',
-    detail: `${keepDetail}${res.summary || ''}`.trim() || null,
-    result: { summary: res.data?.summary ?? null, data: res.data ?? null },
+    detail: [`${keepDetail}${res.summary || ''}`.trim(), hiddenEn].filter(Boolean).join(' · ') || null,
+    result: {
+      summary: hidden ? { en: [said?.en || res.summary || '', hiddenEn].filter(Boolean).join(' · '), ar: [said?.ar || res.summary || '', hiddenAr].filter(Boolean).join(' · ') } : (res.data?.summary ?? null),
+      data: res.data ?? null,
+      ...(hidden ? { hidden } : {}),
+    },
     citations: cites,
   });
+  if (hidden)
+    ledger({
+      actor: rt.job.user_id,
+      actorType: 'agent',
+      action: 'text.hidden_removed',
+      subject: t.name,
+      deskId: rt.job.desk_id,
+      jobId: rt.job.id,
+      summary: `${hidden} ${hidden === 1 ? 'character' : 'characters'} nobody sees taken out of what ${from} returned, before the model read it`,
+      data: { tool: t.name, from, removed: hidden },
+    });
   // Personal data in what came back (an ID number in an email, an IBAN in a connector's answer) raises the
   // conversation's class before the next model turn reads it (issue 73).
   if (res.content) raiseFor(rt, res.content, 'tool', t);
@@ -880,7 +911,6 @@ export async function runTool(rt: Runtime, call: ToolCall, callId: string | null
     });
   }
   // Text from outside (the web, a connector, the person's apps) is remembered for this conversation.
-  const from = outsideOf(t, args, res);
   if (from) markOutside(rt.job, from);
   // Addresses a tool showed (search results, links on a page) may be opened later without asking.
   if (!res.isError && res.content) noteAddresses(rt.job, res.content, args);
