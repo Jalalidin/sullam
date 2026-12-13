@@ -14,22 +14,31 @@ const { check, login } = k;
 const NOURA = 'u_noura';
 const MB = 1024 * 1024;
 
+// How far memory rose: the larger of the process's resident size and the heap with its buffers. The resident
+// size catches a peak while the server is busy, but seldom falls back after one; the heap falls back once a
+// case is over, so a case after a large one is still measured, but it is only sampled between busy stretches.
+const used = () => {
+  const m = process.memoryUsage();
+  return [m.rss, m.heapUsed + m.external];
+};
+
 /** Sends a file as a browser would, and measures how long the answer took and how far memory rose meanwhile. */
 async function send(p: string, name: string, data: Buffer, fields: Record<string, string> = {}) {
   const form = new FormData();
   form.append('file', new Blob([new Uint8Array(data)]), name);
   for (const [key, v] of Object.entries(fields)) form.append(key, v);
   const cookie = await login(NOURA);
-  const before = process.memoryUsage().rss;
-  let peak = before;
-  const watch = setInterval(() => (peak = Math.max(peak, process.memoryUsage().rss)), 5);
+  const before = used();
+  const peak = [...before];
+  const sample = () => used().forEach((v, i) => (peak[i] = Math.max(peak[i], v)));
+  const watch = setInterval(sample, 5);
   const started = performance.now();
   const res = await k.app.fetch(new Request(`http://x${p}`, { method: 'POST', headers: { cookie }, body: form }));
   const body: any = await res.json().catch(() => ({}));
   const ms = Math.round(performance.now() - started);
   clearInterval(watch);
-  peak = Math.max(peak, process.memoryUsage().rss);
-  return { status: res.status, body, ms, grewMb: Math.round((peak - before) / MB) };
+  sample();
+  return { status: res.status, body, ms, grewMb: Math.round(Math.max(peak[0] - before[0], peak[1] - before[1]) / MB) };
 }
 const library = (name: string, data: Buffer) => send('/api/library/upload', name, data, { collection: 'Guides' });
 const attach = (name: string, data: Buffer) => send('/api/attachments', name, data);
@@ -90,7 +99,7 @@ const long = await library('long-terms.docx', await word({ tinyMb: 8 }));
 const longDoc = long.body?.document?.id ? await docText(long.body.document.id) : null;
 const longAll = longDoc?.chunks.map((c) => `${c.section || ''} ${c.heading || ''} ${c.text}`).join('\n') || '';
 check('a Word file too long for the converter is still read', long.status === 200 && (longDoc?.chunks.length || 0) > 0, brief(long));
-check('with its headings (one named in another language), list item and table row, and without deleted words', longDoc?.chunks.some((c) => c.section === 'Fees' || c.heading === 'Fees') && /Keep the aisle clear/.test(longAll) && /Stall \| 40 & up/.test(longAll) && !/was deleted/.test(longAll), longAll.slice(0, 400));
+check('with its headings (one named in another language), list item and table row, and without deleted words', !!longDoc?.chunks.some((c) => c.section === 'Fees' || c.heading === 'Fees') && /Keep the aisle clear/.test(longAll) && /Stall \| 40 & up/.test(longAll) && !/was deleted/.test(longAll), longAll.slice(0, 400));
 check('reading it raises memory by far less than the converter would (under 400 MB)', long.grewMb < 400, brief(long));
 const bounded = long.grewMb < 1000; // without the bound, the larger cases below would take the process down
 
@@ -111,16 +120,31 @@ if (bounded) {
   }
 } else console.log('SKIP  the 80 MB cases: the long Word file above already took more than 1 GB');
 
-// 6. Excel, PowerPoint and OpenDocument files are held to the same limit on their text.
-const office = {
-  'figures.xlsx': [{ name: 'xl/workbook.xml', body: ['<workbook><sheets><sheet name="S" r:id="rId1"/></sheets></workbook>'] }, { name: 'xl/sharedStrings.xml', body: ['<sst>', ['<si><t>a</t></si>', Math.round((80 * MB) / 17)], '</sst>'], lie: true }],
-  'slides.pptx': [{ name: 'ppt/presentation.xml', body: ['<p:presentation/>'] }, { name: 'ppt/slides/slide1.xml', body: ['<p:sld>', ['<a:p><a:r><a:t>a</a:t></a:r></a:p>', Math.round((80 * MB) / 33)], '</p:sld>'], lie: true }],
-  'notes.odt': [{ name: 'mimetype', body: ['application/vnd.oasis.opendocument.text'] }, { name: 'content.xml', body: ['<office:document-content><office:body><office:text>', ['<text:p>a</text:p>', Math.round((80 * MB) / 18)], '</office:text></office:body></office:document-content>'], lie: true }],
-};
-for (const [name, parts] of Object.entries(office)) {
-  const r = await library(name, await buildZip(parts as any));
-  check(`${name.split('.')[1]}: 80 MB of text that claims to be small is refused quickly and without memory`, r.status >= 400 && r.status < 500 && /expands to far more/.test(r.body?.error || '') && r.ms < 2000 && r.grewMb < 100, brief(r));
-}
+// 6. Excel, PowerPoint and OpenDocument files are held to the same limit on the text a reader holds whole.
+const WORKBOOK = [
+  { name: 'xl/workbook.xml', body: ['<workbook xmlns:r="r"><sheets><sheet name="Stalls" r:id="rId1"/></sheets></workbook>'] },
+  { name: 'xl/_rels/workbook.xml.rels', body: ['<Relationships><Relationship Id="rId1" Type="worksheet" Target="worksheets/sheet1.xml"/></Relationships>'] },
+];
+const office = (lie: boolean) => ({
+  'figures.xlsx': [...WORKBOOK, { name: 'xl/sharedStrings.xml', body: ['<sst>', ['<si><t>a</t></si>', Math.round((80 * MB) / 17)], '</sst>'], lie }],
+  'slides.pptx': [{ name: 'ppt/presentation.xml', body: ['<p:presentation/>'] }, { name: 'ppt/slides/slide1.xml', body: ['<p:sld>', ['<a:p><a:r><a:t>a</a:t></a:r></a:p>', Math.round((80 * MB) / 33)], '</p:sld>'], lie }],
+  'notes.odt': [{ name: 'mimetype', body: ['application/vnd.oasis.opendocument.text'] }, { name: 'content.xml', body: ['<office:document-content><office:body><office:text>', ['<text:p>a</text:p>', Math.round((80 * MB) / 18)], '</office:text></office:body></office:document-content>'], lie }],
+});
+if (bounded) {
+  for (const lie of [false, true])
+    for (const [name, parts] of Object.entries(office(lie))) {
+      const r = await library(name, await buildZip(parts as any));
+      check(`${name.split('.')[1]}: 80 MB of text that ${lie ? 'claims to be small' : 'says its size'} is refused, under 2 s and 100 MB`, r.status >= 400 && r.status < 500 && /expands to far more/.test(r.body?.error || '') && r.ms < 2000 && r.grewMb < 100, brief(r));
+    }
+} else console.log('SKIP  the 80 MB Office cases: the long Word file above already took more than 1 GB');
+
+// A long worksheet is not text held whole: an export of 3 million rows (250 MB unpacked) is still read, its
+// first rows only, without holding the sheet.
+const ROW = '<row><c r="A1" t="inlineStr"><is><t>Market stall</t></is></c><c r="B1"><v>40</v></c><c r="C1"><v>12</v></c></row>';
+const sheet = await library('register.xlsx', await buildZip([...WORKBOOK, { name: 'xl/worksheets/sheet1.xml', body: ['<worksheet><sheetData>', [ROW, Math.round((250 * MB) / ROW.length)], '</sheetData></worksheet>'] }]));
+const sheetDoc = sheet.body?.document?.id ? await docText(sheet.body.document.id) : null;
+check('a workbook with a 250 MB sheet is still read, its first rows', sheet.status === 200 && !!sheetDoc?.chunks.some((c) => /Market stall/.test(c.text)), brief(sheet));
+check('without holding the sheet: under 200 MB and 5 s', sheet.grewMb < 200 && sheet.ms < 5000, brief(sheet));
 
 // 7. The server still answers.
 check('the server still answers afterwards', (await k.app.fetch(new Request('http://x/api/health'))).status === 200);

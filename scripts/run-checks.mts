@@ -108,6 +108,7 @@ const STEPS: Step[] = [
   check('invisible-check', { env: {} }),
   check('link-check'),
   check('stored-file-check'),
+  check('unpack-check'),
   check('folder-check'),
   check('mac-check'),
   check('mail-check'),

@@ -95,13 +95,18 @@ export async function buildZip(parts: { name: string; body: (string | Buffer | [
     const done = new Promise((r) => def.on('end', r));
     let crc = 0;
     let size = 0;
+    const write = async (chunk: Buffer) => {
+      crc = zlib.crc32(chunk, crc);
+      size += chunk.length;
+      if (!def.write(chunk)) await new Promise((r) => def.once('drain', r));
+    };
     for (const piece of p.body) {
-      const [chunk, times] = Array.isArray(piece) ? [Buffer.from(piece[0]), piece[1]] : [Buffer.from(piece), 1];
-      for (let i = 0; i < times; i++) {
-        crc = zlib.crc32(chunk, crc);
-        size += chunk.length;
-        if (!def.write(chunk)) await new Promise((r) => def.once('drain', r));
-      }
+      const [one, times] = Array.isArray(piece) ? [Buffer.from(piece[0]), piece[1]] : [Buffer.from(piece), 1];
+      // A small piece repeated is written in blocks of about 1 MB, not one call per piece.
+      const per = Math.max(1, Math.min(times, Math.floor((1024 * 1024) / Math.max(1, one.length))));
+      const block = per > 1 ? Buffer.concat(Array(per).fill(one)) : one;
+      for (let i = 0; i < Math.floor(times / per); i++) await write(block);
+      if (times % per) await write(Buffer.concat(Array(times % per).fill(one)));
     }
     def.end();
     await done;
