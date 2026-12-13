@@ -9,7 +9,7 @@ import { APP_VERSION } from '../config.ts';
 import { RUNG_LABEL } from '../policy.ts';
 import { record } from '../ledger.ts';
 import { getPolicy, tokenAuth, type TokenAuth } from './store.ts';
-import { handOff, HandoffError, internalError, isFinal, ownJob, packDesks, publicBase, tenantName, tokenJobs, type JobView } from './common.ts';
+import { PROMPT_LIMIT, handOff, HandoffError, internalError, isFinal, ownJob, packDesks, publicBase, tenantName, tokenJobs, type JobView } from './common.ts';
 
 export const A2A_VERSION = '1.0';
 const WAIT_MS = 25_000;
@@ -22,10 +22,10 @@ export function agentCard() {
     {
       id: 'start_job',
       name: 'Ask Sullam',
-      description: `Hand a task to ${tenantName()}'s Sullam agent. It answers from the organisation's own sources, with citations, at the ${rung} rung; anything that changes records waits for a person.`,
+      description: `Hand a task to ${tenantName()}'s Sullam agent. It answers from the organisation's own sources, with citations, at the ${rung} rung; anything that changes records waits for a person. Send up to ${PROMPT_LIMIT.toLocaleString('en')} characters of text, with JSON data parts if needed; files are not accepted, and a longer request is refused, not cut.`,
       tags: ['general', 'research', 'drafting'],
       examples: desks.flatMap((d) => (d.starters || []).slice(0, 1).flatMap((s) => [s.en, s.ar].filter(Boolean) as string[])).slice(0, 4),
-      inputModes: ['text/plain'],
+      inputModes: ['text/plain', 'application/json'],
       outputModes: ['text/plain'],
     },
     ...desks.map((d) => ({
@@ -34,7 +34,7 @@ export function agentCard() {
       description: d.description?.en || `Work at the ${d.name.en} desk.`,
       tags: ['desk', d.id, ...(d.module ? [d.module] : [])],
       examples: (d.starters || []).slice(0, 3).flatMap((s) => [s.en, s.ar].filter(Boolean) as string[]),
-      inputModes: ['text/plain'],
+      inputModes: ['text/plain', 'application/json'],
       outputModes: ['text/plain'],
     })),
   ];
@@ -48,7 +48,7 @@ export function agentCard() {
     capabilities: { streaming: false, pushNotifications: false },
     securitySchemes: { sullamToken: { httpAuthSecurityScheme: { scheme: 'Bearer', bearerFormat: 'sk_sullam_…', description: securityDescription } } },
     securityRequirements: [{ schemes: { sullamToken: { list: [] } } }],
-    defaultInputModes: ['text/plain'],
+    defaultInputModes: ['text/plain', 'application/json'],
     defaultOutputModes: ['text/plain'],
     skills,
     // A2A 0.3 clients read these.
@@ -108,21 +108,35 @@ class A2aError extends Error {
   constructor(
     public code: number,
     message: string,
+    public data?: Record<string, unknown>,
   ) {
     super(message);
   }
 }
 
-const rpcErr = (id: any, code: number, message: string) => ({ jsonrpc: '2.0' as const, id: id ?? null, error: { code, message } });
+const rpcErr = (id: any, code: number, message: string, data?: Record<string, unknown>) => ({ jsonrpc: '2.0' as const, id: id ?? null, error: { code, message, ...(data ? { data } : {}) } });
 
-/** Text from the message parts (1.0: {text}, 0.3: {kind:'text', text}); data parts as JSON. */
+/** The media types Sullam reads in a part: text, and JSON data. */
+const READS = /^(?:text\/plain|text\/markdown|application\/json|application\/[\w.+-]+\+json)\s*(?:;|$)/i;
+
+/**
+ * Text from the message parts (1.0: {text}, 0.3: {kind:'text', text}); data parts as JSON, whole. A part Sullam
+ * cannot read (a file, as bytes or an address, or another media type) is refused naming it (#821), never dropped.
+ */
 function messageText(message: any): string {
   const parts = Array.isArray(message?.parts) ? message.parts : [];
   const out: string[] = [];
-  for (const p of parts) {
+  parts.forEach((p: any, i: number) => {
+    const type = String(p?.mediaType ?? p?.mimeType ?? p?.metadata?.mimeType ?? p?.file?.mimeType ?? p?.file?.mediaType ?? '').trim().slice(0, 100);
+    const file = p?.kind === 'file' || p?.file !== undefined || p?.raw !== undefined || p?.url !== undefined;
+    if (file || (type && !READS.test(type)))
+      throw new A2aError(-32005, `Part ${i + 1} is ${file ? 'a file' : 'content'}${type ? ` of type ${type}` : ''}. Sullam reads text and JSON data parts only, so nothing was started: send its content as text.`, {
+        part: i + 1,
+        mediaType: type || null,
+      });
     if (typeof p?.text === 'string') out.push(p.text);
-    else if (p?.data !== undefined) out.push('```json\n' + JSON.stringify(p.data, null, 2).slice(0, 8000) + '\n```');
-  }
+    else if (p?.data !== undefined) out.push('```json\n' + JSON.stringify(p.data, null, 2) + '\n```');
+  });
   return out.join('\n\n').trim();
 }
 
@@ -149,7 +163,7 @@ async function sendMessage(auth: TokenAuth, params: any, d: Dialect) {
   try {
     r = await handOff({ user: auth.user, prompt: text, deskId, threadId: message?.contextId || null, origin: 'a2a', tokenName: auth.token.name, tokenId: auth.token.id, waitMs: immediate ? 0 : WAIT_MS });
   } catch (e) {
-    if (e instanceof HandoffError) throw new A2aError(-32602, e.message);
+    if (e instanceof HandoffError) throw new A2aError(-32602, e.message, e.data);
     throw e;
   }
   record({
@@ -217,7 +231,7 @@ export function a2aRoutes() {
           try {
             page = tokenJobs(auth.user, auth.token.id, 'a2a', { contextId: params?.contextId ? String(params.contextId) : null, state: params?.status ? String(params.status) : null, size: n, after: params?.pageToken ? String(params.pageToken) : null });
           } catch (e) {
-            if (e instanceof HandoffError) throw new A2aError(-32602, e.message);
+            if (e instanceof HandoffError) throw new A2aError(-32602, e.message, e.data);
             throw e;
           }
           const full = params?.includeArtifacts === true;
@@ -241,7 +255,7 @@ export function a2aRoutes() {
       }
       return c.json({ jsonrpc: '2.0', id, result });
     } catch (e) {
-      if (e instanceof A2aError) return c.json(rpcErr(id, e.code, e.message));
+      if (e instanceof A2aError) return c.json(rpcErr(id, e.code, e.message, e.data));
       return c.json(rpcErr(id, -32603, internalError(e, `a2a ${String(method).slice(0, 40)}`)));
     }
   });
