@@ -45,10 +45,23 @@ export function outsideOf(t: ToolDef, args: any, res: ToolResult): string | null
 /** How text brought in from another assistant's export is named among what a conversation read from outside. */
 export const importLabel = (from: string) => `Chats imported from ${S.importedFrom(from)}`;
 
+/**
+ * A mark of how much outside text this work has taken in so far: it changes with every reading, of a new
+ * source or of one read before. "Similar actions" approved at one mark stops covering a step once the mark
+ * has moved (server/agent/toolrun.ts), so what a page says after the approval cannot ride on it.
+ */
+export function outsideStamp(jobId: string) {
+  const r = get<{ n: number; last: string | null }>('SELECT COUNT(*) AS n, MAX(at) AS last FROM outside_marks WHERE job_id = ?', jobId);
+  return `${r?.n || 0}:${r?.last || ''}`;
+}
+
 /** Records that this work read outside text; a helper's reading also counts for the work that asked it. */
 export function markOutside(job: { id: string; thread_id?: string | null; parent_job_id?: string | null }, source: string, depth = 0) {
   const src = source.replace(/\s+/g, ' ').trim().slice(0, 120) || 'outside text';
-  run('INSERT OR IGNORE INTO outside_marks (job_id, thread_id, source, at) VALUES (?, ?, ?, ?)', job.id, job.thread_id ?? null, src, new Date().toISOString());
+  // A source read again is the newest again: the time moves, so the list stays newest first and the stamp changes.
+  const last = get<{ at: string }>('SELECT at FROM outside_marks WHERE job_id = ? AND source = ?', job.id, src)?.at;
+  const at = new Date().toISOString();
+  run('INSERT INTO outside_marks (job_id, thread_id, source, at) VALUES (?, ?, ?, ?) ON CONFLICT(job_id, source) DO UPDATE SET at = excluded.at', job.id, job.thread_id ?? null, src, last && last >= at ? new Date(Date.parse(last) + 1).toISOString() : at);
   if (job.parent_job_id && depth < 3) {
     const parent = S.getJob(job.parent_job_id);
     if (parent) markOutside(parent, src, depth + 1);

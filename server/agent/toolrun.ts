@@ -1,6 +1,6 @@
 // Which tools a piece of work is given, and running one call through policy, approvals and the step log.
 // Split out of harness.ts (stage 6E), unchanged; harness.ts re-exports it.
-import { markOutside, outsideOf, outsideSources } from './outside.ts';
+import { markOutside, outsideOf, outsideSources, outsideStamp } from './outside.ts';
 import { ask } from '../providers/router.ts';
 import type { ToolCall, ToolSpec } from '../providers/types.ts';
 import { listTools, getTool, type ToolDef, type ToolContext, type Citation, type ToolResult, type Place } from './tools.ts';
@@ -12,7 +12,7 @@ import { record as ledger } from '../ledger.ts';
 import { getUserById } from '../auth.ts';
 import * as S from './store.ts';
 import { changedWords, withEdits, type Draft, type DraftEdits } from '../drafts.ts';
-import { MAC_ACTING, allowedByLevelOnly, asksFirst, isAlwaysAllowed, orgRule } from './always.ts';
+import { allowedInPlaceOnly, asksFirst, isAlwaysAllowed, orgRule } from './always.ts';
 import { knownAddress, noteAddresses } from './addresses.ts';
 import { PERSON_ONLY, reachesOutside, refusedText, rungNow, underCheck } from './rules.ts';
 import { countSent, missionOf, parkFor, parkedText, sentToday, siteAllowed, stepKind, termsLines } from './missions.ts';
@@ -60,6 +60,12 @@ export function verbFor(t: Pick<ToolDef, 'name' | 'risk'>) {
 
 /** What a chat may change: adding to or changing the calendar and reminders, and writing a note. Each still shows its card. */
 const CHAT_SMALL = new Set(['calendar_add', 'calendar_change', 'reminder_add', 'reminder_change', 'note_write']);
+/**
+ * What a chat may save or start inside Sullam itself (risk 'own', server/policy.ts): a memory note, a
+ * reminder from Sullam, a file it made, the agent's own journal, a way of working it suggests. Named one by
+ * one: a new tool of that kind stays out of Chat until it is added here.
+ */
+const CHAT_OWN = new Set(['remember', 'forget_memory', 'set_reminder', 'create_file', 'agent_journal', 'propose_skill']);
 /** Reading tools that belong to work. */
 const WORK_ONLY = new Set(['update_plan', 'save_progress', 'ask_helpers', 'hand_to_agent', 'list_folder', 'find_files', 'read_file', 'command_check', 'command_stop', 'desk_draft']);
 /** Offered only in Chat: the button that continues the conversation in Work. */
@@ -69,7 +75,7 @@ export const OFFER_WORK = 'offer_work';
 export function chatTool(t: ToolDef): boolean {
   if (t.source === 'agent' || t.source === 'desk' || t.source === 'routine') return false;
   if (t.name.startsWith('browser_') || t.name.startsWith('screen_') || WORK_ONLY.has(t.name)) return false;
-  return t.risk === 'read' || t.risk === 'draft' || CHAT_SMALL.has(t.name);
+  return t.risk === 'read' || t.risk === 'draft' || CHAT_SMALL.has(t.name) || (t.risk === 'own' && CHAT_OWN.has(t.name));
 }
 
 export function toolsFor(rt: Runtime): ToolDef[] {
@@ -314,6 +320,15 @@ export async function requestApproval(rt: Runtime, stepId: string, t: Pick<ToolD
 export type Ran = ToolResult & { cites?: number[] };
 
 /**
+ * "Similar actions" approved in a piece of work, each with how much outside text the work had read by then
+ * (outside.ts: outsideStamp). Once more has been read, the approval no longer covers the next such step: a
+ * page or a connector's answer read afterwards could be what asks for it. Kept in memory with the work; after
+ * a restart an approval from before counts only while the work has read no outside text at all.
+ */
+const similarAt = new WeakMap<Runtime, Map<string, string>>();
+const sourcesText = (from: string[]) => from.slice(0, 3).join(', ');
+
+/**
  * One tool call, through policy. `callId` ties the step to the model's call, so a restart can tell
  * whether it ran. `reuse` is that step when the call is being picked up again after a restart.
  */
@@ -471,9 +486,10 @@ export async function runTool(rt: Runtime, call: ToolCall, callId: string | null
     editStep(rt, st.id, { status: 'denied', detail: d.reason });
     return { content: `Not allowed: ${d.reason}`, isError: true };
   }
-  // Outside text in this conversation (a page, a message, a connector): what the person allowed always does
-  // not count here, and the card says why (stage 13). A tool that decides per call (asks) weighs it itself.
-  const outsideFrom = d.decision === 'approve' && mine && !helper ? outsideSources(rt.job.thread_id, rt.job.id) : [];
+  // Outside text in this conversation (a page, a message, a connector, a request from an outside agent): no
+  // standing permission counts here for a step that needs an OK, neither "Always allow" nor "similar actions"
+  // approved before the text was read, and the card says why (stage 13).
+  const outsideFrom = d.decision === 'approve' && !helper ? outsideSources(rt.job.thread_id, rt.job.id) : [];
   const tainted = outsideFrom.length > 0;
   let edits: DraftEdits = {};
   if (d.decision === 'approve') {
@@ -489,15 +505,36 @@ export async function runTool(rt: Runtime, call: ToolCall, callId: string | null
     // "Always allow" counts only where the person who chose it is the one who would be asked, and never
     // against an organisation rule that asks every time.
     const allowedAlways = !orgAsks && (!!t.remember || !!place) && mine && isAlwaysAllowed(rt.job.user_id, t.name, place);
-    // Outside text stops "Free" on this Mac and any standing permission for a tool that acts on the Mac.
-    const strict = tainted && (MAC_ACTING.has(t.name) || allowedByLevelOnly(rt.job.user_id, t.name));
+    // Outside text stops every standing permission: the person's own "Always allow", a row "Free" on this Mac
+    // turns on, and one for a place. The one exception is a tool that claims it (ToolDef.afterOutside), and
+    // then only where the permission is for the very place this call touches.
+    const strict = tainted && !(t.afterOutside === 'place' && allowedInPlaceOnly(rt.job.user_id, t.name, place));
     const always = allowedAlways && !strict;
-    if (allowedAlways && strict) d = { ...d, reason: `This conversation read outside text (${outsideFrom.slice(0, 3).join(', ')}), so Sullam asks before this even though you allowed it always.` };
+    // Why the person is asked although they allowed it, in both languages: the card's own line.
+    let voided: { en: string; ar: string } | null = null;
+    if (allowedAlways && strict)
+      voided = {
+        en: `This conversation read outside text (${sourcesText(outsideFrom)}), so Sullam asks before this even though you allowed it always.`,
+        ar: `قرأت هذه المحادثة نصًا من الخارج (${sourcesText(outsideFrom)})، لذا يسألك سُلّم قبل هذا مع أنك سمحت به دائمًا.`,
+      };
+    // "Similar actions" covers a step only while the work has read nothing from outside since it was approved.
+    const stamp = outsideStamp(rt.job.id);
+    const similarOn = rt.autoApprove.has(t.name) && !t.asks && !orgAsks;
+    const since = similarAt.get(rt)?.get(t.name);
+    const similar = similarOn && (since === undefined ? !tainted : since === stamp);
+    if (similarOn && !similar) {
+      rt.autoApprove.delete(t.name);
+      voided = {
+        en: `This conversation read outside text (${sourcesText(outsideFrom)}) after you approved similar actions, so Sullam asks again.`,
+        ar: `قرأت هذه المحادثة نصًا من الخارج (${sourcesText(outsideFrom)}) بعد موافقتك على الإجراءات المماثلة، لذا يسألك سُلّم مجددًا.`,
+      };
+    }
+    if (voided) d = { ...d, reason: voided.en };
     // A tool that decides per call (ToolDef.asks) is asked each time: "similar actions" does not cover a second agent.
     // Asked of the person unless something below already answers it.
     let ask = true;
     let reason = d.reason;
-    if (rt.autoApprove.has(t.name) && !t.asks && !orgAsks && !strict) {
+    if (similar) {
       editStep(rt, st.id, { detail: 'Approved earlier for similar actions in this job' });
       ask = false;
     } else if (always) {
@@ -537,7 +574,7 @@ export async function runTool(rt: Runtime, call: ToolCall, callId: string | null
       return { content: parkedText(reason), isError: true };
     }
     if (ask) {
-      const res = await requestApproval(rt, st.id, t, args, preview || t.title.en, reason, approverFor(rt, t), draft, own && own.en === reason ? own.ar : null);
+      const res = await requestApproval(rt, st.id, t, args, preview || t.title.en, reason, approverFor(rt, t), draft, own && own.en === reason ? own.ar : voided && voided.en === reason ? voided.ar : null);
       const by = getUserById(res.by)?.name || res.by;
       if (res.lapsed) {
         editStep(rt, st.id, { status: 'denied', detail: `Nobody answered within ${res.lapsed} hours` });
@@ -550,7 +587,11 @@ export async function runTool(rt: Runtime, call: ToolCall, callId: string | null
         editStep(rt, st.id, { status: 'denied', detail: `Rejected by ${by}${res.note ? `: ${res.note}` : ''}` });
         return { content: `${by} rejected this action${res.note ? ` with the note: "${res.note}"` : ''}. Do not try it again; tell the person what was not done.`, isError: true };
       }
-      if (res.applySimilar && !t.asks) rt.autoApprove.add(t.name);
+      if (res.applySimilar && !t.asks) {
+        rt.autoApprove.add(t.name);
+        // Tied to what the work has read by now; a later reading from outside ends it.
+        similarAt.set(rt, (similarAt.get(rt) || new Map()).set(t.name, outsideStamp(rt.job.id)));
+      }
       edits = res.edits || {};
       const changed = Object.keys(edits);
       editStep(rt, st.id, { status: 'running', detail: changed.length ? `Approved by ${by} · edited ${changedWords(changed)}` : `Approved by ${by}` });
@@ -578,7 +619,8 @@ export async function runTool(rt: Runtime, call: ToolCall, callId: string | null
     citations: cites,
   });
   // A step the person did themselves is in the record as their decision, not as Sullam's action.
-  if (!res.isError && t.risk !== 'read' && !takenBy) {
+  // What only saves or starts something inside Sullam (risk 'own') keeps its own record where it has one.
+  if (!res.isError && t.risk !== 'read' && t.risk !== 'own' && !takenBy) {
     ledger({
       actor: rt.job.user_id,
       actorType: 'agent',

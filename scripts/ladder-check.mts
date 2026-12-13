@@ -145,9 +145,11 @@ const states = (v: any) => Object.fromEntries((v.ladder || []).map((r: any) => [
   check('its tool is a connector tool the card may remember', getTool(tool)?.risk === 'write' && rungOf(tool) === 'connectors' && !!getTool(tool)?.remember, getTool(tool));
 
   // Two people chose "Always allow" on it at "write" (one for one site only); a third has other grants only.
+  // Stored as the card stores it: under the connection's identity, not the tool's name.
+  const key = alwaysKey(tool);
   const give = () => {
-    setSetting(`tools.always.${ME}`, [tool, '@change_files', 'run_code']);
-    setSetting(`tools.always.${OTHER}`, [placeKey(tool, { kind: 'site', scope: 'chat.example.com' })]);
+    setSetting(`tools.always.${ME}`, [key, '@change_files', 'run_code']);
+    setSetting(`tools.always.${OTHER}`, [placeKey(key, { kind: 'site', scope: 'chat.example.com' })]);
     setSetting('tools.always.u_khalid', ['run_code']);
   };
   give();
@@ -156,19 +158,19 @@ const states = (v: any) => Object.fromEntries((v.ladder || []).map((r: any) => [
   // The hole in #434: the tool now sends outside, and an "Always allow" given before skipped the card.
   setRisk(id, 'external');
   check('a tool now rated "sends outside" is on the fixed Ask row', getTool(tool)?.risk === 'external' && rungOf(tool) === 'send_outside');
-  check('an "Always allow" given before does not skip the card', grants(ME).includes(tool) && !isAlwaysAllowed(ME, tool) && !isAlwaysAllowed(OTHER, tool, site('chat.example.com')));
+  check('an "Always allow" given before does not skip the card', grants(ME).includes(key) && !isAlwaysAllowed(ME, tool) && !isAlwaysAllowed(OTHER, tool, site('chat.example.com')));
   setRisk(id, 'write');
 
   // Lowering the risk, or saving without raising it, takes nothing.
   const down = await raw(ADMIN, 'PUT', `/api/integrations/servers/${id}`, { name: 'Team chat', riskDefault: 'draft' });
-  check('lowering the risk keeps every grant', down.status === 200 && !down.body.grantsTakenFrom && grants(ME).includes(tool) && grants(OTHER).length === 1, down.body);
+  check('lowering the risk keeps every grant', down.status === 200 && !down.body.grantsTakenFrom && grants(ME).includes(key) && grants(OTHER).length === 1, down.body);
   const same = await raw(ADMIN, 'PUT', `/api/integrations/servers/${id}`, { name: 'Team chat' });
-  check('saving without a higher risk keeps them too', same.status === 200 && !same.body.grantsTakenFrom && grants(ME).includes(tool), same.body);
+  check('saving without a higher risk keeps them too', same.status === 200 && !same.body.grantsTakenFrom && grants(ME).includes(key), same.body);
 
   // Raising it through the screen takes the grants on its tools away, from those who had them only, and says so.
   const up = await raw(ADMIN, 'PUT', `/api/integrations/servers/${id}`, { name: 'Team chat', riskDefault: 'external' });
   check('raising the risk answers how many people lose a grant', up.status === 200 && up.body.grantsTakenFrom === 2, up.body);
-  check('their grants on its tools are gone, the one-site grant too', !grants(ME).includes(tool) && grants(OTHER).length === 0, { me: grants(ME), other: grants(OTHER) });
+  check('their grants on its tools are gone, the one-site grant too', !grants(ME).includes(key) && grants(OTHER).length === 0, { me: grants(ME), other: grants(OTHER) });
   check('their other grants stay', grants(ME).includes('@change_files') && grants(ME).includes('run_code') && grants('u_khalid').join() === 'run_code', grants(ME));
   const upLine = lastLine('integrations.mcp_server.updated', id);
   check('the record names the change and how many will be asked again', /risk draft → external/.test(upLine?.summary || '') && /from 2 people/.test(upLine?.summary || '') && JSON.parse(upLine?.data_json || '{}').grantsTakenFrom === 2, upLine);

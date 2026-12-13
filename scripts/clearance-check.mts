@@ -348,6 +348,26 @@ const open = async (user: string, topics: string) => {
     check('one cleared for the parent sees which conversation it came from', top.body?.parent?.id === t.id, top.body?.parent);
   }
 
+  // A side chat can reach a higher class than the conversation it was asked beside. Someone else reading the
+  // conversation is shown only the side chats they may open too, on its page and in its list of side chats.
+  {
+    const t = S.createThread(KHALID, `Beside ${MARK}`);
+    const j = S.insertJob({ user_id: KHALID, thread_id: t.id, title: 'Work', prompt: 'Plain', origin: 'chat', rung: 'draft', data_class: 'internal' } as any);
+    S.addMessage({ threadId: t.id, role: 'user', content: 'Plain', jobId: j.id });
+    const side = S.createThread(KHALID, `Aside on the ${MARK} bid`, null, { kind: 'side', parentId: t.id });
+    const sj = S.insertJob({ user_id: KHALID, thread_id: side.id, title: 'Work', prompt: 'Aside', origin: 'chat', rung: 'draft', data_class: 'secret' } as any);
+    S.addMessage({ threadId: side.id, role: 'user', content: 'Aside', jobId: sj.id });
+    const named = (r: any) => JSON.stringify(r.body?.sides || []).includes(side.id) || r.text.includes(`Aside on the ${MARK}`);
+    const low = [await raw('u_admin_low', 'GET', `/api/threads/${t.id}`), await raw('u_admin_low', 'GET', `/api/threads/${t.id}/sides`)];
+    check('an administrator cleared to Internal opens an Internal conversation that has a Secret side chat', low.every((r) => r.status === 200), low.map((r) => r.status));
+    check('… and is not shown that side chat, on the page or in the list of side chats', !low.some(named));
+    check('… nor opens it', (await raw('u_admin_low', 'GET', `/api/threads/${side.id}`)).status === 403);
+    const top = [await raw(AISHA, 'GET', `/api/threads/${t.id}`), await raw(AISHA, 'GET', `/api/threads/${t.id}/sides`)];
+    check('an administrator cleared to Secret is shown it', top.every((r) => r.status === 200 && named(r)));
+    const own = [await raw(KHALID, 'GET', `/api/threads/${t.id}`), await raw(KHALID, 'GET', `/api/threads/${t.id}/sides`)];
+    check('its owner is shown it', own.every((r) => r.status === 200 && named(r)));
+  }
+
   // Nobody else opens it, whatever their clearance: an auditor, a colleague.
   {
     const res = await Promise.all(['u_omar', NOURA].flatMap((id) => ROUTES('internal').map((p) => raw(id, 'GET', p))));
