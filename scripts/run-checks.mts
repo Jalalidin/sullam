@@ -68,6 +68,8 @@ const STEPS: Step[] = [
   check('e2e', { env: { ...FAST, SULLAM_PACK_DIR: 'packs/demo-municipal' }, limitMin: 15 }),
   check('agent-check'),
   check('act-check'),
+  check('standing-check'),
+  check('handed-check'),
   check('mission-check'),
   check('ready-check'),
   check('resident-check'),

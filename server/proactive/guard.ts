@@ -10,7 +10,7 @@ import { shortDate, dubaiDate } from './dates.ts';
 import { listGrants } from './store.ts';
 import { ACTION_RISK, type Bi, type CheckDef, type GuardResult, type Settings } from './types.ts';
 
-const RISK_RANK: Record<Risk, number> = { read: 0, draft: 1, write: 2, external: 3 };
+const RISK_RANK: Record<Risk, number> = { read: 0, own: 0, draft: 1, write: 2, external: 3 };
 const CAP_RANK: Record<Settings['cap'], number> = { suggest: 0, draft: 1 };
 
 const out = (decision: GuardResult['decision'], step: GuardResult['step'], risk: Risk, by: GuardResult['by'], reason: Bi): GuardResult => ({ decision, step, risk, by, reason });

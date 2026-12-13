@@ -53,6 +53,13 @@ export interface StartJobInput {
   /** The prompt is fixed words from Sullam ("Do it anyway"), not the person's: never read as theirs by the second check or memory. */
   fixedWords?: boolean;
   /**
+   * Where this request's words came from, when someone other than the person wrote them or could have: an
+   * outside agent, a record filled in from outside, a conversation that had read outside text. Each is
+   * recorded as outside text read by the job before its first step (server/agent/outside.ts), so standing
+   * permissions do not apply in it and what would stand after it waits for the person.
+   */
+  outside?: string[];
+  /**
    * After a restart the job carries on where it stopped (every kind of work, docs/CORE_ROADMAP.md stage
    * 2C), unless its starter waits for its answer in memory and cannot pick it up again: 'stop'.
    */

@@ -94,6 +94,8 @@ export interface AttachmentBrief {
   local?: string | null;
   /** Sullam made it in the conversation (create_file). */
   made?: boolean;
+  /** The class a made file took from the work that made it, when above Internal: marking it lower asks why. */
+  inherited?: DataClass | null;
   /** Where it was saved in a shared folder ("Documents/Reports/plan.docx"), when it was. */
   saved?: string | null;
   classification: DataClass;

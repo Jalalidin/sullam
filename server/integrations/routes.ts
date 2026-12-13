@@ -5,6 +5,7 @@ import { plainError } from '../errors.ts';
 import { Hono, type Context } from 'hono';
 import { config, DATA_CLASSES, classRank, type DataClass } from '../config.ts';
 import { getUserById, newApiToken, requirePerm, type AppEnv } from '../auth.ts';
+import { refuseAndRecord } from '../admin/access.ts';
 import { RUNG_LABEL, type Risk } from '../policy.ts';
 import { record } from '../ledger.ts';
 import { dropGrantsFor } from '../agent/always.ts';
@@ -14,7 +15,7 @@ import { egressCheck } from './egress.ts';
 import { exposedTools, MCP_VERSIONS } from './mcp.ts';
 import { A2A_VERSION } from './a2a.ts';
 import { publicBase } from './common.ts';
-import { connectServer, disconnectServer, localConnectorsAllowed, localToolName, refreshServer, remoteRisk, startSignIn, useSdk } from './mcpClient.ts';
+import { connectServer, disconnectServer, grantFor, localConnectorsAllowed, localToolName, refreshServer, remoteRisk, startSignIn, useSdk } from './mcpClient.ts';
 import { forgetSignIn, signInState } from './mcpAuth.ts';
 import { joinCommand, splitCommand } from './stdio.ts';
 import {
@@ -208,6 +209,9 @@ export function integrationRoutes() {
       if (!scopes.length || scopes.some((s) => !TOKEN_SCOPES.includes(s))) throw new BadRequest('Scopes must be mcp and/or a2a.');
       const owner = getUserById(str(b.userId, 80) || me.id);
       if (!owner) throw new BadRequest('No such person.');
+      // A token acts as its person, so it is made only for someone the administrator may act on.
+      const above = refuseAndRecord(me, owner, 'create an API token acting as');
+      if (above) return c.json(above, 403);
       const { id, token } = newApiToken(owner.id, name, scopes);
       changed(me.id, 'integrations.token.created', id, `Created API token "${name}" acting as ${owner.name} (${scopes.join(', ')}).`, { owner: owner.id, scopes });
       return c.json({ id, token, token_shown_once: true, tokens: listTokens() });
@@ -252,7 +256,7 @@ export function integrationRoutes() {
       // A risk raised takes away the "Always allow" people gave its tools at the lower one (#434): they are
       // asked again, and a tool now rated "sends outside" asks every time.
       const raised = RISKS.indexOf(saved.riskDefault || 'external') > RISKS.indexOf(prev.riskDefault || 'external');
-      const people = raised ? dropGrantsFor([...prev.tools, ...saved.tools].flatMap((t) => [localToolName(prev, t.name), localToolName(saved, t.name)])) : [];
+      const people = raised ? dropGrantsFor([...prev.tools, ...saved.tools].flatMap((t) => [localToolName(prev, t.name), localToolName(saved, t.name), grantFor(saved, t.name)])) : [];
       refreshServer(saved.id);
       const gone = people.length ? ` Took back "Always allow" on its tools from ${people.length} ${people.length === 1 ? 'person' : 'people'}.` : '';
       changed(c.get('user').id, 'integrations.mcp_server.updated', saved.id, `Updated ${saved.transport === 'stdio' ? 'connector' : 'outside MCP server'} ${saved.name}${s.token ? ' (new token)' : ''}${raised ? ` (risk ${prev.riskDefault} → ${saved.riskDefault})` : ''}.${gone}`, { url: saved.url || undefined, command: saved.transport === 'stdio' ? serverView(saved).command : undefined, env: saved.envNames, riskDefault: saved.riskDefault, ...(raised ? { riskBefore: prev.riskDefault, grantsTakenFrom: people.length } : {}) });
