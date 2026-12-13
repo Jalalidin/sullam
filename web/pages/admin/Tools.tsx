@@ -21,6 +21,8 @@ interface WebView {
   engines: { id: string; kind: 'model' | 'key' | 'test'; label: Bi2 }[];
   key: { provider: Provider; hint: string; baseUrl: string | null } | null;
   providers: { id: Provider; label: Bi2; needsKey: boolean; needsUrl: boolean }[];
+  /** Search words only from what people type: a search Sullam wrote waits for the person. */
+  typedOnly: boolean;
   canEdit: boolean;
 }
 interface TestOut {
@@ -895,6 +897,24 @@ function WebCard({ d, onChange }: { d: WebView; onChange: (d: WebView) => void }
               </div>
             </div>
           )}
+
+          <div className="row gap-12">
+            <div className="field grow">
+              <span className="label">{t('Search words only from what people type', 'كلمات البحث مما يكتبه الناس فقط')}</span>
+              <span className="hint">
+                {t(
+                  'A search Sullam writes itself waits for the person’s OK. The search before answering, with the words of their own question, goes as before.',
+                  'ينتظر البحثُ الذي يكتبه سُلّم بنفسه موافقةَ الشخص. أما البحث قبل الإجابة، بكلمات سؤاله نفسه، فيمضي كما كان.',
+                )}
+              </span>
+            </div>
+            <Switch
+              on={d.typedOnly}
+              disabled={!d.canEdit || busy}
+              label={t('Search words only from what people type', 'كلمات البحث مما يكتبه الناس فقط')}
+              onChange={(on) => void put({ typedOnly: on }, on ? t('Search words now come only from what people type.', 'صارت كلمات البحث مما يكتبه الناس فقط.') : t('Sullam may write its own search words again.', 'يجوز لسُلّم أن يكتب كلمات البحث بنفسه من جديد.'))}
+            />
+          </div>
 
           <KeyBlock d={d} busy={busy} put={put} />
         </div>

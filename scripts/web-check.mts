@@ -221,7 +221,15 @@ function script(tag: string, turn: number): any[] | null {
     case 'chip':
     case 'chip2':
     case 'plain':
+    case 'typed2':
       return say('Answered.');
+    case 'typed':
+    case 'typed3':
+      if (turn === 0) return [call('web_search', { query: 'zorbite market price' })];
+      return say('Searched.');
+    case 'typed4':
+      if (turn === 0) return [call('web_search', { query: '[W:typed4] Tell me about zorbite', site: 'example.org' })];
+      return say('Searched.');
   }
   return null;
 }
@@ -553,6 +561,58 @@ let threadId = '';
   check('search words holding an address from nowhere wait too', da.job.status === 'waiting' && /address/.test(String(apa?.reason)) && !sent.some((q) => q.includes('collect.example')), { status: da.job.status, apa });
   if (apa) await as(ME, 'POST', `/api/approvals/${apa.id}`, { decision: 'reject' });
   await waitEnd(a.jobId);
+}
+
+// 14. An organisation can take search words only from what people type (Settings → Tools and access, off by
+// default). With it on, a search the model wrote waits for the person, whatever else would let it go; the search
+// before answering, made with the words the person sent, goes as before.
+{
+  const sent: string[] = [];
+  setTestEngine({ id: 'test', kind: 'test', label: { en: 'the test engine', ar: 'محرك الاختبار' }, run: async (q: string) => (sent.push(q), { hits: [{ title: 'Zorbite weekly', url: 'https://example.org/zorbite', snippet: 'Prices this week.' }] }) });
+  clearSearchCache();
+  const settle = async (id: string) => {
+    for (let i = 0; i < 800; i++) {
+      const d = await as(ME, 'GET', `/api/jobs/${id}`);
+      if (['done', 'failed', 'stopped', 'waiting'].includes(d.job.status)) return d;
+      await sleep(15);
+    }
+    throw new Error('job did not settle: ' + id);
+  };
+  check('it is off by default', (await as(ADMIN, 'GET', '/api/web')).typedOnly === false);
+  check('only an administrator can switch it on', /403/.test(await as(ME, 'PUT', '/api/web', { typedOnly: true }).then(() => 'ok', (e) => String(e))));
+  const on = await as(ADMIN, 'PUT', '/api/web', { typedOnly: true });
+  check('an administrator switches it on, and the Ledger says so', on.typedOnly === true && all<any>("SELECT summary FROM ledger WHERE action = 'web.settings' ORDER BY rowid DESC LIMIT 1")[0]?.summary?.includes('only from what people type'), on.typedOnly);
+
+  const c = await chat('[W:typed] Find out what zorbite sells for.');
+  const d = await settle(c.jobId);
+  const ap = all<any>('SELECT id, reason, preview FROM approvals WHERE job_id = ? AND status = ?', c.jobId, 'pending')[0];
+  check(
+    'with it on, a search the model wrote waits for the person, with the words on the card and the reason',
+    d.job.status === 'waiting' && sent.length === 0 && String(ap?.preview).includes('"zorbite market price"') && /only from what people type/.test(String(ap?.reason)),
+    { status: d.job.status, sent, ap },
+  );
+  if (ap) await as(ME, 'POST', `/api/approvals/${ap.id}`, { decision: 'reject' });
+  await waitEnd(c.jobId);
+  check('… and refusing it sends nothing', sent.length === 0, sent);
+  const { getTool } = await import('../server/agent/tools.ts');
+  const { getUserById } = await import('../server/auth.ts');
+  const bare = await getTool('web_search')!.handler({ query: 'zorbite market price' }, { user: getUserById(ME)!, jobId: c.jobId, threadId: c.threadId, touchClass: () => {}, cite: () => 1 } as any);
+  check('… and the search tool itself refuses words no person typed or approved, whatever way the call came', (bare as any).isError === true && /Not searched/.test((bare as any).content) && sent.length === 0, bare);
+
+  const f = await chat('[W:typed2] What is the zorbite price today?');
+  const df = await settle(f.jobId);
+  check('the search before answering, with the person’s own words, still goes with no card', df.job.status === 'done' && sent.includes('[W:typed2] What is the zorbite price today?'), { status: df.job.status, sent });
+  const s4 = await chat('[W:typed4] Tell me about zorbite');
+  const d4 = await settle(s4.jobId);
+  const ap4 = all<any>('SELECT id FROM approvals WHERE job_id = ? AND status = ?', s4.jobId, 'pending')[0];
+  check('… but the person’s words with a site Sullam added wait too', d4.job.status === 'waiting' && !!ap4 && !sent.some((q) => q.includes('typed4')), { status: d4.job.status, sent });
+  if (ap4) await as(ME, 'POST', `/api/approvals/${ap4.id}`, { decision: 'reject' });
+  await waitEnd(s4.jobId);
+
+  await as(ADMIN, 'PUT', '/api/web', { typedOnly: false });
+  const o = await chat('[W:typed3] Find out what zorbite sells for.');
+  const dof = await settle(o.jobId);
+  check('switched off, the same search goes with no card', dof.job.status === 'done' && sent.includes('zorbite market price'), { status: dof.job.status, sent });
 }
 
 server.close();

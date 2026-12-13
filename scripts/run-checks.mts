@@ -155,7 +155,6 @@ const STEPS: Step[] = [
   check('meeting-check'),
   check('project-check'),
   check('kb-answer-check'),
-  check('backup-check'),
   check('import-check'),
   check('letters-check'),
   check('ocr-check'),
@@ -167,7 +166,6 @@ const STEPS: Step[] = [
   check('desktop-guard-check', { env: {} }),
   check('provider-check', { env: {} }),
   check('model-rights-check'),
-  check('ledger-check'),
   check('env-keys-check', { env: {} }),
   check('config-check', { env: {} }),
   check('docker-check', { env: {} }),
@@ -185,6 +183,10 @@ const STEPS: Step[] = [
   check('ladder-check'),
   // Alone: they time things.
   check('speed-check', { alone: true }),
+  // How long a backup and a full check of the activity record may hold the server (50 and 100 ms): run beside
+  // other checks, CI's machines went past those limits now and then (#984).
+  check('backup-check', { alone: true }),
+  check('ledger-check', { alone: true }),
   check('soak-check', { alone: true, limitMin: 15 }),
   check('presence-check', { env: {}, alone: true }),
   check('voice-local-check', { env: {}, alone: true }),

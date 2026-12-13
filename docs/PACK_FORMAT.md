@@ -854,6 +854,11 @@ run_workflows: false                  # optional; true when the lines are new wo
   applies to CSV files. A cell with only a currency or brackets in it is empty.
 - A date that does not exist (31/02) or has more than a date and a time of day in it refuses the file.
   A date column may carry AM/PM, or ص/م, after the time.
+- A CSV file may be UTF-8 (with or without a byte-order mark), UTF-16 with its mark (Excel's "Unicode
+  text"), or Windows-1256, which Excel on an Arabic Windows writes for "CSV (comma delimited)". The preview
+  says when a file was not read as UTF-8. A text cell whose letters were lost before it reached Sullam (the
+  replacement character �, or a word of question marks such as `????`) is listed with its row and column,
+  and the file is imported only when the person confirms it as it is; the Ledger line says so.
 - In CSV files, row numbers in messages and in the preview are the ones a spreadsheet shows, blank rows
   included. In Excel files (.xlsx) rows with nothing in them are not counted, so a number there can be
   lower than the one the spreadsheet shows.

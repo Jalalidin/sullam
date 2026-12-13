@@ -40,6 +40,10 @@ interface Preview {
   file: string;
   counts: Record<string, number>;
   lines: Line[];
+  /** How a text file was read when it was not UTF-8 (Windows-1256 from Arabic Excel, say). */
+  encoding?: { id: string; en: string; ar: string } | null;
+  /** Cells whose letters were lost (U+FFFD, or "????"), first 20; counts.unreadable has them all. */
+  unreadable?: { row: number; column: string; value: string }[];
   /** Workflows that start when a record of this list is created; run is false for past records (the default). */
   workflows?: { run: boolean; list: { id: string; name: Bi }[] };
 }
@@ -114,10 +118,21 @@ function ImportFlow({ def, ent, onDone }: { def: ImportDefView; ent: EntityDef; 
   };
   const save = async () => {
     if (!pv) return;
+    const lost = pv.counts.unreadable || 0;
+    // Cells that cannot be read are imported only on a second, explicit yes.
+    if (
+      lost &&
+      !(await confirmDialog({
+        title: t(`Import with ${num(lost)} unreadable ${lost === 1 ? 'cell' : 'cells'}?`, `استيراد الملف وفيه خلايا لا تُقرأ (${num(lost)})؟`),
+        body: <p className="subtle">{t('Those cells are saved as they are, question marks included, and the Ledger says you chose this. Saving the file again as “CSV UTF-8” keeps the letters.', 'تُحفظ تلك الخلايا كما هي، بعلامات الاستفهام، ويذكر سجل التدقيق أنك اخترت ذلك. حفظ الملف مرة أخرى بصيغة «CSV UTF-8» يُبقي الحروف.')}</p>,
+        confirm: t('Import as it is', 'استيراد كما هو'),
+      }))
+    )
+      return;
     setBusy('saving');
     setError(null);
     try {
-      const r = await api<{ counts: Record<string, number>; created: number; updated: number }>(`imports/runs/${pv.runId}/commit`, { body: {} });
+      const r = await api<{ counts: Record<string, number>; created: number; updated: number }>(`imports/runs/${pv.runId}/commit`, { body: lost ? { unreadable: 'import' } : {} });
       setDone(r);
       onDone();
     } catch (e) {
@@ -246,6 +261,33 @@ function ImportFlow({ def, ent, onDone }: { def: ImportDefView; ent: EntityDef; 
             <bdi className="grow">{pv.file}</bdi>
             <span className="tiny muted">{t(`${num(pv.counts.total)} lines read`, `قُرئ ${num(pv.counts.total)} بندًا`)}{pv.counts.ignored ? t(` · ${pv.counts.ignored} balance lines left out`, ` · استُبعد ${pv.counts.ignored} من بنود الرصيد`) : ''}</span>
           </div>
+          {pv.encoding && (
+            <p className="imp-enc tiny muted">
+              <Icon name="languages" size={14} />
+              {tx(pv.encoding)}
+            </p>
+          )}
+          {!!pv.unreadable?.length && (
+            <div className="imp-lost" role="alert">
+              <Icon name="triangle-alert" size={16} />
+              <div>
+                <div>
+                  {t(
+                    `${num(pv.counts.unreadable || pv.unreadable.length)} ${(pv.counts.unreadable || pv.unreadable.length) === 1 ? 'cell cannot' : 'cells cannot'} be read: the letters were lost when the file was saved. In Excel, save it again as “CSV UTF-8”, then choose it here.`,
+                    `في الملف خلايا لا تُقرأ (${num(pv.counts.unreadable || pv.unreadable.length)})، فقد ضاعت حروفها عند حفظه. احفظه في Excel مرة أخرى بصيغة «CSV UTF-8» ثم اختره هنا.`,
+                  )}
+                </div>
+                <ul className="tiny">
+                  {pv.unreadable.slice(0, 5).map((u) => (
+                    <li key={`${u.row}:${u.column}`}>
+                      {t(`Row ${num(u.row)}, ${u.column}: `, `السطر ${num(u.row)}، ${u.column}: `)}
+                      <bdi>{u.value}</bdi>
+                    </li>
+                  ))}
+                </ul>
+              </div>
+            </div>
+          )}
           <div className="imp-sum" role="radiogroup" aria-label={t('Show', 'عرض')}>
             <button role="radio" aria-checked={!filter} className={cx('imp-chip', !filter && 'on')} onClick={() => setFilter('')}>
               {t('All', 'الكل')}
