@@ -50,6 +50,51 @@ const count = (sql: string, ...p: any[]) => Number(get<any>(sql, ...p)?.n || 0);
   check('a trusted proxy that passes nothing usable counts as the client itself', clientAddress('10.0.0.1', '', ['10.0.0.1']) === '10.0.0.1' && clientAddress('10.0.0.1', '<script>', ['10.0.0.1']) === '10.0.0.1');
 }
 
+// ---- single sign-on gives no more than its editor may -------------------------------------------------------
+{
+  const add = (name: string, roles: string[], clearance: string) => upsertUser({ name, email: `${uid('p')}@example.org`, roles, groups: [], clearance: clearance as any, source: 'local' });
+  const sec = add('Asma Example', ['security_admin'], 'internal'); // manages people, not a platform admin
+  const plat = add('Yaqoub Example', ['admin'], 'confidential'); // a platform admin below the highest clearance
+  const put = (who: string, body: any) => raw(who, 'PUT', '/api/admin/identity', body);
+  const saved = async () => (await raw('u_aisha', 'GET', '/api/admin/identity')).body?.config;
+  const ar = (r: any) => /[\u0600-\u06FF]/.test(r.body?.error_ar || '');
+
+  const dflt = await put(sec.id, { defaultClearance: 'secret' });
+  check('a default clearance above the editor\'s own is refused, in English and Arabic', dflt.status === 400 && /up to your own \(Internal\)/.test(dflt.body?.error || '') && ar(dflt) && (await saved()).defaultClearance === 'internal', dflt.body);
+  const rule = await put(sec.id, { rules: [{ group: 'g-staff', roles: ['officer'], clearance: 'secret' }] });
+  check('…and so is a group rule above it', rule.status === 400 && /not Secret/.test(rule.body?.error || '') && ar(rule) && !(await saved()).rules.length, rule.body);
+  const role = await put(sec.id, { rules: [{ group: 'g-staff', roles: ['admin', 'security_admin'], clearance: 'internal' }] });
+  check('a rule giving the platform admin role is refused to someone who is not one', role.status === 400 && /Only a platform admin/.test(role.body?.error || '') && ar(role), role.body);
+  const fine = await put(sec.id, { defaultClearance: 'public', rules: [{ group: 'g-staff', roles: ['officer'], clearance: 'internal' }] });
+  check('rules within the editor\'s own rights are saved', fine.status === 200 && (await saved()).rules.length === 1, fine.body);
+
+  // A Secret platform admin sets more; the others may still change the rest without lowering it.
+  const top = await put('u_aisha', { rules: [{ group: 'g-staff', roles: ['officer'], clearance: 'internal' }, { group: 'g-it', roles: ['admin'], clearance: 'secret' }] });
+  check('a platform admin cleared to Secret can give Secret and the admin role', top.status === 200, top.body);
+  const kept = await put(sec.id, { label: 'Staff sign-in', rules: [...(await saved()).rules, { group: 'g-front', roles: ['staff'], clearance: 'public' }] });
+  check('an editor below that can still save the rest, the higher rule left as it was', kept.status === 200 && (await saved()).rules.length === 3 && (await saved()).label === 'Staff sign-in', kept.body);
+  const renamed = await put(sec.id, { rules: (await saved()).rules.map((r: any) => (r.group === 'g-it' ? { ...r, group: 'g-*' } : r)) });
+  check('…but not move that rule to other groups', renamed.status === 400, renamed.body);
+
+  // Another provider or client decides who can become anyone here.
+  const told = count("SELECT COUNT(*) AS n FROM notifications WHERE user_id = ? AND title LIKE '%changed single sign-on%'", plat.id);
+  const iss = await put(plat.id, { issuer: 'https://id.example.org/realms/staff', clientId: 'sullam' });
+  check('…setting the first provider is open to the editor', iss.status === 200, iss.body);
+  const moved = await put(plat.id, { issuer: 'https://login.example.net/realms/other' });
+  check('pointing it at another provider needs a platform admin cleared to Secret', moved.status === 400 && /cleared to Secret/.test(moved.body?.error || '') && ar(moved) && (await saved()).issuer === 'https://id.example.org/realms/staff', moved.body);
+  const client = await put(sec.id, { clientId: 'another-client' });
+  check('…and so does another client id', client.status === 400 && (await saved()).clientId === 'sullam', client.body);
+  const before = count("SELECT COUNT(*) AS n FROM ledger WHERE action = 'identity.sso.widened'");
+  const ok = await put('u_aisha', { issuer: 'https://login.example.net/realms/other' });
+  const line = all<any>("SELECT summary, data_json FROM ledger WHERE action = 'identity.sso.widened' ORDER BY seq DESC LIMIT 1")[0];
+  check('a platform admin cleared to Secret can, and the record keeps before and after', ok.status === 200 && count("SELECT COUNT(*) AS n FROM ledger WHERE action = 'identity.sso.widened'") === before + 1 && /issuer https:\/\/id\.example\.org\/realms\/staff → https:\/\/login\.example\.net\/realms\/other/.test(line?.summary || '') && JSON.parse(line?.data_json || '{}').before?.issuer === 'https://id.example.org/realms/staff', line?.summary);
+  check('…and the other platform admins are told', count("SELECT COUNT(*) AS n FROM notifications WHERE user_id = ? AND title LIKE '%changed single sign-on%'", plat.id) > told);
+  const widen = await put('u_aisha', { rules: [...(await saved()).rules, { group: 'g-heads', roles: ['director'], clearance: 'confidential' }] });
+  const wline = all<any>("SELECT summary FROM ledger WHERE action = 'identity.sso.widened' ORDER BY seq DESC LIMIT 1")[0]?.summary || '';
+  check('a rule that gives more is written down too', widen.status === 200 && /group "g-heads" gives director/.test(wline) && /clearance confidential/.test(wline), wline);
+  await put('u_aisha', { issuer: '', clientId: '', rules: [], defaultClearance: 'internal', label: '' });
+}
+
 // ---- wrong tries: counted before the check, kept in the database ------------------------------------------
 {
   const slow = () => new Promise<boolean>((r) => setTimeout(() => r(false), 30));
