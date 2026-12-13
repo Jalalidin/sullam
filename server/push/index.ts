@@ -8,7 +8,7 @@
 // What a lock screen shows is one line; with "Hide details", or for confidential work, a fixed line.
 import { Hono } from 'hono';
 import type { Feature } from '../feature.ts';
-import { getUserById, requireUser, type AppEnv } from '../auth.ts';
+import { getActiveUser, getUserById, requireUser, type AppEnv } from '../auth.ts';
 import { get } from '../db.ts';
 import { record } from '../ledger.ts';
 import { onPush, previewFor, type NoticeRow } from '../notify.ts';
@@ -38,7 +38,8 @@ export function payloadFor(n: NoticeRow) {
 // Everything that reaches out goes to each of this person's phones.
 onPush(async (n) => {
   const subs = subsOf(n.user_id);
-  if (!subs.length) return;
+  // Nothing reaches the phone of someone who left, even a subscription a path forgot to drop.
+  if (!subs.length || !getActiveUser(n.user_id)) return;
   const payload = payloadFor(n);
   const urgency = n.kind === 'approval' || n.kind === 'question' ? 'high' : 'normal';
   await Promise.all(

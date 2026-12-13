@@ -199,7 +199,7 @@ function reachFacts(args: any, tool: ReviewAsk['tool']): string[] {
 export function reviewPrompt(words: string[], a: ReviewAsk, refusedEarlier: string[]) {
   const facts = [
     `Tool: ${a.tool.name} (${a.tool.title.en})`,
-    `Kind of step: ${a.tool.risk === 'external' ? 'reaches outside the person’s own space' : a.tool.risk === 'write' ? 'changes something' : 'reads'}${a.tool.alwaysApprove ? '; one the person is normally asked about every time' : ''}`,
+    `Kind of step: ${a.tool.risk === 'external' ? 'reaches outside the person’s own space' : a.tool.risk === 'write' ? 'changes something' : a.tool.risk === 'own' ? 'saves or starts something inside Sullam itself' : 'reads'}${a.tool.alwaysApprove ? '; one the person is normally asked about every time' : ''}`,
     `What it would do, in the program’s words: ${a.preview}`,
     `Why it is checked: ${a.why}`,
     a.place ? `Where: ${a.place.label.en}` : '',

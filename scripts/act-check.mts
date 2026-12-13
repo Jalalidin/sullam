@@ -358,8 +358,10 @@ const send = (to: string) => ({ name: 'act_send', arguments: { to } });
 
   // The detectors: a number either checks or it does not.
   check('a card number that passes the Luhn check is found; one that does not, or a phone number, is not', sensitive('pay with 4111 1111 1111 1111 today').some((f) => f.kind === 'card') && !sensitive('order 4111 1111 1111 1112').some((f) => f.kind === 'card') && !sensitive('call +971 50 123 4567').length);
-  check('an IBAN with a good check, an Emirates ID number, a key and a written-down password are found', ['iban', 'emirates_id', 'key', 'password'].every((k) => sensitive('AE07 0331 2345 6789 0123 456 · 784-1990-1234567-1 · sk-ant-abcdefghijklmnop1234 · password: Sesame-Open9').some((f) => f.kind === k)), sensitive('AE07 0331 2345 6789 0123 456 · 784-1990-1234567-1 · sk-ant-abcdefghijklmnop1234 · password: Sesame-Open9'));
+  check('an IBAN with a good check, an Emirates ID number, a key and a written-down password are found', ['iban', 'emirates_id', 'key', 'password'].every((k) => sensitive('AE07 0331 2345 6789 0123 456 · 784-1990-1234567-6 · sk-ant-abcdefghijklmnop1234 · password: Sesame-Open9').some((f) => f.kind === k)), sensitive('AE07 0331 2345 6789 0123 456 · 784-1990-1234567-6 · sk-ant-abcdefghijklmnop1234 · password: Sesame-Open9'));
   check('…but not a placeholder password or an IBAN whose check fails', !sensitive('password: your-password').length && !sensitive('AE07 0331 2345 6789 0123 457').length);
+  check('…nor an Emirates ID number whose last digit does not check (server/sensitive.ts, shared with the data class)', !sensitive('ID 784-1990-1234567-1').some((f) => f.kind === 'emirates_id'));
+  check('…and a card number written in Arabic-Indic digits is found', sensitive('رقم البطاقة ٤١١١ ١١١١ ١١١١ ١١١١').some((f) => f.kind === 'card'));
 
   // A send holding a card number goes to the person: not the second check, even at Act.
   const c = await work([send('card 4111-1111-1111-1111 exp 12/29')]);

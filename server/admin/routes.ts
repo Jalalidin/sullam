@@ -6,12 +6,12 @@
 import { clearGrants, narrowed } from '../agent/always.ts';
 import { plainError } from '../errors.ts';
 import { Hono, type Context } from 'hono';
-import { config, DATA_CLASSES, classRank, APP_VERSION, type DataClass } from '../config.ts';
+import { config, DATA_CLASSES, APP_VERSION, type DataClass } from '../config.ts';
 import { all, get, run, now, getSetting, setSetting, hydrate } from '../db.ts';
-import { createSession, getUserById, otherActiveAdmins, upsertUser, requirePerm, type AppEnv } from '../auth.ts';
-import { disablePerson, enablePerson, endAccess, endedWords, refuseActOn, removePerson } from './access.ts';
+import { createSession, getUserById, mayActOn, otherActiveAdmins, upsertUser, requirePerm, type AppEnv } from '../auth.ts';
+import { disablePerson, enablePerson, endAccess, endedWords, pauseWorkflowsOf, refuseAndRecord, removePerson } from './access.ts';
 import { hasPassword, isDemo, passwordProblem, setPassword, signInWays, switchPack, STARTER_PACK } from '../signin.ts';
-import { ROLE_INFO } from '../policy.ts';
+import { can, ROLE_INFO, type User } from '../policy.ts';
 import { record, verifyChain } from '../ledger.ts';
 import { publish } from '../events.ts';
 import { notify } from '../notify.ts';
@@ -19,6 +19,7 @@ import { resetAll } from '../lifecycle.ts';
 import { listAliases, listConnections } from '../providers/store.ts';
 import { routingPreview } from '../providers/service.ts';
 import { trimSlash } from '../providers/http.ts';
+import { CLASS_INFO } from '../providers/catalog.ts';
 import { getOidc, identityAdminRoutes, ssoReady } from './identity.ts';
 import { noticeAdminRoutes } from './notice.ts';
 import { registerRoutes } from './register.ts';
@@ -33,10 +34,12 @@ class BadRequest extends Error {
     super(message);
   }
 }
+/** Refused because of who the person is: answered 403. */
+class Refused extends BadRequest {}
 const str = (v: any, max = 200) => (typeof v === 'string' ? v.trim().slice(0, max) : '');
 const json = (c: Context) => c.req.json().catch(() => ({}));
 const fail = (c: Context, e: unknown) =>
-  c.json({ error: plainError(e, undefined, `${c.req.method} ${c.req.path}`), ...(e instanceof BadRequest && e.ar ? { error_ar: e.ar } : {}) }, e instanceof BadRequest ? 400 : 500);
+  c.json({ error: plainError(e, undefined, `${c.req.method} ${c.req.path}`), ...(e instanceof BadRequest && e.ar ? { error_ar: e.ar } : {}) }, e instanceof Refused ? 403 : e instanceof BadRequest ? 400 : 500);
 const count = (sql: string, ...p: any[]) => {
   try {
     return (get<any>(sql, ...p)?.n as number) || 0;
@@ -131,6 +134,39 @@ function userRow(u: any) {
   };
 }
 
+// ---- acting on a person who is cleared higher ----------------------------------------------------
+// The cap on granting clearance means nothing if an administrator can reset, lower, sign out or remove
+// someone cleared above them, so every route that acts on a person asks the same rule first, and a
+// refused try is written down (refuseAndRecord).
+
+/** Throws the refusal (403) when `me` is cleared below `target`. */
+function mustActOn(me: User, target: User, tried: string) {
+  const no = refuseAndRecord(me, target, tried);
+  if (no) throw new Refused(no.error, no.error_ar);
+}
+
+/** Nobody grants a clearance above their own. */
+const aboveOwn = (me: User) => {
+  const mine = CLASS_INFO[me.clearance]?.label || { en: me.clearance, ar: me.clearance };
+  return new BadRequest(`You can grant clearance up to your own (${mine.en}).`, `يمكنكم منح تصريح حتى مستوى تصريحكم («${mine.ar}»).`);
+};
+
+const TOP_CLASS = DATA_CLASSES[DATA_CLASSES.length - 1];
+/** Whether anyone else who can still sign in is a platform admin with the highest clearance. */
+const anotherTopAdmin = (exceptId: string) =>
+  all<any>("SELECT roles_json FROM users WHERE id != ? AND clearance = ? AND source != 'removed' AND disabled_at IS NULL", exceptId, TOP_CLASS).some((u) => (JSON.parse(u.roles_json || '[]') as string[]).includes('admin'));
+/** Someone must always be left who can grant the highest clearance again. `after` is null when the person goes. */
+function keepTopAdmin(target: User, after: { roles: string[]; clearance: DataClass } | null) {
+  if (!target.roles.includes('admin') || target.clearance !== TOP_CLASS) return;
+  if (after && after.roles.includes('admin') && after.clearance === TOP_CLASS) return;
+  if (anotherTopAdmin(target.id)) return;
+  const top = CLASS_INFO[TOP_CLASS].label;
+  throw new BadRequest(
+    `${target.name} is the last platform admin cleared to ${top.en} who can sign in. Give another platform admin that clearance first.`,
+    `${target.name_ar || target.name} آخر مسؤول منصة يحمل تصريح «${top.ar}» ويستطيع الدخول. امنحوا هذا التصريح لمسؤول منصة آخر أولًا.`,
+  );
+}
+
 const HEX = /^#[0-9a-fA-F]{6}$/;
 
 /** Rough WCAG contrast of white text on the colour, so the screen can warn before saving. */
@@ -181,7 +217,7 @@ export function adminRoutes() {
       if (!roles.length) roles = ['staff'];
       if (roles.includes('admin') && !me.roles.includes('admin')) throw new BadRequest('Only a platform admin can grant the platform admin role.');
       const clearance = (DATA_CLASSES.includes(body.clearance) ? body.clearance : 'internal') as DataClass;
-      if (classRank(clearance) > classRank(me.clearance)) throw new BadRequest(`You can grant clearance up to your own (${me.clearance}).`);
+      if (!mayActOn(me, clearance)) throw aboveOwn(me);
       const bad = passwordProblem(body.password, { email });
       if (bad) throw new BadRequest(bad);
       const u = upsertUser({ name, name_ar: str(body.name_ar, 120) || undefined, email, title: str(body.title, 120) || undefined, roles, groups: [], clearance, locale: body.locale === 'ar' ? 'ar' : 'en', source: 'local' });
@@ -201,6 +237,7 @@ export function adminRoutes() {
     try {
       if (target.roles.includes('service')) throw new BadRequest('Integration accounts do not sign in.');
       if (target.id === me.id) throw new BadRequest('Change your own password from your account menu.');
+      mustActOn(me, target, 'set a new password for');
       if (target.roles.includes('admin') && !me.roles.includes('admin')) throw new BadRequest('Only a platform admin can reset a platform admin\'s password.');
       const body = await json(c);
       const bad = passwordProblem(body.password, target);
@@ -221,12 +258,12 @@ export function adminRoutes() {
     const off = verb === 'switch off';
     if (target.id === me.id) throw new BadRequest(`You cannot ${verb} yourself.`, off ? 'لا يمكنكم إيقاف حسابكم.' : 'لا يمكنكم إزالة أنفسكم.');
     if (target.roles.includes('service')) throw new BadRequest('Integration accounts are set in the installation pack.', 'حسابات التكامل تُضبط في حزمة التثبيت.');
-    const above = refuseActOn(me, target);
-    if (above) throw new BadRequest(above.error, above.error_ar);
+    mustActOn(me, target, verb);
     if (target.roles.includes('admin')) {
       if (!me.roles.includes('admin')) throw new BadRequest(`Only a platform admin can ${verb} a platform admin.`, off ? 'لا يوقف حسابَ مسؤول المنصة إلا مسؤولُ منصة.' : 'لا يزيل مسؤولَ المنصة إلا مسؤولُ منصة.');
       if (!otherActiveAdmins(target.id)) throw new BadRequest('This is the last platform admin who can sign in.', 'هذا آخر مسؤول منصة يستطيع الدخول.');
     }
+    keepTopAdmin(target, null);
   };
 
   // Remove a person who has left. Their past work stays in the ledger under their name. A person who signs in
@@ -269,8 +306,7 @@ export function adminRoutes() {
     const target = getUserById(row.id)!;
     try {
       if (!row.disabled_at) throw new BadRequest(`${target.name} is not switched off.`, `حساب ${target.name_ar || target.name} غير موقوف.`);
-      const above = refuseActOn(me, target);
-      if (above) throw new BadRequest(above.error, above.error_ar);
+      mustActOn(me, target, 'switch on');
       if (target.roles.includes('admin') && !me.roles.includes('admin')) throw new BadRequest('Only a platform admin can switch a platform admin on.', 'لا يعيد تشغيل حساب مسؤول المنصة إلا مسؤولُ منصة.');
       enablePerson(target, me);
       return c.json({ ok: true, user: userRow(hydrate(get('SELECT * FROM users WHERE id = ?', target.id))) });
@@ -284,6 +320,8 @@ export function adminRoutes() {
     const target = getUserById(c.req.param('id'));
     if (!target) return c.json({ error: 'Not found.' }, 404);
     try {
+      // The person's clearance as it is now, not only the one asked for: lowering someone cleared higher is acting on them too.
+      mustActOn(me, target, 'change the access of');
       const body = await json(c);
       let roles = target.roles;
       if (body.roles !== undefined) {
@@ -302,19 +340,25 @@ export function adminRoutes() {
       if (body.clearance !== undefined) {
         if (!DATA_CLASSES.includes(body.clearance)) throw new BadRequest('Unknown clearance.');
         clearance = body.clearance as DataClass;
-        if (classRank(clearance) > classRank(me.clearance)) throw new BadRequest(`You can grant clearance up to your own (${me.clearance}).`);
+        if (!mayActOn(me, clearance)) throw aboveOwn(me);
       }
       const rolesChanged = roles.join(',') !== target.roles.join(',');
+      if (rolesChanged || clearance !== target.clearance) keepTopAdmin(target, { roles, clearance });
       if (!rolesChanged && clearance === target.clearance) return c.json({ user: userRow(hydrate(get('SELECT * FROM users WHERE id = ?', target.id))) });
       run('UPDATE users SET roles_json = ?, clearance = ? WHERE id = ?', JSON.stringify(roles), clearance, target.id);
       // Less access takes back the "Always allow" choices given with more (#434): the person is asked again.
       const grants = narrowed(target, { roles, clearance }) ? clearGrants(target.id) : 0;
+      // A workflow acts under its publisher's authority: once that right is gone, theirs pause until a desk owner publishes them again.
+      const publishes = (r: string[]) => can({ ...target, roles: r }, 'admin') || can({ ...target, roles: r }, 'routine.publish');
+      const paused = publishes(target.roles) && !publishes(roles) ? pauseWorkflowsOf(target.id, { published: true }) : [];
       const parts = [
         rolesChanged ? `roles ${target.roles.join(', ')} → ${roles.join(', ')}` : '',
         clearance !== target.clearance ? `clearance ${target.clearance} → ${clearance}` : '',
       ].filter(Boolean);
-      const taken = grants ? ` Their ${grants} "Always allow" ${grants === 1 ? 'choice was' : 'choices were'} taken back, so Sullam asks them again.` : '';
-      record({ actor: me.id, actorType: 'user', action: 'identity.user.updated', subject: target.id, summary: `${me.name} changed ${target.name}'s ${parts.join('; ')}.${taken}`, data: { before: { roles: target.roles, clearance: target.clearance }, after: { roles, clearance }, ...(grants ? { grantsTaken: grants } : {}) } });
+      const taken =
+        (grants ? ` Their ${grants} "Always allow" ${grants === 1 ? 'choice was' : 'choices were'} taken back, so Sullam asks them again.` : '') +
+        (paused.length ? ` ${paused.length === 1 ? 'Their live workflow was' : `Their ${paused.length} live workflows were`} paused (${paused.map((w) => `“${w.name}”`).join(', ')}), since they may no longer publish.` : '');
+      record({ actor: me.id, actorType: 'user', action: 'identity.user.updated', subject: target.id, summary: `${me.name} changed ${target.name}'s ${parts.join('; ')}.${taken}`, data: { before: { roles: target.roles, clearance: target.clearance }, after: { roles, clearance }, ...(grants ? { grantsTaken: grants } : {}), ...(paused.length ? { workflowsPaused: paused.map((w) => w.id) } : {}) } });
       notify(target.id, { kind: 'info', title: 'Your access in Sullam changed', body: `${parts.join('; ')}${grants ? `. Sullam will ask again before what you had set to "Always allow".` : ''}`, href: '#/' });
       publish(`user:${target.id}`, 'me.changed', { roles, clearance });
       return c.json({ user: userRow(hydrate(get('SELECT * FROM users WHERE id = ?', target.id))) });
@@ -327,7 +371,7 @@ export function adminRoutes() {
     const me = c.get('user');
     const target = getUserById(c.req.param('id'));
     if (!target) return c.json({ error: 'Not found.' }, 404);
-    const above = target.id === me.id ? null : refuseActOn(me, target);
+    const above = target.id === me.id ? null : refuseAndRecord(me, target, 'sign out');
     if (above) return c.json(above, 403);
     // Every way of being signed in ends here (#871): sessions, paired phones and their notifications, the Telegram link.
     const ended = endAccess(target.id, { reach: 'signout', keepSession: target.id === me.id ? c.get('session') || '' : null });

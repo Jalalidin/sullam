@@ -114,6 +114,21 @@ registerTool({
   preview: (a) => `Send a message to ${a?.to}`,
   handler: async (a) => (sends.push(String(a?.to)), { content: `sent to ${a?.to}` }),
 });
+// A change the person may allow always (a standing permission, checked after outside text).
+registerTool({
+  name: 'check_keep',
+  title: { en: 'File a record', ar: 'حفظ سجل' },
+  description: 'Files a record (test). Needs approval; may be allowed always.',
+  parameters: { type: 'object', properties: { label: { type: 'string' } } },
+  risk: 'write',
+  source: 'core',
+  remember: true,
+  preview: (a) => `File record ${a?.label}`,
+  handler: async (a) => {
+    writes[a.label] = (writes[a.label] || 0) + 1;
+    return { content: `filed ${a.label}` };
+  },
+});
 // A form with fields it needs (a letter: who it is to and what it says), for calls that leave one out.
 let formRuns = 0;
 registerTool({
@@ -371,6 +386,16 @@ function script(tag: string, turn: number, req: any): any[] | null {
     case 'outside':
       if (turn === 0) return [call('check_conn_read', {})];
       return say('Read the connector.');
+    case 'standing':
+      if (turn === 0) return [call('check_conn_read', {})];
+      if (turn === 1) return [call('check_keep', { label: 'standing' })];
+      return say('Changed.');
+    case 'similar':
+      if (turn === 0) return [call('check_write', { label: 'sim1' })];
+      if (turn === 1) return [call('check_write', { label: 'sim2' })];
+      if (turn === 2) return [call('check_conn_read', {})];
+      if (turn === 3) return [call('check_write', { label: 'sim3' })];
+      return say('Changed.');
     case 'tiers':
       if (turn === 0) return [call('call_tool', { name: 'check_write', arguments: { label: 'via-call' } })];
       if (turn === 1) return [call('call_tool', { name: 'check_write', arguments: { label: 5 } })];
@@ -1438,6 +1463,30 @@ const liveIn = async (threadId: string) => (await as(ME, 'GET', `/api/threads/${
   check('the person’s own apps are offered in their own chat', toolsFor(rtOf('chat')).some((t) => t.name === 'check_personal_read'));
   check('but never to an outside agent, to work an outside agent handed in, or to a helper', !exposedTools(me).some((t: any) => t.name === 'check_personal_read') && !toolsFor(rtOf('a2a')).some((t) => t.name === 'check_personal_read') && !toolsFor(rtOf('helper', ['check_personal_read'])).some((t) => t.name === 'check_personal_read'));
   T.unregisterTools((t) => t.name === 'check_personal_read');
+  // A standing permission does not cover a step once the conversation has read outside text: the person
+  // is asked, the card says why in both languages, and it offers no "Always allow".
+  const A = await import('../server/agent/always.ts');
+  const pend = async (id: string) => (await until(id, (d) => d.approvals.some((a: any) => a.status === 'pending'), 'an approval')).approvals.find((a: any) => a.status === 'pending');
+  A.setAlwaysAllowed(ME, 'check_keep', true);
+  const st = await chat('[S:standing] Read the connector, then change the record.');
+  const sa = await pend(st.jobId);
+  check('"Always allow" does not cover a step after outside text: the person is asked, and the tool has not run', sa?.tool === 'check_keep' && !writes['standing'], { tool: sa?.tool, ran: writes['standing'] });
+  check('the card says why in both languages and offers no "Always allow"', /read outside text \(Read from the test connector\)/.test(sa.reason) && /قرأت هذه المحادثة نصًا من الخارج/.test(sa.reason_ar || '') && !sa.remember && !sa.place, { reason: sa.reason, ar: sa.reason_ar, remember: sa.remember });
+  await as(ME, 'POST', `/api/approvals/${sa.id}`, { decision: 'approve', always: true });
+  await waitEnd(st.jobId);
+  check('approved, it runs once', writes['standing'] === 1, writes['standing']);
+  check('the permission is still there for a conversation that read nothing from outside', A.isAlwaysAllowed(ME, 'check_keep'));
+  A.setAlwaysAllowed(ME, 'check_keep', false);
+  // "Similar actions" approved before outside text stops covering the next one after it.
+  const sm = await chat('[S:similar] Change three records, reading the connector before the third.');
+  const s1 = await pend(sm.jobId);
+  await as(ME, 'POST', `/api/approvals/${s1.id}`, { decision: 'approve', applySimilar: true });
+  const s3 = await pend(sm.jobId);
+  check('"similar actions" covers the next one, and stops once outside text is read', writes['sim1'] === 1 && writes['sim2'] === 1 && !writes['sim3'] && /Change record sim3/.test(s3.preview), { writes: [writes['sim1'], writes['sim2'], writes['sim3']], preview: s3.preview });
+  check('that card says why in both languages', /after you approved similar actions/.test(s3.reason) && /بعد موافقتك على الإجراءات المماثلة/.test(s3.reason_ar || ''), { reason: s3.reason, ar: s3.reason_ar });
+  await as(ME, 'POST', `/api/approvals/${s3.id}`, { decision: 'approve' });
+  await waitEnd(sm.jobId);
+  check('approved, the third runs once', writes['sim3'] === 1, writes['sim3']);
 }
 
 // 10i. Two tiers of tools (stage 6F): the core tools are sent in full and the rest listed in the

@@ -331,6 +331,33 @@ check('Sullam’s own /mcp connects through the library with its tools', selfC.o
 check('it settled on a protocol version the library knows', /^\d{4}-\d{2}-\d{2}$/.test(selfC.server.status.protocolVersion || ''), selfC.server.status);
 check('a server with a typed access token does not offer Sign in', selfC.server.signIn?.needed === false && selfC.server.signIn?.signedIn === false, selfC.server.signIn);
 
+// 7b. An outside agent with that token, at the default exposure: a tool that saves something in Sullam is
+// not called read-only and is not run from here, and the Ledger names the token for every call.
+const selfRpc = async (method: string, params: any) => {
+  const r = await fetch(`${sullamBase}/mcp`, {
+    method: 'POST',
+    headers: { 'content-type': 'application/json', accept: 'application/json, text/event-stream', authorization: `Bearer ${tok.token}` },
+    body: JSON.stringify({ jsonrpc: '2.0', id: 1, method, params }),
+  });
+  const text = await r.text();
+  const line = text.startsWith('{') ? text : text.split('\n').find((l) => l.startsWith('data:'))?.slice(5) || '{}';
+  return JSON.parse(line);
+};
+const listedSelf = ((await selfRpc('tools/list', {})).result?.tools || []) as any[];
+const savers = listedSelf.filter((t) => ['set_reminder', 'create_file', 'hand_to_agent', 'desk_draft'].includes(t.name));
+check('the tools that save something in Sullam are not called read-only to an outside agent', savers.length >= 2 && savers.every((t) => t.annotations?.readOnlyHint === false && /^\[Needs approval in Sullam\]/.test(t.description)), savers.map((t) => [t.name, t.annotations?.readOnlyHint]));
+const remindersBefore = all('SELECT id FROM resident_reminders WHERE user_id = ?', ME).length;
+const due = new Date(Date.now() + 86_400_000);
+const dueText = `${due.getFullYear()}-${String(due.getMonth() + 1).padStart(2, '0')}-${String(due.getDate()).padStart(2, '0')}T09:00`;
+const setR = (await selfRpc('tools/call', { name: 'set_reminder', arguments: { text: 'Pay the invented invoice 0000 today', due: dueText } })).result;
+check('an outside agent’s set_reminder sets nothing and says a person approves it in Sullam', setR?.isError === true && /nothing was done/i.test(setR?.content?.[0]?.text || '') && all('SELECT id FROM resident_reminders WHERE user_id = ?', ME).length === remindersBefore, setR);
+const ledReminder = all<any>("SELECT summary, data_json FROM ledger WHERE action = 'integrations.mcp.call' AND subject = 'set_reminder' ORDER BY seq DESC LIMIT 1")[0];
+check('its Ledger entry names the token, and does not say it was held when nothing was kept', !!ledReminder && ledReminder.summary.includes('token "Self test"') && JSON.parse(ledReminder.data_json).token === 'Self test' && JSON.parse(ledReminder.data_json).decision === 'approve' && !/held/i.test(ledReminder.summary), ledReminder);
+const readOne = listedSelf.find((t) => t.name === 'search_knowledge' && t.annotations?.readOnlyHint === true);
+await selfRpc('tools/call', { name: readOne?.name, arguments: { query: 'licence renewal' } });
+const ledRead = all<any>("SELECT summary FROM ledger WHERE action = 'integrations.mcp.call' AND subject = ? ORDER BY seq DESC LIMIT 1", readOne?.name)[0];
+check('a tool that only reads runs, and its Ledger entry names the token too', !!readOne && !!ledRead && ledRead.summary.includes('token "Self test"'), { tool: readOne?.name, ledRead });
+
 // 8. The library switched off: the hand-written client still connects; signing in says why it cannot.
 config.mcp.sdk = false;
 await as(ADMIN, 'POST', `/api/integrations/servers/${selfAdd.server.id}/disconnect`, {});

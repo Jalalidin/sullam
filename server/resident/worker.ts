@@ -1,7 +1,6 @@
 // A worker runs one ticket: alone, in a conversation of its own, under the ticket's mandate. It reads the
 // mandate and nothing else decides what it may do; when the work ends it settles the ticket and reports,
 // or says nothing when the goal asked for quiet and there was nothing new.
-import { markOutside } from '../agent/outside.ts';
 import { startJob } from '../agent/api.ts';
 import * as A from '../agent/store.ts';
 import { notify } from '../notify.ts';
@@ -69,6 +68,12 @@ export async function work(t: TicketRow): Promise<void> {
       aliasId: ag?.aliasId ?? null,
       task: true,
       background: true,
+      // Handed on from sensitive work: it starts as sensitive as that work was (the router then picks only models
+      // approved for it, whatever model the agent was given).
+      dataClass: m.dataClass ?? null,
+      // Marked before its first step: what the conversation that handed it over read, and what a watch found
+      // (new mail, new events, new files: stage 12).
+      outside: [...(m.outside || []), ...(t.source === 'watch' && m.found ? [`what a watch found (${m.why || 'new items'})`] : [])],
       mandate: {
         rung: m.rung,
         ...(m.tools?.length ? { tools: m.tools } : {}),
@@ -90,8 +95,6 @@ export async function work(t: TicketRow): Promise<void> {
   R.setTicket(t.id, { job_id: started.jobId, thread_id: started.threadId });
   // It shows in the agent's own conversation while it works (agent-chat.ts).
   runStarted(t, started.jobId, started.threadId);
-  // What a watch found (new mail, new events, new files) is outside text for the work it starts (stage 12).
-  if (t.source === 'watch' && m.found) markOutside({ id: started.jobId, thread_id: started.threadId }, `what a watch found (${m.why || 'new items'})`);
   if (lr && !lr.thread_id) setLong(lr.id, { thread_id: started.threadId });
   if (m.source.goalId) R.markGoalRun(m.source.goalId, t.id);
   record({ actor: t.user_id, actorType: 'agent', action: 'agent.ticket.started', subject: t.id, jobId: started.jobId, summary: `${m.title}: started (${m.why})`, data: { mandate: t.mandate_hash, source: t.source, attempt: t.attempt } });

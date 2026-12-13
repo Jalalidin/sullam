@@ -86,6 +86,12 @@ input.mt-cell { field-sizing: fixed; }
 button.mt-text:hover { background: var(--surface-2); }
 .mt-line.asked .mt-text { background: color-mix(in oklab, var(--info-soft) 60%, transparent); }
 .mt-asked { margin-inline-end: 6px; vertical-align: 1px; }
+.mt-call { display: inline-flex; margin-inline-end: 6px; color: var(--ink-3); vertical-align: -1px; }
+/* A request heard from the call, waiting for the person's tap */
+.mt-wait { display: flex; flex-wrap: wrap; align-items: flex-start; gap: 10px; margin: 10px 0 0; margin-inline-start: 62px; padding: 10px 12px; border: 1px solid var(--attention-line); border-radius: var(--r-s); background: var(--attention-soft); }
+.mt-wait-icon { flex: none; margin-top: 3px; color: var(--ink-2); }
+.mt-wait-text { flex: 1 1 220px; min-width: 0; display: flex; flex-direction: column; gap: 2px; overflow-wrap: anywhere; }
+.mt-wait-do { display: flex; gap: 6px; flex: none; }
 .mt-line.interim .mt-text { color: var(--ink-3); cursor: default; }
 .mt-edit { width: 100%; resize: vertical; line-height: 1.55; }
 .mt-addline { display: flex; gap: 8px; margin-top: 12px; padding-inline-start: 62px; }
@@ -110,6 +116,7 @@ button.mt-text:hover { background: var(--surface-2); }
   .mt-col { padding: 14px 14px 32px; }
   .mt-line { grid-template-columns: 40px minmax(0, 1fr); gap: 6px; }
   .mt-addline { padding-inline-start: 0; }
+  .mt-wait { margin-inline-start: 0; }
   .mt-cell.small { flex-basis: 72px; }
   .mt-start { padding: 28px 16px; }
 }

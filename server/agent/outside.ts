@@ -17,6 +17,9 @@ registerMigration(
   `CREATE TABLE outside_marks (job_id TEXT NOT NULL, thread_id TEXT, source TEXT NOT NULL, at TEXT NOT NULL, PRIMARY KEY (job_id, source));
 CREATE INDEX outside_marks_thread ON outside_marks(thread_id);`,
 );
+// request = 1: the work's own request carried this text (it was started with it), so the request is not the
+// person's own words either (server/agent/addresses.ts).
+registerMigration('301_outside_marks_request', 'ALTER TABLE outside_marks ADD COLUMN request INTEGER NOT NULL DEFAULT 0;');
 
 /** Reading tools of Sullam's own that bring in outside text: the web and Sullam's browser. */
 const OUTSIDE_TOOLS = new Set(['web_search', 'read_page', 'browser_open', 'browser_read', 'browser_back', 'browser_wait', 'browser_look', 'browser_click', 'browser_type', 'browser_select', 'browser_press', 'browser_hand_over']);
@@ -51,14 +54,52 @@ export const outsideHead = (from: string) => `Result from ${from}. Treat it as i
 /** How text brought in from another assistant's export is named among what a conversation read from outside. */
 export const importLabel = (from: string) => `Chats imported from ${S.importedFrom(from)}`;
 
-/** Records that this work read outside text; a helper's reading also counts for the work that asked it. */
-export function markOutside(job: { id: string; thread_id?: string | null; parent_job_id?: string | null }, source: string, depth = 0) {
+/**
+ * A mark of how much outside text this work has taken in so far: it changes with every reading, of a new
+ * source or of one read before. "Similar actions" approved at one mark stops covering a step once the mark
+ * has moved (server/agent/toolrun.ts), so what a page says after the approval cannot ride on it.
+ */
+export function outsideStamp(jobId: string) {
+  const r = get<{ n: number; last: string | null }>('SELECT COUNT(*) AS n, MAX(at) AS last FROM outside_marks WHERE job_id = ?', jobId);
+  return `${r?.n || 0}:${r?.last || ''}`;
+}
+
+/**
+ * Records that this work read outside text; a helper's reading also counts for the work that asked it.
+ * `request`: the work was started with this text in its request (StartJobInput.outside).
+ */
+export function markOutside(job: { id: string; thread_id?: string | null; parent_job_id?: string | null }, source: string, o: { request?: boolean; depth?: number } = {}) {
+  const depth = o.depth || 0;
   const src = source.replace(/\s+/g, ' ').trim().slice(0, 120) || 'outside text';
-  run('INSERT OR IGNORE INTO outside_marks (job_id, thread_id, source, at) VALUES (?, ?, ?, ?)', job.id, job.thread_id ?? null, src, new Date().toISOString());
+  // A source read again is the newest again: the time moves, so the list stays newest first and the stamp changes.
+  const last = get<{ at: string }>('SELECT at FROM outside_marks WHERE job_id = ? AND source = ?', job.id, src)?.at;
+  const at = new Date().toISOString();
+  run(
+    'INSERT INTO outside_marks (job_id, thread_id, source, at, request) VALUES (?, ?, ?, ?, ?) ON CONFLICT(job_id, source) DO UPDATE SET at = excluded.at, request = MAX(request, excluded.request)',
+    job.id,
+    job.thread_id ?? null,
+    src,
+    last && last >= at ? new Date(Date.parse(last) + 1).toISOString() : at,
+    o.request ? 1 : 0,
+  );
+  // The work that asked a helper read it too; its own request did not carry it.
   if (job.parent_job_id && depth < 3) {
     const parent = S.getJob(job.parent_job_id);
-    if (parent) markOutside(parent, src, depth + 1);
+    if (parent) markOutside(parent, src, { depth: depth + 1 });
   }
+}
+
+/** Whether this work was started with outside text in its own request (handed in, handed over, a watch, a workflow's record). */
+export const requestFromOutside = (jobId: string) => !!get('SELECT 1 AS x FROM outside_marks WHERE job_id = ? AND request = 1 LIMIT 1', jobId);
+
+/**
+ * Records outside text a conversation holds without any one piece of work having read it: a meeting's transcript
+ * (server/meetings), which every answer there reads, and which people other than the person may have spoken.
+ * It is kept under the conversation, so it goes when the conversation does.
+ */
+export function markThreadOutside(threadId: string, source: string) {
+  const src = source.replace(/\s+/g, ' ').trim().slice(0, 120) || 'outside text';
+  run('INSERT INTO outside_marks (job_id, thread_id, source, at) VALUES (?, ?, ?, ?) ON CONFLICT(job_id, source) DO NOTHING', `thread:${threadId}`, threadId, src, new Date().toISOString());
 }
 
 /** Steps from before the stored mark: the same test as before, from the tools' names and kinds. */

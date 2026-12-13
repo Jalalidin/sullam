@@ -828,8 +828,8 @@ const EACH_TIME = new Set(['create_agent', 'change_agent']);
 function riskLabel(r: string, t: (en: string, ar?: string) => string, tool?: string, personal?: boolean) {
   if (r === 'write' && tool && FILE_TOOLS.has(tool)) return t('Changes a file', 'يغيّر ملفًا');
   if (tool === 'run_code') return t('Runs a program', 'يشغّل برنامجًا');
-  if (personal) return ({ external: t('Sends outside', 'يُرسل إلى الخارج'), write: t('Makes a change', 'يُجري تغييرًا'), draft: t('Draft', 'مسودة'), read: t('Read only', 'قراءة فقط') } as Record<string, string>)[r] || r;
-  return ({ external: t('Leaves the organisation', 'يخرج خارج الجهة'), write: t('Changes a record', 'يعدّل سجلًا'), draft: t('Draft', 'مسودة'), read: t('Read only', 'قراءة فقط') } as Record<string, string>)[r] || r;
+  if (personal) return ({ external: t('Sends outside', 'يُرسل إلى الخارج'), write: t('Makes a change', 'يُجري تغييرًا'), draft: t('Draft', 'مسودة'), own: t('Saves in Sullam', 'يحفظ في سُلّم'), read: t('Read only', 'قراءة فقط') } as Record<string, string>)[r] || r;
+  return ({ external: t('Leaves the organisation', 'يخرج خارج الجهة'), write: t('Changes a record', 'يعدّل سجلًا'), draft: t('Draft', 'مسودة'), own: t('Saves in Sullam', 'يحفظ في سُلّم'), read: t('Read only', 'قراءة فقط') } as Record<string, string>)[r] || r;
 }
 
 function personalReason(r: string, t: (en: string, ar?: string) => string, tool?: string) {

@@ -11,8 +11,11 @@ export interface ToolContext {
   deskId?: string | null;
   jobId?: string | null;
   threadId?: string | null;
-  /** Raise the data class of the conversation (e.g. after reading a confidential document). */
-  touchClass: (c: DataClass) => void;
+  /**
+   * Raise the data class of the conversation (e.g. after reading a confidential document). `why`, a whole clause
+   * in each language, is shown on the step and in a refusal when no model is approved for the new class.
+   */
+  touchClass: (c: DataClass, why?: { en: string; ar: string; found?: string[]; where?: string }) => void;
   /** Add a citation the final answer can refer to. Returns its number, e.g. 1 for [1]. */
   cite: (c: Citation) => number;
   signal?: AbortSignal;
@@ -90,6 +93,20 @@ export interface ToolDef {
   alwaysApprove?: boolean;
   /** The approval card offers "Always allow": once chosen, this person is not asked for this tool again. */
   remember?: boolean;
+  /**
+   * What a standing permission for this tool is stored under, when its name is not enough to say which tool
+   * it is (server/agent/always.ts). A connector's tool gives its server's id and the server's own name for
+   * it, so "Always allow" for one server's tool never covers a tool of another server that has the same name.
+   */
+  grant?: string;
+  /**
+   * After a conversation read outside text, no standing permission covers a step that changes something
+   * (server/agent/toolrun.ts). The one exception a tool may claim: 'place' keeps the person's "Always allow"
+   * for the place the call touches, and lets the card there offer it. Only for a tool whose every call follows
+   * outside text by its nature and that asks on its own before anything risky: a plain step on a page in
+   * Sullam's browser, on a site the person allowed (stage 5D). Never the tool everywhere.
+   */
+  afterOutside?: 'place';
   /**
    * The place this call touches (a folder, a web site), so "Always allow" can cover that place only and
    * an organisation rule can name it (server/agent/always.ts). Null when the call names no place.

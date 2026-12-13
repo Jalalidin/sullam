@@ -3,6 +3,8 @@
 // never to the second check, a standing permission or "similar actions"; the card says what was found, and
 // in a mission the step is set aside for them. Plain code, no model: a number either checks or it does not.
 import { getSetting, setSetting } from '../db.ts';
+// The number checks are shared with the data-class finder (server/sensitive.ts), so both read a number the same way.
+import { emiratesIdOk, foldDigits, ibanOk, luhn } from '../sensitive.ts';
 
 export interface Found {
   kind: 'card' | 'iban' | 'emirates_id' | 'key' | 'password';
@@ -18,42 +20,12 @@ const WORDS: Record<Found['kind'], { en: string; ar: string }> = {
   password: { en: 'a password', ar: 'كلمة مرور' },
 };
 
-/** The Luhn check every card number passes (and most other long numbers do not). */
-export function luhn(digits: string): boolean {
-  let sum = 0;
-  let dbl = false;
-  for (let i = digits.length - 1; i >= 0; i--) {
-    let d = digits.charCodeAt(i) - 48;
-    if (d < 0 || d > 9) return false;
-    if (dbl) {
-      d *= 2;
-      if (d > 9) d -= 9;
-    }
-    sum += d;
-    dbl = !dbl;
-  }
-  return sum % 10 === 0;
-}
-
-/** The ISO 13616 check an IBAN carries in its third and fourth characters. */
-export function ibanOk(raw: string): boolean {
-  const s = raw.replace(/\s+/g, '').toUpperCase();
-  if (!/^[A-Z]{2}\d{2}[A-Z0-9]{11,30}$/.test(s)) return false;
-  const moved = s.slice(4) + s.slice(0, 4);
-  let rest = 0;
-  for (const ch of moved) {
-    const v = ch >= 'A' && ch <= 'Z' ? String(ch.charCodeAt(0) - 55) : ch;
-    for (const c of v) rest = (rest * 10 + (c.charCodeAt(0) - 48)) % 97;
-  }
-  return rest === 1;
-}
-
 // 13 to 19 digits, in groups split by single spaces or dashes; a longer run of digits is not a card.
 const CARD = /(?<![\d-])\d(?:[ -]?\d){12,18}(?![\d-])/g;
 // Two letters, two check digits, then 11 to 30 letters or digits, maybe in groups of four.
 const IBAN = /\b[A-Z]{2}\d{2}(?: ?[A-Z0-9]){11,30}\b/gi;
-// 784-YYYY-NNNNNNN-C, with or without the dashes.
-const EID = /(?<!\d)784[- ]?\d{4}[- ]?\d{7}[- ]?\d(?!\d)/;
+// 784-YYYY-NNNNNNN-C, with or without the dashes; its last digit must check (emiratesIdOk).
+const EID = /(?<!\d)784[- ]?\d{4}[- ]?\d{7}[- ]?\d(?!\d)/g;
 const KEYS = [
   /-----BEGIN [A-Z ]*PRIVATE KEY-----/,
   /\b(?:sk|rk|xai)-[A-Za-z0-9_\-]{16,}/,
@@ -68,8 +40,10 @@ const PASSWORD = /(?:\b(?:pass(?:word)?|passcode|pwd|pin)\b|كلمة (?:ال)?(?
 const PLACEHOLDER = /^(?:your|my|xxx+|\*+|•+|example|placeholder|changeme|none|null|\.\.\.|…)/i;
 
 /** What in this text should not leave without the person seeing it; empty when nothing. */
-export function sensitive(text: string): Found[] {
-  if (!text) return [];
+export function sensitive(raw: string): Found[] {
+  if (!raw) return [];
+  // Arabic-Indic digits and other dashes read as the plain ones, so a number written that way is found too.
+  const text = foldDigits(raw);
   const kinds = new Set<Found['kind']>();
   for (const m of text.matchAll(CARD)) {
     const d = m[0].replace(/[ -]/g, '');
@@ -85,7 +59,7 @@ export function sensitive(text: string): Found[] {
       break;
     }
   }
-  if (EID.test(text)) kinds.add('emirates_id');
+  if ([...text.matchAll(EID)].some((m) => emiratesIdOk(m[0]))) kinds.add('emirates_id');
   if (KEYS.some((r) => r.test(text))) kinds.add('key');
   for (const m of text.matchAll(PASSWORD)) {
     if (!PLACEHOLDER.test(m[1])) {

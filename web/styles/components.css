@@ -212,6 +212,9 @@ table.table { width: 100%; border-collapse: separate; border-spacing: 0; font-si
 .toast.danger { background: var(--danger-solid); color: var(--on-solid); }
 .toast svg { width: 16px; height: 16px; flex: none; margin-top: 2px; }
 .toast .btn.sm { flex: none; margin-block: -3px; }
+/* A toast is ink on paper turned round: its button takes the toast's own colour, not the page's. */
+.toast .btn { color: inherit; background: color-mix(in oklab, currentColor 16%, transparent); }
+.toast .btn:hover, .toast .btn:focus-visible { background: color-mix(in oklab, currentColor 26%, transparent); }
 .toast-x { flex: none; display: grid; place-items: center; width: 22px; height: 22px; margin: -1px -6px 0 0; padding: 0; border: 0; border-radius: var(--r-xs); background: transparent; color: inherit; opacity: .7; cursor: pointer; }
 [dir="rtl"] .toast-x { margin: -1px 0 0 -6px; }
 .toast-x:hover, .toast-x:focus-visible { opacity: 1; background: color-mix(in oklab, currentColor 14%, transparent); }

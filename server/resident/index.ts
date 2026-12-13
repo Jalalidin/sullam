@@ -1,7 +1,7 @@
 // The resident agent: standing goals, the router that turns every input into a ticket, workers that run
 // one ticket each, the watchdog, watchers and reach on the phone. See server/resident/types.ts.
 import type { Feature } from '../feature.ts';
-import { listUsers } from '../auth.ts';
+import { isActive, listUsers } from '../auth.ts';
 import { registerAttentionSource } from '../agent/attention.ts';
 import { registerActorNamer } from '../modules/registry.ts';
 import './store.ts';
@@ -69,7 +69,8 @@ export const feature: Feature = {
     // Work cut off when the app closed is picked up once; anything left in line starts.
     sweep();
     pump();
-    startAllPollers(listUsers().map((u: any) => u.id));
+    // Only people who can still sign in: nobody who left is listened to.
+    startAllPollers(listUsers().filter(isActive).map((u: any) => u.id));
     // After the pollers, so a reminder due while the app was closed can reach the phone.
     startReminding();
     // After the watchdog's first sweep, so parts cut off by a restart are started again before the next is judged.

@@ -5,6 +5,7 @@
 // page): those existed before, so they cannot hold anything Sullam read. Anything else waits for the person.
 import { all, get, registerMigration, run } from '../db.ts';
 import * as S from './store.ts';
+import { requestFromOutside } from './outside.ts';
 
 registerMigration(
   '150_known_addresses',
@@ -83,12 +84,17 @@ function personWrote(threadId: string | null | undefined, jobId: string | null |
   if (threadId) {
     const ids = threadLine(threadId);
     // Text brought in from another assistant's export was not written to Sullam: its addresses are not the person's ask.
-    for (const r of all<{ content: string | null }>(`SELECT content FROM messages WHERE role = 'user' AND thread_id IN (${ids.map(() => '?').join(',')}) AND (meta_json IS NULL OR (json_extract(meta_json, '$.imported') IS NULL AND json_extract(meta_json, '$.from') IS NULL))`, ...ids)) texts.push(r.content || '');
+    // Nor was a request that came with outside text in it (a task an outside agent handed in, work handed over
+    // from a conversation that read outside text, what a watch found, a workflow's record): its addresses are not theirs.
+    // Nor is a request heard in a meeting: anyone in the room, or on the call, may have said it.
+    for (const r of all<{ content: string | null }>(`SELECT content FROM messages m WHERE role = 'user' AND thread_id IN (${ids.map(() => '?').join(',')}) AND (meta_json IS NULL OR (json_extract(meta_json, '$.imported') IS NULL AND json_extract(meta_json, '$.heard') IS NULL AND json_extract(meta_json, '$.from') IS NULL)) AND NOT EXISTS (SELECT 1 FROM outside_marks o WHERE o.job_id = m.job_id AND o.request = 1)`, ...ids)) texts.push(r.content || '');
   }
   for (const id of jobId ? jobLine(jobId) : []) {
     const j = S.getJob(id) as any;
-    if (!j || j.origin === 'helper') continue;
-    texts.push(j.origin === 'agent' ? String(j.mandate?.goal || '') : String(j.prompt || ''));
+    if (!j || j.origin === 'helper' || j.mandate?.heard) continue;
+    // An agent's own work: only the goal's words, which the person wrote; never what its watch found (round 19).
+    if (j.origin === 'agent') texts.push(String(j.mandate?.goal || ''));
+    else if (!requestFromOutside(id)) texts.push(String(j.prompt || ''));
   }
   return texts.map((t) => t.split('<request-context>')[0]).join('\n');
 }

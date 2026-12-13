@@ -34,6 +34,8 @@ const count = (sql: string, ...p: any[]) => Number(get<any>(sql, ...p)?.n || 0);
   const no = refuseActOn(at('internal') as any, { clearance: 'secret', name: 'Huda Example' } as any);
   check('the refusal names the person, both clearances and who can do it, in English', !!no && /Huda Example/.test(no.error) && /Secret/.test(no.error) && /Internal/.test(no.error) && /Ask an administrator cleared to Secret/.test(no.error), no);
   check('…and in Arabic', !!no && /Huda Example/.test(no.error_ar) && /سري للغاية/.test(no.error_ar) && /داخلي/.test(no.error_ar), no);
+  const named = refuseActOn(at('internal') as any, { clearance: 'secret', name: 'Huda Example', name_ar: 'هدى مثال' } as any);
+  check('…with the person\'s Arabic name where they have one', !!named && /هدى مثال/.test(named.error_ar) && !/Huda/.test(named.error_ar) && /Huda Example/.test(named.error), named);
   const data = refuseActOn(at('internal') as any, 'confidential');
   check('the refusal for data names the class in both languages', !!data && /Confidential/.test(data.error) && /سري/.test(data.error_ar), data);
 }
@@ -48,6 +50,51 @@ const count = (sql: string, ...p: any[]) => Number(get<any>(sql, ...p)?.n || 0);
   check('the address is read from the right: what the client wrote first is ignored', clientAddress('10.0.0.1', '192.0.2.50, 203.0.113.9', ['10.0.0.1']) === '203.0.113.9');
   check('…past a second trusted proxy', clientAddress('10.0.0.1', '203.0.113.9, 10.0.0.2', ['10.0.0.1', '10.0.0.2']) === '203.0.113.9');
   check('a trusted proxy that passes nothing usable counts as the client itself', clientAddress('10.0.0.1', '', ['10.0.0.1']) === '10.0.0.1' && clientAddress('10.0.0.1', '<script>', ['10.0.0.1']) === '10.0.0.1');
+}
+
+// ---- single sign-on gives no more than its editor may -------------------------------------------------------
+{
+  const add = (name: string, roles: string[], clearance: string) => upsertUser({ name, email: `${uid('p')}@example.org`, roles, groups: [], clearance: clearance as any, source: 'local' });
+  const sec = add('Asma Example', ['security_admin'], 'internal'); // manages people, not a platform admin
+  const plat = add('Yaqoub Example', ['admin'], 'confidential'); // a platform admin below the highest clearance
+  const put = (who: string, body: any) => raw(who, 'PUT', '/api/admin/identity', body);
+  const saved = async () => (await raw('u_aisha', 'GET', '/api/admin/identity')).body?.config;
+  const ar = (r: any) => /[\u0600-\u06FF]/.test(r.body?.error_ar || '');
+
+  const dflt = await put(sec.id, { defaultClearance: 'secret' });
+  check('a default clearance above the editor\'s own is refused, in English and Arabic', dflt.status === 400 && /up to your own \(Internal\)/.test(dflt.body?.error || '') && ar(dflt) && (await saved()).defaultClearance === 'internal', dflt.body);
+  const rule = await put(sec.id, { rules: [{ group: 'g-staff', roles: ['officer'], clearance: 'secret' }] });
+  check('…and so is a group rule above it', rule.status === 400 && /not Secret/.test(rule.body?.error || '') && ar(rule) && !(await saved()).rules.length, rule.body);
+  const role = await put(sec.id, { rules: [{ group: 'g-staff', roles: ['admin', 'security_admin'], clearance: 'internal' }] });
+  check('a rule giving the platform admin role is refused to someone who is not one', role.status === 400 && /Only a platform admin/.test(role.body?.error || '') && ar(role), role.body);
+  const fine = await put(sec.id, { defaultClearance: 'public', rules: [{ group: 'g-staff', roles: ['officer'], clearance: 'internal' }] });
+  check('rules within the editor\'s own rights are saved', fine.status === 200 && (await saved()).rules.length === 1, fine.body);
+
+  // A Secret platform admin sets more; the others may still change the rest without lowering it.
+  const top = await put('u_aisha', { rules: [{ group: 'g-staff', roles: ['officer'], clearance: 'internal' }, { group: 'g-it', roles: ['admin'], clearance: 'secret' }] });
+  check('a platform admin cleared to Secret can give Secret and the admin role', top.status === 200, top.body);
+  const kept = await put(sec.id, { label: 'Staff sign-in', rules: [...(await saved()).rules, { group: 'g-front', roles: ['staff'], clearance: 'public' }] });
+  check('an editor below that can still save the rest, the higher rule left as it was', kept.status === 200 && (await saved()).rules.length === 3 && (await saved()).label === 'Staff sign-in', kept.body);
+  const renamed = await put(sec.id, { rules: (await saved()).rules.map((r: any) => (r.group === 'g-it' ? { ...r, group: 'g-*' } : r)) });
+  check('…but not move that rule to other groups', renamed.status === 400, renamed.body);
+
+  // Another provider or client decides who can become anyone here.
+  const told = count("SELECT COUNT(*) AS n FROM notifications WHERE user_id = ? AND title LIKE '%changed single sign-on%'", plat.id);
+  const iss = await put(plat.id, { issuer: 'https://id.example.org/realms/staff', clientId: 'sullam' });
+  check('…setting the first provider is open to the editor', iss.status === 200, iss.body);
+  const moved = await put(plat.id, { issuer: 'https://login.example.net/realms/other' });
+  check('pointing it at another provider needs a platform admin cleared to Secret', moved.status === 400 && /cleared to Secret/.test(moved.body?.error || '') && ar(moved) && (await saved()).issuer === 'https://id.example.org/realms/staff', moved.body);
+  const client = await put(sec.id, { clientId: 'another-client' });
+  check('…and so does another client id', client.status === 400 && (await saved()).clientId === 'sullam', client.body);
+  const before = count("SELECT COUNT(*) AS n FROM ledger WHERE action = 'identity.sso.widened'");
+  const ok = await put('u_aisha', { issuer: 'https://login.example.net/realms/other' });
+  const line = all<any>("SELECT summary, data_json FROM ledger WHERE action = 'identity.sso.widened' ORDER BY seq DESC LIMIT 1")[0];
+  check('a platform admin cleared to Secret can, and the record keeps before and after', ok.status === 200 && count("SELECT COUNT(*) AS n FROM ledger WHERE action = 'identity.sso.widened'") === before + 1 && /issuer https:\/\/id\.example\.org\/realms\/staff → https:\/\/login\.example\.net\/realms\/other/.test(line?.summary || '') && JSON.parse(line?.data_json || '{}').before?.issuer === 'https://id.example.org/realms/staff', line?.summary);
+  check('…and the other platform admins are told', count("SELECT COUNT(*) AS n FROM notifications WHERE user_id = ? AND title LIKE '%changed single sign-on%'", plat.id) > told);
+  const widen = await put('u_aisha', { rules: [...(await saved()).rules, { group: 'g-heads', roles: ['director'], clearance: 'confidential' }] });
+  const wline = all<any>("SELECT summary FROM ledger WHERE action = 'identity.sso.widened' ORDER BY seq DESC LIMIT 1")[0]?.summary || '';
+  check('a rule that gives more is written down too', widen.status === 200 && /group "g-heads" gives director/.test(wline) && /clearance confidential/.test(wline), wline);
+  await put('u_aisha', { issuer: '', clientId: '', rules: [], defaultClearance: 'internal', label: '' });
 }
 
 // ---- wrong tries: counted before the check, kept in the database ------------------------------------------
@@ -200,6 +247,206 @@ const has = (u: { id: string }) => ({
   check('…but are not an active person', !isActive(row) && getActiveUser(u.id) === undefined && getActiveUser('u_nobody') === undefined);
   const lines = all<any>("SELECT * FROM ledger WHERE action = 'identity.user.removed' AND subject = ?", u.id);
   check('one line in the record says who removed them and what was ended', lines.length === 1 && count("SELECT COUNT(*) AS n FROM ledger WHERE action = 'identity.user.removed'") === before + 1 && lines[0].actor === admin.id && /removed Dana Example/.test(lines[0].summary) && /Weekly reminder/.test(lines[0].summary) && /2 sessions/.test(lines[0].summary), lines.map((l) => l.summary));
+}
+
+// ---- the routes that act on a person ask the clearance rule first ---------------------------------------
+{
+  const add = (name: string, roles: string[], clearance: string) => upsertUser({ name, email: `${uid('p')}@example.org`, roles, groups: [], clearance: clearance as any, source: 'local' });
+  const low = add('Layla Example', ['admin'], 'internal'); // a platform admin cleared to Internal
+  const lowSec = add('Faisal Example', ['security_admin'], 'internal'); // manages people, not a platform admin
+  const peer = add('Hind Example', ['officer'], 'internal');
+  const below = add('Majid Example', ['staff'], 'public');
+  const above = add('Reem Example', ['officer'], 'confidential');
+  const top = add('Zayd Example', ['admin', 'security_admin'], 'secret');
+  const refusals = () => count("SELECT COUNT(*) AS n FROM ledger WHERE action = 'identity.refused'");
+  const rowOf = (u: { id: string }) => get<any>('SELECT roles_json, clearance, source FROM users WHERE id = ?', u.id);
+  const secret = (u: { id: string }) => get<any>('SELECT password_hash FROM user_secrets WHERE user_id = ?', u.id)?.password_hash;
+  const session = (u: { id: string }) => run('INSERT INTO sessions (id, user_id, created_at, expires_at, via) VALUES (?,?,?,?,?)', uid('s_'), u.id, now(), new Date(Date.now() + 3600_000).toISOString(), 'password');
+  const sessions = (u: { id: string }) => count('SELECT COUNT(*) AS n FROM sessions WHERE user_id = ?', u.id);
+  const tokens = (u: { id: string }) => count('SELECT COUNT(*) AS n FROM api_tokens WHERE user_id = ?', u.id);
+  const PW = 'A-temporary-pass-41';
+  const refused = (r: any, who: string) => r.status === 403 && new RegExp(who).test(r.body?.error || '') && new RegExp(who).test(r.body?.error_ar || '') && /Ask an administrator cleared to/.test(r.body.error) && /[\u0600-\u06FF]/.test(r.body.error_ar);
+
+  // Each way of acting on a person, tried by an administrator cleared below them.
+  for (const [who, target] of [
+    ['Zayd Example', top],
+    ['Reem Example', above],
+  ] as const) {
+    session(target);
+    const before = { row: rowOf(target), secret: secret(target), sessions: sessions(target), tokens: tokens(target), refusals: refusals() };
+    const pw = await raw(low.id, 'POST', `/api/admin/users/${target.id}/password`, { password: PW });
+    check(`a new password for ${who} (cleared above) is refused, in English and Arabic`, refused(pw, who) && secret(target) === before.secret, pw.body);
+    const lower = await raw(low.id, 'PATCH', `/api/admin/users/${target.id}`, { clearance: 'internal' });
+    check(`…so is lowering their clearance`, refused(lower, who) && rowOf(target).clearance === before.row.clearance, lower.body);
+    const roles = await raw(low.id, 'PATCH', `/api/admin/users/${target.id}`, { roles: ['staff'] });
+    check(`…changing their roles`, refused(roles, who) && rowOf(target).roles_json === before.row.roles_json, roles.body);
+    const out = await raw(low.id, 'POST', `/api/admin/users/${target.id}/signout`);
+    check(`…signing them out`, refused(out, who) && sessions(target) === before.sessions, out.body);
+    const gone = await raw(low.id, 'DELETE', `/api/admin/users/${target.id}`);
+    check(`…removing them`, refused(gone, who) && rowOf(target).source === 'local', gone.body);
+    const token = await raw(low.id, 'POST', '/api/integrations/tokens', { name: 'A program', userId: target.id });
+    check(`…and making an API token that acts as them`, refused(token, who) && !token.body?.token && tokens(target) === before.tokens, token.body);
+    check(`each of the six refusals is a line in the record`, refusals() === before.refusals + 6, refusals() - before.refusals);
+  }
+  {
+    const line = all<any>("SELECT * FROM ledger WHERE action = 'identity.refused' AND subject = ? ORDER BY seq", top.id)[0];
+    check('the line names who tried, whom, and that nothing changed', !!line && line.actor === low.id && /Layla Example tried to set a new password for Zayd Example/.test(line.summary) && /Nothing was changed/.test(line.summary), line?.summary);
+    const sec = await raw(lowSec.id, 'POST', `/api/admin/users/${above.id}/signout`);
+    check('the rule holds for anyone who manages people, not only platform admins', refused(sec, 'Reem Example'), sec.body);
+  }
+
+  // The same administrator can still help people at or below their own clearance.
+  for (const [who, target] of [
+    ['an equal', peer],
+    ['someone below', below],
+  ] as const) {
+    session(target);
+    const pw = await raw(low.id, 'POST', `/api/admin/users/${target.id}/password`, { password: PW });
+    check(`a new password for ${who} still works`, pw.status === 200 && !!secret(target), pw.body);
+    session(target);
+    const out = await raw(low.id, 'POST', `/api/admin/users/${target.id}/signout`);
+    check(`…signing them out`, out.status === 200 && sessions(target) === 0, out.body);
+    const roles = await raw(low.id, 'PATCH', `/api/admin/users/${target.id}`, { roles: ['officer', 'desk_owner'] });
+    check(`…changing their roles`, roles.status === 200 && rowOf(target).roles_json === '["officer","desk_owner"]', roles.body);
+    const token = await raw(low.id, 'POST', '/api/integrations/tokens', { name: 'A program', userId: target.id });
+    check(`…a token that acts as them`, token.status === 200 && !!token.body?.token, token.status);
+  }
+  {
+    const raise = await raw(low.id, 'PATCH', `/api/admin/users/${peer.id}`, { clearance: 'confidential' });
+    check('granting a clearance above your own is still refused, now in Arabic too', raise.status === 400 && /up to your own/.test(raise.body?.error || '') && /[\u0600-\u06FF]/.test(raise.body?.error_ar || '') && rowOf(peer).clearance === 'internal', raise.body);
+    const down = await raw(low.id, 'PATCH', `/api/admin/users/${peer.id}`, { clearance: 'public' });
+    check('lowering an equal is allowed', down.status === 200 && rowOf(peer).clearance === 'public', down.body);
+    const gone = await raw(low.id, 'DELETE', `/api/admin/users/${below.id}`);
+    check('removing someone below is allowed', gone.status === 200 && rowOf(below).source === 'removed', gone.body);
+    const mine = await raw(low.id, 'POST', '/api/integrations/tokens', { name: 'My own program' });
+    check('a token for yourself is allowed', mine.status === 200 && !!mine.body?.token, mine.status);
+  }
+
+  // An administrator cleared to Secret can do all of it.
+  {
+    session(above);
+    const pw = await raw(top.id, 'POST', `/api/admin/users/${above.id}/password`, { password: PW });
+    const out = await raw(top.id, 'POST', `/api/admin/users/${above.id}/signout`);
+    const lower = await raw(top.id, 'PATCH', `/api/admin/users/${above.id}`, { clearance: 'internal', roles: ['staff'] });
+    const gone = await raw(top.id, 'DELETE', `/api/admin/users/${above.id}`);
+    check('an administrator cleared to Secret can reset, sign out, change and remove the same person', pw.status === 200 && out.status === 200 && lower.status === 200 && gone.status === 200, [pw.status, out.status, lower.status, gone.status]);
+  }
+
+  // Someone must be left who can grant Secret again.
+  {
+    const others = all<any>("SELECT id, roles_json FROM users WHERE clearance = 'secret' AND source IS NOT 'removed' AND id != ?", top.id).filter((u) => JSON.parse(u.roles_json).includes('admin'));
+    check('the demonstration starts with one other platform admin cleared to Secret', others.length === 1 && others[0].id === 'u_aisha', others);
+    const one = await raw(top.id, 'PATCH', '/api/admin/users/u_aisha', { clearance: 'confidential' });
+    check('with two platform admins cleared to Secret, one may lower the other', one.status === 200 && rowOf({ id: 'u_aisha' }).clearance === 'confidential', one.body);
+    const last = (r: any) => r.status === 400 && /last platform admin cleared to Secret/.test(r.body?.error || '') && /سري للغاية/.test(r.body?.error_ar || '');
+    const self = await raw(top.id, 'PATCH', `/api/admin/users/${top.id}`, { clearance: 'confidential' });
+    check('the last one cannot lower their own clearance, with the reason in English and Arabic', last(self) && rowOf(top).clearance === 'secret', self.body);
+    const keeper = add('Nawal Example', ['security_admin'], 'secret'); // cleared to Secret, manages people, not a platform admin
+    const lowered = await raw(keeper.id, 'PATCH', `/api/admin/users/${top.id}`, { clearance: 'internal' });
+    check('…nor can anyone else lower it', last(lowered) && rowOf(top).clearance === 'secret', lowered.body);
+    // A second platform admin cleared to Secret, who then tries to take the role from the last one after losing their own clearance.
+    const second = add('Badr Example', ['admin'], 'secret');
+    const role = await raw(second.id, 'PATCH', `/api/admin/users/${top.id}`, { roles: ['staff'] });
+    check('with another one in place, the role can be taken away', role.status === 200 && rowOf(top).roles_json === '["staff"]', role.body);
+    const own = await raw(second.id, 'PATCH', `/api/admin/users/${second.id}`, { clearance: 'internal' });
+    check('…and that one is now the last, and stays', last(own) && rowOf(second).clearance === 'secret', own.body);
+    const same = await raw(second.id, 'PATCH', `/api/admin/users/${second.id}`, { clearance: 'secret' });
+    check('saving the last one unchanged is not refused', same.status === 200, same.body);
+    // Put the demonstration's own administrator back for the checks that follow.
+    const back = await raw(second.id, 'PATCH', '/api/admin/users/u_aisha', { clearance: 'secret' });
+    check('a platform admin cleared to Secret can grant Secret again', back.status === 200 && rowOf({ id: 'u_aisha' }).clearance === 'secret', back.body);
+  }
+}
+
+// ---- a person who left: nothing goes on in their name, and nothing waits for them ----------------------
+{
+  const E = await import('../server/routines/engine.ts');
+  const { approverIds } = await import('../server/routines/approval.ts');
+  const { disablePerson } = await import('../server/admin/access.ts');
+  const { listening, startPoller } = await import('../server/resident/telegram.ts');
+  const { submit } = await import('../server/resident/router.ts');
+  const deskOwner = Rt.deskMap().licensing?.owner;
+  check('the demonstration\'s licensing desk has an owner to hand work to', !!deskOwner && deskOwner !== 'u_nobody', deskOwner);
+  const flow = (owner: string, name: string, steps: any[], trigger: any = { type: 'manual' }, status = 'live') =>
+    Rt.insertRoutine({ id: uid('rt_'), name: { en: name, ar: name }, desk_id: 'licensing', owner, status, trigger, check: [], steps, faces: [], source: 'user', published_by: owner, published_at: now() } as any);
+  const signoff = (approvers: string[]) => [{ type: 'approval', approvers }];
+  const tellOthers = [{ type: 'notify', to: 'role:director', title: { en: 'Update' }, content: 'Done.' }]; // needs the right to publish
+  const notes = (u: string, like: string) => count('SELECT COUNT(*) AS n FROM notifications WHERE user_id = ? AND title LIKE ?', u, like);
+
+  // Before: a person with the right to publish, a waiting run of theirs, and a sign-off of someone else's that waits for them.
+  const p = person('Hamdan Example');
+  const own = flow(p.id, 'Permit reminder', signoff(['owner']));
+  const timed = flow(p.id, 'Nightly digest', [], { type: 'schedule', cron: '0 3 * * *' });
+  const theirs = (await (await E.startRun(own, { trigger: { type: 'manual' }, mode: 'live' })).done) as any;
+  check('their own run waits for their sign-off', theirs.status === 'waiting', theirs.status);
+  const other = flow(deskOwner!, 'Fee check', signoff([p.id]));
+  const asked = (await (await E.startRun(other, { trigger: { type: 'manual' }, mode: 'live' })).done) as any;
+  check('another workflow waits for their sign-off', asked.status === 'waiting', asked.status);
+  const told = notes(deskOwner!, 'Workflow paused:%');
+
+  removePerson(p, admin);
+  const stopped = Rt.getRun(theirs.id)!;
+  check('removing them stops their waiting run, saying why', stopped.status === 'stopped' && /no longer has access/.test(stopped.error?.en || '') && /لم يعد لدى/.test(stopped.error?.ar || ''), { status: stopped.status, error: stopped.error });
+  const passed = Rt.getRun(asked.id)!;
+  const st = (passed.steps[0] as any)?.data;
+  check('…passes the sign-off that waited for them to the workflow\'s owner, who is told', passed.status === 'waiting' && (st?.escalated?.to || []).includes(deskOwner) && notes(deskOwner!, '%Fee check%') > 0, st?.escalated);
+  const moved = all<any>("SELECT summary, data_json FROM ledger WHERE action = 'routine.signoff_escalated' AND subject = ?", other.id).filter((l) => JSON.parse(l.data_json || '{}').runId === asked.id);
+  check('…which the record says', moved.length === 1 && /who left; passed to/.test(moved[0].summary), moved.map((l) => l.summary));
+  check('…pauses their workflows and tells the desk\'s owner', Rt.getRoutine(own.id)?.status === 'paused' && Rt.getRoutine(timed.id)?.status === 'paused' && notes(deskOwner!, 'Workflow paused:%') === told + 2);
+  const line = all<any>("SELECT summary FROM ledger WHERE action = 'identity.user.removed' AND subject = ?", p.id)[0]?.summary || '';
+  check('…in one line of the record', /2 live workflows paused/.test(line) && /1 waiting run stopped/.test(line) && /1 sign-off passed on/.test(line), line);
+  const answer = await E.decide(asked.id, getUserById(deskOwner!)!, 'approve').catch((e: Error) => e);
+  check('the person it was passed to can answer it', !(answer instanceof Error) && (answer as any).status === 'done', answer instanceof Error ? answer.message : (answer as any).status);
+
+  // A path that forgot to pause: a run started anyway does not act in their name.
+  const slot = await E.runSchedule(Rt.getRoutine(timed.id)!);
+  check('a scheduled slot of theirs is skipped, saying why', slot.length === 1 && slot[0].status === 'skipped' && /no longer has access/.test(slot[0].error?.en || ''), slot.map((r: any) => [r.status, r.error?.en]));
+  const again = (await (await E.startRun(Rt.getRoutine(own.id)!, { trigger: { type: 'webhook' }, mode: 'live' })).done) as any;
+  check('…and so is a web call', again.status === 'skipped', again.status);
+  check('nobody who left is asked to sign off', approverIds([p.id], { owner: deskOwner!, desk_id: 'licensing' }, null).length === 0);
+  check('…and "the owner" of a workflow whose owner left is the desk\'s owner', approverIds(['owner'], { owner: p.id, desk_id: 'licensing' }, null).join() === deskOwner);
+
+  // Switched off is the same; losing the right to publish stops runs too.
+  const q = person('Shamsa Example');
+  const qFlow = flow(q.id, 'Daily list', []);
+  disablePerson(q, admin);
+  const off = (await (await E.startRun(qFlow, { trigger: { type: 'manual' }, mode: 'live' })).done) as any;
+  check('a switched-off owner\'s run is skipped', off.status === 'skipped' && Rt.getRoutine(qFlow.id)?.status === 'paused', off.status);
+  const r2 = person('Obaid Example');
+  const rFlow = flow(r2.id, 'Weekly list', tellOthers);
+  run("UPDATE users SET roles_json = '[\"staff\"]' WHERE id = ?", r2.id);
+  const lowered = (await (await E.startRun(rFlow, { trigger: { type: 'manual' }, mode: 'live' })).done) as any;
+  check('an owner who no longer holds the right to publish: their run is skipped, saying why', lowered.status === 'skipped' && /right to publish/.test(lowered.error?.en || ''), lowered.error);
+  // A task of their own, set up from a chat (ask Sullam, tell me), needs no right to publish and keeps running.
+  const own2 = flow(r2.id, 'My morning brief', [{ type: 'run_agent', prompt: 'Brief me.', output: 'result' }, { type: 'notify', to: 'owner', title: { en: 'Brief' }, content: 'result' }]);
+  const gate = E.ownerGone(Rt.getRoutine(own2.id)!);
+  check('…but a task of their own from a chat is not held back', gate === null, gate);
+
+  // Taking away the right to publish, from Admin → People, pauses what they published.
+  const s3 = person('Mahra Example');
+  const sFlow = flow(s3.id, 'Monthly list', tellOthers);
+  const keep = flow(s3.id, 'Kept draft', [], { type: 'manual' }, 'draft');
+  const toldBefore = notes(deskOwner!, 'Workflow paused:%');
+  const demote = await raw('u_aisha', 'PATCH', `/api/admin/users/${s3.id}`, { roles: ['officer'] });
+  const said = all<any>("SELECT summary FROM ledger WHERE action = 'identity.user.updated' AND subject = ?", s3.id)[0]?.summary || '';
+  check('losing the right to publish pauses their live workflows, says so and tells the desk\'s owner', demote.status === 200 && Rt.getRoutine(sFlow.id)?.status === 'paused' && Rt.getRoutine(keep.id)?.status === 'draft' && /live workflow was paused \(“Monthly list”\)/.test(said) && notes(deskOwner!, 'Workflow paused:%') === toldBefore + 1, { status: demote.status, said });
+  const r4 = person('Saeed Example');
+  const kept = flow(r4.id, 'Still live', tellOthers);
+  const same = await raw('u_aisha', 'PATCH', `/api/admin/users/${r4.id}`, { roles: ['desk_owner', 'officer'] });
+  check('…and keeping it leaves them live', same.status === 200 && Rt.getRoutine(kept.id)?.status === 'live', same.status);
+  const s5 = person('Latifa Example');
+  const task = flow(s5.id, 'My daily list', [{ type: 'run_agent', prompt: 'List what is due.', output: 'result' }, { type: 'notify', to: 'owner', title: { en: 'Due' }, content: 'result' }]);
+  const desk = flow(s5.id, 'Desk follow-up', tellOthers);
+  await raw('u_aisha', 'PATCH', `/api/admin/users/${s5.id}`, { roles: ['officer'] });
+  check('…and a task of their own from a chat keeps running', Rt.getRoutine(task.id)?.status === 'live' && Rt.getRoutine(desk.id)?.status === 'paused');
+
+  // Their phone link and Sullam's own work for them.
+  setSetting(`resident.telegram.${p.id}`, { token: seal('123:made-up'), bot: { id: 1, username: 'example_bot' }, chatId: 555, connectedAt: now() });
+  startPoller(p.id);
+  check('their Telegram bot is not listened to, even with a link a path forgot to clear', !listening(p.id));
+  setSetting(`resident.telegram.${p.id}`, null);
+  const ticket = submit({ userId: p.id, source: 'goal' as any, why: 'Weekdays at 07:30', title: 'Summary', brief: 'Summarise what is new.' });
+  check('nothing of Sullam\'s own work starts for them', 'skipped' in ticket, ticket);
 }
 
 // The page still works for everyone else.

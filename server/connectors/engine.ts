@@ -15,13 +15,18 @@ import { unseal } from '../config.ts';
 import { assertEgress, EgressError } from '../integrations/egress.ts';
 import { callsFor, getConnector, insertCall, nextSeq } from './store.ts';
 import type { Bi } from '../modules/manifest.ts';
-import type { ConnectorDef, InboundDef, OperationDef, SimCase, Translate } from './types.ts';
+import { originOf, type ConnectorDef, type InboundDef, type OperationDef, type SimCase, type Translate } from './types.ts';
 
 export class ConnectorError extends Error {
   status: number;
-  constructor(message: string, status = 400) {
+  /** The same sentence in Arabic, and anything else the answer should carry, when the refusal is shown on a page. */
+  ar?: string;
+  more?: Record<string, any>;
+  constructor(message: string, status = 400, ar?: string, more?: Record<string, any>) {
     super(message);
     this.status = status;
+    this.ar = ar;
+    this.more = more;
   }
 }
 
@@ -89,6 +94,11 @@ async function live(def: ConnectorDef, op: OperationDef, vars: Record<string, an
     // A key an administrator typed in is kept sealed in the definition; a pack names an environment variable.
     const secret = (def.auth.sealed ? unseal(def.auth.sealed) : null) || (def.auth.secret ? process.env[def.auth.secret] : undefined);
     if (!secret) throw new ConnectorError(`The secret for ${def.name.en} (${def.auth.secret || 'not named'}) is not set on this server.`, 409);
+    // A key goes to the system's own address and nowhere else: the one a typed key was typed for.
+    const own = originOf(def.baseUrl);
+    const home = def.auth.sealed && def.auth.sealedFor ? def.auth.sealedFor : own;
+    if (!own || own !== home) throw new ConnectorError(`The key for ${def.name.en} was typed for ${home}, and the system is now set to ${own || 'another address'}. The key was not sent. Connect the system again and type its key.`, 409);
+    if (originOf(url) !== own) throw new ConnectorError(`${op.name.en} is not under ${def.name.en}’s own address (${own}), so it was not called and the key was not sent.`, 409);
     if (def.auth.type === 'bearer') headers.authorization = `Bearer ${secret}`;
     else if (def.auth.type === 'basic') headers.authorization = `Basic ${Buffer.from(`${def.auth.user || ''}:${secret}`).toString('base64')}`;
     else headers[(def.auth.header || 'x-api-key').toLowerCase()] = secret;

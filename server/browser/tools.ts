@@ -192,6 +192,9 @@ function actTool(def: {
     },
     // A risky step names no place, so "Always allow" on the site never covers it.
     resource: (args) => (args?.risky || args?.frameSite === NO_SITE ? null : sitePlace(String(args?.frameSite || args?.site || ''))),
+    // Every step here follows a page, which is outside text: "Always allow" on this site keeps counting for
+    // plain steps there (ToolDef.afterOutside). A risky step has no place, so it is asked whatever was allowed.
+    afterOutside: 'place',
     // Always a reason: the engine then skips the card where the person allowed this site
     // (and says so on the step), and only there. A risky step has no place, so it is always asked.
     // The two everyday reasons are given in both languages for the card (stage 16).

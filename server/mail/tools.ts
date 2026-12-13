@@ -8,6 +8,7 @@ import type { Draft } from '../drafts.ts';
 import { HEAD, day, mk } from '../mac/tools.ts';
 import { blockedText, macFor } from '../mac/access.ts';
 import { change, compose, headers, mailRunning, parseRef, plainText, readMessage, reply, type Change, type Header, type Message } from './apple.ts';
+import { mailMark, sensitiveSettings, subjectMark } from '../sensitive.ts';
 import { imapChange, imapDraft, imapHeaders, imapRead, imapSearch, imapSend, listAccounts, parseImapRef, type MailAccount } from './imap.ts';
 
 // Two ways to mail: the Mac's Mail app (refs m_…) and accounts signed in inside Sullam (refs i_…).
@@ -54,6 +55,16 @@ const addrOf = (from: string) => (from.match(/<([^>]+)>/)?.[1] || from).trim().t
 const line = (h: Header) => `- ${h.unread ? '[unread] ' : ''}${h.flagged ? '[flagged] ' : ''}${h.date ? day(h.date) : '?'} · ${clip(h.from, 60)} · ${clip(h.subject, 120)} · ${h.account} (ref ${h.ref})`;
 /** A watch never starts Mail; a person's request does (Mail starts in the background). */
 const asWatch = (ctx: any) => !ctx.jobId && !ctx.threadId;
+/**
+ * Mail its sender marked confidential ("[Confidential]", «سري») is handled at that class from here on (issue 73).
+ * A list shows subject lines, so a marked subject in it counts; a listed folder the pack names counts too.
+ */
+function markList(list: Header[], box: string | undefined, ctx: any) {
+  const top = !sensitiveSettings().mail.marks ? null : list.map((h) => subjectMark(h.subject)).reduce<string | null>((a, c) => (c === 'secret' || a === 'secret' ? 'secret' : c || a), null);
+  const folder = box ? mailMark({ box }) : null;
+  if (top) ctx.touchClass(top, { en: `Mail listed here is marked ${top} in its subject`, ar: `في البريد المعروض هنا رسالة موسومة بأنها ${top === 'secret' ? 'سرية للغاية' : 'سرية'} في عنوانها`, found: ['mail_mark:subject'], where: 'mail' });
+  if (folder) ctx.touchClass(folder.cls, { en: folder.en, ar: folder.ar, found: [`mail_mark:${folder.by}`], where: 'mail' });
+}
 
 function sendDraft(a: any): Draft | null {
   const to = addresses(a?.to);
@@ -85,6 +96,7 @@ export function registerMailTools() {
         if (a.unread_only) list = list.filter((h) => h.unread);
         if (!list.length && got.failed.length) return { content: `Could not read the mail: ${got.failed.join('; ')}`, isError: true };
         const top = list.slice(0, Math.min(Number(a.limit) || 20, 40));
+        markList(top, a.mailbox ? String(a.mailbox) : undefined, ctx);
         return {
           content: `${HEAD('Mail')}\n${top.length ? `${list.length} message${list.length === 1 ? '' : 's'}${list.length > top.length ? ` (newest ${top.length})` : ''}:\n${top.map(line).join('\n')}` : a.unread_only ? 'No unread mail in the inboxes.' : 'No mail found.'}${got.failed.length ? `\n(Not read: ${got.failed.join('; ')})` : ''}`,
           summary: `${list.length} message${list.length === 1 ? '' : 's'}`,
@@ -111,6 +123,7 @@ export function registerMailTools() {
         const imapHits = (await Promise.all(listAccounts(ctx.user.id).filter((x) => !a.account || x.address === String(a.account).toLowerCase() || x.name === a.account).map((x) => imapSearch(x, { query: String(a.query || '') || undefined, from: String(a.from || '') || undefined, sinceDays: Number(a.since_days) || undefined }).catch(() => [])))).flat();
         const hits = [...appleHits, ...imapHits].sort((x, y) => y.date.localeCompare(x.date));
         const top = hits.slice(0, 20);
+        markList(top, undefined, ctx);
         return {
           content: `${HEAD('Mail')}\n${top.length ? `${hits.length} match${hits.length === 1 ? '' : 'es'} among the newest messages${hits.length > top.length ? ` (newest ${top.length})` : ''}:\n${top.map(line).join('\n')}` : 'Nothing matches among the newest messages. Older mail and the text inside messages are not searched here.'}`,
           summary: `${hits.length} match${hits.length === 1 ? '' : 'es'}`,
@@ -129,6 +142,8 @@ export function registerMailTools() {
       run: async (a, ctx) => {
         const m = await readAny(String(a.ref), ctx.user.id);
         const text = plainText(m.text);
+        const mark = mailMark({ subject: m.subject, text, from: m.from, box: m.box, sensitivity: m.sensitivity });
+        if (mark) ctx.touchClass(mark.cls, { en: mark.en, ar: mark.ar, found: [`mail_mark:${mark.by}`], where: 'mail_read' });
         const n = ctx.cite({ title: m.subject, snippet: text.slice(0, 200) });
         return {
           content: `${HEAD('Mail')}\n[${n}] ${m.subject}\nFrom: ${m.from}\nTo: ${m.to.join(', ')}${m.cc.length ? `\nCc: ${m.cc.join(', ')}` : ''}\nDate: ${m.date ? day(m.date) : '?'} · ${m.account}${m.attachments.length ? `\nAttachments: ${m.attachments.join(', ')}` : ''}\n\n${text}`,

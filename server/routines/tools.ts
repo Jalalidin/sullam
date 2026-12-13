@@ -4,7 +4,7 @@
 // or edited there, runs with that person's access and never does more than suggest: anything that
 // would change a system still waits for their approval.
 import { registerTool } from '../agent/tools.ts';
-import { readOutside } from '../agent/outside.ts';
+import { outsideSources } from '../agent/outside.ts';
 import { workingWeek } from '../calendar.ts';
 import { record as ledger } from '../ledger.ts';
 import { publish } from '../events.ts';
@@ -67,18 +67,19 @@ export function registerRoutineTools() {
       required: ['title', 'schedule', 'instructions'],
     },
     risk: 'write',
-    // Work that runs by itself later, on instructions written now: after outside text (a mail, a page) the
-    // instructions could be someone else's, so it is asked every time then, as set_reminder and create_agent
-    // are (round 19). At "Act and report" with nothing read from outside, it is set up as before.
-    asks: (_a, ctx) =>
-      readOutside(ctx.jobId)
-        ? 'This conversation read outside text, so Sullam asks before it sets up a task that runs by itself.'
-        : ctx.acting
-          ? null
-          : 'Setting up a task that runs by itself is your decision.',
-    // At "Act and report", the second check may answer in the person's place, from their own words.
-    check: (_a, ctx) => !!ctx.acting,
     source: 'core',
+    // A task that runs by itself is set up only with an OK. After outside text in the conversation that OK is
+    // the person's, or at "Act and report" the second check's, and the card says what was read.
+    asks: (_a, ctx) => {
+      const from = outsideSources(ctx.threadId, ctx.jobId).slice(0, 3).join(', ');
+      if (from)
+        return ctx.acting
+          ? { en: `This conversation read outside text (${from}), so the second check looks at whether this task is set up.`, ar: `قرأت هذه المحادثة نصًا من الخارج (${from})، لذا ينظر الفحص الثاني في إعداد هذه المهمة.` }
+          : { en: `This conversation read outside text (${from}), so you decide whether this task is set up.`, ar: `قرأت هذه المحادثة نصًا من الخارج (${from})، لذا تقرر أنت إعداد هذه المهمة.` };
+      if (ctx.acting) return null;
+      return { en: 'A task that runs by itself on a schedule is set up only with your OK.', ar: 'لا تُعَدّ مهمة تعمل وحدها في موعد محدد إلا بموافقتك.' };
+    },
+    check: (_a, ctx) => !!ctx.acting,
     preview: (a) => `Set up “${String(a?.title || 'a task')}” to run ${describeCron(cronFrom(String(a?.schedule || '')) || '', 'en', workingWeek().weekend).replace(/^./, (c) => c.toLowerCase())}: ${String(a?.instructions || '').slice(0, 200)}`,
     handler: async (args, ctx) => {
       const title = String(args?.title || '').trim().slice(0, 80) || 'Scheduled task';
@@ -90,6 +91,9 @@ export function registerRoutineTools() {
       if (mine.length >= 25) return { content: 'You already have 25 scheduled tasks. Pause or delete one under Workflows first.', isError: true };
       let id = `task-${slug(title)}`;
       for (let n = 2; getRoutine(id); n++) id = `task-${slug(title)}-${n}`;
+      // Each run starts marked with what this conversation had read from outside, so its notes, addresses and
+      // steps are held as they would be here.
+      const outside = outsideSources(ctx.threadId, ctx.jobId);
       const d = insertRoutine({
         id,
         name: { en: title },
@@ -100,7 +104,7 @@ export function registerRoutineTools() {
         trigger: normalizeTrigger({ type: 'schedule', cron }),
         check: [],
         steps: normalizeSteps([
-          { id: 'ask', type: 'run_agent', prompt: instructions, output: 'result', always: true },
+          { id: 'ask', type: 'run_agent', prompt: instructions, output: 'result', always: true, may_change: true, ...(outside.length ? { outside } : {}) },
           { id: 'tell', type: 'notify', to: 'owner', title: { en: title }, content: 'result' },
         ]),
         faces: ['chat'],
