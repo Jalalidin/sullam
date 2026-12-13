@@ -19,6 +19,7 @@ process.env.SULLAM_PACK_DIR = 'packs/starter';
 process.env.SULLAM_DEMO_FAST ??= '1';
 process.env.SULLAM_PUBLIC_URL = PUBLIC;
 process.env.SULLAM_EMBED_ORIGINS = EMBED;
+process.env.SULLAM_SETUP_CODE = 'origin-check-code'; // a public address: the first run asks for the code
 delete process.env.SULLAM_DESKTOP;
 delete process.env.SULLAM_LAUNCH_TOKEN;
 delete process.env.SULLAM_AUTH_MODE;
@@ -82,7 +83,7 @@ const userByEmail = (email: string) => get<any>('SELECT id FROM users WHERE lowe
 
 // ---- first run, and the cookie --------------------------------------------------------------------
 const admin: Jar = {};
-const SETUP = { kind: 'team', name: 'First Admin', email: 'admin@example.org', org: 'Example Org', password: 'Quiet-River-Lantern-42' };
+const SETUP = { kind: 'team', name: 'First Admin', email: 'admin@example.org', org: 'Example Org', password: 'Quiet-River-Lantern-42', code: 'origin-check-code' };
 {
   const away = await send({ host: HOST, origin: 'https://wiki.example.org', 'sec-fetch-site': 'same-site' }, {}, 'POST', '/api/setup', SETUP);
   const still = await page(null, 'GET', '/api/setup');
