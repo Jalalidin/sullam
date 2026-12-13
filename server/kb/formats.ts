@@ -29,40 +29,73 @@ const ACCENT: Record<string, string> = { acute: '\u0301', grave: '\u0300', circ:
 const attr = (tag: string, name: string) => tag.match(new RegExp(`\\s${name}\\s*=\\s*("([^"]*)"|'([^']*)')`, 'i'))?.slice(2, 4).find((v) => v != null) ?? null;
 
 // Zip bombs: a few megabytes that expand to gigabytes. Office files are zips, so every one is
-// measured by what it really expands to, stopping at the limit, before any part is read.
+// measured by what it really expands to, stopping at the limit, before any part is read. The XML a
+// reader holds whole has a lower limit of its own, so a few megabytes of zip cannot become gigabytes of
+// memory: measured with one-letter paragraphs, 60 MB of it takes the readers here 0.3 to 0.8 GB. A
+// worksheet is not held whole (it is read until there are enough rows), so it does not count.
 const MAX_PARTS = 10_000;
 const MAX_UNZIPPED = 300 * 1024 * 1024;
+/** The most XML an Office reader takes in. A long real document is a few megabytes of it. */
+export const MAX_XML = 64 * 1024 * 1024;
 const TOO_BIG = 'This file expands to far more than a normal document (over 300 MB unpacked), so it was not opened.';
+const TOO_MUCH_TEXT = 'This file expands to far more text than a normal document, so it was not opened.';
+const DAMAGED = 'The file is damaged or is not really in this format.';
+/** A zip that breaks a limit (rather than one that is damaged). */
+export class ZipLimitError extends Error {}
+export interface ZipLimits {
+  /** The most it may expand to in all. */
+  max?: number;
+  /** The most it may expand to in parts a reader holds whole as text (.xml, .rels). */
+  xmlMax?: number;
+  /** Which parts count toward `xmlMax`, when not every .xml and .rels part does. */
+  held?: (name: string) => boolean;
+  /** The most parts it may hold. */
+  parts?: number;
+  /** What to say when it expands to more than `max`. */
+  tooBig?: string;
+}
+const isXml = (name: string) => /\.(xml|rels)$/i.test(name);
 
-export async function zip(buf: Buffer) {
+/** Opens a zip once it is measured, with what it really expands to: in all, and in parts read as text. */
+export async function openZip(buf: Buffer, limits: ZipLimits = {}) {
+  const max = limits.max ?? MAX_UNZIPPED;
+  const xmlMax = limits.xmlMax ?? MAX_XML;
+  const tooBig = limits.tooBig ?? TOO_BIG;
+  const held = limits.held ?? isXml;
   let z: JSZip;
   try {
     z = await JSZip.loadAsync(buf);
   } catch {
-    throw new Error('The file is damaged or is not really in this format.');
+    throw new Error(DAMAGED);
   }
   const files = Object.values(z.files).filter((f) => !f.dir);
-  if (files.length > MAX_PARTS) throw new Error('This file has too many parts to be a normal document.');
+  if (files.length > (limits.parts ?? MAX_PARTS)) throw new ZipLimitError('This file has too many parts to be a normal document.');
   // What each part says it holds first (cheap), then what it really holds (the header can lie).
-  if (files.reduce((n, f) => n + (Number((f as any)._data?.uncompressedSize) || 0), 0) > MAX_UNZIPPED) throw new Error(TOO_BIG);
+  const said = (f: JSZip.JSZipObject) => Number((f as any)._data?.uncompressedSize) || 0;
+  if (files.reduce((n, f) => n + said(f), 0) > max) throw new ZipLimitError(tooBig);
+  if (files.filter((f) => held(f.name)).reduce((n, f) => n + said(f), 0) > xmlMax) throw new ZipLimitError(TOO_MUCH_TEXT);
   let total = 0;
+  let xml = 0;
   for (const f of files) {
+    const text = held(f.name);
     await new Promise<void>((resolve, reject) => {
       const s = (f as any).internalStream('uint8array'); // JSZip's own stream: it can stop part-way
       s.on('data', (d: Uint8Array) => {
         total += d.length;
-        if (total > MAX_UNZIPPED) {
+        if (text) xml += d.length;
+        if (total > max || xml > xmlMax) {
           s.pause();
-          reject(new Error(TOO_BIG));
+          reject(new ZipLimitError(total > max ? tooBig : TOO_MUCH_TEXT));
         }
       })
-        .on('error', (e: Error) => reject(new Error(/size mismatch|corrupted|invalid/i.test(e.message) ? 'The file is damaged or is not really in this format.' : e.message)))
+        .on('error', (e: Error) => reject(new Error(/size mismatch|corrupted|invalid/i.test(e.message) ? DAMAGED : e.message)))
         .on('end', () => resolve())
         .resume();
     });
   }
-  return z;
+  return { z, total, xml };
 }
+export const zip = async (buf: Buffer, limits: ZipLimits = {}) => (await openZip(buf, limits)).z;
 const read = async (z: JSZip, name: string) => (z.file(name) ? z.file(name)!.async('string') : null);
 
 /** Resolves a relationship target ("worksheets/sheet1.xml", "/xl/x.xml", "../notesSlides/n.xml") against the part's folder. */
@@ -110,8 +143,50 @@ function excelDate(serial: number, withTime: boolean) {
   return withTime && serial % 1 ? `${iso.slice(0, 10)} ${iso.slice(11, 16)}` : iso.slice(0, 10);
 }
 
+/**
+ * Hands each row of a worksheet to `each` as the part is unpacked, until `each` says it has enough, so a long
+ * sheet is never held whole: only the rows not yet handed on, and never one row larger than the text limit.
+ */
+async function eachRow(z: JSZip, part: string, each: (inner: string) => boolean) {
+  const f = z.file(part);
+  if (!f) return;
+  const ROW = /<row\b[^>]*>([\s\S]*?)<\/row>/g;
+  await new Promise<void>((resolve, reject) => {
+    let rest = '';
+    let done = false;
+    const s = (f as any).internalStream('string');
+    // What was already unpacked still arrives after a pause: it is let go.
+    const stop = (e?: Error) => {
+      done = true;
+      rest = '';
+      s.pause();
+      if (e) reject(e);
+      else resolve();
+    };
+    s.on('data', (d: string) => {
+      if (done) return;
+      const ends = (rest.slice(-5) + d).includes('</row>');
+      rest += d;
+      if (!ends) {
+        if (rest.length > MAX_XML) stop(new ZipLimitError(TOO_MUCH_TEXT));
+        return;
+      }
+      ROW.lastIndex = 0;
+      let used = 0;
+      for (let m = ROW.exec(rest); m; m = ROW.exec(rest)) {
+        used = ROW.lastIndex;
+        if (!each(m[1])) return stop();
+      }
+      rest = rest.slice(used);
+    })
+      .on('error', (e: Error) => reject(e))
+      .on('end', () => resolve())
+      .resume();
+  });
+}
+
 export async function extractXlsx(buf: Buffer, maxRows = 5000): Promise<Sheet[]> {
-  const z = await zip(buf);
+  const z = await zip(buf, { held: (name) => isXml(name) && !/^xl\/worksheets\//i.test(name) });
   const wb = await read(z, 'xl/workbook.xml');
   if (!wb) throw new Error('This is not an Excel workbook (.xlsx).');
   const shared: string[] = [];
@@ -137,13 +212,10 @@ export async function extractXlsx(buf: Buffer, maxRows = 5000): Promise<Sheet[]>
     const rid = attr(m[0], 'r:id');
     if (attr(m[0], 'state') === 'hidden' || attr(m[0], 'state') === 'veryHidden') continue;
     const part = (rid && relMap.get(rid)?.target) || `xl/worksheets/sheet${sheets.length + 1}.xml`;
-    const xml = await read(z, part);
-    if (!xml) continue;
     const rows: string[][] = [];
-    for (const r of xml.matchAll(/<row\b[^>]*>([\s\S]*?)<\/row>/g)) {
-      if (rows.length >= maxRows) break;
+    await eachRow(z, part, (inner) => {
       const row: string[] = [];
-      for (const c of r[1].matchAll(/<c\b([^>]*?)(?:\/>|>([\s\S]*?)<\/c>)/g)) {
+      for (const c of inner.matchAll(/<c\b([^>]*?)(?:\/>|>([\s\S]*?)<\/c>)/g)) {
         const head = `<c${c[1]}>`;
         const ref = attr(head, 'r');
         const type = attr(head, 't');
@@ -165,7 +237,8 @@ export async function extractXlsx(buf: Buffer, maxRows = 5000): Promise<Sheet[]>
         row[i] = val;
       }
       if (row.some((x) => x.trim())) rows.push(row);
-    }
+      return rows.length < maxRows;
+    });
     if (rows.length) sheets.push({ name, rows });
   }
   if (!sheets.length) throw new Error('The workbook has no visible sheets with data.');
@@ -253,6 +326,55 @@ export async function extractOdt(buf: Buffer): Promise<string> {
     .replace(/<\/table:table-row>/g, '\n')
     .replace(/<[^>]+>/g, '');
   return tidy(decodeEntities(md));
+}
+
+// ---- Word, too long for the converter ------------------------------------------------------------
+
+/**
+ * The text of a Word file read paragraph by paragraph, for one too long for the converter (kb/ingest.ts
+ * parseDocx): headings, list items, paragraphs and table rows as Markdown. It holds the document's XML and
+ * the text, a small multiple of the file, where the converter builds the whole document many times over.
+ */
+export async function extractDocx(z: JSZip): Promise<string> {
+  const main = [...(await rels(z, '_rels/.rels', '')).values()].find((r) => /\/officeDocument$/.test(r.type))?.target || 'word/document.xml';
+  const xml = await read(z, main);
+  if (xml == null) throw new Error('This is not a Word file (.docx).');
+  const dir = main.replace(/[^/]*$/, '');
+  const stylesPart = [...(await rels(z, `${dir}_rels/${main.slice(dir.length)}.rels`, dir)).values()].find((r) => /\/styles$/.test(r.type))?.target;
+  // A heading is known by its style's name ("heading 2", "Title"): its id differs from one language of Word to another.
+  const levels = new Map<string, number>();
+  for (const m of ((stylesPart && (await read(z, stylesPart))) || '').matchAll(/<w:style\b[^>]*>[\s\S]*?<\/w:style>/g)) {
+    const id = attr(m[0].slice(0, m[0].indexOf('>') + 1), 'w:styleId');
+    const name = (attr(m[0].match(/<w:name\b[^>]*>/)?.[0] || '', 'w:val') || '').toLowerCase();
+    const level = name === 'title' ? 1 : Number(name.match(/^heading ([1-9])$/)?.[1]);
+    if (id && level) levels.set(id, Math.min(6, level));
+  }
+  const levelOf = (style: string | null) => (style ? levels.get(style) ?? (Number(style.match(/^heading([1-9])$/i)?.[1]) || 0) : 0);
+  const out: string[] = [];
+  let row: string[] | null = null;
+  for (const m of xml.matchAll(/<w:p\b([^>]*?)(?:\/>|>([\s\S]*?)<\/w:p>)|<w:tr\b[^>]*>|<\/w:tr>/g)) {
+    if (m[0].startsWith('<w:tr')) {
+      row = [];
+      continue;
+    }
+    if (m[0] === '</w:tr>') {
+      if (row?.some(Boolean)) out.push(row.join(' | '));
+      row = null;
+      continue;
+    }
+    const p = m[2] || '';
+    let text = '';
+    for (const r of p.matchAll(/<w:t(?:\s[^>]*)?>([^<]*)<\/w:t>|<w:tab\/>|<w:br\b[^>]*\/>/g)) text += r[1] != null ? r[1] : r[0].startsWith('<w:tab') ? '\t' : '\n';
+    text = decodeEntities(text).trim();
+    if (row) {
+      row.push(text);
+      continue;
+    }
+    if (!text) continue;
+    const level = levelOf(attr(p.match(/<w:pStyle\b[^>]*>/)?.[0] || '', 'w:val'));
+    out.push(level ? `${'#'.repeat(level)} ${text.replace(/\s+/g, ' ')}` : /<w:numPr\b/.test(p) ? `- ${text}` : text);
+  }
+  return tidy(out.join('\n\n'));
 }
 
 // ---- RTF ------------------------------------------------------------------------------------
