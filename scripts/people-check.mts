@@ -313,6 +313,97 @@ const has = (u: { id: string }) => ({
   }
 }
 
+// ---- a person who left: nothing goes on in their name, and nothing waits for them ----------------------
+{
+  const E = await import('../server/routines/engine.ts');
+  const { approverIds } = await import('../server/routines/approval.ts');
+  const { disablePerson } = await import('../server/admin/access.ts');
+  const { listening, startPoller } = await import('../server/resident/telegram.ts');
+  const { submit } = await import('../server/resident/router.ts');
+  const deskOwner = Rt.deskMap().licensing?.owner;
+  check('the demonstration\'s licensing desk has an owner to hand work to', !!deskOwner && deskOwner !== 'u_nobody', deskOwner);
+  const flow = (owner: string, name: string, steps: any[], trigger: any = { type: 'manual' }, status = 'live') =>
+    Rt.insertRoutine({ id: uid('rt_'), name: { en: name, ar: name }, desk_id: 'licensing', owner, status, trigger, check: [], steps, faces: [], source: 'user', published_by: owner, published_at: now() } as any);
+  const signoff = (approvers: string[]) => [{ type: 'approval', approvers }];
+  const tellOthers = [{ type: 'notify', to: 'role:director', title: { en: 'Update' }, content: 'Done.' }]; // needs the right to publish
+  const notes = (u: string, like: string) => count('SELECT COUNT(*) AS n FROM notifications WHERE user_id = ? AND title LIKE ?', u, like);
+
+  // Before: a person with the right to publish, a waiting run of theirs, and a sign-off of someone else's that waits for them.
+  const p = person('Hamdan Example');
+  const own = flow(p.id, 'Permit reminder', signoff(['owner']));
+  const timed = flow(p.id, 'Nightly digest', [], { type: 'schedule', cron: '0 3 * * *' });
+  const theirs = (await (await E.startRun(own, { trigger: { type: 'manual' }, mode: 'live' })).done) as any;
+  check('their own run waits for their sign-off', theirs.status === 'waiting', theirs.status);
+  const other = flow(deskOwner!, 'Fee check', signoff([p.id]));
+  const asked = (await (await E.startRun(other, { trigger: { type: 'manual' }, mode: 'live' })).done) as any;
+  check('another workflow waits for their sign-off', asked.status === 'waiting', asked.status);
+  const told = notes(deskOwner!, 'Workflow paused:%');
+
+  removePerson(p, admin);
+  const stopped = Rt.getRun(theirs.id)!;
+  check('removing them stops their waiting run, saying why', stopped.status === 'stopped' && /no longer has access/.test(stopped.error?.en || '') && /لم يعد لدى/.test(stopped.error?.ar || ''), { status: stopped.status, error: stopped.error });
+  const passed = Rt.getRun(asked.id)!;
+  const st = (passed.steps[0] as any)?.data;
+  check('…passes the sign-off that waited for them to the workflow\'s owner, who is told', passed.status === 'waiting' && (st?.escalated?.to || []).includes(deskOwner) && notes(deskOwner!, '%Fee check%') > 0, st?.escalated);
+  const moved = all<any>("SELECT summary, data_json FROM ledger WHERE action = 'routine.signoff_escalated' AND subject = ?", other.id).filter((l) => JSON.parse(l.data_json || '{}').runId === asked.id);
+  check('…which the record says', moved.length === 1 && /who left; passed to/.test(moved[0].summary), moved.map((l) => l.summary));
+  check('…pauses their workflows and tells the desk\'s owner', Rt.getRoutine(own.id)?.status === 'paused' && Rt.getRoutine(timed.id)?.status === 'paused' && notes(deskOwner!, 'Workflow paused:%') === told + 2);
+  const line = all<any>("SELECT summary FROM ledger WHERE action = 'identity.user.removed' AND subject = ?", p.id)[0]?.summary || '';
+  check('…in one line of the record', /2 live workflows paused/.test(line) && /1 waiting run stopped/.test(line) && /1 sign-off passed on/.test(line), line);
+  const answer = await E.decide(asked.id, getUserById(deskOwner!)!, 'approve').catch((e: Error) => e);
+  check('the person it was passed to can answer it', !(answer instanceof Error) && (answer as any).status === 'done', answer instanceof Error ? answer.message : (answer as any).status);
+
+  // A path that forgot to pause: a run started anyway does not act in their name.
+  const slot = await E.runSchedule(Rt.getRoutine(timed.id)!);
+  check('a scheduled slot of theirs is skipped, saying why', slot.length === 1 && slot[0].status === 'skipped' && /no longer has access/.test(slot[0].error?.en || ''), slot.map((r: any) => [r.status, r.error?.en]));
+  const again = (await (await E.startRun(Rt.getRoutine(own.id)!, { trigger: { type: 'webhook' }, mode: 'live' })).done) as any;
+  check('…and so is a web call', again.status === 'skipped', again.status);
+  check('nobody who left is asked to sign off', approverIds([p.id], { owner: deskOwner!, desk_id: 'licensing' }, null).length === 0);
+  check('…and "the owner" of a workflow whose owner left is the desk\'s owner', approverIds(['owner'], { owner: p.id, desk_id: 'licensing' }, null).join() === deskOwner);
+
+  // Switched off is the same; losing the right to publish stops runs too.
+  const q = person('Shamsa Example');
+  const qFlow = flow(q.id, 'Daily list', []);
+  disablePerson(q, admin);
+  const off = (await (await E.startRun(qFlow, { trigger: { type: 'manual' }, mode: 'live' })).done) as any;
+  check('a switched-off owner\'s run is skipped', off.status === 'skipped' && Rt.getRoutine(qFlow.id)?.status === 'paused', off.status);
+  const r2 = person('Obaid Example');
+  const rFlow = flow(r2.id, 'Weekly list', tellOthers);
+  run("UPDATE users SET roles_json = '[\"staff\"]' WHERE id = ?", r2.id);
+  const lowered = (await (await E.startRun(rFlow, { trigger: { type: 'manual' }, mode: 'live' })).done) as any;
+  check('an owner who no longer holds the right to publish: their run is skipped, saying why', lowered.status === 'skipped' && /right to publish/.test(lowered.error?.en || ''), lowered.error);
+  // A task of their own, set up from a chat (ask Sullam, tell me), needs no right to publish and keeps running.
+  const own2 = flow(r2.id, 'My morning brief', [{ type: 'run_agent', prompt: 'Brief me.', output: 'result' }, { type: 'notify', to: 'owner', title: { en: 'Brief' }, content: 'result' }]);
+  const gate = E.ownerGone(Rt.getRoutine(own2.id)!);
+  check('…but a task of their own from a chat is not held back', gate === null, gate);
+
+  // Taking away the right to publish, from Admin → People, pauses what they published.
+  const s3 = person('Mahra Example');
+  const sFlow = flow(s3.id, 'Monthly list', tellOthers);
+  const keep = flow(s3.id, 'Kept draft', [], { type: 'manual' }, 'draft');
+  const toldBefore = notes(deskOwner!, 'Workflow paused:%');
+  const demote = await raw('u_aisha', 'PATCH', `/api/admin/users/${s3.id}`, { roles: ['officer'] });
+  const said = all<any>("SELECT summary FROM ledger WHERE action = 'identity.user.updated' AND subject = ?", s3.id)[0]?.summary || '';
+  check('losing the right to publish pauses their live workflows, says so and tells the desk\'s owner', demote.status === 200 && Rt.getRoutine(sFlow.id)?.status === 'paused' && Rt.getRoutine(keep.id)?.status === 'draft' && /live workflow was paused \(“Monthly list”\)/.test(said) && notes(deskOwner!, 'Workflow paused:%') === toldBefore + 1, { status: demote.status, said });
+  const r4 = person('Saeed Example');
+  const kept = flow(r4.id, 'Still live', tellOthers);
+  const same = await raw('u_aisha', 'PATCH', `/api/admin/users/${r4.id}`, { roles: ['desk_owner', 'officer'] });
+  check('…and keeping it leaves them live', same.status === 200 && Rt.getRoutine(kept.id)?.status === 'live', same.status);
+  const s5 = person('Latifa Example');
+  const task = flow(s5.id, 'My daily list', [{ type: 'run_agent', prompt: 'List what is due.', output: 'result' }, { type: 'notify', to: 'owner', title: { en: 'Due' }, content: 'result' }]);
+  const desk = flow(s5.id, 'Desk follow-up', tellOthers);
+  await raw('u_aisha', 'PATCH', `/api/admin/users/${s5.id}`, { roles: ['officer'] });
+  check('…and a task of their own from a chat keeps running', Rt.getRoutine(task.id)?.status === 'live' && Rt.getRoutine(desk.id)?.status === 'paused');
+
+  // Their phone link and Sullam's own work for them.
+  setSetting(`resident.telegram.${p.id}`, { token: seal('123:made-up'), bot: { id: 1, username: 'example_bot' }, chatId: 555, connectedAt: now() });
+  startPoller(p.id);
+  check('their Telegram bot is not listened to, even with a link a path forgot to clear', !listening(p.id));
+  setSetting(`resident.telegram.${p.id}`, null);
+  const ticket = submit({ userId: p.id, source: 'goal' as any, why: 'Weekdays at 07:30', title: 'Summary', brief: 'Summarise what is new.' });
+  check('nothing of Sullam\'s own work starts for them', 'skipped' in ticket, ticket);
+}
+
 // The page still works for everyone else.
 {
   await login('u_noura');

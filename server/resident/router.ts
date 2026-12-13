@@ -1,7 +1,7 @@
 // The router: every input (a goal's schedule, a watcher, a message from the phone, "Run now") becomes a
 // ticket here, and only here. It does no work itself. It checks the switches, freezes the mandate, keeps
 // at most CAP tickets working per person, and hands each one to a worker.
-import { getUserById } from '../auth.ts';
+import { getActiveUser } from '../auth.ts';
 import { ownBlocked } from '../usage/store.ts';
 import { getInitiative } from '../initiative.ts';
 import { stopActive } from '../proactive/guard.ts';
@@ -59,7 +59,8 @@ export interface Submit {
 export type Submitted = { ticket: TicketRow } | { skipped: Bi };
 
 export function submit(s: Submit): Submitted {
-  if (!getUserById(s.userId)) return { skipped: { en: 'Unknown person', ar: 'شخص غير معروف' } };
+  // Nothing starts for someone who left (removed or switched off).
+  if (!getActiveUser(s.userId)) return { skipped: { en: 'Unknown person, or no longer here', ar: 'شخص غير معروف أو لم يعد هنا' } };
   const closed = gate(s.userId, s.source);
   if (closed) return { skipped: closed };
   const g = s.goal;
