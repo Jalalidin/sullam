@@ -47,6 +47,10 @@ export interface Approval {
   canTakeOver?: boolean;
   /** The card may offer "Always allow" (a tool such as run_code, asked of the person whose work it is). */
   remember?: boolean;
+  /** "Also allow similar actions in this job" may be offered: never for a send or anything that reaches outside (round 19). */
+  similar?: boolean;
+  /** A step only the person may do (paying): no Approve, only "I'll do it myself" or Decline (round 19). */
+  personDoes?: string | null;
   /** "Always allow" can cover only the place this action touches: "in Documents/Reports", "on u.ae". */
   place?: { en: string; ar: string } | null;
   created_at: string;
@@ -56,6 +60,10 @@ export interface Approval {
   draft?: { to: string | null; subject?: string | null; subject_ar?: string | null; body: string; body_ar?: string | null; editable: ('subject' | 'subject_ar' | 'body' | 'body_ar')[] } | null;
   /** The fields the approver changed. */
   edited?: Partial<Record<'subject' | 'subject_ar' | 'body' | 'body_ar', string>> | null;
+  /** Why now, what the work read before it, and what held it for the person (round 19). */
+  why?: { now?: { en: string; ar: string } | null; items?: string[]; read?: string[]; found?: { en: string; ar: string } | null; offLimits?: string | null } | null;
+  /** Whether the step can be put back once done. */
+  undo?: 'yes' | 'partly' | 'no' | null;
 }
 
 export interface Question {

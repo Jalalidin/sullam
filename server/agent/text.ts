@@ -7,6 +7,16 @@
 const isHigh = (c: number) => c >= 0xd800 && c <= 0xdbff;
 const isLow = (c: number) => c >= 0xdc00 && c <= 0xdfff;
 
+/**
+ * Stored text as it goes into the model's instructions (a note, a brief, an agent's name, instructions or
+ * journal, a desk's rule): plain text that cannot open or close a section of them. The "<" of anything that
+ * reads as a tag becomes "‹", and a role word at the start of a line ("system:", "assistant:") is quoted.
+ * Applied where the text is read, so notes saved before read the same way and what the person sees is theirs.
+ */
+export function plainForPrompt(s: string): string {
+  return s.replace(/<(?=\s*\/?\s*[\p{L}_!?])/gu, '‹').replace(/^([ \t]*)(system|assistant|developer|user|human|tool)([ \t]*):/gimu, '$1"$2"$3:');
+}
+
 /** The first n units of s, one fewer where the cut would split a character in two. */
 export function cutText(s: string, n: number) {
   if (s.length <= n) return s;

@@ -573,6 +573,11 @@ export function ApprovalCard({ a, onDone }: { a: Approval; onDone?: () => void }
   // In a personal workspace the reason is plain; a team keeps the policy's own words for its record.
   // A tool's own reason, given in both languages (why this step in particular), is shown to both.
   const why = a.reason_ar ? t(a.reason, a.reason_ar) : personal ? personalReason(a.risk, t, a.tool) : a.reason;
+  // Under the plain reason, the specific one when it says more (round 19): it was hidden in a personal workspace.
+  const specific = !a.reason_ar && personal && a.reason && a.reason !== why ? a.reason : '';
+  const undo = a.undo === 'no' ? t('Cannot be undone', 'لا يمكن التراجع عنه') : a.undo === 'partly' ? t('Can be partly undone', 'يمكن التراجع عن جزء منه') : a.undo === 'yes' ? t('You can put it back', 'يمكنك إرجاعه') : '';
+  const now = a.why?.now ? t(a.why.now.en, a.why.now.ar) : '';
+  const read = a.why?.read?.length ? a.why.read.slice(0, 4).join(t(', ', '، ')) + (a.why.read.length > 4 ? t(` and ${a.why.read.length - 4} more`, ` و${a.why.read.length - 4} غيرها`) : '') : '';
   return (
     <div className={cx('ag-card ag-approval', pending && 'pending', tone)}>
       <div className="ag-card-head">
@@ -580,10 +585,40 @@ export function ApprovalCard({ a, onDone }: { a: Approval; onDone?: () => void }
         <b className="grow">{label}</b>
         <Badge tone={a.risk === 'external' ? 'danger' : 'outline'}>{riskLabel(a.risk, t, a.tool, personal)}</Badge>
       </div>
-      {/* One sentence: what will happen if this is approved. */}
+      {/* One sentence: what will happen if this is approved, and whether it can be undone. */}
       <div className="ag-preview" dir="auto">
         {sentence}
+        {undo && (
+          <span className={cx('tiny', a.undo === 'no' ? 'ag-undo-no' : 'muted')}>
+            {' · '}
+            {undo}
+          </span>
+        )}
       </div>
+      {/* Why this is asked now, and what the work read before it (round 19). */}
+      {(now || read) && (
+        <div className="ag-context tiny muted col gap-4">
+          {now && (
+            <span dir="auto">
+              <b>{t('Why now', 'لماذا الآن')}:</b> {now}
+            </span>
+          )}
+          {now && !!a.why?.items?.length && (
+            <ul className="col gap-4">
+              {a.why.items.map((x, i) => (
+                <li key={i} dir="auto">
+                  {x}
+                </li>
+              ))}
+            </ul>
+          )}
+          {read && (
+            <span dir="auto">
+              <b>{t('After reading', 'بعد قراءة')}:</b> {read}
+            </span>
+          )}
+        </div>
+      )}
       {pending && a.lapses_at && (
         <div className="ag-lapse tiny muted">
           <Icon name="hourglass" size={12} />
@@ -620,6 +655,11 @@ export function ApprovalCard({ a, onDone }: { a: Approval; onDone?: () => void }
       )}
       <div className="ag-why tiny muted">
         <span dir="auto">{why}</span>
+        {specific && (
+          <span className="ag-why-specific" dir="auto">
+            {specific}
+          </span>
+        )}
         {hasArgs && !flat && (
           <button type="button" className="ag-link" onClick={() => setDetails(!details)} aria-expanded={details}>
             <Icon name="braces" size={12} /> {details ? t('Hide details', 'إخفاء التفاصيل') : t('Show details', 'عرض التفاصيل')}
@@ -663,37 +703,44 @@ export function ApprovalCard({ a, onDone }: { a: Approval; onDone?: () => void }
                 {t('Edit first', 'عدّل أولًا')}
               </button>
             )}
-            {a.place && !onPhone() && !edit.editing && (
+            {a.place && !a.personDoes && !onPhone() && !edit.editing && (
               <button type="button" className="btn sm" disabled={!!busy} onClick={() => decide('approve', 'place')} title={t(`Do not ask again for this ${a.place.en}. Anywhere else Sullam still asks.`, `لا تسأل مجددًا عن هذا ${a.place.ar}. ويسأل سُلّم في أي مكان آخر.`)}>
                 {busy === 'always' ? <Spinner /> : <Icon name="check-check" />}
                 {t(`Always allow ${a.place.en}`, `اسمح دائمًا ${a.place.ar}`)}
               </button>
             )}
-            {a.remember && !a.place && !onPhone() && !edit.editing && (
+            {a.remember && !a.place && !a.personDoes && !onPhone() && !edit.editing && (
               <button type="button" className="btn sm" disabled={!!busy} onClick={() => decide('approve', true)} title={a.tool === 'run_code' ? t('Do not ask again before running code. You can change this in Settings → Permissions.', 'لا تسأل مجددًا قبل تشغيل الشيفرة. يمكنك تغيير ذلك من الإعدادات ← الأذونات.') : /^(write|move|save)_file$/.test(a.tool) ? t('Do not ask again before changing files in folders you shared. You can change this in Settings → Permissions.', 'لا تسأل مجددًا قبل تغيير الملفات في المجلدات التي شاركتها. يمكنك تغيير ذلك من الإعدادات ← الأذونات.') : t('Do not ask again before this tool. You can change this in Settings → Permissions.', 'لا تسأل مجددًا قبل هذه الأداة. يمكنك تغيير ذلك من الإعدادات ← الأذونات.')}>
                 {busy === 'always' ? <Spinner /> : <Icon name="check-check" />}
                 {t('Always allow this', 'اسمح بهذا دائمًا')}
               </button>
             )}
             {a.canTakeOver && !edit.editing && (
-              <button type="button" className="btn sm" disabled={!!busy} onClick={() => decide('takeover')} title={t('Sullam’s browser window opens for you to do this step yourself. Sullam does not see what you type.', 'تُفتح لك نافذة متصفح سُلّم لتنفّذ هذه الخطوة بنفسك، ولا يرى سُلّم ما تكتبه.')}>
+              <button type="button" className={a.personDoes ? 'btn sm primary' : 'btn sm'} disabled={!!busy} onClick={() => decide('takeover')} title={t('Sullam’s browser window opens for you to do this step yourself. Sullam does not see what you type.', 'تُفتح لك نافذة متصفح سُلّم لتنفّذ هذه الخطوة بنفسك، ولا يرى سُلّم ما تكتبه.')}>
                 {busy === 'takeover' ? <Spinner /> : <Icon name="hand" />}
                 {t('I’ll do it myself', 'سأفعلها بنفسي')}
               </button>
             )}
-            <button type="button" className="btn sm primary" disabled={!!busy || edit.empty} onClick={() => decide('approve')}>
-              {busy === 'approve' ? <Spinner /> : <Icon name="check" />}
-              {edit.changed ? t('Approve edited version', 'اعتماد النسخة المعدّلة') : (a.remember || a.place) && !onPhone() ? t('Allow once', 'السماح مرة واحدة') : t('Approve', 'موافقة')}
-            </button>
+            {/* Paying is the person's own click (round 19): there is no Approve, only "I'll do it myself" or Decline. */}
+            {!a.personDoes && (
+              <button type="button" className="btn sm primary" disabled={!!busy || edit.empty} onClick={() => decide('approve')}>
+                {busy === 'approve' ? <Spinner /> : <Icon name="check" />}
+                {edit.changed ? t('Approve edited version', 'اعتماد النسخة المعدّلة') : (a.remember || a.place) && !onPhone() ? t('Allow once', 'السماح مرة واحدة') : t('Approve', 'موافقة')}
+              </button>
+            )}
           </div>
           {/* What the yes covers, said plainly. */}
           <div className="ag-scope tiny">
             <span className="muted">
               <Icon name="shield-check" size={12} />
-              {similar ? t('This approval also covers similar actions in this job.', 'تشمل هذه الموافقة الإجراءات المماثلة في هذه المهمة أيضًا.') : t('This approval covers only what is shown here.', 'تشمل هذه الموافقة ما يظهر هنا فقط.')}
+              {a.personDoes
+                ? t('This last step is yours. Sullam never presses it, even with your OK.', 'هذه الخطوة الأخيرة لك. لا يضغطها سُلّم أبدًا، حتى بموافقتك.')
+                : similar
+                  ? t('This approval also covers similar actions in this job.', 'تشمل هذه الموافقة الإجراءات المماثلة في هذه المهمة أيضًا.')
+                  : t('This approval covers only what is shown here.', 'تشمل هذه الموافقة ما يظهر هنا فقط.')}
             </span>
-            {/* Adding or changing an agent is asked each time: one yes never covers the next one. */}
-            {!EACH_TIME.has(a.tool) && (
+            {/* Adding or changing an agent, and every send or step that reaches outside, is asked each time: one yes never covers the next one. */}
+            {a.similar !== false && !a.personDoes && !EACH_TIME.has(a.tool) && (
               <label className="check">
                 <input type="checkbox" checked={similar} onChange={(e) => setSimilar(e.target.checked)} />
                 {t('Also allow similar actions in this job', 'السماح أيضًا بالإجراءات المماثلة في هذه المهمة')}

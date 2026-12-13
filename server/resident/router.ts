@@ -43,6 +43,8 @@ export interface Submit {
   why: string;
   goal?: GoalRow;
   found?: string;
+  /** What a watch's items add to the mandate: which items, and the level sorting gave them. */
+  extra?: Pick<Mandate, 'events' | 'level' | 'night'>;
   /** A one-off ticket with no goal (from the phone): what to do. */
   title?: string;
   brief?: string;
@@ -96,6 +98,9 @@ function mandateFor(s: Submit): Mandate {
     title: (g?.title || s.title || s.brief || '').trim().slice(0, 120) || 'Agent work',
     why: s.why,
     ...(s.found ? { found: s.found } : {}),
+    ...(s.extra?.events?.length ? { events: s.extra.events } : {}),
+    ...(s.extra?.level ? { level: s.extra.level } : {}),
+    ...(s.extra?.night ? { night: true } : {}),
     rung,
     tools,
     // A part of long work is asked to stop at LONG_PART_MINUTES and stopped a few minutes after.

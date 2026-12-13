@@ -16,7 +16,7 @@ import type { Citation } from '../agent/tools.ts';
 import { fetchLink, extFor, LinkError } from './fetchLink.ts';
 import * as A from './store.ts';
 import { getJob, getThread, threadClass } from '../agent/store.ts';
-import { asClass, className, highestClass } from '../agent/clearance.ts';
+import { asClass, className, highestClass, ownCleared } from '../agent/clearance.ts';
 import { registerMigration } from '../db.ts';
 import { noteThreadViewed, threadAccess } from '../agent/threadAccess.ts';
 
@@ -347,7 +347,8 @@ export function addLibrary(u: User, docId: string) {
 export function attachmentFor(u: User, id: string, opts: { read?: boolean } = {}) {
   const a = A.getAttachment(id);
   if (!a) return undefined;
-  if (a.user_id === u.id) return a;
+  // The person's own file, while their clearance as it is now covers its class (a file a Secret answer made).
+  if (a.user_id === u.id) return ownCleared(u, a.classification) ? a : undefined;
   const t = a.thread_id ? getThread(a.thread_id) : undefined;
   if (!t || threadAccess(u, t) !== 'view' || classRank(a.classification || 'internal') > classRank(u.clearance)) return undefined;
   // Changing or removing it is the owner's alone (those routes say so); only a reading is written down.

@@ -1,10 +1,12 @@
 // Tools every job has: keep a visible plan, ask the person a question, and open any record by
 // its reference without knowing which module it lives in.
+import { outsideHead } from './outside.ts';
 import { registerTool } from './tools.ts';
 import { askPerson, setPlan } from './harness.ts';
 import { canSee } from '../policy.ts';
 import { classRank, type DataClass } from '../config.ts';
 import { importedFrom, importedSpeaker, searchMessages, threadDataClasses } from './store.ts';
+import { ownLocked } from './threadAccess.ts';
 import { chatsReadOutside, importLabel } from './outside.ts';
 import { getRecord } from '../records.ts';
 import { holdsOutsideText } from '../modules/manifest.ts';
@@ -68,7 +70,8 @@ export function registerCoreTools() {
     handler: async (args, ctx) => {
       const q = String(args?.query || '').trim();
       if (!q) return { content: 'Give a few words to look for.', isError: true };
-      const hits = searchMessages(ctx.user.id, q, { limit: 6, exceptThread: ctx.threadId });
+      // Not from a conversation that holds more than the person's clearance now covers.
+      const hits = searchMessages(ctx.user.id, q, { limit: 6, exceptThread: ctx.threadId }).filter((h) => !ownLocked(ctx.user, h.thread_id));
       if (!hits.length) return { content: `No earlier conversation mentions “${q}”.`, summary: 'Nothing found', data: { summary: { en: 'Nothing found', ar: 'لم يُعثر على شيء' }, chats: [] } };
       // What was found is as sensitive as the conversations it came from.
       let top: DataClass | null = null;
@@ -85,7 +88,7 @@ export function registerCoreTools() {
       const count = hits.length === 1 ? '1 conversation' : `${hits.length} conversations`;
       const imported = hits.find((h) => h.imported_from)?.imported_from;
       return {
-        content: `${count} found. Excerpts are short; read one in full with read_chat and its id; cite the conversation as [n].\n${lines.join('\n')}`,
+        content: `${outsideHead('earlier conversations')}\n${count} found. Excerpts are short; read one in full with read_chat and its id; cite the conversation as [n].\n${lines.join('\n')}`,
         summary: count,
         data: { summary: { en: count, ar: hits.length === 1 ? 'محادثة واحدة' : `${hits.length} محادثات` }, chats: hits.map((h) => ({ id: h.thread_id, title: h.title })), ...(imported ? { imported } : {}) },
       };
@@ -173,7 +176,7 @@ export function registerCoreTools() {
       const sub = e ? subtitleOf(e, r, 'en') : '';
       const head = `[${n}] ${r.title}${sub ? ` · ${sub}` : ''} (${e?.label.en || r.entity}, ${m?.name.en || r.module})`;
       return {
-        content: `${head}\nid: ${r.id}\n${body}`,
+        content: `${outsideHead('a record')}\n${head}\nid: ${r.id}\n${body}`,
         summary: `Opened ${r.title}${sub ? ` · ${sub}` : ''}`,
         data: { found: true, id: r.id, module: r.module, entity: r.entity, summary: { en: `Opened ${r.title}`, ar: `فُتح ${r.title}` } },
       };

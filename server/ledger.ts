@@ -1,7 +1,7 @@
 // Append-only, hash-chained audit log. Each entry hashes the previous hash plus its own
 // canonical content, so any edit or deletion breaks verification from that point on.
 import crypto from 'node:crypto';
-import { all, get, run, now, J, hydrate, getSetting, setSetting } from './db.ts';
+import { all, get, run, now, J, hydrate, getSetting, setSetting, writeTx } from './db.ts';
 import { publish } from './events.ts';
 
 export interface LedgerInput {
@@ -24,27 +24,32 @@ function hashOf(prev: string, e: { at: string; actor: string; actorType: string;
 }
 
 export function record(e: LedgerInput) {
-  const last = get<{ hash: string }>('SELECT hash FROM ledger ORDER BY seq DESC LIMIT 1');
-  const prev = last?.hash || GENESIS;
   const at = e.at ? new Date(e.at).toISOString() : now();
   const data = J(e.data ?? {});
   const subject = e.subject || '';
-  const hash = hashOf(prev, { at, actor: e.actor, actorType: e.actorType, action: e.action, subject, summary: e.summary, data });
-  const res = run(
-    'INSERT INTO ledger (at, actor, actor_type, action, subject, desk_id, job_id, summary, data_json, prev_hash, hash) VALUES (?,?,?,?,?,?,?,?,?,?,?)',
-    at,
-    e.actor,
-    e.actorType,
-    e.action,
-    subject,
-    e.deskId || null,
-    e.jobId || null,
-    e.summary,
-    data,
-    prev,
-    hash,
-  );
-  const entry = { seq: Number(res.lastInsertRowid), at, ...e, hash, prev_hash: prev };
+  // Reading the newest line and adding the next is one step under the write lock: another process writing this file
+  // (the server's command line beside a running Sullam) can never follow the same line and fork the chain (#467).
+  const { seq, prev, hash } = writeTx(() => {
+    const last = get<{ hash: string }>('SELECT hash FROM ledger ORDER BY seq DESC LIMIT 1');
+    const prev = last?.hash || GENESIS;
+    const hash = hashOf(prev, { at, actor: e.actor, actorType: e.actorType, action: e.action, subject, summary: e.summary, data });
+    const res = run(
+      'INSERT INTO ledger (at, actor, actor_type, action, subject, desk_id, job_id, summary, data_json, prev_hash, hash) VALUES (?,?,?,?,?,?,?,?,?,?,?)',
+      at,
+      e.actor,
+      e.actorType,
+      e.action,
+      subject,
+      e.deskId || null,
+      e.jobId || null,
+      e.summary,
+      data,
+      prev,
+      hash,
+    );
+    return { seq: Number(res.lastInsertRowid), prev, hash };
+  });
+  const entry = { seq, at, ...e, hash, prev_hash: prev };
   // Full entries go only to ledger readers; everyone else learns that something was appended.
   publish('ledger', 'ledger.appended', entry);
   publish('global', 'ledger.appended', { seq: entry.seq, action: entry.action, at });

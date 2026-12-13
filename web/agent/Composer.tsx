@@ -1144,7 +1144,8 @@ function useTray(thread: () => string | null) {
         /* not JSON */
       }
       if (xhr.status < 300 && d?.attachment) patch(key, { state: 'ready', a: d.attachment as AttachmentBrief });
-      else fail(d?.error || xhr.statusText || t('The upload failed.', 'تعذّر الرفع.'));
+      // The server's own words, in Arabic too when it gave them (a file over the limit, say).
+      else fail(d?.error ? errorText(new ApiError(d.error, xhr.status, d)) : xhr.statusText || t('The upload failed.', 'تعذّر الرفع.'));
     };
     xhr.onerror = () => {
       xhrs.current.delete(key);

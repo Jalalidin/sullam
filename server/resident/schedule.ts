@@ -3,12 +3,33 @@
 import { Cron } from 'croner';
 import * as R from './store.ts';
 import { scheduled } from './router.ts';
-import { cronOf, TIME_ZONE } from './when.ts';
+import { cronOf, refreshTimeZone, TIME_ZONE } from './when.ts';
 
 const clocks = new Map<string, { cron: Cron; pattern: string }>();
+const ZONE_EVERY = 5 * 60_000;
+let zoneTimer: NodeJS.Timeout | null = null;
+
+/** The computer moved to another time zone: every clock is made again in the new one. */
+export function checkZone() {
+  if (!refreshTimeZone()) return false;
+  for (const c of clocks.values()) c.cron.stop();
+  clocks.clear();
+  syncSchedules();
+  return true;
+}
 
 /** Adds, changes and removes clocks so there is exactly one for each goal that is on and runs on a schedule. */
 export function syncSchedules() {
+  if (!zoneTimer) {
+    zoneTimer = setInterval(() => {
+      try {
+        checkZone();
+      } catch (e) {
+        console.warn('[agent] time zone', (e as Error).message);
+      }
+    }, ZONE_EVERY);
+    zoneTimer.unref();
+  }
   const want = new Map<string, string>();
   for (const g of R.liveGoals()) {
     const p = cronOf(g.when);
@@ -40,4 +61,6 @@ export function nextFire(goalId: string) {
 export function stopSchedules() {
   for (const c of clocks.values()) c.cron.stop();
   clocks.clear();
+  if (zoneTimer) clearInterval(zoneTimer);
+  zoneTimer = null;
 }

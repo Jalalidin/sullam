@@ -86,6 +86,8 @@ const MAC_ONLY: Rule[] = [
   { methods: /^(PUT)$/, path: /^\/api\/mac\/level$/, when: (b) => b?.level !== 'off' },
   // How far Sullam goes in the person's own work: "Act and report" is chosen at the Mac only; back to Draft from anywhere.
   { methods: /^(PUT)$/, path: /^\/api\/act\/level$/, when: (b) => b?.level !== 'draft' },
+  // What is off limits (round 19): taking a line away widens what Sullam may do, so the list is set at the Mac.
+  { methods: /^(PUT)$/, path: /^\/api\/act\/offlimits$/ },
   // Switching on something Sullam can use (its browser, the Mac's apps): server/agent/ready.ts.
   { methods: /^(POST)$/, path: /^\/api\/ready\/[^/]+$/ },
   // Allowing a step the second check refused: at the computer, like raising the level.
