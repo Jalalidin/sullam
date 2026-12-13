@@ -20,8 +20,8 @@ interface Token {
 }
 
 const SCOPES: Record<string, { en: string; ar: string; sub: { en: string; ar: string } }> = {
-  mcp: { en: 'MCP tools', ar: 'أدوات MCP', sub: { en: 'Assistants call Sullam tools and start jobs.', ar: 'يستدعي المساعدون أدوات سُلّم ويبدؤون المهام.' } },
-  a2a: { en: 'A2A hand-over', ar: 'التسليم عبر A2A', sub: { en: 'Other agents send work for Sullam to do.', ar: 'يرسل وكلاء آخرون عملًا لينجزه سُلّم.' } },
+  mcp: { en: 'MCP tools', ar: 'أدوات MCP', sub: { en: 'Assistants call Sullam tools and start jobs, each up to 8,000 characters.', ar: 'يستدعي المساعدون أدوات سُلّم ويبدؤون المهام، كلٌّ منها حتى 8,000 حرف.' } },
+  a2a: { en: 'A2A hand-over', ar: 'التسليم عبر A2A', sub: { en: 'Other agents send work for Sullam to do: text up to 8,000 characters, no files.', ar: 'يرسل وكلاء آخرون عملًا لينجزه سُلّم: نص حتى 8,000 حرف، بلا ملفات.' } },
 };
 
 export function Tokens() {
