@@ -108,7 +108,9 @@ export function LedgerPage({ route }: { route: Route }) {
 
   // New entries slide in at the top; the chain check follows.
   const timer = useRef<any>(null);
-  useEvents(['ledger', 'global'], (ev) => {
+  // Readers of the whole record hear every entry; everyone else, the entries about them.
+  const meId = useSession().me?.user?.id;
+  useEvents(['ledger', `user:${meId}`], (ev) => {
     if (ev.type !== 'ledger.appended') return;
     clearTimeout(timer.current);
     timer.current = setTimeout(async () => {
