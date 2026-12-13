@@ -14,6 +14,7 @@ import {
   KINDS,
   LIMITS,
   alike,
+  duplicateScore,
   getDream,
   getPrefs,
   insertDream,
@@ -152,7 +153,7 @@ function offlineReview(notes: Memory[], convos: Convo[], focus: string): Change[
 
   // 1. Notes that say the same thing become one. The wording touched last is the one that stands.
   for (const n of notes) {
-    const same = items.find((it) => alike(it.text, n.text) >= 0.6);
+    const same = items.find((it) => duplicateScore(it.text, n.text) >= 0.6);
     if (!same) {
       items.push({ ids: [n.id], before: [n.text], text: n.text, kind: kind(n), at: n.updated_at, merged: false });
       continue;

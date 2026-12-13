@@ -9,7 +9,7 @@ import { registerTool, unregisterTools, getTool, type ToolContext, type ToolResu
 import { canSee, type User } from '../policy.ts';
 import { listRecords, getRecord, type RecordRow } from '../records.ts';
 import { record as ledger } from '../ledger.ts';
-import { fieldSchema, formatValue, getField, isAutomatic, type ActionDef, type EntityDef, type Manifest } from './manifest.ts';
+import { fieldSchema, formatValue, getField, holdsOutsideText, isAutomatic, type ActionDef, type EntityDef, type Manifest } from './manifest.ts';
 import { createRecordAs, updateRecordAs, resolveRecord, namer, canWrite, subtitleOf, statusLabel, manifestFor, ValidationError, type Actor } from './registry.ts';
 import { computeDashboard, dashboardText, sourceResolver } from './dashboard.ts';
 import { listNotes, insertOutbox, insertNote } from './store.ts';
@@ -116,6 +116,14 @@ function registerEntityTools(m: Manifest, e: EntityDef) {
     const r = resolveRecord(id, scope);
     return r && canSee(ctx.user, r.classification, r.acl) ? r : undefined;
   };
+  // A record whose fields people outside the organisation wrote is outside text once read (manifest.ts outsideFields).
+  const writtenOutside = (ids: unknown[]) => {
+    for (const id of ids) {
+      const r = typeof id === 'string' ? getRecord(id) : undefined;
+      if (r && holdsOutsideText(e, r.data)) return `the ${e.label.en.toLowerCase()} ${r.title}`;
+    }
+    return null;
+  };
 
   registerTool({
     name: `${base}_search`,
@@ -132,6 +140,7 @@ function registerEntityTools(m: Manifest, e: EntityDef) {
     risk: 'read',
     source: 'module',
     moduleId: m.id,
+    outside: (_args, res) => writtenOutside(((res.data?.items || []) as any[]).map((i) => i.id)),
     handler: async (args, ctx) => {
       const limit = Math.max(1, Math.min(50, Number(args?.limit) || 10));
       const rows = listRecords(ctx.user, { ...scope, q: args?.q ? String(args.q) : null, status: statusFilter(e, args?.status), limit: 500 });
@@ -158,6 +167,7 @@ function registerEntityTools(m: Manifest, e: EntityDef) {
     risk: 'read',
     source: 'module',
     moduleId: m.id,
+    outside: (_args, res) => writtenOutside([res.data?.id]),
     handler: async (args, ctx) => {
       const r = find(ctx, args?.id);
       if (!r) return fail(`No ${e.label.en.toLowerCase()} “${args?.id}” that you can open.`);
@@ -237,6 +247,7 @@ function registerEntityTools(m: Manifest, e: EntityDef) {
       risk: 'read',
       source: 'module',
       moduleId: m.id,
+      outside: false, // totals Sullam works out, not text anyone wrote
       handler: async (args, ctx) => {
         const v = boards.find((x) => x.id === args?.view) || boards[0];
         const d = computeDashboard(ctx.user, v.dashboard!, sourceResolver(m, e.id, manifestFor));
