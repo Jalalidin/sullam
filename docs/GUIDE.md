@@ -551,8 +551,8 @@ same permission, data-class and approval checks.
   raises the data class).
 - Risky actions, such as sending, paying or deleting, always stop for an approval card. The
   approver sees a preview and the evidence first.
-- API keys and client secrets are encrypted at rest. The browser only ever sees the last four
-  characters.
+- API keys, client secrets and custom header values are encrypted at rest. The browser only
+  ever sees the last four characters of a key, and only the names of headers.
 - The ledger is hash-chained, and auditors can verify it.
 - **Admin → Emergency stop** stops every agent from changing anything, at once. While it is on,
   Sullam reads only what it holds and what is on this computer (the Library, records, memory, earlier
