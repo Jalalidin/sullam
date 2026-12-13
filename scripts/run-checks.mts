@@ -147,6 +147,7 @@ const STEPS: Step[] = [
   check('desktop-guard-check', { env: {} }),
   check('provider-check', { env: {} }),
   check('model-rights-check'),
+  check('ledger-check'),
   check('env-keys-check', { env: {} }),
   check('config-check', { env: {} }),
   check('docker-check', { env: {} }),
