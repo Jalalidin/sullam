@@ -90,6 +90,10 @@ the same permissions as a person.
 
 **Workflows** run on a schedule or when a record changes, with the same approvals and ledger.
 A department builds one in the step editor or describes it in a sentence, in English or Arabic.
+The menu beside the sentence says how sensitive it is (Internal unless chosen, never above your
+clearance), and the same holds when you describe an app: only a model allowed that class drafts it,
+a sentence with personal data in it is raised as a message is, and with no such model Sullam's own
+rules draft it on this server.
 Steps include checks, field changes, notes, letters, waits, reminders, agent work, webhooks and
 **sign-offs**: one approver, everyone, or one after another, with a deadline and an escalation
 contact. Any step can run "only when" a condition holds (for example, over AED 5,000). Running

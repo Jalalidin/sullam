@@ -474,6 +474,56 @@ const open = async (user: string, topics: string) => {
   check('its owner still sees her own work on it', ids(owner).includes(chat.id) && ids(owner).includes(worked.id), owner.body?.jobs);
 }
 
+// ---- a designer's brief is drafted at its class ----------------------------------------------------------------
+// Describing a workflow or an app sends the brief to a drafting model: only one allowed the class the person gives
+// it, raised when it holds personal data. With none allowed, Sullam's own rules draft it and nothing is sent.
+{
+  const MARK = 'tamarisk-ledgerline';
+  const realFetch = globalThis.fetch;
+  const got = { cloud: [] as string[], onbox: [] as string[] };
+  globalThis.fetch = (async (input: any, init?: any) => {
+    const url = String(typeof input === 'string' ? input : input.url);
+    const which = url.startsWith('http://draft-cloud.check/') ? 'cloud' : url.startsWith('http://draft-onbox.check/') ? 'onbox' : null;
+    if (!which) return realFetch(input, init);
+    got[which].push(String(init?.body || ''));
+    const sse = [`data: ${JSON.stringify({ choices: [{ index: 0, delta: { content: '{}' } }] })}`, `data: ${JSON.stringify({ choices: [{ index: 0, delta: {}, finish_reason: 'stop' }] })}`, 'data: [DONE]', ''].join('\n\n');
+    return new Response(sse, { headers: { 'content-type': 'text/event-stream' } });
+  }) as typeof fetch;
+  // The stand-ins' made-up names are not ones Sullam can place inside the network, so the address is confirmed, as
+  // an administrator saving such a connection types it.
+  const conn = async (name: string, baseUrl: string, residency: string, maxClass: string) =>
+    (await raw(AISHA, 'POST', '/api/models/connections', { kind: 'openai-compatible', name, baseUrl, residency, maxClass, confirmAddress: new URL(baseUrl).hostname, alias: { name, model: 'draft-1', purpose: 'draft' } })).body as any;
+  const cloud = await conn('Cloud drafting', 'http://draft-cloud.check/v1', 'global-cloud', 'internal');
+  const onbox = await conn('On-site drafting', 'http://draft-onbox.check/v1', 'client-network', 'secret');
+  const sent = async (f: () => Promise<any>) => {
+    const before = { cloud: got.cloud.length, onbox: got.onbox.length };
+    const r = await f();
+    const cloudNow = got.cloud.slice(before.cloud).join(' ');
+    const onboxNow = got.onbox.slice(before.onbox).join(' ');
+    return { r, cloud: cloudNow.includes(MARK), onbox: onboxNow.includes(MARK) };
+  };
+  const workflow = (who: string, text: string, dataClass?: string) => raw(who, 'POST', '/api/routines/draft', { text, ...(dataClass ? { dataClass } : {}) });
+  const app = (who: string, prompt: string, dataClass?: string) => raw(who, 'POST', '/api/modules/draft', { prompt, ...(dataClass ? { dataClass } : {}) });
+
+  const plain = await sent(() => workflow(AISHA, `Every Monday, list the open ${MARK} permits and email the list to me.`));
+  check('an Internal workflow brief is still drafted by a model', plain.r.status === 200 && (plain.cloud || plain.onbox), [plain.r.status, plain.cloud, plain.onbox]);
+  const secretFlow = await sent(() => workflow(AISHA, `Every Monday, list the open ${MARK} permits and email the list to me.`, 'secret'));
+  check('a workflow brief marked Secret is drafted only by a model allowed Secret', secretFlow.r.status === 200 && secretFlow.onbox && !secretFlow.cloud, [secretFlow.r.status, secretFlow.cloud, secretFlow.onbox]);
+  const secretApp = await sent(() => app(AISHA, `An app to track ${MARK} cases with a reference and a status.`, 'secret'));
+  check('an app brief marked Secret is drafted only by a model allowed Secret', secretApp.r.status === 200 && secretApp.onbox && !secretApp.cloud, [secretApp.r.status, secretApp.cloud, secretApp.onbox]);
+  // Personal data in the brief raises it, as in a typed message (an account number with its check digits right).
+  const personal = await sent(() => workflow(AISHA, `When a refund for ${MARK} is approved, tell me and pay it to AE239990001234567890123.`));
+  check('a brief holding personal data is not sent to a model allowed only Internal', personal.r.status === 200 && !personal.cloud, [personal.r.status, personal.cloud, personal.onbox]);
+  check('a brief cannot be marked above the person’s clearance', (await workflow(SARA, `Every Monday, list the ${MARK} permits.`, 'secret')).status === 403 && (await app(SARA, `An app for ${MARK} cases.`, 'secret')).status === 403);
+  check('an unknown class is refused', (await workflow(AISHA, `Every Monday, list the ${MARK} permits.`, 'restricted')).status === 400);
+  // With no outside model allowed Secret, nothing is sent: it is drafted on this server.
+  await raw(AISHA, 'DELETE', `/api/models/connections/${onbox.connection.id}`);
+  const none = await sent(() => workflow(AISHA, `Every Monday, list the open ${MARK} permits and email the list to me.`, 'secret'));
+  check('with no outside model allowed Secret, a Secret brief is sent nowhere and drafted on this server', none.r.status === 200 && !none.cloud && !none.onbox && none.r.body?.model?.kind !== 'model', [none.r.status, none.cloud, none.r.body?.model]);
+  await raw(AISHA, 'DELETE', `/api/models/connections/${cloud.connection.id}`);
+  globalThis.fetch = realFetch;
+}
+
 // ---- what the activity record shows each reader ----------------------------------------------------------------
 // An entry about something above Internal is shown in full only to readers cleared to it; anyone else sees who,
 // when, the kind of entry and its class, and nothing it names: in the list, a search of it and the live stream.
@@ -581,6 +631,7 @@ const open = async (user: string, topics: string) => {
   const admin = await raw(AISHA, 'GET', `/api/threads/${top.t.id}`);
   check('an administrator cleared to Secret still reads it', admin.status === 200 && JSON.stringify(admin.body).includes(MARK), admin.status);
 }
+
 // ---- a file is read at the class it is given ---------------------------------------------------------------
 // Text in a scan is read only by a model allowed the class the file is given as it is attached, and never below
 // the conversation it goes into; raising it before it is sent reads it again at the new class.
