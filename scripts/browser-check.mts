@@ -174,6 +174,21 @@ const PAGES: Record<string, Snapshot> = {
       { ref: 9, kind: 'combobox', label: 'Send application' },
     ],
   },
+  // Controls whose words say nothing, judged by what they send (section 3).
+  'https://forms.example/': {
+    title: 'Forms',
+    url: 'https://forms.example/',
+    text: 'A few forms.',
+    items: [
+      { ref: 1, kind: 'button', label: 'Show results', submits: { method: 'get', fields: [] } },
+      { ref: 2, kind: 'button', label: 'Continue', submits: { method: 'post', fields: [] } },
+      { ref: 3, kind: 'button', label: 'Next', submits: { method: 'get', fields: ['card'] } },
+      { ref: 4, kind: 'button', label: 'Go', submits: { method: 'get', fields: ['password'] } },
+      { ref: 5, kind: 'button', label: 'Done', submits: { method: 'get', fields: [], to: 'collect.example' } },
+      { ref: 6, kind: 'button', label: 'Pay now', submits: { method: 'post', fields: ['password'] } },
+      { ref: 7, kind: 'button', label: 'Okay', submits: { method: 'post', fields: ['code'] } },
+    ],
+  },
   // Long enough to be read in three parts.
   'https://shop.example/long': { title: 'Shop rules', url: 'https://shop.example/long', text: Array.from({ length: 640 }, (_, i) => `Rule ${i + 1} of the shop.`).join(' '), items: [] },
 };
@@ -374,6 +389,34 @@ check('signing in asks even on an allowed site', reasons.some((r) => /Sign in/.t
 check('typing and pressing Enter asks; pressing Enter alone asks', reasons.some((r) => /and press Enter/.test(r)) && reasons.some((r) => /^Press Enter/.test(r)), reasons);
 check('a risky step’s card does not offer Always allow on the site', a3.asked.every((a) => !a.place), a3.asked.map((a) => a.place));
 check('declined, nothing is clicked or sent', !events.some((e) => e.startsWith('click 6') || e.startsWith('click 8')), events);
+// What a control sends decides, whatever its words say.
+await run(
+  [
+    { name: 'browser_open', arguments: { url: 'https://forms.example/' } },
+    { name: 'browser_click', arguments: { ref: 1 } },
+  ],
+  () => ({ decision: 'approve', always: 'place' }),
+);
+events.length = 0;
+const f1 = await run(
+  [
+    { name: 'browser_open', arguments: { url: 'https://forms.example/' } },
+    { name: 'browser_click', arguments: { ref: 1 } },
+    ...[2, 3, 4, 5, 6, 7].map((ref) => ({ name: 'browser_click', arguments: { ref } })),
+  ],
+  () => ({ decision: 'reject' }),
+);
+const fcard = (label: string) => f1.asked.find((a) => a.tool === 'browser_click' && a.preview.includes(`“${label}”`));
+const fstep = (label: string) => f1.steps.find((x: any) => x.tool === 'browser_click' && `${x.title} ${x.detail}`.includes(`“${label}”`));
+check('a button that sends its form by GET to its own site, with no card, password or code in it, is a plain step: allowed there, it runs', f1.steps[1]?.status === 'done' && !fcard('Show results'), f1.steps[1]);
+check('a button with neutral words that sends its form by POST asks, even on an allowed site, and says why', /This sends a form to the site\. Sullam always asks/.test(fcard('Continue')?.reason || '') && /هذا يرسل نموذجًا إلى الموقع\./.test(fcard('Continue')?.reason_ar || ''), fcard('Continue'));
+check('a button with neutral words on a form with a card field counts as paying: the person’s own click, never pressed by Sullam', !fcard('Next') && fstep('Next')?.status === 'denied' && /your own click/.test(fstep('Next')?.detail || ''), fstep('Next'));
+check('a button with neutral words on a form with a password field asks, naming the field, in English and Arabic', /a password field, so it would sign in/.test(fcard('Go')?.reason || '') && /حقل كلمة مرور/.test(fcard('Go')?.reason_ar || ''), fcard('Go'));
+check('a button that sends its form to another site asks, and says so', /sends a form to another site/.test(fcard('Done')?.reason || ''), fcard('Done'));
+check('a one-time code field makes its button ask', /one-time code/.test(fcard('Okay')?.reason || ''), fcard('Okay'));
+check('where the words say something stricter than the form, the words decide: paying stays the person’s own click', !fcard('Pay now') && fstep('Pay now')?.status === 'denied' && /your own click/.test(fstep('Pay now')?.detail || ''), fstep('Pay now'));
+check('…none of these cards offers Always allow, and declined, nothing is pressed', f1.asked.every((a) => !a.place) && ![2, 3, 4, 5, 6, 7].some((n) => events.some((e) => e.startsWith(`click ${n} `))), { places: f1.asked.map((a) => a.place), events });
+
 const a4 = await run([
   { name: 'browser_open', arguments: { url: 'https://shop.example/' } },
   { name: 'browser_type', arguments: { ref: 3, text: 'hunter2' } },
@@ -664,6 +707,7 @@ if (REAL) {
   let withdrawn = 0;
   let flipped = false;
   let caughtInFrame = 0;
+  let took = 0;
   const form = http.createServer((q, s) => {
     const u = new URL(q.url || '/', 'http://x');
     s.setHeader('content-type', 'text/html; charset=utf-8');
@@ -745,6 +789,19 @@ customElements.define('x-more', class extends HTMLElement {
       s.setHeader('set-cookie', 'sid=signed-in-as-test; Path=/');
       return s.end('<p>You are signed in for now.</p>');
     }
+    // Forms whose buttons' words say nothing about what they send.
+    if (u.pathname === '/took') {
+      took++;
+      return s.end('<p>Taken.</p>');
+    }
+    if (u.pathname === '/neutral')
+      return s.end(`<title>Forms</title>
+<form method="post" action="/took"><label>Note <input name="note"></label><button>Continue</button></form>
+<form action="/took"><label>Number <input name="n" autocomplete="cc-number"></label><button>Next</button></form>
+<form action="/took"><label>Key <input type="password" name="k"></label><button>Go</button></form>
+<form action="http://localhost:${(form.address() as net.AddressInfo).port}/took"><label>Topic <input name="t"></label><button>Done</button></form>
+<form id="find" action="/search"><label>Find <input name="q"></label><button>Show</button><button type="button">Clear</button></form>
+<input type="submit" form="find" value="Look">`);
     if (u.pathname === '/signin') {
       s.setHeader('set-cookie', 'sid=signed-in-as-test; Max-Age=86400; Path=/');
       return s.end('<p>You are signed in.</p>');
@@ -785,6 +842,31 @@ customElements.define('x-more', class extends HTMLElement {
   else {
     check('real browser: the page is read after its script ran, with its controls', /Drawn by a script/.test(live!.outs[0]) && /text box "Your name"/.test(live!.outs[0]) && /password box "Password"/.test(live!.outs[0]), live!.outs[0]);
     check('real browser: typing, choosing and the button send the form', /Rooms for Noura in Large/.test(live!.outs[3] || ''), live!.outs.slice(1));
+    const neutral = await run(
+      [
+        { name: 'browser_open', arguments: { url: `${base}/neutral` } },
+        ...[2, 4, 6, 8].map((ref) => ({ name: 'browser_click', arguments: { ref } })),
+      ],
+      () => ({ decision: 'reject' }),
+    );
+    const formsPage = neutral.outs[0] || '';
+    check(
+      'real browser: the page reader finds what each button sends from its form: the method, a card or password field, another site; a plain button and one tied to a form by its form attribute are told apart',
+      /\[2\] button "Continue" \(sends its form\)/.test(formsPage) &&
+        /\[4\] button "Next" \(sends its form, with a card field\)/.test(formsPage) &&
+        /\[6\] button "Go" \(sends its form, with a password field\)/.test(formsPage) &&
+        /\[8\] button "Done" \(sends its form, to localhost:\d+\)/.test(formsPage) &&
+        /\[10\] button "Show" \(sends its form\)/.test(formsPage) &&
+        /\[11\] button "Clear"$/m.test(formsPage) &&
+        /\[12\] button "Look"[^\n]*\(sends its form\)/.test(formsPage),
+      formsPage,
+    );
+    const nr = (label: string) => neutral.asked.find((a) => a.tool === 'browser_click' && a.preview.includes(`“${label}”`))?.reason || '';
+    check(
+      'real browser: buttons whose words say nothing ask by what their form sends, and declined, nothing reached the site; the card button is the person’s own click',
+      /sends a form to the site/.test(nr('Continue')) && /password field/.test(nr('Go')) && /another site/.test(nr('Done')) && !nr('Next') && took === 0,
+      { asked: neutral.asked.map((a) => `${a.preview} | ${a.reason}`), took, steps: neutral.steps.map((x: any) => `${x.status} ${x.detail}`) },
+    );
     const hostile = await run([
       { name: 'browser_open', arguments: { url: `${base}/hostile` } },
       { name: 'browser_read', arguments: {} },
