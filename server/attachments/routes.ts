@@ -4,7 +4,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { Hono } from 'hono';
 import { requireUser, type AppEnv } from '../auth.ts';
-import { DATA_CLASSES, type DataClass } from '../config.ts';
+import { classRank, DATA_CLASSES, type DataClass } from '../config.ts';
 import { MIME, parseCsvRows } from '../kb/ingest.ts';
 import { extractXlsx } from '../kb/formats.ts';
 import { sendFile } from '../files.ts';
@@ -89,6 +89,8 @@ router.get('/:id', (c) => {
     parts: parts.slice(0, limit).map((p) => ({ part: p.part, label: p.label, heading: p.heading, text: p.text.length > 6000 ? p.text.slice(0, 5999) + '…' : p.text, href: p.href ?? null })),
     total: parts.length,
     canAddToLibrary: a.kind !== 'library' && canUpload(u),
+    // A file Sullam made for this person: they may mark it more or less sensitive (lower than its work asks why).
+    canClassify: a.user_id === u.id && !!a.meta?.made && !a.message_id,
   });
 });
 
@@ -184,7 +186,7 @@ router.patch('/:id', async (c) => {
   const b = await c.req.json().catch(() => ({}));
   if (!(DATA_CLASSES as string[]).includes(b.classification)) return c.json({ error: `classification must be one of ${DATA_CLASSES.join(', ')}` }, 400);
   try {
-    return c.json({ attachment: S.attachmentBrief(S.setAttachmentClass(u, a, b.classification as DataClass)) });
+    return c.json({ attachment: S.attachmentBrief(S.setAttachmentClass(u, a, b.classification as DataClass, b.reason)) });
   } catch (e) {
     return fail(c, e);
   }
@@ -212,7 +214,9 @@ router.post('/:id/to-library', async (c) => {
   const src = S.fileOf(a);
   if (!src || !fs.existsSync(src)) return c.json({ error: 'The original file is missing.' }, 410);
   const b = await c.req.json().catch(() => ({}));
-  const acl = b.access === 'me' ? [`user:${u.id}`] : ['all'];
+  // Something above Internal is filed for the person alone unless they choose everyone; it keeps its class.
+  const access = b.access === 'me' || b.access === 'all' ? b.access : classRank((a.classification as DataClass) || 'internal') > classRank('internal') ? 'me' : 'all';
+  const acl = access === 'me' ? [`user:${u.id}`] : ['all'];
   // The file's own language, not the person's: an English workbook filed by an Arabic speaker stays English.
   const sample = S.partsOf(u, a).slice(0, 5).map((p) => p.text).join(' ').slice(0, 4000);
   const lang = b.lang === 'ar' || b.lang === 'en' ? b.lang : sample.trim() ? (isArabicText(sample) ? 'ar' : 'en') : u.locale === 'ar' ? 'ar' : 'en';

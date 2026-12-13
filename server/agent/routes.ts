@@ -27,7 +27,7 @@ import { chatMandate } from './toolrun.ts';
 import { skillsFor } from '../skills/store.ts';
 import { get } from '../db.ts';
 import { getAttachment, threadAttachments } from '../attachments/store.ts';
-import { attachmentBrief } from '../attachments/service.ts';
+import { attachmentBrief, inheritedClass } from '../attachments/service.ts';
 import { applySkills } from '../skills/index.ts';
 import type { Effort } from './api.ts';
 import { fitEffort, isEffort } from '../providers/effort.ts';
@@ -142,10 +142,15 @@ router.get('/threads/:id', (c) => {
   // What shaped an answer names the person's notes and chats: only they see it (an administrator does not).
   const owner = t.user_id === u.id;
   const shownRows = owner ? rows : rows.map((m) => (m.meta?.used ? { ...m, meta: { ...m.meta, used: undefined } } : m));
-  // A file Sullam made is kept with the answer as it was then; where it was saved later is read fresh.
+  // A file Sullam made is kept with the answer as it was then; where it was saved later, and its class (the
+  // person may have marked it more or less sensitive since), are read fresh.
+  const fresh = (a: any) => {
+    const now = getAttachment(a.id);
+    return { ...a, saved: now?.meta?.savedShown || null, classification: now?.classification ?? a.classification, inherited: now ? inheritedClass(now) : (a.inherited ?? null) };
+  };
   const messages = shownRows.map((m) =>
     m.role === 'assistant' && m.attachments?.some((a: any) => a?.made)
-      ? { ...m, attachments: m.attachments.map((a: any) => (a?.made ? { ...a, saved: getAttachment(a.id)?.meta?.savedShown || null } : a)) }
+      ? { ...m, attachments: m.attachments.map((a: any) => (a?.made ? fresh(a) : a)) }
       : // An edited message links to the copy kept from before the edit, for as long as that copy exists.
         m.meta?.edited && !S.getThread(m.meta.edited.earlier)
         ? { ...m, meta: { ...m.meta, edited: { earlier: null } } }
@@ -183,7 +188,7 @@ router.get('/threads/:id', (c) => {
   return c.json({
     thread: t,
     parent: parent && mayReadThread(u, parent) ? threadBrief(parent) : null,
-    sides: S.listSideThreads(t.id).map((x) => ({ id: x.id, title: x.title, updated_at: x.updated_at, last_status: x.last_status })),
+    sides: sidesFor(u, t),
     messages,
     from: rows[0]?.seq ?? null,
     more,
@@ -353,8 +358,14 @@ router.get('/threads/:id/sides', (c) => {
   const r = readThread(c, c.req.param('id'));
   if (r.res) return r.res;
   const t = r.t;
-  return c.json({ sides: S.listSideThreads(t.id).map((x) => ({ id: x.id, title: x.title, updated_at: x.updated_at, last_status: x.last_status })) });
+  return c.json({ sides: sidesFor(c.get('user'), t) });
 });
+// A side chat can reach a higher class than the conversation it was asked beside: someone else reading the
+// conversation is shown only the side chats they may read too (threadAccess).
+const sidesFor = (u: any, t: S.ThreadRow) =>
+  S.listSideThreads(t.id)
+    .filter((x) => t.user_id === u.id || mayReadThread(u, x))
+    .map((x) => ({ id: x.id, title: x.title, updated_at: x.updated_at, last_status: x.last_status }));
 
 // What a conversation has gathered: what the person attached (its parent's files too) and the sources its answers used.
 router.get('/threads/:id/files', (c) => {
