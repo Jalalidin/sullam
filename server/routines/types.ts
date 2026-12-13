@@ -116,7 +116,17 @@ export interface ApprovalState {
   mode: ApprovalMode;
   min?: number; // any: approvals needed before it is settled (default 1)
   level: number; // sequence: who decides now
-  votes: { by: string; decision: 'approve' | 'reject'; comment?: string; at: string; on_behalf?: string[] }[];
+  votes: {
+    by: string;
+    decision: 'approve' | 'reject';
+    comment?: string;
+    at: string;
+    on_behalf?: string[];
+    /** The values the approver saw, of the fields the sign-off covers (approval.ts boundFields). */
+    seen?: Record<string, any>;
+    /** Set when one of those values changed afterwards: who changed which, and when. The sign-off no longer counts. */
+    void?: { at: string; by: string; fields: string[] };
+  }[];
   asked_at: string;
   due_at: string | null;
   escalated: { to: string[]; at: string } | null;

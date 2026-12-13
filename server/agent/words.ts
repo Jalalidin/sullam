@@ -25,6 +25,29 @@ const RISKY: [RegExp, Said, RiskyKind][] = [
 /** Pressing Return or submitting a form: it usually sends what is filled in. */
 export const ENTER: Said = { en: 'Pressing Return could send what is filled in.', ar: 'ضغط Return قد يرسل ما تمّت تعبئته.' };
 
+/**
+ * What a control that sends a form does, from the form itself (server/browser/reading.ts, Item.submits),
+ * whatever its words say. A form sent by GET to its own site (a search, a filter) is not one of these.
+ */
+const BUILT: Record<'card' | 'password' | 'code' | 'file' | 'away' | 'post', [Said, RiskyKind]> = {
+  card: [{ en: 'This sends a form with a card field, so it would pay.', ar: 'هذا يرسل نموذجًا فيه حقل بطاقة، لذا سيدفع.' }, 'pay'],
+  password: [{ en: 'This sends a form with a password field, so it would sign in.', ar: 'هذا يرسل نموذجًا فيه حقل كلمة مرور، لذا سيسجّل الدخول.' }, 'signin'],
+  code: [{ en: 'This sends a form with a one-time code, so it would confirm a sign-in or a payment.', ar: 'هذا يرسل نموذجًا فيه رمز لمرة واحدة، لذا سيؤكد تسجيل دخول أو دفعة.' }, 'signin'],
+  file: [{ en: 'This sends a form with a file in it, so it would upload that file.', ar: 'هذا يرسل نموذجًا فيه ملف، لذا سيرفع ذلك الملف.' }, 'upload'],
+  away: [{ en: 'This sends a form to another site.', ar: 'هذا يرسل نموذجًا إلى موقع آخر.' }, 'send'],
+  post: [{ en: 'This sends a form to the site.', ar: 'هذا يرسل نموذجًا إلى الموقع.' }, 'send'],
+};
+/**
+ * Why sending this form needs the person, from the form itself, and whether that names a field or another
+ * site (strong: it goes on the card even when the control's words also say something), or null.
+ */
+export function builtOf(s?: { method?: string; fields?: string[]; to?: string } | null): { why: Said; strong: boolean } | null {
+  if (!s) return null;
+  const f = new Set(s.fields || []);
+  const key = f.has('card') ? 'card' : f.has('password') ? 'password' : f.has('code') ? 'code' : f.has('file') ? 'file' : s.to ? 'away' : s.method === 'post' ? 'post' : null;
+  return key ? { why: BUILT[key][0], strong: key !== 'post' } : null;
+}
+
 /** Why these words need the person, in both languages, or null. */
 export function riskyOf(words: string): Said | null {
   for (const [re, why] of RISKY) if (re.test(words)) return why;
@@ -36,10 +59,11 @@ export const riskyWhy = (words: string) => riskyOf(words)?.en || '';
 export function riskyAr(en: string): string {
   if (en === ENTER.en) return ENTER.ar;
   for (const [, why] of RISKY) if (why.en === en) return why.ar;
+  for (const [why] of Object.values(BUILT)) if (why.en === en) return why.ar;
   return en;
 }
 /** Which kind of risky step an English reason names; pressing Return (its own sentence) sends. */
-export const kindOfWhy = (why: string): RiskyKind => RISKY.find(([, w]) => w.en === why)?.[2] || 'send';
+export const kindOfWhy = (why: string): RiskyKind => RISKY.find(([, w]) => w.en === why)?.[2] || Object.values(BUILT).find(([w]) => w.en === why)?.[1] || 'send';
 /** What a button's words say it does besides putting a file in (send, pay, accept…), in English, or ''. */
 export const alsoDoes = (words: string) => RISKY.find(([re, , k]) => k !== 'upload' && re.test(words))?.[1].en || '';
 
