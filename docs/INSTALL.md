@@ -237,6 +237,8 @@ ExecStart=/usr/bin/node --import tsx server/index.ts
 # 75 is how Sullam asks to be started again after a restore.
 Restart=on-failure
 RestartForceExitStatus=75
+# 73: another Sullam holds the data folder; starting again would not help.
+RestartPreventExitStatus=73
 RestartSec=2
 
 [Install]
@@ -245,6 +247,11 @@ WantedBy=multi-user.target
 
 Then run `sudo systemctl daemon-reload && sudo systemctl enable --now sullam`. Run `node` directly
 rather than `npm start`, so systemd sees Sullam's own exit code.
+
+Only one Sullam can use a data folder at a time. A second one started on it stops within seconds with
+exit code 73 and names the process that holds the folder; see
+[One Sullam per data folder](OPERATIONS.md#running-it). On Kubernetes, give the deployment the
+`Recreate` strategy, so the old pod stops before the new one starts.
 
 ## Behind a reverse proxy
 

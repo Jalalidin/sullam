@@ -82,6 +82,29 @@ export function tx<T>(fn: () => T): T {
     throw e;
   }
 }
+/**
+ * Like tx(), but holding the database's write lock from the first read (BEGIN IMMEDIATE), so another process writing
+ * the same file (the server's command line beside a running Sullam) cannot come in between what fn reads and what it
+ * writes. Inside a transaction already open, fn joins it.
+ */
+export function writeTx<T>(fn: () => T): T {
+  if (db.isTransaction) return fn();
+  try {
+    db.exec('BEGIN IMMEDIATE');
+  } catch (e) {
+    // A Node older than 22.16 cannot say whether a transaction is open: inside one, fn joins it.
+    if (/within a transaction/i.test((e as Error).message)) return fn();
+    throw e;
+  }
+  try {
+    const r = fn();
+    db.exec('COMMIT');
+    return r;
+  } catch (e) {
+    db.exec('ROLLBACK');
+    throw e;
+  }
+}
 
 /** JSON helpers: columns ending in _json hold JSON text. */
 export const J = (v: any) => JSON.stringify(v ?? null);
