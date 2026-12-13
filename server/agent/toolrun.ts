@@ -10,7 +10,7 @@ import { classRank, config, type DataClass } from '../config.ts';
 import { publish } from '../events.ts';
 import { notify } from '../notify.ts';
 import { record as ledger } from '../ledger.ts';
-import { getUserById } from '../auth.ts';
+import { getUserById, stillFor } from '../auth.ts';
 import * as S from './store.ts';
 import { changedWords, withEdits, type Draft, type DraftEdits } from '../drafts.ts';
 import { allowedInPlaceOnly, asksFirst, isAlwaysAllowed, orgRule } from './always.ts';
@@ -806,6 +806,11 @@ export async function runTool(rt: Runtime, call: ToolCall, callId: string | null
       } else if (res.status !== 'approved') {
         editStep(rt, st.id, { status: 'denied', detail: `Rejected by ${by}${res.note ? `: ${res.note}` : ''}` });
         return { content: `${by} rejected this action${res.note ? ` with the note: "${res.note}"` : ''}. Do not try it again; tell the person what was not done.`, isError: true };
+      } else if (!stillFor(undefined, rt.user)) {
+        // The person this work is for left, or had their roles or clearance changed, while the step waited: it is
+        // not done with the rights they had when the work began.
+        editStep(rt, st.id, { status: 'denied', detail: 'Not done: the access of the person this work is for changed while it waited.' });
+        return { content: 'Not done: the access of the person this work is for changed while this step waited for approval. Do not try it again; tell them to start the work again if it is still needed.', isError: true };
       }
       if (res.applySimilar && similarCovers(t)) {
         rt.autoApprove.add(t.name);

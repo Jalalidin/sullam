@@ -72,6 +72,7 @@ const STEPS: Step[] = [
   check('handed-check'),
   check('outside-answers-check'),
   check('workflow-outside-check'),
+  check('signoff-binding-check'),
   check('agent-threads-check'),
   check('mission-check'),
   check('ready-check'),

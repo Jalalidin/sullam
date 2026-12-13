@@ -10,15 +10,15 @@ import { getActiveUser, getUserById } from '../auth.ts';
 import { ownBlocked } from '../usage/store.ts';
 import { record as ledger } from '../ledger.ts';
 import { notify } from '../notify.ts';
-import { getRecord, getRecordFor, listRecords, type RecordRow } from '../records.ts';
+import { getRecord, getRecordFor, listRecords, recordHistory, type RecordRow } from '../records.ts';
 import { can, canSee, type User } from '../policy.ts';
-import { addNoteAs, entityFor, personName, updateRecordAs, ValidationError, type Actor } from '../modules/registry.ts';
-import { activeRunFor, claimEscalation, claimWaitingRun, createRun, dueRuns, getRoutine, getRun, interruptedRuns, listRoutineRows, liveWaitingRuns, saveRun, type RunRow } from './store.ts';
+import { actorName, addNoteAs, entityFor, personName, updateRecordAs, ValidationError, type Actor } from '../modules/registry.ts';
+import { activeRunFor, claimEscalation, claimWaitingRun, createRun, dueRuns, getRoutine, getRun, interruptedRuns, listRoutineRows, liveWaitingRuns, runsForRecord, saveRun, type RunRow } from './store.ts';
 import { evaluate, executeStep, handleFailure, money, seriesValue, StepError, type StepOutcome } from './steps.ts';
 import { localToday } from '../modules/compute.ts';
 import { describeConditions, duration } from './describe.ts';
 import { toDEntity } from './define.ts';
-import { approverIds, assigneeField, deciders, notifyApprovers, waitingApproval } from './approval.ts';
+import { approverIds, assigneeField, changedSince, deciders, notifyApprovers, seenOf, waitingApproval } from './approval.ts';
 import { SIDE_EFFECT_STEPS, type ApprovalState, type Bi, type RoutineDef, type StepResult } from './types.ts';
 
 // A chain across records (statement → cheque cleared → invoice settled → case closed) needs four; a routine
@@ -197,6 +197,8 @@ function onRecordEvent(ev: BusEvent) {
   const rec = ev.data?.record as RecordRow | undefined;
   if (!rec) return;
   const by = String(ev.data?.by || '');
+  // A sign-off covers the figures its approver saw: an edit to one of them voids it (before any new run starts).
+  if (on === 'updated') checkSignoffs(rec.id, new Set(Object.keys(ev.data?.diff || {})));
   // A write made by a routine run carries that run's depth into the runs it starts.
   const parent = by.startsWith('routine:') ? Math.max(1, ...(depthOf.get(by)?.values() || [1])) : 0;
   for (const def of listRoutineRows()) {
@@ -520,6 +522,110 @@ export async function skipWait(runId: string, by: User) {
 const nm = (id: string, lang: 'en' | 'ar') => personName(id, lang) || personName(id, 'en') || id;
 const names = (ids: string[], lang: 'en' | 'ar') => ids.map((id) => nm(id, lang)).join(lang === 'ar' ? ' و' : ids.length === 2 ? ' and ' : ', ');
 
+type Stale = { step: number; vote: ApprovalState['votes'][number]; changes: ReturnType<typeof changedSince>; by: string };
+
+/**
+ * Approvals given in this run whose figures are no longer what the approver saw. A change the workflow's own
+ * steps made does not count (a later step may set the amount); one made by anyone else does. `only`: the
+ * fields an edit just changed. Who changed it is read from the record's history (by default, the system).
+ */
+function staleSignoffs(r: RunRow, rec: RecordRow, only?: Set<string>): Stale[] {
+  const out: Stale[] = [];
+  let history: ReturnType<typeof recordHistory> | null = null;
+  const self = `routine:${r.routine_id}`;
+  r.steps.forEach((res, j) => {
+    if (r.def.steps[j]?.type !== 'approval') return;
+    for (const vote of (res?.data as ApprovalState | undefined)?.votes || []) {
+      if (vote.decision !== 'approve' || !vote.seen || vote.void) continue;
+      let changes = changedSince(vote.seen, rec, only);
+      if (!changes.length) continue;
+      history ??= recordHistory(rec.id);
+      const later = history.filter((h: any) => String(h.at) >= vote.at); // the same millisecond counts: a step may follow the answer at once
+      const touched = (id: string) => later.filter((h: any) => id in (h.change || {}));
+      // Left out: a field only this workflow changed since the sign-off.
+      changes = changes.filter((c) => {
+        const t = touched(c.id);
+        return !t.length || t.some((h: any) => h.by !== self);
+      });
+      if (!changes.length) continue;
+      const by = later.find((h: any) => h.by !== self && changes.some((c) => c.id in (h.change || {})))?.by || 'system';
+      out.push({ step: j, vote, changes, by: String(by) });
+    }
+  });
+  return out;
+}
+
+/** After an edit: the latest live run of each workflow on this record, waiting, working or finished, is checked. */
+function checkSignoffs(recordId: string, only: Set<string>, tries = 0) {
+  if (!only.size) return;
+  const seen = new Set<string>();
+  for (const r of runsForRecord(recordId, 50)) {
+    if (seen.has(r.routine_id)) continue;
+    seen.add(r.routine_id);
+    if (!['waiting', 'running', 'done'].includes(r.status)) continue;
+    // A run in the middle of a step is checked once it has paused or finished.
+    if (executing.has(r.id)) {
+      if (tries < 100) setTimeout(() => checkSignoffs(recordId, only, tries + 1), 100);
+      continue;
+    }
+    const rec = getRecord(recordId);
+    if (!rec) return;
+    const stale = staleSignoffs(r, rec, only);
+    if (stale.length) voidSignoffs(r, rec, stale);
+  }
+}
+
+/**
+ * Marks those sign-offs void, says what changed on the record and in the Ledger, ends the run if it was still
+ * going, and starts the workflow again for the record while it is live. Returns what changed, in words.
+ */
+function voidSignoffs(r: RunRow, rec: RecordRow, stale: Stale[]): Bi {
+  const at = now();
+  const by = stale[0].by;
+  for (const s of stale) s.vote.void = { at, by, fields: s.changes.map((c) => c.id) };
+  const changes = new Map<string, Stale['changes'][number]>();
+  for (const s of stale) for (const c of s.changes) if (!changes.has(c.id)) changes.set(c.id, c);
+  const list = [...changes.values()];
+  const signers = [...new Set(stale.map((s) => s.vote.by))];
+  const who = (l: 'en' | 'ar') => actorName(by, l) || by;
+  const said: Bi = {
+    en: `${list.map((c) => `${c.label.en} changed from ${c.from.en} to ${c.to.en}`).join('; ')} by ${who('en')} after ${names(signers, 'en')} signed off.`,
+    ar: `${list.map((c) => `تغيّر ${c.label.ar} من ${c.from.ar} إلى ${c.to.ar}`).join('؛ ')} بواسطة ${who('ar')} بعد أن اعتمده ${names(signers, 'ar')}.`,
+  };
+  const cur = getRoutine(r.routine_id);
+  const again = !!cur && cur.status === 'live';
+  const next: Bi = again ? { en: 'The sign-off starts again.', ar: 'ويبدأ الاعتماد من جديد.' } : { en: 'The workflow is not live, so the sign-off does not start again.', ar: 'سير العمل غير مفعّل، لذا لا يبدأ الاعتماد من جديد.' };
+  if (r.status === 'waiting' || r.status === 'running') stopFor(r, { en: `Sign-off voided: ${said.en}`, ar: `أُلغي الاعتماد: ${said.ar}` });
+  else saveRun(r);
+  ledger({
+    actor: by,
+    actorType: by.startsWith('routine:') || by.startsWith('system') ? 'system' : 'user',
+    action: 'routine.signoff_voided',
+    subject: rec.id,
+    deskId: r.def.desk_id,
+    summary: `Sign-off of “${r.def.name.en}” for ${rec.title} voided: ${said.en} ${next.en}`,
+    data: { runId: r.id, routineId: r.def.id, fields: list.map((c) => ({ id: c.id, from: c.from.en, to: c.to.en })), signers, by },
+  });
+  const owner = getUserById(r.def.owner);
+  if (owner) {
+    const actor: Actor = { kind: 'routine', user: owner, runId: r.id, routineId: r.def.id, routineName: r.def.name.en };
+    try {
+      addNoteAs(actor, rec.id, `Sign-off voided (${r.def.name.en}): ${said.en} ${next.en}`, `أُلغي الاعتماد (${r.def.name.ar || r.def.name.en}): ${said.ar} ${next.ar}`);
+    } catch (e) {
+      console.warn('[routines] voided note', r.id, (e as Error).message);
+    }
+  }
+  publish('global', 'routine.signoff', { routineId: r.routine_id, runId: r.id, recordId: r.record_id });
+  if (again)
+    setImmediate(() => {
+      if (activeRunFor(cur!.id, rec.id)) return;
+      startRun(cur!, { trigger: { type: 'event', event: 'signoff.voided', by }, recordId: rec.id, mode: 'live', depth: 1 })
+        .then((s) => s.done)
+        .catch((e) => console.warn('[routines] start again', cur!.id, (e as Error).message));
+    });
+  return said;
+}
+
 function waitingSummary(st: ApprovalState): Bi {
   const who = deciders(st);
   const got = st.votes.filter((v) => v.decision === 'approve').length;
@@ -601,10 +707,17 @@ export async function decide(runId: string, by: User, decision: 'approve' | 'rej
   if (decision === 'reject' && !reason) throw new StepError('Say why you are declining, so the officer can explain it.', 'اذكر سبب الرفض ليتمكن الموظف من توضيحه.');
   if (decision === 'approve' && !reason && r.def.steps[w.index]?.require_comment) throw new StepError('This sign-off needs a comment: say what you checked.', 'يتطلب هذا الاعتماد تعليقًا: اذكر ما تحققت منه.');
   const rec = r.record_id ? getRecord(r.record_id) || null : null;
+  // An earlier sign-off in this run whose figures changed since (a change no event announced, such as a
+  // recalculation) does not count towards this answer: it is void and the sign-off starts again.
+  const stale = rec ? staleSignoffs(r, rec) : [];
+  if (stale.length) {
+    const said = voidSignoffs(r, rec!, stale);
+    throw new StepError(`This sign-off is no longer waiting for an answer: ${said.en} It starts again.`, `لم يعد هذا الاعتماد بانتظار رد: ${said.ar} ويبدأ من جديد.`);
+  }
   const pending = st.mode === 'sequence' ? st.approvers.slice(st.level, st.level + 1) : st.approvers.filter((id) => !st.votes.some((v) => v.by === id));
   const onBehalf = !st.approvers.includes(by.id) ? pending : [];
   const at = now();
-  st.votes.push({ by: by.id, decision, ...(reason ? { comment: reason } : {}), at, ...(onBehalf.length ? { on_behalf: onBehalf } : {}) });
+  st.votes.push({ by: by.id, decision, ...(reason ? { comment: reason } : {}), at, ...(onBehalf.length ? { on_behalf: onBehalf } : {}), ...(rec ? { seen: seenOf(w.step, rec) } : {}) });
   const res = r.steps[w.index];
   const what = `“${r.def.name.en}”${rec ? ` for ${rec.title}` : ''}`;
   const behalf = onBehalf.length ? ` on behalf of ${names(onBehalf, 'en')}` : '';
