@@ -10,7 +10,13 @@
 //   POST  /api/meetings/:id/end          stop and write the notes
 //   POST  /api/meetings/:id/resume       carry on listening after the end
 //   POST  /api/meetings/:id/notes        write the notes again from the whole transcript
+//
+// A meeting has a class, chosen when it starts (Internal, Confidential or Secret, never above the person's own
+// clearance) and kept on its conversation: the notes are written, and questions in it answered, only by a model
+// approved for that class. It can be raised later, never lowered. A meeting from before has no class of its own
+// and is Internal.
 import { Hono } from 'hono';
+import { DATA_CLASSES, classRank, type DataClass } from '../config.ts';
 import { requireUser, type AppEnv } from '../auth.ts';
 import { now, uid, run } from '../db.ts';
 import { publish } from '../events.ts';
@@ -18,7 +24,9 @@ import { record } from '../ledger.ts';
 import { ask } from '../providers/router.ts';
 import { MEETING_HEAD } from '../agent/prompts.ts';
 import { addThreadContext } from '../agent/api.ts';
-import { createThread, getThread, touchThread } from '../agent/store.ts';
+import { createThread, getThread, raiseThreadClass, threadClass, touchThread } from '../agent/store.ts';
+import { className, cleared } from '../agent/clearance.ts';
+import { RouteError } from '../providers/router.ts';
 import { markThreadOutside } from '../agent/outside.ts';
 import { cutText } from '../agent/text.ts';
 import * as M from './store.ts';
@@ -85,6 +93,7 @@ const view = (m: M.MeetingRow, lines?: M.LineRow[]) => ({
   startedAt: m.started_at,
   endedAt: m.ended_at,
   computerSound: !!m.computer_sound,
+  dataClass: threadClass(m.id),
   summary: m.summary || '',
   decisions: M.decisionsOf(m),
   actions: M.actionsOf(m),
@@ -104,6 +113,25 @@ function mine(c: any) {
   return m && m.user_id === c.get('user').id ? m : undefined;
 }
 const missing = (c: any) => c.json({ error: 'That meeting was not found.' }, 404);
+
+// ---- its class ------------------------------------------------------------------------------------
+// A meeting is at least Internal, as every conversation is.
+const MEETING_CLASSES: DataClass[] = DATA_CLASSES.filter((x) => classRank(x) >= classRank('internal'));
+const CLASS_AR: Record<DataClass, string> = { public: 'عام', internal: 'داخلي', confidential: 'سري', secret: 'سري للغاية' };
+/** The class asked for, or an answer to send back: one of the meeting classes, within the person's clearance. */
+function chosenClass(u: { clearance: DataClass }, v: unknown): DataClass | { status: 400 | 403; error: string; error_ar: string } {
+  if (!MEETING_CLASSES.includes(v as DataClass)) return { status: 400, error: 'Choose Internal, Confidential or Secret.', error_ar: 'اختر: داخلي أو سري أو سري للغاية.' };
+  const c = v as DataClass;
+  if (!cleared(u, c))
+    return {
+      status: 403,
+      error: `You are cleared up to ${className(u.clearance)}, so a meeting cannot be ${className(c)}.`,
+      error_ar: `تصريحك حتى «${CLASS_AR[u.clearance]}»، لذلك لا يمكن أن يكون الاجتماع «${CLASS_AR[c]}».`,
+    };
+  return c;
+}
+/** Words for the activity record: the class, and the name only of a meeting that is no more than Internal. */
+const named = (title: string, c: DataClass) => (classRank(c) > classRank('internal') ? `a ${className(c)} meeting` : `the meeting: ${title}`);
 
 // ---- what every answer in a meeting's conversation reads ------------------------------------------
 addThreadContext((threadId, userId) => {
@@ -185,7 +213,23 @@ export async function writeNotes(id: string) {
   changed(M.updateMeeting(id, { wrap: 'writing', wrap_error: null })!);
   try {
     const prompt = `<meeting title="${m.title.replace(/"/g, "'")}" minutes="${minutes(m)}">\n<transcript>\n${transcriptText(lines, NOTES_CHARS)}\n</transcript>\n</meeting>`;
-    const r = await ask({ purpose: 'chat', userId: m.user_id, system: NOTES_SYSTEM, prompt, maxTokens: 1800, use: { source: 'you', what: 'meeting' } });
+    // Only a model approved for the meeting's class reads the transcript.
+    const dataClass = threadClass(id);
+    let r: Awaited<ReturnType<typeof ask>>;
+    try {
+      r = await ask({ purpose: 'chat', dataClass, userId: m.user_id, system: NOTES_SYSTEM, prompt, maxTokens: 1800, use: { source: 'you', what: 'meeting' } });
+    } catch (e) {
+      if (!(e instanceof RouteError)) throw e;
+      record({
+        actor: 'system',
+        actorType: 'system',
+        action: 'meeting.notes.refused',
+        subject: id,
+        summary: `No model approved for ${className(dataClass)} data is set up, so the notes of ${named(m.title, dataClass)} were not written`,
+        data: { dataClass },
+      });
+      throw new Error(`No model is approved for ${className(dataClass)} meetings, so the transcript was not sent. Write the notes yourself, or ask an administrator to connect a model that runs on this computer or in the country.`);
+    }
     const notes = parseNotes(r.text || '');
     if (!notes) throw new Error('The model did not return notes. Try again, or write them yourself.');
     changed(M.updateMeeting(id, { ...notes, wrap: null, wrap_error: null, notes_lines: lines.length, notes_edited: false })!);
@@ -216,7 +260,10 @@ meetingsRouter.post('/', async (c) => {
   if (b.consent !== true) return c.json({ error: 'Tell everyone they are being transcribed, then confirm it.' }, 400);
   const stamp = new Date().toLocaleString(u.locale === 'ar' ? 'ar' : 'en-GB', { day: 'numeric', month: 'short', hour: '2-digit', minute: '2-digit' });
   const title = str(b.title, 120) || (u.locale === 'ar' ? `اجتماع ${stamp}` : `Meeting ${stamp}`);
+  const cls = chosenClass(u, b.dataClass ?? 'internal');
+  if (typeof cls !== 'string') return c.json({ error: cls.error, error_ar: cls.error_ar }, cls.status);
   const thread = createThread(u.id, title, null, { kind: 'meeting' });
+  raiseThreadClass(thread.id, cls);
   const m = M.createMeeting({ id: thread.id, userId: u.id, title, computerSound: !!b.computerSound });
   markHeard(m);
   record({
@@ -224,8 +271,8 @@ meetingsRouter.post('/', async (c) => {
     actorType: 'user',
     action: 'meeting.started',
     subject: m.id,
-    summary: `${u.name} started transcribing a meeting: ${title} (confirmed everyone was told)`,
-    data: { computerSound: !!m.computer_sound },
+    summary: `${u.name} started transcribing ${named(title, cls)} (confirmed everyone was told)`,
+    data: { computerSound: !!m.computer_sound, dataClass: cls },
   });
   publish(`user:${u.id}`, 'thread.created', { id: thread.id, kind: 'meeting' });
   return c.json({ meeting: view(m, []) });
@@ -238,9 +285,29 @@ meetingsRouter.get('/:id', (c) => {
 });
 
 meetingsRouter.patch('/:id', async (c) => {
+  const u = c.get('user');
   const m = mine(c);
   if (!m) return missing(c);
   const b = await c.req.json().catch(() => ({}));
+  // Raising the class: every later question and the notes follow it. It is never lowered.
+  if (b.dataClass !== undefined) {
+    const was = threadClass(m.id);
+    const cls = chosenClass(u, b.dataClass);
+    if (typeof cls !== 'string') return c.json({ error: cls.error, error_ar: cls.error_ar }, cls.status);
+    if (classRank(cls) < classRank(was))
+      return c.json({ error: `This meeting is ${className(was)}. A meeting's class can be raised, never lowered.`, error_ar: `هذا الاجتماع «${CLASS_AR[was]}». يمكن رفع تصنيف الاجتماع، ولا يمكن خفضه.` }, 400);
+    if (cls !== was) {
+      raiseThreadClass(m.id, cls);
+      record({
+        actor: u.id,
+        actorType: 'user',
+        action: 'meeting.classified',
+        subject: m.id,
+        summary: `${u.name} raised ${named(m.title, cls)} from ${className(was)} to ${className(cls)}`,
+        data: { from: was, to: cls },
+      });
+    }
+  }
   const patch: Parameters<typeof M.updateMeeting>[1] = {};
   if (typeof b.title === 'string') {
     const title = str(b.title, 120);
@@ -306,7 +373,7 @@ meetingsRouter.post('/:id/end', (c) => {
     actorType: 'user',
     action: 'meeting.ended',
     subject: m.id,
-    summary: `${u.name} stopped transcribing the meeting: ${m.title} (${minutes(ended)} min, ${lines.length} lines)`,
+    summary: `${u.name} stopped transcribing ${named(m.title, threadClass(m.id))} (${minutes(ended)} min, ${lines.length} lines)`,
     data: { minutes: minutes(ended), lines: lines.length },
   });
   // Notes are written when there is something new to write from and the person has not rewritten them.

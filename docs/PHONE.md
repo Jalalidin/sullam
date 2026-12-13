@@ -110,7 +110,10 @@ added to the Home Screen, and only from a tap). "Test" sends one at once.
 - **What is sent**: whatever the one rule lets reach out (Settings → Reaching you: quiet hours, the most
   a day, requests always). Approvals and questions are marked urgent.
 - **What the lock screen shows**: one line ("Needs your OK" and what it is; a report's first line). With
-  "Hide details", or for confidential work, a fixed line only ("A report is ready").
+  "Hide details outside Sullam", or when the work is Confidential or above, a fixed line only ("A report is
+  ready"). The class is the highest the conversation reached, so a mission's report, a reminder or a
+  summary from a Confidential conversation is held back too. The Mac's banner and Telegram follow the same
+  rule (`server/resident/outside.ts`).
 - **Who can read it**: the message is encrypted to the phone (RFC 8291) and signed with this Mac's own
   key; Apple's push service carries it but cannot read it. Only a paired phone, through the phone door,
   can turn it on, and only real push services (Apple, Google, Mozilla, Microsoft) are sent to.
