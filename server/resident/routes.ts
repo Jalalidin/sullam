@@ -13,7 +13,10 @@ import { syncSchedules } from './schedule.ts';
 import { check, readWatch, sources } from './watchers.ts';
 import { dayBounds, localOf, localToDate, readWhen } from './when.ts';
 import { goalView, stateOf, ticketView, agentNeeds } from './status.ts';
-import { connectTelegram, disconnectTelegram, newPairCode, reachView, ReachError, setForward } from './telegram.ts';
+import { connectTelegram, disconnectTelegram, newPairCode, reachView, ReachError, setForward, startAllPollers, stopAllPollers } from './telegram.ts';
+import { CHAT_APPS, chatApps, type ChatApps } from './outside.ts';
+import { setSetting } from '../db.ts';
+import { isActive, listUsers } from '../auth.ts';
 import { TEMPLATES } from './templates.ts';
 import { AgentError, agentCap, archiveAgent, closeEntry, defaultAgent, dropEntry, getAgent, getEntry, keepEntry, insertAgent, listAgents, listEntries, listRoster, pauseAgent, updateAgent } from './agents.ts';
 import { agentView, entryView } from './status.ts';
@@ -435,8 +438,26 @@ residentRouter.get('/reach/state', (c) => {
   return c.json({
     prefs: { quiet: p.quiet, dailyCap: p.dailyCap, lapseHours: p.lapseHours, hideDetails: p.hideDetails },
     today: reachToday(u.id),
-    channels: { mac: config.desktop, telegram: reachView(u.id).telegram, telegramBlocked: reachView(u.id).blocked, phones: subsOf(u.id).length },
+    channels: { mac: config.desktop, telegram: reachView(u.id).telegram, telegramBlocked: reachView(u.id).blocked, telegramWhy: reachView(u.id).why, phones: subsOf(u.id).length },
+    chatApps: { value: chatApps(), mayChange: can(u, 'admin') },
   });
+});
+// The organisation's rule for chat apps (Telegram): off, or allowed with the words of work up to Internal or
+// up to Confidential. Turning it off stops every bot being listened to at once; turning it on again starts
+// those still connected. Each change is written in the activity record.
+const CHAT_APPS_SAID: Record<ChatApps, string> = { off: 'off', internal: 'allowed, with the words of work up to Internal', confidential: 'allowed, with the words of work up to Confidential' };
+residentRouter.put('/reach/chat-apps', async (c) => {
+  const u = c.get('user');
+  if (!can(u, 'admin')) return c.json({ error: 'Only an administrator can change this.' }, 403);
+  const value = String((await body(c)).value || '') as ChatApps;
+  if (!CHAT_APPS.includes(value)) return c.json({ error: 'Choose off, internal or confidential.' }, 400);
+  const was = chatApps();
+  if (value === was) return c.json({ chatApps: value });
+  setSetting('chat_apps', value);
+  if (value === 'off') stopAllPollers();
+  else if (was === 'off') startAllPollers(listUsers().filter(isActive).map((x: { id: string }) => x.id));
+  record({ actor: u.id, actorType: 'user', action: 'admin.chat_apps', summary: `${u.name} set chat apps (Telegram) for everyone: ${CHAT_APPS_SAID[value]}`, data: { was, now: value } });
+  return c.json({ chatApps: value });
 });
 residentRouter.post('/reach/telegram', reach(async (c) => connectTelegram(c.get('user').id, (await body(c)).token)));
 residentRouter.post('/reach/telegram/pair', reach((c) => newPairCode(c.get('user').id)));

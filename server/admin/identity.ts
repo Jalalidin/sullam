@@ -10,7 +10,7 @@ import { getCookie, setCookie, deleteCookie } from 'hono/cookie';
 import { createRemoteJWKSet, customFetch, jwtVerify } from 'jose';
 import { config, DATA_CLASSES, classRank, type DataClass } from '../config.ts';
 import { all, get, run, now, J, P, getSetting, setSetting } from '../db.ts';
-import { createSession, getUserById, isActive, mayActOn, otherActiveAdmins, requirePerm, upsertUser, type AppEnv } from '../auth.ts';
+import { actStatus, createSession, freshBody, getUserById, isActive, mayActOn, mustStillAct, otherActiveAdmins, requirePerm, upsertUser, type AppEnv } from '../auth.ts';
 import { notify } from '../notify.ts';
 import { ROLE_INFO, type User } from '../policy.ts';
 import { CLASS_INFO } from '../providers/catalog.ts';
@@ -192,6 +192,12 @@ class BadRequest extends Error {
     super(message);
   }
 }
+/** The settings changed while this save was being checked: answered 409, and nothing is saved. */
+class Changed extends BadRequest {
+  constructor() {
+    super('Someone changed the sign-in settings while this was being checked. Look at them again, then save.', 'غيّر أحدهم إعدادات الدخول أثناء التحقق من هذا الحفظ. راجعوها من جديد ثم احفظوا.');
+  }
+}
 const str = (v: any, max = 300) => (typeof v === 'string' ? v.trim().slice(0, max) : '');
 
 function readConfig(body: any, prev: OidcConfig): OidcConfig {
@@ -304,9 +310,9 @@ export function identityAdminRoutes() {
   r.get('/', (c) => c.json(adminView()));
 
   r.put('/', async (c) => {
-    const body = await c.req.json().catch(() => ({}));
-    const prev = getOidc();
     try {
+      const body = await freshBody(c);
+      const prev = getOidc();
       const next = readConfig(body, prev);
       const u = c.get('user');
       withinEditorsRights(u, prev, next);
@@ -318,6 +324,10 @@ export function identityAdminRoutes() {
         const d = await discover(next.issuer, true);
         if (!d.ok) throw new BadRequest(`Single sign-on stays off: Sullam could not read the identity provider at ${next.issuer}. ${d.error || ''}`.trim());
         next.discovery = d;
+        // Reading the provider took a moment: the editor, and the settings this change was made against, must
+        // still be as they were, or nothing is saved.
+        mustStillAct(c);
+        if (JSON.stringify(getOidc()) !== JSON.stringify(prev)) throw new Changed();
       }
       setKv(KEY, next, secret);
       publishSsoPublic(next);
@@ -360,17 +370,19 @@ export function identityAdminRoutes() {
       const closesPasswords = ssoReady(next) && !prev.enabled && config.auth.mode === 'oidc';
       return c.json({ ...adminView(), ...(closesPasswords ? { recovery: RECOVERY } : {}) });
     } catch (e) {
-      return c.json({ error: plainError(e, undefined, 'sign-in settings'), ...(e instanceof BadRequest && e.ar ? { error_ar: e.ar } : {}) }, e instanceof BadRequest ? 400 : 500);
+      const ar = (e as { ar?: string } | null)?.ar;
+      return c.json({ error: plainError(e, undefined, 'sign-in settings'), ...(ar ? { error_ar: ar } : {}) }, actStatus(e) ?? (e instanceof Changed ? 409 : e instanceof BadRequest ? 400 : 500));
     }
   });
 
   /** Reads the provider's discovery document. Saves the result when it is the saved issuer. */
   r.post('/check', async (c) => {
     const body = await c.req.json().catch(() => ({}));
-    const saved = getOidc();
-    const issuer = trimSlash(str(body.issuer, 400) || saved.issuer);
+    const issuer = trimSlash(str(body.issuer, 400) || getOidc().issuer);
     if (!issuer) return c.json({ ok: false, at: now(), error: 'Type the issuer address first.' });
     const d = await discover(issuer, true);
+    // The settings as they are once the provider has answered: a save made meanwhile is kept, not overwritten.
+    const saved = getOidc();
     if (issuer === saved.issuer) setKv(KEY, { ...saved, discovery: d });
     return c.json(d);
   });
