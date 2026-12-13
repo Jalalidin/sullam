@@ -132,6 +132,7 @@ const STEPS: Step[] = [
   check('address-check', { env: {} }),
   check('invisible-check', { env: {} }),
   check('link-check'),
+  check('answer-look-check'),
   check('stored-file-check'),
   check('unpack-check'),
   check('body-check'),
