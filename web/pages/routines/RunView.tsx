@@ -88,7 +88,7 @@ function StepRow({ s, index }: { s: StepResult; index: number }) {
         {s.preview && (s.preview.body || s.preview.subject) && <Preview p={s.preview} />}
         {s.data?.jobId && (
           <button type="button" className="rt-linkbtn tiny" onClick={() => openJob(s.data.jobId)}>
-            <Icon name="square-arrow-out-up-right" size={12} className="flip-rtl" />
+            <Icon name="square-arrow-out-up-right" size={12} />
             {t('Open the Sullam job', 'فتح مهمة سُلّم')}
           </button>
         )}
@@ -276,7 +276,7 @@ function History({ routineId, focus, canEdit, upcoming }: { routineId: string; f
                     )}
                     {r.status === 'waiting' && canEdit && !r.approval && (
                       <button type="button" className="btn sm" onClick={() => skip(r)}>
-                        <Icon name="fast-forward" className="flip-rtl" />
+                        <Icon name="fast-forward" />
                         {t('Skip the wait', 'تخطّي الانتظار')}
                       </button>
                     )}

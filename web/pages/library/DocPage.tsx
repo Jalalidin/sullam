@@ -301,7 +301,7 @@ function DocView({ data, chunk, canUpload, meta }: { data: DocResponse; chunk: s
             </a>
           )}
           <a className="btn sm" href={d.fileUrl} target="_blank" rel="noreferrer">
-            <Icon name="external-link" className="flip-rtl" />
+            <Icon name="external-link" />
             {d.meta.source?.finalUrl ? t('Saved copy', 'النسخة المحفوظة') : t('Open original', 'فتح الملف الأصلي')}
           </a>
           {canUpload && d.kind !== 'image' && d.status !== 'superseded' && (
@@ -923,7 +923,7 @@ function WhoCanSee({ access }: { access: Access }) {
         {access.blocked.length > 0 && (
           <div className="lib-people blocked">
             <button type="button" className="lib-disclose caps" onClick={() => setShowBlocked((v) => !v)} aria-expanded={showBlocked}>
-              <Icon name="chevron-right" size={13} className={showBlocked ? 'open' : undefined} />
+              <Icon name={showBlocked ? 'chevron-down' : 'chevron-right'} size={13} />
               {t(`Cannot open it · ${access.blocked.length}`, `لا يمكنهم فتحه · ${num(access.blocked.length)}`)}
             </button>
             {showBlocked &&

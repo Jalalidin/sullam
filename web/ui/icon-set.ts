@@ -392,6 +392,7 @@ export const MIRROR: ReadonlySet<string> = new Set([
   'chevron-right',
   'corner-down-left',
   'corner-down-right',
+  'external-link',
   'forward',
   'log-in',
   'log-out',
@@ -403,4 +404,5 @@ export const MIRROR: ReadonlySet<string> = new Set([
   'panel-right-open',
   'reply',
   'send',
+  'square-arrow-out-up-right',
 ]);

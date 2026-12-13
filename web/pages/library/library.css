@@ -348,8 +348,6 @@ h4.lib-h { font-size: 1em; color: var(--ink-2); }
 .lib-you { display: inline-block; margin-inline-start: 6px; padding: 0 6px; border-radius: var(--r-pill); background: var(--accent-soft); color: var(--accent-text); font-size: var(--fs-micro); font-weight: 600; line-height: 1.6; }
 .lib-disclose { display: inline-flex; align-items: center; gap: 4px; margin-bottom: 4px; padding: 0; border: 0; background: none; cursor: pointer; }
 .lib-disclose:hover { color: var(--ink); }
-.lib-disclose svg { transition: transform 140ms var(--ease); }
-.lib-disclose svg.open { transform: rotate(90deg); }
 
 .lib-versions { list-style: none; margin: 0; padding: 6px; display: flex; flex-direction: column; gap: 2px; }
 .lib-version { display: flex; align-items: center; gap: 10px; width: 100%; padding: 8px; border: 0; border-radius: var(--r-xs); background: transparent; color: var(--ink); text-align: start; cursor: pointer; transition: background 120ms; }

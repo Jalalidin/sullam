@@ -179,7 +179,7 @@ function Waiting({ runs, canEdit, onChanged, onOpen }: { runs: RunView[]; canEdi
                   }
                 }}
               >
-                {busy === r.id ? <Spinner /> : <Icon name="fast-forward" className="flip-rtl" />}
+                {busy === r.id ? <Spinner /> : <Icon name="fast-forward" />}
                 {t('Continue now', 'المتابعة الآن')}
               </button>
             )}
