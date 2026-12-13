@@ -167,6 +167,15 @@ let docsId = '';
   await refuse('a key folder cannot be shared', path.join(DOCS, '.ssh'));
   await refuse('the whole disk cannot be shared', '/');
   await refuse('a system folder cannot be shared', '/etc');
+  // Linux's system places, and folders that hold everyone's homes or disks (issue 170), whichever exist here.
+  {
+    const acc: any = await import('../server/folders/access.ts');
+    const sys = (p: string) => typeof acc.systemPlace === 'function' && acc.systemPlace(p);
+    const everyones = (p: string) => typeof acc.everyonesPlace === 'function' && acc.everyonesPlace(p);
+    check('Linux system places are system places', ['/proc', '/proc/1/environ', '/sys/kernel', '/run/secrets/db', '/root/.bash_history', '/boot/grub'].every(sys) && typeof acc.systemPlace === 'function' && !sys(DOCS));
+    check('a folder of everyone’s homes or disks is never shared whole; a folder inside one may be', ['/home', '/Users', '/mnt', '/srv', '/media', '/Volumes'].every(everyones) && typeof acc.everyonesPlace === 'function' && !everyones('/home/alice') && !everyones('/Users/alice') && !everyones(DOCS));
+    for (const p of ['/proc', '/root', '/home', '/Users']) if (fs.existsSync(p)) await refuse(`${p} cannot be shared`, p);
+  }
   await refuse("Sullam's own data cannot be shared", config.dataDir);
   await refuse('a folder that does not exist cannot be shared', path.join(ROOT, 'nope'));
   await refuse('a file is not a folder', path.join(DOCS, 'notes.md'));
@@ -286,6 +295,25 @@ let threadId = '';
   check('the approval card cannot peek at a key file either', p1.status === 403, p1);
 }
 
+// 3b. More sign-ins refused by name (issue 170): a database's password file, a repository's own settings, which
+// can hold a token in a remote's address, and Terraform's state.
+{
+  put('.pgpass', 'db.example.org:5432:*:app:hunter2\n');
+  put('proj/.git/config', '[remote "origin"]\n\turl = https://user:tok3n@example.com/x.git\n');
+  put('infra/prod.tfstate', '{"password":"tok3n"}\n');
+  plan('refused170', ['read_file', { path: 'Docs/.pgpass' }], ['read_file', { path: 'Docs/proj/.git/config' }], ['read_file', { path: 'Docs/infra/prod.tfstate' }]);
+  const c = await chat('[F:refused170] read these');
+  const d = await waitEnd(c.jobId);
+  const why = d.steps.filter((s: any) => s.tool === 'read_file').map((s: any) => `${s.status} ${s.detail || ''} ${JSON.stringify(s.result || '')}`);
+  check('a database password file (.pgpass) is refused by name', /refused/i.test(why[0] || ''), why[0]);
+  check('a repository’s own settings (.git/config) are refused', /refused/i.test(why[1] || ''), why[1]);
+  check('Terraform state is refused by name', /refused/i.test(why[2] || ''), why[2]);
+  check('and none of them reached the model', !JSON.stringify(d).includes('tok3n') && !JSON.stringify(d).includes('hunter2'));
+  fs.rmSync(path.join(DOCS, '.pgpass'));
+  fs.rmSync(path.join(DOCS, 'proj'), { recursive: true });
+  fs.rmSync(path.join(DOCS, 'infra'), { recursive: true });
+}
+
 // 4. Changes: each one waits for approval; the earlier version is kept.
 async function approveNext(c: { jobId: string }, decision: 'approve' | 'reject' = 'approve') {
   const d = await waitApproval(c.jobId);
@@ -398,6 +426,31 @@ async function approveNext(c: { jobId: string }, decision: 'approve' | 'reject' 
   check('a move remembers where the file was', ms?.result?.data?.from?.shown === 'Docs/loose.txt', ms?.result);
   const mb = await as(ME, 'POST', '/api/folders/undo', { stepId: ms.id });
   check('"Move it back" returns the file to its old place', mb.ok === true && fs.existsSync(path.join(DOCS, 'loose.txt')) && !fs.existsSync(path.join(DOCS, 'Archive/loose.txt')), mb);
+}
+
+// 4b. A folder copy leaves out what Sullam would not open, and the card and the result say what (issue 170).
+{
+  put('kit/readme.md', 'Kit\n');
+  put('kit/.env', 'TOKEN=x\n');
+  put('kit/deploy.txt', '-----BEGIN RSA PRIVATE KEY-----\nAAAA\n-----END RSA PRIVATE KEY-----\n');
+  put('kit/repo/.git/config', '[remote "origin"]\n\turl = https://user:tok3n@example.com/x.git\n');
+  put('kit/repo/.git/HEAD', 'ref: refs/heads/main\n');
+  put('kit/.ssh/id_ed25519', 'x\n');
+  plan('copykit', ['copy_file', { from: 'Docs/kit', to: 'Docs/kit copy' }]);
+  const c = await chat('[F:copykit] copy the kit');
+  const first = await waitApproval(c.jobId);
+  const ap = first.approvals.find((a: any) => a.status === 'pending');
+  const said = String(ap?.preview || '');
+  check('the card says what a folder copy leaves out', /Left out/.test(said) && ['.env', '.ssh', 'deploy.txt', 'repo/.git/config'].every((n) => said.includes(n)) && !said.includes('readme.md'), said);
+  if (ap) await as(ME, 'POST', `/api/approvals/${ap.id}`, { decision: 'approve' });
+  const d = await waitEnd(c.jobId);
+  const out = path.join(DOCS, 'kit copy');
+  const has = (r: string) => fs.existsSync(path.join(out, r));
+  check('the copy leaves out keys, sign-ins and a repository’s settings, and copies the rest', has('readme.md') && has('repo/.git/HEAD') && !has('.env') && !has('deploy.txt') && !has('repo/.git/config') && !has('.ssh'), fs.existsSync(out) ? fs.readdirSync(out, { recursive: true }) : 'no copy');
+  const step = d.steps.find((s: any) => s.tool === 'copy_file');
+  check('the result says how many were left out, in both languages', step?.status === 'done' && step?.result?.data?.left?.length === 4 && /4 left out/.test(step?.result?.summary?.en || '') && /تُرك 4/.test(step?.result?.summary?.ar || ''), step?.result);
+  fs.rmSync(path.join(DOCS, 'kit'), { recursive: true });
+  fs.rmSync(out, { recursive: true, force: true });
 }
 
 // 5. Read only, another person, and stopping.
