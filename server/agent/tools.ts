@@ -191,8 +191,22 @@ export interface ToolDef {
 
 const tools = new Map<string, ToolDef>();
 
-export function registerTool(def: ToolDef) {
+/** Who a tool belongs to: Sullam itself, a module, or one tool of one connection. */
+const ownerOf = (t: ToolDef) => `${t.source}|${t.moduleId ?? ''}|${t.grant ?? ''}`;
+
+/**
+ * Adds a tool, or replaces its own earlier definition. A name another owner's tool already has is not
+ * taken over: that would hand calls (and anything allowed for the name) to a different server or module.
+ * Returns false then, and the caller says so.
+ */
+export function registerTool(def: ToolDef): boolean {
+  const had = tools.get(def.name);
+  if (had && ownerOf(had) !== ownerOf(def)) {
+    console.warn(`[tools] ${def.name} already belongs to ${had.moduleId || had.source}; ${def.moduleId || def.source} did not take it over.`);
+    return false;
+  }
   tools.set(def.name, def);
+  return true;
 }
 export function unregisterTools(predicate: (t: ToolDef) => boolean) {
   for (const [k, t] of tools) if (predicate(t)) tools.delete(k);

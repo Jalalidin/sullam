@@ -5,7 +5,7 @@
 import crypto from 'node:crypto';
 import { config, APP_VERSION } from '../config.ts';
 import { listTools, registerTool, unregisterTools, type ToolContext, type ToolResult } from '../agent/tools.ts';
-import { adoptGrants } from '../agent/always.ts';
+import { adoptGrants, moveOrgRules } from '../agent/always.ts';
 import { cutText } from '../agent/text.ts';
 import { now } from '../db.ts';
 import type { Risk } from '../policy.ts';
@@ -202,12 +202,14 @@ async function listRemoteTools(server: McpServer, session: Session): Promise<Rem
 
 // ---- registry ------------------------------------------------------------------------
 
+/** A server's name for Sullam's tool names: Latin letters and digits joined by single "_", never "__". */
 const slug = (s: string) =>
   s
     .toLowerCase()
     .replace(/[^a-z0-9]+/g, '_')
     .replace(/^_+|_+$/g, '')
-    .slice(0, 16);
+    .slice(0, 16)
+    .replace(/_+$/, '');
 
 /** Short, stable prefix per server; adds an id suffix when two servers share a name. */
 function prefixFor(server: McpServer) {
@@ -216,12 +218,52 @@ function prefixFor(server: McpServer) {
   return clash ? `${base}_${server.id.slice(-4)}` : base;
 }
 
-/** Model APIs accept [a-zA-Z0-9_-]{1,64}; long names keep a hash so they stay unique. */
-export function localToolName(server: McpServer, remote: string) {
-  const name = `mcp_${prefixFor(server)}_${remote.replace(/[^a-zA-Z0-9_]+/g, '_')}`;
-  if (name.length <= 64) return name;
-  return name.slice(0, 57) + '_' + crypto.createHash('sha1').update(name).digest('hex').slice(0, 6);
+const short = (s: string) => crypto.createHash('sha1').update(s).digest('hex').slice(0, 6);
+/** Model APIs accept [a-zA-Z0-9_-]{1,64}; a long name keeps a hash of the whole so it stays unique. */
+const fit = (name: string) => (name.length <= 64 ? name : `${name.slice(0, 57)}_${short(name)}`);
+const toolSlug = (remote: string) => remote.replace(/[^a-zA-Z0-9]+/g, '_').replace(/^_+|_+$/g, '');
+/** Sullam's own tools for a server's documents: no tool of the server takes these names. */
+const DOC_TOOLS = ['documents', 'read_document'];
+
+/**
+ * The names the model sees for a server's tools: `mcp__<server>__<tool>`. The server part never holds
+ * "__", so two servers never share a name, however their names and their tools' names join. Tools of one
+ * server whose names differ only in punctuation or script, or that would take one of Sullam's own names,
+ * each get a short hash of the server's own name for them, so every one stays reachable.
+ */
+export function localToolNames(server: Pick<McpServer, 'id' | 'name' | 'createdAt' | 'tools'>): Map<string, string> {
+  const pre = `mcp__${prefixFor(server as McpServer)}__`;
+  const tools = server.tools.slice(0, MAX_TOOLS);
+  const count = new Map<string, number>();
+  for (const t of tools) count.set(toolSlug(t.name), (count.get(toolSlug(t.name)) || 0) + 1);
+  const out = new Map<string, string>();
+  for (const t of tools) {
+    const b = toolSlug(t.name);
+    const shared = !b || (count.get(b) || 0) > 1 || DOC_TOOLS.includes(b.toLowerCase());
+    out.set(t.name, fit(pre + (shared ? `${b || 'tool'}_${short(t.name)}` : b)));
+  }
+  return out;
 }
+
+export function localToolName(server: McpServer, remote: string) {
+  return localToolNames(server).get(remote) ?? fit(`mcp__${prefixFor(server)}__${toolSlug(remote) || 'tool'}_${short(remote)}`);
+}
+
+/** The name a tool had before names were built as above (`mcp_<server>_<tool>`), so rules kept under it move. */
+function earlierName(server: McpServer, remote: string) {
+  const old = (s: string) =>
+    s
+      .toLowerCase()
+      .replace(/[^a-z0-9]+/g, '_')
+      .replace(/^_+|_+$/g, '')
+      .slice(0, 16);
+  const base = old(server.name) || 'server';
+  const clash = listServers().some((s) => s.id !== server.id && (old(s.name) || 'server') === base && s.createdAt < server.createdAt);
+  const name = `mcp_${clash ? `${base}_${server.id.slice(-4)}` : base}_${remote.replace(/[^a-zA-Z0-9_]+/g, '_')}`;
+  return name.length <= 64 ? name : name.slice(0, 57) + '_' + crypto.createHash('sha1').update(name).digest('hex').slice(0, 6);
+}
+/** Earlier names of connected tools → what they are now: for "Always allow" and the organisation's rules. */
+const earlier = new Map<string, string>();
 
 /**
  * What "Always allow" for one of a server's tools is stored under: the server's id and the server's own
@@ -330,12 +372,19 @@ async function callRemote(serverId: string, toolName: string, args: any, ctx?: T
 function registerServerTools(server: McpServer) {
   unregisterTools((t) => t.moduleId === `mcp:${server.id}`);
   if (!server.enabled) return;
+  const names = localToolNames(server);
+  const refused: string[] = [];
+  const moved: Record<string, string> = {};
   for (const rt of server.tools.slice(0, MAX_TOOLS)) {
     const risk = remoteRisk(server, rt);
     const label = rt.title || rt.annotations?.title || rt.name;
     const local = server.transport === 'stdio';
-    registerTool({
-      name: localToolName(server, rt.name),
+    const name = names.get(rt.name)!;
+    const was = earlierName(server, rt.name);
+    earlier.set(was, grantFor(server, rt.name));
+    moved[was] = moved[name] = grantFor(server, rt.name);
+    const added = registerTool({
+      name,
       title: { en: `${label} (${server.name})`, ar: `${label} (${server.name})` },
       description: `[${local ? 'Connector on this computer' : 'Outside MCP server'}: ${server.name}] ${rt.description || label}`,
       parameters: rt.inputSchema?.type === 'object' ? rt.inputSchema : { type: 'object', properties: {} },
@@ -349,17 +398,40 @@ function registerServerTools(server: McpServer) {
       preview: () => (local ? `Use ${label} with ${server.name}.` : `Use ${label} on ${server.name}${risk === 'read' ? '' : ' (outside Sullam)'}.`),
       handler: (args, ctx) => callRemote(server.id, rt.name, args, ctx),
     });
+    if (!added) refused.push(rt.name);
   }
-  if (useSdk() && server.status?.resources) registerDocTools(server);
+  if (useSdk() && server.status?.resources) {
+    const d = docNames(server);
+    moved[earlierName(server, '_documents')] = d.list;
+    moved[earlierName(server, '_read_document')] = d.read;
+    registerDocTools(server);
+  }
+  // A rule the organisation set for one of these tools names what it is for, not a name that can change.
+  moveOrgRules(moved);
+  noteRefused(server, refused);
 }
+
+/**
+ * A tool whose name another tool already has is not added in its place (server/agent/tools.ts): the
+ * server's status line says which, and the Ledger keeps it once.
+ */
+function noteRefused(server: McpServer, refused: string[]) {
+  const had = server.status?.refused || [];
+  if (JSON.stringify(had) === JSON.stringify(refused) || !server.status) return;
+  const { refused: _gone, ...status } = server.status;
+  setServerState(server.id, { status: refused.length ? { ...status, refused } : status });
+  if (refused.length) record({ actor: 'system', actorType: 'system', action: 'integrations.mcp_tool_refused', subject: server.id, summary: `Sullam did not add ${refused.length} tool${refused.length === 1 ? '' : 's'} of ${server.name}: another tool already has the name it would get (${refused.slice(0, 5).join(', ')}).`, data: { tools: refused } });
+}
+
+const docNames = (server: McpServer) => ({ list: fit(`mcp__${prefixFor(server)}__documents`), read: fit(`mcp__${prefixFor(server)}__read_document`) });
 
 /** A server that offers documents (MCP resources) gets two reading tools: list them, read one. */
 function registerDocTools(server: McpServer) {
   const local = server.transport === 'stdio';
   const where = local ? 'Connector on this computer' : 'Outside MCP server';
-  const base = `mcp_${prefixFor(server)}`;
+  const names = docNames(server);
   registerTool({
-    name: `${base}__documents`.slice(0, 64),
+    name: names.list,
     title: { en: `Documents in ${server.name}`, ar: `المستندات في ${server.name}` },
     description: `[${where}: ${server.name}] Lists the documents ${server.name} offers to read (name, address, what it is). Then read one with the read tool.`,
     parameters: { type: 'object', properties: {} },
@@ -382,7 +454,7 @@ function registerDocTools(server: McpServer) {
     },
   });
   registerTool({
-    name: `${base}__read_document`.slice(0, 64),
+    name: names.read,
     title: { en: `Read a document in ${server.name}`, ar: `قراءة مستند في ${server.name}` },
     description: `[${where}: ${server.name}] Reads one document ${server.name} offers, by the address the list gave.`,
     parameters: { type: 'object', properties: { uri: { type: 'string', description: 'The document’s address from the list.' } }, required: ['uri'] },
@@ -550,7 +622,7 @@ export function startClient() {
   try {
     for (const s of listServers()) if (s.enabled) registerServerTools(s);
     // Once: "Always allow" kept under a connector tool's name moves to that tool's server (always.ts).
-    adoptGrants(new Map(listTools((t) => t.source === 'mcp' && !!t.grant).map((t) => [t.name, t.grant!])));
+    adoptGrants(new Map([...earlier, ...listTools((t) => t.source === 'mcp' && !!t.grant).map((t) => [t.name, t.grant!] as [string, string])]));
   } catch {
     /* tables not ready */
   }

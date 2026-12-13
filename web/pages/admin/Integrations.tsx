@@ -48,7 +48,7 @@ interface ServerView {
   host: string;
   egress: Egress;
   enabled: boolean;
-  status: { ok: boolean; at: string; message: string; protocolVersion?: string; serverName?: string; latencyMs?: number; resources?: boolean; signIn?: 'needed' } | null;
+  status: { ok: boolean; at: string; message: string; protocolVersion?: string; serverName?: string; latencyMs?: number; resources?: boolean; signIn?: 'needed'; refused?: string[] } | null;
   /** Outside servers that may ask to be signed in to (OAuth). */
   signIn: { signedIn: boolean; by: string | null; at: string | null; needed: boolean } | null;
   riskDefault: string;
@@ -307,6 +307,19 @@ export function Integrations() {
                   )}
                 </div>
                 <div className="admin-mt4">{!s.egress.ok ? <span className="admin-status bad">{s.egress.reason}</span> : <StatusLine status={s.status} idle={t('Not connected yet. Nothing is called until you press Connect.', 'لم يُربط بعد. لا يُستدعى شيء حتى تضغطوا "ربط".')} />}</div>
+                {s.enabled && !!s.status?.refused?.length && (
+                  <div className="tiny warn admin-mt4">
+                    <Icon name="triangle-alert" size={12} />{' '}
+                    {t(
+                      `${enN(s.status.refused.length, 'tool was', 'tools were')} not added, because another tool already has the name Sullam would give ${s.status.refused.length === 1 ? 'it' : 'them'}:`,
+                      `لم ${s.status.refused.length === 1 ? 'تُضف أداة واحدة' : `تُضف ${num(s.status.refused.length)} أدوات`}، لأن أداة أخرى تحمل الاسم الذي كان سُلّم سيعطيه لها:`,
+                    )}{' '}
+                    <span className="mono" dir="ltr">
+                      {s.status.refused.slice(0, 5).join(', ')}
+                      {s.status.refused.length > 5 ? '…' : ''}
+                    </span>
+                  </div>
+                )}
                 {s.enabled && s.tools.length > 0 && (
                   <div className="admin-server-tools">
                     {s.tools.slice(0, 6).map((x) => (

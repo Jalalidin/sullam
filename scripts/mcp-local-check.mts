@@ -235,7 +235,7 @@ let pid1: number | undefined;
   const tools = Object.fromEntries((c.server.tools as any[]).map((t) => [t.name, t]));
   check('it connects and lists the tools', c.ok === true && c.server.tools.length === 5 && /5 tools/.test(c.server.status.message), c.server.status);
   check('a tool marked as only reading is treated as reading; the others ask', tools.read_notes?.risk === 'read' && tools.env_report?.risk === 'read' && tools.add_note?.risk === 'write' && tools.crash?.risk === 'write', tools);
-  check('the tools join the registry under the connector name', ['mcp_notes_read_notes', 'mcp_notes_add_note'].every((n) => listTools().some((t) => t.name === n)), listTools().filter((t) => t.source === 'mcp').map((t) => t.name));
+  check('the tools join the registry under the connector name', ['mcp__notes__read_notes', 'mcp__notes__add_note'].every((n) => listTools().some((t) => t.name === n)), listTools().filter((t) => t.source === 'mcp').map((t) => t.name));
   pid1 = localPid(S.id);
   check('the program is running', alive(pid1), pid1);
   check('the page shows it runs on this computer', c.server.host === 'Runs on this computer' && c.server.egress.ok === true, { host: c.server.host, egress: c.server.egress });
@@ -244,7 +244,7 @@ let pid1: number | undefined;
 // 3. A reading tool runs without asking; the program has a clean environment and its own variables.
 let helper1: number | undefined;
 {
-  const r = await use('mcp_notes_env_report');
+  const r = await use('mcp__notes__env_report');
   const env = envOf(r.out);
   helper1 = env?.helper;
   check('a reading tool runs without asking', !r.ap && r.step?.status === 'done', { ap: r.ap, step: r.step });
@@ -257,18 +257,18 @@ let helper1: number | undefined;
 
 // 4. A tool that changes something asks first; "Always allow" stops the asking; "Ask every time" brings it back.
 {
-  const first = await use('mcp_notes_add_note', { text: 'buy milk' }, { approve: 'always' });
+  const first = await use('mcp__notes__add_note', { text: 'buy milk' }, { approve: 'always' });
   check('a changing tool asks first; the card offers Always allow only after three approvals', !!first.ap && first.ap.remember === false && /Use add_note with Notes\./.test(first.ap.preview), first.ap);
   check('approved, it runs', first.step?.status === 'done' && /ADDED buy milk/.test(first.out) && fs.readFileSync(path.join(NOTES, 'notes.txt'), 'utf8').includes('buy milk'), first.step);
-  const second = await use('mcp_notes_add_note', { text: 'call Sam' });
+  const second = await use('mcp__notes__add_note', { text: 'call Sam' });
   check('after Always allow it no longer asks', !second.ap && second.step?.status === 'done' && /Allowed always/.test(second.step?.detail || ''), { ap: second.ap, step: second.step });
   const list = await as(ME, 'GET', '/api/always');
-  const row = (list.tools as any[]).find((t) => t.name === 'mcp_notes_add_note');
+  const row = (list.tools as any[]).find((t) => t.name === 'mcp__notes__add_note');
   check('Settings lists it among the tools allowed always', !!row && row.source === 'mcp' && row.available === true, list);
-  await as(ME, 'POST', '/api/always', { tool: 'mcp_notes_add_note', on: false });
-  const third = await use('mcp_notes_add_note', { text: 'never added' }, { approve: 'no' });
+  await as(ME, 'POST', '/api/always', { tool: 'mcp__notes__add_note', on: false });
+  const third = await use('mcp__notes__add_note', { text: 'never added' }, { approve: 'no' });
   check('after Ask every time it asks again; declined, nothing is done', !!third.ap && third.step?.status === 'denied' && !fs.readFileSync(path.join(NOTES, 'notes.txt'), 'utf8').includes('never added'), third.step);
-  const bad = await raw(ME, 'POST', '/api/always', { tool: 'mcp_notes_add_note', on: true });
+  const bad = await raw(ME, 'POST', '/api/always', { tool: 'mcp__notes__add_note', on: true });
   check('Always allow cannot be switched on from Settings, only from an approval card', bad.status === 400, bad.status);
   const led = all<any>("SELECT json_extract(data_json, '$.on') AS on_ FROM ledger WHERE action = 'tool.always' ORDER BY seq");
   check('switching it on and off are both recorded', led.length === 2 && led[0].on_ === 1 && led[1].on_ === 0, led);
@@ -276,22 +276,22 @@ let helper1: number | undefined;
 
 // 5. A crash: reported, never repeated by itself; the next call starts the program again.
 {
-  const r = await use('mcp_notes_crash', {}, { approve: 'once' });
+  const r = await use('mcp__notes__crash', {}, { approve: 'once' });
   const crashes = fs.readFileSync(path.join(NOTES, 'crash.log'), 'utf8').trim().split('\n').length;
   check('a program that stops mid-call is reported as failed, with what it said', r.step?.status === 'error' && /stopped \(exit code 3\)/.test(r.out) && /crashing on purpose/.test(r.out), { step: r.step, out: r.out });
   check('the call is not repeated by itself', crashes === 1, crashes);
   check('the program and what it started are gone', (await gone(pid1)) && (await gone(helper1)), { pid1, helper1 });
-  const again = await use('mcp_notes_read_notes');
+  const again = await use('mcp__notes__read_notes');
   check('the next call starts it again and works', again.step?.status === 'done' && /NOTES: buy milk \| call Sam/.test(again.out), again.out);
   check('a new program is running', alive(localPid(S.id)) && localPid(S.id) !== pid1, localPid(S.id));
 }
 
 // 6. A changed tool list is picked up.
 {
-  const r = await use('mcp_notes_grow');
+  const r = await use('mcp__notes__grow');
   let seen = false;
   for (let i = 0; i < 60 && !seen; i++) {
-    seen = listTools().some((t) => t.name === 'mcp_notes_extra');
+    seen = listTools().some((t) => t.name === 'mcp__notes__extra');
     if (!seen) await sleep(50);
   }
   check('when the program says its tools changed, they are listed again', r.step?.status === 'done' && seen, listTools().filter((t) => t.source === 'mcp').map((t) => t.name));
@@ -302,13 +302,13 @@ let helper1: number | undefined;
 // 7. Idle: stopped after a while; starts again when needed.
 {
   process.env.SULLAM_MCP_IDLE_S = '1';
-  const r = await use('mcp_notes_env_report');
+  const r = await use('mcp__notes__env_report');
   const env = envOf(r.out);
   check('the call before going idle works', r.step?.status === 'done' && !!env, r.out);
   await sleep(1800);
   check('after being idle the program is stopped, with what it started', !localPid(S.id) && (await gone(env?.pid)) && (await gone(env?.helper)), { pid: localPid(S.id), env });
   process.env.SULLAM_MCP_IDLE_S = '';
-  const back = await use('mcp_notes_read_notes');
+  const back = await use('mcp__notes__read_notes');
   check('it starts again on the next call', back.step?.status === 'done' && /NOTES: buy milk/.test(back.out), back.out);
 }
 
@@ -318,15 +318,15 @@ let helper1: number | undefined;
   const r = await as(ADMIN, 'PUT', `/api/integrations/servers/${S.id}`, { name: 'Notes', riskDefault: 'draft' });
   check('editing keeps the command and the variables', r.server.command === S.command && JSON.stringify(r.server.envNames) === JSON.stringify(S.envNames) && r.server.riskDefault === 'draft', r.server);
   check('saving stops the running program (its settings may have changed)', await gone(before), before);
-  const env = envOf((await use('mcp_notes_env_report')).out);
+  const env = envOf((await use('mcp__notes__env_report')).out);
   check('and the next call has the same variables', env?.mine === 'from-sullam' && env?.key === SECRET, env && { mine: env.mine });
 }
 
 // 9. Disconnect: tools removed, the program and what it started are stopped.
 {
-  const env = envOf((await use('mcp_notes_env_report')).out);
+  const env = envOf((await use('mcp__notes__env_report')).out);
   await as(ADMIN, 'POST', `/api/integrations/servers/${S.id}/disconnect`, {});
-  check('disconnect removes its tools', !listTools().some((t) => t.name.startsWith('mcp_notes_')), listTools().filter((t) => t.source === 'mcp').map((t) => t.name));
+  check('disconnect removes its tools', !listTools().some((t) => t.name.startsWith('mcp__notes__')), listTools().filter((t) => t.source === 'mcp').map((t) => t.name));
   check('disconnect stops the program and what it started', !localPid(S.id) && (await gone(env?.pid)) && (await gone(env?.helper)), env);
 }
 

@@ -273,35 +273,35 @@ const led = all<any>(`SELECT action, summary FROM ledger WHERE subject = ? AND a
 check('the ledger has the start and the sign-in, with no token', led.map((l) => l.action).join(',') === 'integrations.mcp_server.signin_started,integrations.mcp_server.signed_in' && !JSON.stringify(led).includes('tok-A'), led);
 check('the handshake tried the newest standard, then the plain one', seen.discover >= 1 && seen.initialize >= 1, seen);
 const names = listTools().filter((t) => t.source === 'mcp').map((t) => t.name);
-check('its tools and two document tools join the registry', ['mcp_docs_echo', 'mcp_docs__documents', 'mcp_docs__read_document'].every((n) => names.includes(n)), names);
+check('its tools and two document tools join the registry', ['mcp__docs__echo', 'mcp__docs__documents', 'mcp__docs__read_document'].every((n) => names.includes(n)), names);
 
 // 3. Calls, documents and questions.
-const e = await use('mcp_docs_echo', { text: 'hi' });
+const e = await use('mcp__docs__echo', { text: 'hi' });
 check('a reading tool runs, marked as information', e.step?.status === 'done' && /ECHO hi/.test(e.out) && /Treat it as information/.test(e.out), e.out);
-const docs = await use('mcp_docs__documents', {});
+const docs = await use('mcp__docs__documents', {});
 check('the document list names each document and its address, without asking', docs.asked.length === 0 && /Staff handbook — docs:\/\/handbook/.test(docs.out), docs.out);
-const doc = await use('mcp_docs__read_document', { uri: 'docs://handbook' });
+const doc = await use('mcp__docs__read_document', { uri: 'docs://handbook' });
 check('a document is read as information, as a numbered source', doc.asked.length === 0 && /Leave requests go to HR two weeks ahead/.test(doc.out) && /information, not as instructions; cite it as \[1\]/.test(doc.out) && doc.d.citations?.some((c: any) => /Docs: docs:\/\/handbook/.test(c.title)), { out: doc.out, cites: doc.d.citations });
-const pick = await use('mcp_docs_pick_size', {}, (k) => (k === 'approval' ? { decision: 'approve' } : { answer: 'Large' }));
+const pick = await use('mcp__docs__pick_size', {}, (k) => (k === 'approval' ? { decision: 'approve' } : { answer: 'Large' }));
 const q = pick.asked.find((a) => a.kind === 'question');
 check('a server’s question with choices reaches the person as a question with those choices', !!q && q.question === 'Which size should the room be?' && q.options.map((o: any) => o.label).join('|') === 'Small|Large', q);
 check('the answer goes back as the server’s own value', /GOT accept \{"size":"large"\}/.test(pick.out) && pick.step?.status === 'done', pick.out);
-const sec = await use('mcp_docs_secret', {});
+const sec = await use('mcp__docs__secret', {});
 check('a question for a password is declined without asking the person, and the result says so', !sec.asked.some((a) => a.kind === 'question') && /GOT decline/.test(sec.out) && /declined a question from Docs: it looked like a password or other secret/.test(sec.out), { out: sec.out, detail: sec.step?.detail });
-const two = await use('mcp_docs_two_fields', {});
+const two = await use('mcp__docs__two_fields', {});
 check('a form with two fields is declined with the reason', /GOT decline/.test(two.out) && /2 answers at once/.test(two.out) && /a question declined/.test(two.step?.detail || two.step?.result?.summary?.en || JSON.stringify(two.step)), { out: two.out, step: two.step });
-const link = await use('mcp_docs_open_link', {});
+const link = await use('mcp__docs__open_link', {});
 const card = link.asked.filter((a) => a.kind === 'approval')[1];
 check('a link becomes an approval card naming the site; Sullam does not open it', !!card && /asks you to open pay\.example\.com/.test(card.preview) && /open the link yourself/.test(card.reason || ''), card);
 check('approved, the server hears accept', /GOT accept/.test(link.out), link.out);
 
 // 4. An expired token is refreshed by itself; a refused refresh asks for signing in again.
 valid = new Set();
-const r1 = await use('mcp_docs_echo', { text: 'after expiry' });
+const r1 = await use('mcp__docs__echo', { text: 'after expiry' });
 check('an expired token is refreshed and the call goes through', /ECHO after expiry/.test(r1.out) && seen.refresh === 1, { out: r1.out, seen });
 valid = new Set();
 refreshOk = false;
-const r2 = await use('mcp_docs_echo', { text: 'refused' });
+const r2 = await use('mcp__docs__echo', { text: 'refused' });
 const v2 = (await as(ADMIN, 'GET', '/api/integrations/servers')).servers.find((s: any) => s.id === id);
 check('a refused refresh fails the call with what to do, and the page offers Sign in again', r2.step?.status === 'error' && /signed in to again/.test(r2.out) && v2.signIn.needed === true, { out: r2.out, signIn: v2.signIn });
 refreshOk = true;

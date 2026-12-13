@@ -806,7 +806,7 @@ router.put('/tools/policy', async (c) => {
     if (r?.effect !== 'deny' && r?.effect !== 'ask') return c.json({ error: 'Each rule is "deny" (never) or "ask" (always ask).' }, 400);
     const site = r?.site ? String(r.site).trim().toLowerCase().replace(/^https?:\/\//, '').replace(/^www\./, '').replace(/\/.*$/, '') : '';
     if (site && !/^[a-z0-9.-]+\.[a-z]{2,}$/.test(site)) return c.json({ error: `"${r.site}" is not a site name like example.com.` }, 400);
-    rules.push({ tool, effect: r.effect, ...(site ? { site } : {}), ...(r?.note ? { note: String(r.note).slice(0, 200) } : {}) });
+    rules.push({ tool: getTool(tool)?.grant || tool, effect: r.effect, ...(site ? { site } : {}), ...(r?.note ? { note: String(r.note).slice(0, 200) } : {}) });
   }
   // The page sends the whole list back with the revision it was shown: a change someone made meanwhile is not overwritten.
   if (typeof b.rev === 'string') {
