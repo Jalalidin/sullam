@@ -85,6 +85,8 @@ export interface LastRun {
   found: number;
   quiet: Quiet[];
   error?: string;
+  /** The run stopped at its limit: it read this many records of the list's whole number. */
+  cut?: { read: number; of: number };
 }
 
 export interface Evidence {
@@ -121,6 +123,7 @@ export interface CheckResult {
   found: Candidate[];
   quiet: Quiet[];
   looked: number;
+  cut?: { read: number; of: number };
 }
 
 export type Stage = 'noticed' | 'proposed' | 'drafted' | 'queued' | 'started' | 'closed' | 'done';

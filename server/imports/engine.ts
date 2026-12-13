@@ -191,13 +191,17 @@ export async function preview(user: User, importId: string, file: { name: string
   try {
     parsed = await parseFile(def, file.name, file.buf);
   } catch (e) {
-    if (e instanceof ImportFileError) throw new ImportError(e.message, e.ar, 422);
+    if (e instanceof ImportFileError) throw new ImportError(e.message, e.ar, 422, e.details, e.detailsAr);
     throw e;
   }
   const m = new Matcher(def, user);
   const outcomes = parsed.lines.map((l) => m.outcome(l));
   const counts = countOf(outcomes, parsed.skipped);
   if (parsed.unreadable.length) counts.unreadable = parsed.unreadable.length;
+  // The checks confirm runs, run now, so a line it would refuse is marked here and not found after (issue 790).
+  const { problems } = checkLines(def, file.name, parsed.lines, outcomes);
+  const refusedAt = new Map(problems.map((p) => [p.row, p] as const));
+  if (problems.length) counts.refused = problems.length;
   const saved = saveFile(file.name, file.type || 'text/csv', new Uint8Array(file.buf), user.id);
   const runId = insertRun({ import_id: def.id, file_name: file.name, file_id: saved.id, by: user.id, lines: parsed.lines, counts });
   return {
@@ -213,8 +217,33 @@ export async function preview(user: User, importId: string, file: { name: string
     unreadable: parsed.unreadable.slice(0, 20),
     // What confirming starts: by default nothing, since the lines are past records (issue 787).
     workflows: { run: def.runWorkflows, list: createdWorkflows(def.module, def.entity) },
-    lines: parsed.lines.slice(0, 1000).map((l, i) => ({ n: l.n, data: l.data, type: l.type, ...outcomes[i] })),
+    refused: problems.slice(0, 20),
+    lines: parsed.lines.slice(0, 1000).map((l, i) => {
+      const p = refusedAt.get(l.n);
+      return { n: l.n, data: l.data, type: l.type, ...outcomes[i], ...(p ? { refused: { en: p.en, ar: p.ar } } : {}) };
+    }),
   };
+}
+
+/** Each line as confirm will write it, or why confirm will refuse it. Preview and confirm both run this. */
+function checkLines(def: ImportDef, fileName: string, lines: ParsedLine[], outcomes: Outcome[]) {
+  const e = entityFor(def.module, def.entity)!;
+  const writes: { line: ParsedLine; o: Outcome; rule?: MatchRule; data: Record<string, any> }[] = [];
+  const problems: { row: number; en: string; ar: string }[] = [];
+  lines.forEach((line, i) => {
+    const o = outcomes[i];
+    if (o.status === 'duplicate') return;
+    const rule = def.match.find((x) => x.id === o.rule);
+    const input: Record<string, any> = { ...line.data };
+    if (def.statusField) input[def.statusField] = o.status;
+    if (def.noteField) input[def.noteField] = o.reason.en;
+    if (def.batchField) input[def.batchField] = fileName;
+    if (o.target && rule?.link) input[rule.link] = o.target.id;
+    const { data, errors } = validate(def.module, e, input, false);
+    if (errors.length) problems.push({ row: line.n, en: errors.map((x) => x.en).join(' '), ar: errors.map((x) => x.ar || x.en).join(' ') });
+    else writes.push({ line, o, rule, data });
+  });
+  return { writes, problems };
 }
 
 // ---- commit --------------------------------------------------------------------------------------------
@@ -237,28 +266,14 @@ export function commit(user: User, runId: string, opts: { unreadable?: string } 
   const m = new Matcher(def, user);
   const outcomes = lines.map((l) => m.outcome(l));
   // Check every line before writing any, so a bad file leaves nothing half-imported.
-  const writes: { line: ParsedLine; o: Outcome; rule?: MatchRule; data: Record<string, any> }[] = [];
-  const problems: { en: string; ar: string }[] = [];
-  lines.forEach((line, i) => {
-    const o = outcomes[i];
-    if (o.status === 'duplicate') return;
-    const rule = def.match.find((x) => x.id === o.rule);
-    const input: Record<string, any> = { ...line.data };
-    if (def.statusField) input[def.statusField] = o.status;
-    if (def.noteField) input[def.noteField] = o.reason.en;
-    if (def.batchField) input[def.batchField] = r.file_name;
-    if (o.target && rule?.link) input[rule.link] = o.target.id;
-    const { data, errors } = validate(def.module, e, input, false);
-    if (errors.length) problems.push({ en: `Row ${line.n}: ${errors.map((x) => x.en).join(' ')}`, ar: `السطر ${line.n}: ${errors.map((x) => x.ar || x.en).join(' ')}` });
-    else writes.push({ line, o, rule, data });
-  });
+  const { writes, problems } = checkLines(def, r.file_name, lines, outcomes);
   if (problems.length)
     throw new ImportError(
       `Nothing was imported: ${problems.length} ${problems.length === 1 ? 'line has' : 'lines have'} a problem.`,
       `لم يُستورد شيء، ففي ${problems.length} من البنود مشكلة.`,
       422,
-      problems.slice(0, 20).map((p) => p.en),
-      problems.slice(0, 20).map((p) => p.ar),
+      problems.slice(0, 20).map((p) => `Row ${p.row}: ${p.en}`),
+      problems.slice(0, 20).map((p) => `السطر ${p.row}: ${p.ar}`),
     );
   const actor: Actor = { kind: 'user', user };
   const created: RecordRow[] = [];

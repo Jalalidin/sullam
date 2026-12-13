@@ -1049,6 +1049,8 @@ const liveIn = async (threadId: string) => (await as(ME, 'GET', `/api/threads/${
   gate = null;
   const d = await waitEnd(c.jobId);
   await sleep(80);
+  // The Mac is let sleep once the stopped run has wound down, which a busy machine can take longer than a fixed wait (#984).
+  for (let i = 0; i < 300 && isAwake(); i++) await sleep(15);
   const th = await as(ME, 'GET', `/api/threads/${c.threadId}`);
   check('with no work running, the Mac may sleep again', isAwake() === false);
   check('after Stop, messages sent meanwhile are held, not sent', d.job.status === 'stopped' && th.jobs.length === 1 && th.queue.length === 2 && th.queue.every((q: any) => q.mode === 'held'), { status: d.job.status, jobs: th.jobs.length, queue: th.queue });
@@ -1323,6 +1325,8 @@ const liveIn = async (threadId: string) => (await as(ME, 'GET', `/api/threads/${
   await as(ME, 'POST', `/api/jobs/${st.jobId}/stop`);
   const ds = await waitEnd(st.jobId);
   await sleep(150);
+  // Each helper is marked stopped as its own call winds down: wait for that, not only a fixed time (#984).
+  for (let i = 0; i < 300 && !S.listHelpers(st.jobId).every((h) => h.status === 'stopped'); i++) await sleep(15);
   const sh = S.listHelpers(st.jobId);
   check('stopping the work stops its helpers', waiting === 2 && ds.job.status === 'stopped' && sh.length === 2 && sh.every((h) => h.status === 'stopped'), { waiting, status: ds.job.status, sh: sh.map((h) => h.status) });
   check("helpers do not count against the person's work at once", counted === base + 1, { base, counted });
