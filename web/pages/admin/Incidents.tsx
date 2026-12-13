@@ -10,6 +10,7 @@ import { api, useApi } from '../../lib/api.ts';
 import { useI18n } from '../../lib/i18n.tsx';
 import { actionLabel } from '../../lib/ledger-labels.ts';
 import { Link, navigate, type Route } from '../../lib/router.tsx';
+import { useSession } from '../../lib/session.tsx';
 import { Badge, CopyButton, Empty, ErrorNote, Icon, Loading, Meter, RelTime, Seg, Spinner, confirmDialog, cx, toast, toastError } from '../../ui/index.tsx';
 import { CLASS_TEXT, Callout, CardHead, Head, personName, useLive } from './shared.tsx';
 
@@ -61,10 +62,12 @@ interface Incident {
   deadlineAt: string;
   owner: Person | null;
   second: Person | null;
+  /** Whether the owner may still act on incidents, and the second person still read them. */
+  access: { ownerCanAct: boolean; secondCanRead: boolean };
   supplier: { who: string; when: string; what: string } | null;
   notice: Record<string, string>;
   checklist: Record<string, Check>;
-  reminders: { id: string; userId: string; pct: number; dueAt: string; status: string; person: Person | null }[];
+  reminders: { id: string; userId: string; pct: number; dueAt: string; status: string; failed?: 'full' | 'error'; person: Person | null }[];
   scoping: Scope[];
   createdBy: Person | null;
   createdAt: string;
@@ -439,6 +442,22 @@ function ClockCard({ d, manage, send }: { d: Detail; manage: boolean; send: Send
   const clockText = useClockText();
   const reg = d.meta.regimes[inc.regime.id];
   const [edit, setEdit] = useState<null | 'aware' | 'details'>(null);
+  const [busy, setBusy] = useState(false);
+  const isOpen = inc.status === 'open';
+  // One line for each person whose reminders could not all be set.
+  const failed = [...new Map(inc.reminders.filter((r) => r.status === 'failed').map((r) => [r.userId, r])).values()];
+  const remindAgain = async () => {
+    setBusy(true);
+    try {
+      const r = await send('/reminders', {});
+      if (r.incident.reminders.some((x) => x.status === 'failed')) toast(t('Some reminders still could not be set.', 'ما زالت بعض التذكيرات لم تُضبط.'), { tone: 'danger' });
+      else toast(t('The reminders are set.', 'ضُبطت التذكيرات.'), { tone: 'ok' });
+    } catch (e) {
+      toastError(e);
+    } finally {
+      setBusy(false);
+    }
+  };
   return (
     <section className="card">
       <CardHead
@@ -489,6 +508,50 @@ function ClockCard({ d, manage, send }: { d: Detail; manage: boolean; send: Send
             </>
           )}
         </dl>
+        {isOpen && !inc.access.ownerCanAct && (
+          <Callout tone="attention" icon="user-round">
+            {t('The owner, ', 'المسؤول عن الحادثة، ')}
+            <bdi>{personName(lang, inc.owner || undefined)}</bdi>
+            {t(', can no longer act on incidents. Choose another owner under Change details.', '، لم يعد يستطيع التصرف في الحوادث. اختاروا مسؤولًا آخر من «تعديل التفاصيل».')}
+          </Callout>
+        )}
+        {isOpen && !inc.access.secondCanRead && (
+          <Callout tone="attention" icon="bell-off">
+            {t('The second person, ', 'الشخص الثاني، ')}
+            <bdi>{personName(lang, inc.second || undefined)}</bdi>
+            {t(
+              ', can no longer read incidents, so they are sent no more reminders about this one. Choose another second person under Change details.',
+              '، لم يعد يستطيع الاطلاع على الحوادث، لذلك لن تصله تذكيرات أخرى بشأن هذه الحادثة. اختاروا شخصًا ثانيًا آخر من «تعديل التفاصيل».',
+            )}
+          </Callout>
+        )}
+        {isOpen && failed.length > 0 && (
+          <Callout
+            tone="danger"
+            title={t('Some reminders could not be set', 'تعذّر ضبط بعض التذكيرات')}
+            action={
+              manage && (
+                <button className="btn sm" onClick={remindAgain} disabled={busy}>
+                  {busy ? <Spinner /> : <Icon name="refresh-cw" />}
+                  {t('Set them again', 'ضبطها من جديد')}
+                </button>
+              )
+            }
+          >
+            <ul className="admin-incident-list">
+              {failed.map((r) => (
+                <li key={r.userId}>
+                  {t('The reminder for ', 'تعذّر ضبط التذكير لـ')}
+                  <bdi>{personName(lang, r.person || undefined)}</bdi>
+                  {t(' could not be set. ', '. ')}
+                  {r.failed === 'full'
+                    ? t('They already have the most reminders waiting; once they mark some done, set them again.', 'لديه العدد الأقصى من التذكيرات المنتظرة؛ وبعد أن يعلّم بعضها منجزًا، اضبطوها من جديد.')
+                    : t('Set them again, or choose another person.', 'اضبطوها من جديد، أو اختاروا شخصًا آخر.')}
+                </li>
+              ))}
+            </ul>
+          </Callout>
+        )}
         {reg && <p className="small muted">{tx(reg.rule)}</p>}
         <p className="small muted">{tx(d.meta.counsel)}</p>
         {inc.reminders.length > 0 && (
@@ -496,10 +559,16 @@ function ClockCard({ d, manage, send }: { d: Detail; manage: boolean; send: Send
             <span className="caps">{t('Reminders', 'التذكيرات')}</span>
             <ul className="admin-incident-list small">
               {inc.reminders.map((r) => (
-                <li key={r.id}>
-                  <Icon name={r.status === 'sent' || r.status === 'done' ? 'circle-check' : r.status === 'cancelled' ? 'circle-x' : 'clock'} size={13} />{' '}
+                <li key={r.id || `${r.userId}:${r.pct}`}>
+                  <Icon name={r.status === 'sent' || r.status === 'done' ? 'circle-check' : r.status === 'cancelled' ? 'circle-x' : r.status === 'failed' ? 'circle-alert' : 'clock'} size={13} />{' '}
                   <bdi>{personName(lang, r.person || undefined)}</bdi> · {r.pct >= 100 ? t('when overdue', 'عند التأخر') : t(`at ${r.pct} percent`, `عند ${num(r.pct)} بالمئة`)} · {dateTime(r.dueAt)} ·{' '}
-                  {r.status === 'sent' || r.status === 'done' ? t('sent', 'أُرسل') : r.status === 'cancelled' ? t('no longer needed', 'لم يعد لازمًا') : t('waiting', 'بالانتظار')}
+                  {r.status === 'sent' || r.status === 'done'
+                    ? t('sent', 'أُرسل')
+                    : r.status === 'cancelled'
+                      ? t('not sent', 'لم يُرسل')
+                      : r.status === 'failed'
+                        ? t('could not be set', 'تعذّر ضبطه')
+                        : t('waiting', 'بالانتظار')}
                 </li>
               ))}
             </ul>
@@ -570,14 +639,16 @@ function AwareForm({ inc, onDone, send }: { inc: Incident; onDone: () => void; s
 function DetailsForm({ d, onDone, send }: { d: Detail; onDone: () => void; send: Send }) {
   const { t, tx, lang } = useI18n();
   const inc = d.incident;
-  const [form, setForm] = useState({ title: inc.title, owner: inc.owner?.id || '', second: inc.second?.id || '', regime: inc.regime.id, hours: String(inc.regime.hours), name: inc.regime.name || '' });
+  // Someone who may no longer be owner or second person is not offered again: the box asks for someone else.
+  const [form, setForm] = useState({ title: inc.title, owner: inc.access.ownerCanAct ? inc.owner?.id || '' : '', second: inc.access.secondCanRead ? inc.second?.id || '' : '', regime: inc.regime.id, hours: String(inc.regime.hours), name: inc.regime.name || '' });
   const [busy, setBusy] = useState(false);
   const set = (p: Partial<typeof form>) => setForm({ ...form, ...p });
   const reg = d.meta.regimes[form.regime];
   const save = async () => {
     setBusy(true);
     try {
-      await send('', { title: form.title, owner: form.owner, second: form.second, regime: { id: form.regime, hours: form.hours, name: form.name } }, 'PATCH');
+      // With no second person chosen yet, the current one stays, so the other details can still be saved.
+      await send('', { title: form.title, owner: form.owner, second: form.second || undefined, regime: { id: form.regime, hours: form.hours, name: form.name } }, 'PATCH');
       toast(t('Saved.', 'حُفظ.'), { tone: 'ok' });
       onDone();
     } catch (e) {
@@ -615,6 +686,7 @@ function DetailsForm({ d, onDone, send }: { d: Detail; onDone: () => void; send:
       <label className="field">
         <span className="label">{t('Owner', 'المسؤول عن الحادثة')}</span>
         <select className="select" value={form.owner} onChange={(e) => set({ owner: e.target.value })}>
+          {!form.owner && <option value="">{t('Choose someone', 'اختاروا شخصًا')}</option>}
           {d.meta.people
             .filter((p) => p.canOwn)
             .map((p) => (
@@ -627,8 +699,9 @@ function DetailsForm({ d, onDone, send }: { d: Detail; onDone: () => void; send:
       <label className="field">
         <span className="label">{t('Second person', 'الشخص الثاني')}</span>
         <select className="select" value={form.second} onChange={(e) => set({ second: e.target.value })}>
+          {!form.second && <option value="">{t('Choose someone', 'اختاروا شخصًا')}</option>}
           {d.meta.people
-            .filter((p) => p.id !== form.owner && (p.canRead || p.id === inc.second?.id))
+            .filter((p) => p.id !== form.owner && p.canRead)
             .map((p) => (
               <option key={p.id} value={p.id}>
                 {personName(lang, p as any)}
@@ -641,7 +714,7 @@ function DetailsForm({ d, onDone, send }: { d: Detail; onDone: () => void; send:
         <button className="btn ghost" onClick={onDone} disabled={busy}>
           {t('Cancel', 'إلغاء')}
         </button>
-        <button className="btn primary" onClick={save} disabled={busy || !form.title.trim() || !form.second}>
+        <button className="btn primary" onClick={save} disabled={busy || !form.title.trim() || !form.owner}>
           {busy && <Spinner />}
           {t('Save', 'حفظ')}
         </button>
@@ -650,26 +723,46 @@ function DetailsForm({ d, onDone, send }: { d: Detail; onDone: () => void; send:
   );
 }
 
-/** The existing controls, one click away. What is done there is kept, and goes into the evidence file. */
+/**
+ * The existing controls, one click away: only those this person may open (the emergency stop needs its own
+ * permission, models theirs, connected systems an administrator), and none at all for a reader such as an auditor.
+ * What the evidence file takes from them is listed in CONTROL_ACTIONS (server/admin/incidents.ts).
+ */
 function Controls() {
   const { t } = useI18n();
+  const { can } = useSession();
+  const links = [
+    can('emergency') && (
+      <Link key="emergency" to="/settings/emergency" className="btn">
+        <Icon name="octagon-x" />
+        {t('Emergency stop', 'الإيقاف الطارئ')}
+      </Link>
+    ),
+    can('models') && (
+      <Link key="models" to="/settings/models" className="btn">
+        <Icon name="plug-zap" />
+        {t('Turn a model connection off', 'إيقاف ارتباط نموذج')}
+      </Link>
+    ),
+    can('admin') && (
+      <Link key="systems" to="/settings/systems" className="btn">
+        <Icon name="cable" />
+        {t('Remove a connected system', 'إزالة نظام مرتبط')}
+      </Link>
+    ),
+  ].filter(Boolean);
+  if (!links.length) return null;
   return (
     <section className="card">
-      <CardHead icon="shield-alert" title={t('Contain it', 'احتواء الحادثة')} sub={t('These open the controls Sullam already has. What you do there is kept in the activity record and goes into the evidence file.', 'تفتح هذه الروابط الضوابط الموجودة في سُلّم. وما تفعلونه هناك يُحفظ في سجل النشاط ويدخل في ملف الأدلة.')} />
-      <div className="card-body row wrap gap-12">
-        <Link to="/settings/emergency" className="btn">
-          <Icon name="octagon-x" />
-          {t('Emergency stop', 'الإيقاف الطارئ')}
-        </Link>
-        <Link to="/settings/models" className="btn">
-          <Icon name="plug-zap" />
-          {t('Turn a model connection off', 'إيقاف ارتباط نموذج')}
-        </Link>
-        <Link to="/settings/systems" className="btn">
-          <Icon name="cable" />
-          {t('Remove a connected system', 'إزالة نظام مرتبط')}
-        </Link>
-      </div>
+      <CardHead
+        icon="shield-alert"
+        title={t('Contain it', 'احتواء الحادثة')}
+        sub={t(
+          'These open the controls Sullam already has. Using the emergency stop, and changes there to model connections, model names, what people can choose and connected systems from the time you became aware, are kept in the activity record and go into the evidence file.',
+          'تفتح هذه الروابط الضوابط الموجودة في سُلّم. واستخدام الإيقاف الطارئ، وما يُغيَّر هناك في ارتباطات النماذج وأسماء النماذج وما يمكن للأشخاص اختياره والأنظمة المرتبطة منذ وقت العلم، يُحفظ في سجل النشاط ويدخل في ملف الأدلة.',
+        )}
+      />
+      <div className="card-body row wrap gap-12">{links}</div>
     </section>
   );
 }

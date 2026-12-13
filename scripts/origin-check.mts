@@ -225,5 +225,44 @@ const NEW = (email: string) => ({ name: 'New Person', email, password: 'Copper-K
   globalThis.fetch = realFetch;
 }
 
+// ---- "Active today" follows use, not sign-in (#683) -------------------------------------------------------
+// A session lasts seven days. A person who signed in three days ago and opens Sullam today is active today.
+{
+  const { markSeen } = (await import('../server/auth.ts')) as any;
+  const daysAgo = (n: number) => new Date(Date.now() - n * 86_400_000).toISOString();
+  const seen = (id: string) => get<any>('SELECT last_seen FROM users WHERE id = ?', id)?.last_seen as string | null;
+  const person = (id: string, name: string) => {
+    run("INSERT INTO users (id, email, name, roles_json, groups_json, clearance, locale, source, created_at, last_seen) VALUES (?, ?, ?, '[]', '[]', 'internal', 'en', 'local', ?, ?)", id, `${id}@sullam.example.org`, name, daysAgo(30), daysAgo(3));
+    const sid = `sess-${id}`;
+    run('INSERT INTO sessions (id, user_id, created_at, expires_at, via) VALUES (?, ?, ?, ?, ?)', sid, id, daysAgo(3), new Date(Date.now() + 4 * 86_400_000).toISOString(), 'local');
+    return { '__Host-sullam_session': sid } as Jar;
+  };
+  const activeToday = () => get<any>("SELECT COUNT(*) AS n FROM users WHERE last_seen > ?", daysAgo(1)).n as number;
+
+  const jar = person('u_seen_1', 'Reem Test');
+  const before = activeToday();
+  const me = await page(jar, 'GET', '/api/me');
+  check('a person with a three-day-old session who opens Sullam today is active today', me.status === 200 && activeToday() === before + 1 && Date.now() - Date.parse(seen('u_seen_1') || '') < 60_000, { status: me.status, before, after: activeToday(), seen: seen('u_seen_1') });
+
+  // Not written again on every request: once every few minutes for each person.
+  const first = seen('u_seen_1');
+  await new Promise((r) => setTimeout(r, 15));
+  await page(jar, 'GET', '/api/me');
+  check('it is written once every few minutes, not on every request', seen('u_seen_1') === first && typeof markSeen === 'function' && markSeen('u_seen_1', Date.now() + 60_000) === false && markSeen('u_seen_1', Date.now() + 6 * 60_000) === true, { first, again: seen('u_seen_1') });
+
+  // An open tab left alone keeps its stream of live updates going: that is not the person using Sullam.
+  const idle = person('u_seen_2', 'Idle Test');
+  const stream = await app.fetch(new Request(`${PUBLIC}/api/events`, { headers: { cookie: `__Host-sullam_session=${idle['__Host-sullam_session']}`, host: HOST, 'x-forwarded-proto': 'https' } }));
+  await stream.body?.cancel().catch(() => {});
+  check('the stream of live updates alone does not count as use', stream.status === 200 && Date.now() - Date.parse(seen('u_seen_2') || '') > 2 * 86_400_000, { status: stream.status, seen: seen('u_seen_2') });
+
+  // A program with a token is not a person at work.
+  const robot = 'u_seen_3';
+  person(robot, 'Token Test');
+  const tok = newApiToken(robot, 'check');
+  const viaToken = await app.fetch(new Request(`${PUBLIC}/api/me`, { headers: { authorization: `Bearer ${tok.token ?? tok}`, host: HOST, 'x-forwarded-proto': 'https' } }));
+  check('a program with a token does not count as the person being active', viaToken.status === 200 && Date.now() - Date.parse(seen(robot) || '') > 2 * 86_400_000, { status: viaToken.status, seen: seen(robot) });
+}
+
 console.log(failures ? `\n${failures} check(s) failed.` : '\nAll origin checks passed.');
 process.exit(failures ? 1 : 0);

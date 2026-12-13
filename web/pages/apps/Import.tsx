@@ -68,7 +68,12 @@ export function openImport(def: ImportDefView, ent: EntityDef, tx: (v: Bi) => st
 }
 
 function ImportFlow({ def, ent, onDone }: { def: ImportDefView; ent: EntityDef; onDone: () => void }) {
-  const { t, tx, num } = useI18n();
+  const { t, tx, num, lang } = useI18n();
+  // The rows behind a refusal, in the reader's language when the server sent them in it.
+  const detailsOf = (e: unknown): string[] | undefined => {
+    const data = (e as ApiError).data;
+    return (lang === 'ar' && Array.isArray(data?.details_ar) && data.details_ar.length ? data.details_ar : data?.details) || undefined;
+  };
   const [busy, setBusy] = useState<'' | 'reading' | 'saving'>('');
   const [error, setError] = useState<{ text: string; details?: string[] } | null>(null);
   const [pv, setPv] = useState<Preview | null>(null);
@@ -87,7 +92,7 @@ function ImportFlow({ def, ent, onDone }: { def: ImportDefView; ent: EntityDef; 
       setPv(await api<Preview>(`imports/${def.id}/preview`, { body: fd }));
       setFilter('');
     } catch (e) {
-      setError({ text: errorText(e), details: (e as ApiError).data?.details });
+      setError({ text: errorText(e), details: detailsOf(e) });
     } finally {
       setBusy('');
     }
@@ -114,7 +119,7 @@ function ImportFlow({ def, ent, onDone }: { def: ImportDefView; ent: EntityDef; 
       setDone(r);
       onDone();
     } catch (e) {
-      setError({ text: errorText(e), details: (e as ApiError).data?.details });
+      setError({ text: errorText(e), details: detailsOf(e) });
     } finally {
       setBusy('');
     }

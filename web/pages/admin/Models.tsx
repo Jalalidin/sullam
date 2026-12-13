@@ -488,8 +488,8 @@ export function Models({ route, embedded }: { route: Route; embedded?: boolean }
                 <b>{t('Show a summary of the model’s thinking under the question', 'عرض ملخص لتفكير النموذج تحت السؤال')}</b>
                 <div className="small muted">
                   {t(
-                    'Claude, OpenAI and Gemini send it only when asked, so the line under the question does not sit still. It is never part of the answer. Gemini counts it as output, so it is billed.',
-                    'لا يرسله Claude و OpenAI و Gemini إلا عند طلبه، فلا يبقى السطر تحت السؤال ساكنًا. ولا يكون جزءًا من الإجابة أبدًا. ويحسبه Gemini ضمن المخرجات، فيُحتسب في الفاتورة.',
+                    'Claude, OpenAI and Gemini send it only when asked, so the line under the question does not sit still. It is never part of the answer. Gemini charges for its thinking whether or not the summary is shown, so showing it adds nothing to the cost.',
+                    'لا يرسله Claude و OpenAI و Gemini إلا عند طلبه، فلا يبقى السطر تحت السؤال ساكنًا. ولا يكون جزءًا من الإجابة أبدًا. ويحاسب Gemini على تفكيره سواء عُرض الملخص أم لم يُعرض، فلا يزيد عرضه في التكلفة شيئًا.',
                   )}
                 </div>
               </div>

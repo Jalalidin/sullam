@@ -6,7 +6,10 @@
 // closing needs the documentation step; the evidence file checks against the ledger head it names, and a changed
 // line or head does not, nor a file whose timeline, times or list of lines were changed after export. Reminders and
 // the "opened" notice carry the reference and the clock, never the title, and the second person must be able to
-// read incidents.
+// read incidents. Issue 568: a deadline under an hour is refused; someone who loses access to incidents is sent no
+// more reminders and the incident says so; a reminder that cannot be set shows on the incident and in its timeline,
+// and can be set again; the "Contain it" card offers only the controls the reader may open; the evidence file holds
+// changes to model names and model rules made during the incident.
 // Usage: SULLAM_DEMO_FAST=1 node --import tsx scripts/incident-check.mts
 import { readFileSync } from 'node:fs';
 import { bootKit } from './kit.mts';
@@ -18,7 +21,7 @@ const I = await import('../server/admin/incidents.ts');
 const RM = await import('../server/resident/remind.ts');
 const N = await import('../server/resident/notices.ts');
 const { all, get } = await import('../server/db.ts');
-const { verifyChain } = await import('../server/ledger.ts');
+const { verifyChain, record } = await import('../server/ledger.ts');
 const { upsertUser } = await import('../server/auth.ts');
 
 const ADMIN = 'u_aisha'; // administrator and security administrator
@@ -60,6 +63,9 @@ const first = { title: 'Export sent to the wrong address', kind: 'personal_data'
   const future = await open(ADMIN, { ...first, awareAt: new Date(Date.now() + 2 * HOUR).toISOString() });
   const uaeNoHours = await open(ADMIN, { ...first, regime: { id: 'uae_federal' } });
   check('the time of awareness cannot be in the future, and a rule with no set period asks for one', future.status === 400 && uaeNoHours.status === 400 && !!uaeNoHours.body.error_ar, [future.body, uaeNoHours.body]);
+  // The message says "between 1 and …": half an hour would round the deadline down to the awareness time.
+  const halfHour = await open(ADMIN, { ...first, title: 'Half an hour', regime: { id: 'sa_pdpl', hours: 0.5 } });
+  check('a deadline under one hour is refused, with the same message in both languages', halfHour.status === 400 && /between 1 and/.test(halfHour.body?.error) && /بين 1 و/.test(halfHour.body?.error_ar), halfHour.body);
 }
 
 // ---- 2. The clock and its reminders ----------------------------------------------------------------------
@@ -201,6 +207,10 @@ const id: string = inc.id;
   const auditorTick = await raw(AUDITOR, 'POST', `${base}/${id}/checklist`, { item: 'document', done: true });
   const bad = await raw(ADMIN, 'POST', `${base}/${id}/checklist`, { item: 'nothing', done: true });
   check('an auditor cannot tick a step, and there is no step that is not on the list', auditorTick.status === 403 && bad.status === 400);
+  // Containment done in the existing controls while the incident is open: moving a model name, changing what people
+  // may choose. Both belong in the evidence file (section 8).
+  record({ actor: ADMIN, actorType: 'user', action: 'models.alias.updated', subject: 'alias_incident_check', summary: 'Updated model name "Drafting" → another connection.' });
+  record({ actor: ADMIN, actorType: 'user', action: 'models.policy.changed', subject: 'models_policy', summary: 'Model choices: personal accounts off.' });
   await as(ADMIN, 'POST', `${base}/${id}/checklist`, { item: 'contain', done: true });
   await as(ADMIN, 'POST', `${base}/${id}/notes`, { text: 'Asked the recipient to delete the file; they confirmed.' });
   const ticked = await as(ADMIN, 'POST', `${base}/${id}/checklist`, { item: 'document', done: true });
@@ -220,6 +230,7 @@ const id: string = inc.id;
   check('the evidence file carries the timeline, the scoping, the checklist and the ledger lines behind them', file.kind === 'sullam.incident-evidence' && ['incident.opened', 'incident.aware_changed', 'incident.scoped', 'incident.closed', 'reminder.sent'].every((a) => actions.includes(a)) && file.scoping.length >= 1 && file.checklist.length === 3, actions);
   check('it names the ledger head when it was made, and the chain up to it holds', file.ledger.head.seq >= Math.max(...file.ledger.lines.map((l: any) => l.seq)) && file.ledger.chain.ok === true, file.ledger.head);
   check('it holds no message text', !JSON.stringify(file).includes(MARK));
+  check('it holds the model names moved and the model rules changed while the incident was open, as the "Contain it" card says', actions.includes('models.alias.updated') && actions.includes('models.policy.changed'), actions);
   check('exporting it is a line in the ledger with the head and a fingerprint of the file', lines(id, 'incident.exported').some((l) => JSON.parse(l.data_json).head.seq === file.ledger.head.seq && /^[0-9a-f]{64}$/.test(JSON.parse(l.data_json).sha256)));
 
   await as(ADMIN, 'POST', `${base}/${id}/scope`, { userId: OFFICER, from: '2020-01-01', to: '2020-01-02' }).catch(() => null); // closed: refused, and nothing changes
@@ -257,6 +268,86 @@ const id: string = inc.id;
   check('something else is not taken for an evidence file', notOne.ok === false, notOne);
   const officer = await raw(OFFICER, 'POST', `${base}/${id}/evidence`);
   check('an officer cannot export it', officer.status === 403);
+}
+
+// ---- 9. Issue 568: people who lose access, reminders that cannot be set, the "Contain it" card -------------
+{
+  // A second person whose role changes after they were chosen.
+  const LOSER = upsertUser({ email: 'second-check@example.test', name: 'Second Check', roles: ['auditor'] }).id;
+  await as(LOSER, 'PATCH', '/api/resident/prefs', { quiet: { on: false }, brief: { on: false } });
+  const r = await open(ADMIN, { ...first, title: 'Shared drive left open', awareAt: awareAgo(1), second: LOSER });
+  const o = r.body.incident;
+  const theirs = (x: any) => (x?.reminders || []).filter((m: any) => m.userId === LOSER);
+  check('a second person who may read incidents is chosen and gets reminders', r.status === 201 && theirs(o).length === 3 && o.access?.secondCanRead === true, o);
+  upsertUser({ email: 'second-check@example.test', name: 'Second Check', roles: ['staff'] }); // no longer an auditor
+  await RM.tick(new Date(Date.parse(o.awareAt) + 36 * HOUR + 60_000));
+  const halfway = theirs(o).find((m: any) => m.pct === 50);
+  const ownerHalfway = o.reminders.find((m: any) => m.userId === ADMIN && m.pct === 50);
+  check('once they can no longer read incidents, the reminder that falls due is not sent to them', N.getReminder(halfway.id)!.status === 'cancelled' && bell(LOSER, o.ref).length === 0, [N.getReminder(halfway.id), bell(LOSER, o.ref)]);
+  check('…while the owner’s is', N.getReminder(ownerHalfway.id)!.status === 'sent', N.getReminder(ownerHalfway.id));
+  const view = await as(AUDITOR, 'GET', `${base}/${o.id}`);
+  check(
+    'the incident says it has lost its second person, and why the reminder was not sent is in its timeline',
+    view.incident.access?.secondCanRead === false && view.incident.access?.ownerCanAct === true && view.timeline.some((l: any) => l.action === 'incident.reminder_withheld' && l.data.people?.includes(LOSER)),
+    [view.incident.access, view.timeline.map((l: any) => l.action)],
+  );
+  // Other changes still go through; the reminders set again from the new deadline leave them out.
+  const longer = await raw(ADMIN, 'PATCH', `${base}/${o.id}`, { title: 'Shared drive left open (all teams)', owner: ADMIN, regime: { id: 'sa_pdpl', hours: 96 } });
+  const after = longer.body?.incident;
+  check('other details can still be changed while the second person has lost access', longer.status === 200 && after.regime.hours === 96 && after.title === 'Shared drive left open (all teams)', longer.body);
+  check(
+    '…and setting the reminders again sets none for them, and says so in the timeline',
+    longer.status === 200 && theirs(after).every((m: any) => m.status !== 'pending') && after.reminders.some((m: any) => m.userId === ADMIN && m.status === 'pending') && longer.body.timeline.filter((l: any) => l.action === 'incident.reminder_withheld').length >= 2,
+    after?.reminders,
+  );
+  const tooShort = await raw(ADMIN, 'PATCH', `${base}/${o.id}`, { regime: { id: 'sa_pdpl', hours: 0.5 } });
+  check('the deadline cannot be changed to under an hour either', tooShort.status === 400 && /between 1 and/.test(tooShort.body?.error) && !!tooShort.body?.error_ar, tooShort.body);
+  const back = await raw(ADMIN, 'PATCH', `${base}/${o.id}`, { owner: ADMIN, second: SECURITY });
+  check('choosing someone who can read incidents puts it right: they get the reminders', back.status === 200 && back.body.incident.access?.secondCanRead === true && back.body.incident.reminders.filter((m: any) => m.userId === SECURITY && m.status === 'pending').length === 3, back.body?.incident);
+  const again = await raw(ADMIN, 'PATCH', `${base}/${o.id}`, { owner: ADMIN, second: LOSER });
+  check('…and the person who lost access cannot be chosen again', again.status === 400 && /read incidents/.test(again.body?.error) && !!again.body?.error_ar, again.body);
+}
+{
+  // A second person who already has the most reminders waiting.
+  const FULL = upsertUser({ email: 'busy-check@example.test', name: 'Busy Check', roles: ['auditor'] }).id;
+  const far = new Date(Date.now() + 30 * 24 * HOUR).toISOString();
+  const filler = Array.from({ length: N.LIMITS.pendingReminders }, (_, i) => N.insertReminder({ userId: FULL, text: `Water the plants ${i}`, dueAt: far, source: 'manual' }));
+  const busy = await open(ADMIN, { ...first, title: 'Printer queue copied', awareAt: awareAgo(1), second: FULL });
+  const b = busy.body?.incident;
+  const failed = (b?.reminders || []).filter((m: any) => m.status === 'failed');
+  check('a reminder that cannot be set is shown on the incident, not only in the server’s console', busy.status === 201 && failed.length === 3 && failed.every((m: any) => m.userId === FULL && m.failed === 'full'), b?.reminders);
+  check('…and is in its timeline', busy.status === 201 && busy.body.timeline.some((l: any) => l.action === 'incident.reminder_failed' && l.data.failed?.length === 3 && l.actor === 'system'), busy.body?.timeline?.map((l: any) => l.action));
+  const evidenceIds = I.getIncident(b.id)!.reminders!.map((m) => m.id);
+  check('the reminders that could not be set have no reminder behind them', evidenceIds.filter((x) => !x).length === 3, evidenceIds);
+  const byAuditor = await raw(AUDITOR, 'POST', `${base}/${b.id}/reminders`);
+  check('an auditor cannot set the reminders again', byAuditor.status === 403, byAuditor.status);
+  for (const f of filler.slice(0, 5)) N.setReminder(f.id, { status: 'done' });
+  const retried = await raw(ADMIN, 'POST', `${base}/${b.id}/reminders`);
+  const rb = retried.body?.incident;
+  check(
+    'once they have room, setting the reminders again sets the missing ones, and that is in the timeline',
+    retried.status === 200 && !rb.reminders.some((m: any) => m.status === 'failed') && rb.reminders.filter((m: any) => m.userId === FULL && m.status === 'pending').length === 3 && retried.body.timeline.some((l: any) => l.action === 'incident.reminders_set'),
+    rb?.reminders,
+  );
+}
+{
+  // The "Contain it" card links to pages that need emergency, models and admin. A security administrator may use
+  // only the emergency stop; an auditor none of them.
+  const reach = async (user: string) => [(await raw(user, 'GET', '/api/admin/emergency')).status, (await raw(user, 'GET', '/api/models/admin')).status, (await raw(user, 'GET', '/api/connectors')).status];
+  const sec = await reach(SECURITY);
+  const aud = await reach(AUDITOR);
+  const page = readFileSync(new URL('../web/pages/admin/Incidents.tsx', import.meta.url), 'utf8');
+  const controls = page.slice(page.indexOf('function Controls('), page.indexOf('function Checklist('));
+  const gated = [
+    ['emergency', 'emergency'],
+    ['models', 'models'],
+    ['admin', 'systems'],
+  ].every(([perm, to]) => new RegExp(`can\\('${perm}'\\) && \\(\\s*<Link key="${to}" to="/settings/${to}"`).test(controls));
+  check(
+    'the "Contain it" card offers each control only to someone the server lets open it, and is left out when there is none',
+    JSON.stringify(sec) === '[200,403,403]' && JSON.stringify(aud) === '[403,403,403]' && gated && /if \(!links\.length\) return null;/.test(controls),
+    { sec, aud, gated },
+  );
 }
 
 check('the ledger still holds together', verifyChain().ok);

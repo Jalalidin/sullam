@@ -1,0 +1,12 @@
+# Dependabot proposes updates for the GitHub Actions the workflows use. They are pinned to a commit
+# (.github/workflows/check.yml), so nothing changes until one of these pull requests is merged.
+# npm packages are not listed here yet: see issue 69.
+version: 2
+updates:
+  - package-ecosystem: github-actions
+    directory: /
+    target-branch: develop
+    schedule:
+      interval: weekly
+    commit-message:
+      prefix: 'CI:'
