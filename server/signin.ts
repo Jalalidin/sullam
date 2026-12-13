@@ -22,7 +22,14 @@ registerMigration(
 );
 
 const scrypt = promisify(crypto.scrypt) as (pw: string, salt: Buffer, len: number, opts: crypto.ScryptOptions) => Promise<Buffer>;
-const COST = { N: 32768, r: 8, p: 1, maxmem: 96 * 1024 * 1024 };
+// OWASP's floor for scrypt is N=2^17, r=8, p=1, or a trade-off of equal strength such as N=2^15, r=8, p=3 (#198).
+// The second is used: each try holds the same 32 MiB as before, for three times the work, so tries sent together to the
+// sign-in page cannot take more memory than they did. A hash made with less work is made again at the next right password.
+const COST = { N: 32768, r: 8, p: 3, maxmem: 96 * 1024 * 1024 };
+const weaker = (stored: string) => {
+  const [, n, r, p] = stored.split('$').map(Number);
+  return !(n * r * p >= COST.N * COST.r * COST.p);
+};
 const LOOPBACK = ['127.0.0.1', 'localhost', '::1'].includes(config.server.host);
 
 // ---- whether only this computer can reach Sullam ----------------------------------------------
@@ -370,6 +377,9 @@ export function registerSignIn(api: Hono<AppEnv>) {
     slot.done(true);
     // Said only after the right password, so it tells nobody else whether the account exists (#414).
     if (!getActiveUser(u.id)) return c.json({ error: 'This account is switched off. Ask your administrator.', error_ar: 'هذا الحساب موقوف. تواصلوا مع المسؤول.' }, 403);
+    // Made with less work than today's: made again now, while the password is at hand. Nothing else about it changes
+    // (when it was set, whether it must be changed), and a password changed meanwhile is left alone.
+    if (weaker(row.password_hash)) run('UPDATE user_secrets SET password_hash = ? WHERE user_id = ? AND password_hash = ?', await hashPassword(password), u.id, row.password_hash);
     createSession(c, u.id, 'password');
     record({ actor: u.id, actorType: 'user', action: 'session.started', subject: u.id, summary: `${u.name} signed in.` });
     return c.json({ user: u, mustChangePassword: mustChangePassword(u.id) });
