@@ -4,13 +4,13 @@ import { compress } from 'hono/compress';
 import { getCookie, setCookie } from 'hono/cookie';
 import { streamSSE } from 'hono/streaming';
 import { bodyLimit } from 'hono/body-limit';
-import { loadUser, requireUser, destroySession, getUserById, onSessionsEnded, sameOriginWrites, stillFor, type AppEnv } from './auth.ts';
+import { actStatus, loadUser, requireUser, destroySession, getUserById, onSessionsEnded, sameOriginWrites, stillFor, type AppEnv } from './auth.ts';
 import { registerSignIn, signInInfo, signInWays, workspaceKind } from './signin.ts';
 import { examples } from './workspace.ts';
 import { subscribe, topicAllowed, topicView, registerTopicGuard } from './events.ts';
 import { config, APP_VERSION } from './config.ts';
 import { get, getSetting, setSetting, uid } from './db.ts';
-import { listLedger, verifyChain, record } from './ledger.ts';
+import { fullCheck, listLedger, verifyChain, record } from './ledger.ts';
 import { can, canSee, ROLE_INFO, RUNG_LABEL } from './policy.ts';
 import { searchAll } from './search.ts';
 import { listNotifications, unreadCount, markRead } from './notify.ts';
@@ -164,6 +164,9 @@ app.onError((err, c) => {
 });
 api.onError((err, c) => {
   if (stopIfDamagedDb(err, `${c.req.method} ${c.req.path}`)) return c.json(DAMAGED_DB_ANSWER, 503);
+  // The person's access changed while their request was arriving, or its body took too long (server/auth.ts).
+  const changed = actStatus(err);
+  if (changed) return c.json({ error: err.message, error_ar: (err as { ar?: string }).ar }, changed);
   console.error(`[sullam] ${c.req.method} ${c.req.path} failed:`, err);
   return c.json({ error: 'Something went wrong on the server. Try again.' }, 500);
 });
@@ -347,7 +350,11 @@ api.get('/ledger', requireUser, (c) => {
   });
   return c.json({ entries: named, scope: all ? 'all' : 'mine', canExport: can(u, 'ledger.export') || can(u, 'admin') });
 });
-api.get('/ledger/verify', requireUser, (c) => c.json(verifyChain()));
+// Checking the whole record is for those who read it all; `full` checks from the first entry (one check at a time).
+api.get('/ledger/verify', requireUser, async (c) => {
+  if (!readsAll(c.get('user'))) return c.json({ error: 'Only auditors and administrators check the whole activity record.', error_ar: 'التحقق من سجل النشاط كاملًا للمدققين والمسؤولين فقط.' }, 403);
+  return c.json(c.req.query('full') ? await fullCheck() : verifyChain());
+});
 
 // Only settings meant for every signed-in person are readable here; the rest go through admin routes.
 const PUBLIC_SETTINGS = new Set(['branding', 'terms', 'emergency_stop', 'sso_public', 'models_policy']);

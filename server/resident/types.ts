@@ -74,7 +74,8 @@ export interface JournalRow {
   ticket_id: string | null;
   thread_id: string | null;
   due_at: string | null;
-  status: 'open' | 'closed';
+  /** pending: written after the work read outside text; the person keeps or drops it (its runs do not see it). */
+  status: 'open' | 'closed' | 'pending';
   created_at: string;
   closed_at: string | null;
 }

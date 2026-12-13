@@ -569,6 +569,8 @@ export function ApprovalCard({ a, onDone }: { a: Approval; onDone?: () => void }
   };
   const [icon, label, tone] = head[a.status] || head.pending;
   const { me } = useSession();
+  // While the emergency stop is on nothing can be approved; declining and doing it oneself still work.
+  const stopped = !!me?.emergency?.active;
   const personal = me?.workspace?.kind === 'personal';
   // In a personal workspace the reason is plain; a team keeps the policy's own words for its record.
   // A tool's own reason, given in both languages (why this step in particular), is shown to both.
@@ -679,6 +681,12 @@ export function ApprovalCard({ a, onDone }: { a: Approval; onDone?: () => void }
       )}
       {mine && (
         <>
+          {stopped && !a.personDoes && (
+            <div className="tiny muted" role="note">
+              <Icon name="octagon-x" size={12} />{' '}
+              {t('The emergency stop is on, so this waits. Once the stop is released you can say yes here. You can still decline.', 'إيقاف الطوارئ مفعّل، لذا ينتظر هذا. بعد رفع الإيقاف يمكنك الموافقة هنا. ما زال بإمكانك الرفض.')}
+            </div>
+          )}
           {noting && <input className="input" autoFocus placeholder={t('A note for the record (optional)', 'ملاحظة للسجل (اختياري)')} value={note} onChange={(e) => setNote(e.target.value)} />}
           <div className="ag-decide">
             {!noting && (
@@ -704,13 +712,13 @@ export function ApprovalCard({ a, onDone }: { a: Approval; onDone?: () => void }
               </button>
             )}
             {a.place && !a.personDoes && !onPhone() && !edit.editing && (
-              <button type="button" className="btn sm" disabled={!!busy} onClick={() => decide('approve', 'place')} title={t(`Do not ask again for this ${a.place.en}. Anywhere else Sullam still asks.`, `لا تسأل مجددًا عن هذا ${a.place.ar}. ويسأل سُلّم في أي مكان آخر.`)}>
+              <button type="button" className="btn sm" disabled={!!busy || stopped} onClick={() => decide('approve', 'place')} title={t(`Do not ask again for this ${a.place.en}. Anywhere else Sullam still asks.`, `لا تسأل مجددًا عن هذا ${a.place.ar}. ويسأل سُلّم في أي مكان آخر.`)}>
                 {busy === 'always' ? <Spinner /> : <Icon name="check-check" />}
                 {t(`Always allow ${a.place.en}`, `اسمح دائمًا ${a.place.ar}`)}
               </button>
             )}
             {a.remember && !a.place && !a.personDoes && !onPhone() && !edit.editing && (
-              <button type="button" className="btn sm" disabled={!!busy} onClick={() => decide('approve', true)} title={a.tool === 'run_code' ? t('Do not ask again before running code. You can change this in Settings → Permissions.', 'لا تسأل مجددًا قبل تشغيل الشيفرة. يمكنك تغيير ذلك من الإعدادات ← الأذونات.') : /^(write|move|save)_file$/.test(a.tool) ? t('Do not ask again before changing files in folders you shared. You can change this in Settings → Permissions.', 'لا تسأل مجددًا قبل تغيير الملفات في المجلدات التي شاركتها. يمكنك تغيير ذلك من الإعدادات ← الأذونات.') : t('Do not ask again before this tool. You can change this in Settings → Permissions.', 'لا تسأل مجددًا قبل هذه الأداة. يمكنك تغيير ذلك من الإعدادات ← الأذونات.')}>
+              <button type="button" className="btn sm" disabled={!!busy || stopped} onClick={() => decide('approve', true)} title={a.tool === 'run_code' ? t('Do not ask again before running code. You can change this in Settings → Permissions.', 'لا تسأل مجددًا قبل تشغيل الشيفرة. يمكنك تغيير ذلك من الإعدادات ← الأذونات.') : /^(write|move|save)_file$/.test(a.tool) ? t('Do not ask again before changing files in folders you shared. You can change this in Settings → Permissions.', 'لا تسأل مجددًا قبل تغيير الملفات في المجلدات التي شاركتها. يمكنك تغيير ذلك من الإعدادات ← الأذونات.') : t('Do not ask again before this tool. You can change this in Settings → Permissions.', 'لا تسأل مجددًا قبل هذه الأداة. يمكنك تغيير ذلك من الإعدادات ← الأذونات.')}>
                 {busy === 'always' ? <Spinner /> : <Icon name="check-check" />}
                 {t('Always allow this', 'اسمح بهذا دائمًا')}
               </button>
@@ -723,7 +731,7 @@ export function ApprovalCard({ a, onDone }: { a: Approval; onDone?: () => void }
             )}
             {/* Paying is the person's own click (round 19): there is no Approve, only "I'll do it myself" or Decline. */}
             {!a.personDoes && (
-              <button type="button" className="btn sm primary" disabled={!!busy || edit.empty} onClick={() => decide('approve')}>
+              <button type="button" className="btn sm primary" disabled={!!busy || edit.empty || stopped} onClick={() => decide('approve')}>
                 {busy === 'approve' ? <Spinner /> : <Icon name="check" />}
                 {edit.changed ? t('Approve edited version', 'اعتماد النسخة المعدّلة') : (a.remember || a.place) && !onPhone() ? t('Allow once', 'السماح مرة واحدة') : t('Approve', 'موافقة')}
               </button>

@@ -6,6 +6,9 @@ import { registerTool, type ToolContext } from '../agent/tools.ts';
 import { cutText } from '../agent/text.ts';
 import { jobDataClass, jobModel } from '../agent/harness.ts';
 import { AttachError, addLink, citationFor, partsOf, pickParts } from '../attachments/service.ts';
+import { LinkError } from '../attachments/fetchLink.ts';
+import { knownAddress } from '../agent/addresses.ts';
+import { outsideSources } from '../agent/outside.ts';
 import { attachToThread, threadAttachments } from '../attachments/store.ts';
 import { webSearch, webSettings, WebSearchError } from './search.ts';
 import { quickRead } from './read.ts';
@@ -154,9 +157,26 @@ export function registerWebTools() {
         ? threadAttachments(ctx.threadId).find((x) => x.user_id === ctx.user.id && x.kind === 'link' && (x.url === url || x.final_url === url) && Date.now() - Date.parse(x.created_at) < 3_600_000)
         : undefined;
       if (!a) {
+        // After outside text, a page that sends the reader on to another site is followed only to an address the
+        // person wrote or a tool showed: the address it sends Sullam on to could carry what was read.
+        const held = { to: '' };
+        const hop = outsideSources(ctx.threadId, ctx.jobId).length
+          ? (next: URL, from: URL) => {
+              const site = (h: string) => h.toLowerCase().replace(/^www\./, '');
+              if (site(next.hostname) === site(from.hostname) || knownAddress(ctx.threadId, ctx.jobId, next.href)) return;
+              held.to = next.host;
+              throw new LinkError(`${from.host} sends the reader on to ${next.host}, which came from neither the person nor a search or page Sullam read.`, 409);
+            }
+          : undefined;
         try {
-          a = await addLink(ctx.user, url, { byAgent: true, signal: ctx.signal });
+          a = await addLink(ctx.user, url, { byAgent: true, signal: ctx.signal, hop });
         } catch (e) {
+          if (held.to)
+            return fail(
+              `Not opened: ${url} sends the reader on to ${held.to}, an address that came from neither the person nor a search or page Sullam read, and this conversation read outside text. If the person wants that page, they can write its address in the chat.`,
+              `Not opened: the page sends on to ${held.to}`,
+              `لم تُفتح: الصفحة تحوّل إلى ${held.to}`,
+            );
           if (e instanceof AttachError) return fail(`Could not read ${url}: ${e.message}`, `Could not read the page: ${clip(e.message, 160)}`, `تعذّرت قراءة الصفحة: ${clip(e.message, 160)}`);
           throw e;
         }

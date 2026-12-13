@@ -117,7 +117,8 @@ export function registerOpenTool() {
       const from = outsideSources(ctx.threadId, ctx.jobId);
       if (from.length) return `This conversation read outside text (${from.slice(0, 3).join(', ')}), so Sullam asks before opening anything.`;
       if (p.kind === 'app' && p.careful) return `${p.shown} can change this Mac’s settings or run programs, so Sullam asks first.`;
-      if (p.kind === 'url' && !knownAddress(ctx.threadId, ctx.jobId, p.target)) return 'This address came from neither you nor a search or page Sullam read.';
+      // Nothing from outside was read here (above), so a site the person named covers its pages.
+      if (p.kind === 'url' && !knownAddress(ctx.threadId, ctx.jobId, p.target, { wholeSite: true })) return 'This address came from neither you nor a search or page Sullam read.';
       return null;
     },
     preview: (a, ctx) => {

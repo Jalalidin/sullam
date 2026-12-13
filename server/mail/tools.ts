@@ -157,6 +157,17 @@ export function registerMailTools() {
       description: 'Prepares a new message, or a reply (reply_to: a ref), for the person to check and send themselves: in an account signed in inside Sullam it goes to that account\'s Drafts (on the iPhone too); otherwise it opens in Mail on the Mac. Nothing is sent.',
       parameters: { type: 'object', properties: { to: { type: 'string', description: 'Addresses, separated by commas.' }, cc: { type: 'string' }, subject: { type: 'string' }, body: { type: 'string' }, reply_to: { type: 'string' }, reply_all: { type: 'boolean' }, account: { type: 'string' } }, required: ['body'] },
       risk: 'draft',
+      // A draft in an account signed in inside Sullam is written to that mail server: like any outside
+      // party, it gets Internal material at most (server/agent/toolrun.ts). Mail on the Mac is the person's own app.
+      ceiling: (a, user) => {
+        let acct: MailAccount | null = null;
+        try {
+          acct = a?.reply_to ? (isImap(a.reply_to) ? parseImapRef(String(a.reply_to), user.id).account : null) : sender(user.id, a?.account ? String(a.account) : undefined);
+        } catch {
+          acct = null;
+        }
+        return acct ? { max: 'internal', to: { en: `the mail account ${acct.address}`, ar: `حساب البريد ${acct.address}` }, change: 'they can write the message themselves' } : null;
+      },
       preview: (a) => (a?.reply_to ? 'Open a reply in Mail for you to send' : `Open a message to ${clip(String(a?.to || ''), 60)} in Mail for you to send`),
       gate,
       run: async (a, ctx) => {

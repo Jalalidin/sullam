@@ -62,6 +62,29 @@ export function principals(user: User): string[] {
 }
 
 /** True if the user may see an item with this classification and ACL. */
+/** A data class by name in both languages, for cards and refusals that say how sensitive something is. */
+export const CLASS_NAMES: Record<DataClass, { en: string; ar: string }> = {
+  public: { en: 'Public', ar: 'عام' },
+  internal: { en: 'Internal', ar: 'داخلي' },
+  confidential: { en: 'Confidential', ar: 'سري' },
+  secret: { en: 'Secret', ar: 'سري للغاية' },
+};
+
+/**
+ * The one rule for a record leaving Sullam: a record more sensitive than where it would go stays here.
+ * A workflow's web call carries Internal at most; a live connected system carries what an administrator
+ * cleared it for. Returns why it is held (English and Arabic), or null when it may go. A class Sullam does
+ * not know is treated as Secret.
+ */
+export function recordHeld(classification: DataClass | string | null | undefined, max: DataClass, through: { en: string; ar?: string }): { en: string; ar: string } | null {
+  const c: DataClass = classification && classification in CLASS_NAMES ? (classification as DataClass) : classification ? 'secret' : 'internal';
+  if (classRank(c) <= classRank(max)) return null;
+  return {
+    en: `${CLASS_NAMES[c].en} records never leave through ${through.en}. The most sensitive material allowed there is ${CLASS_NAMES[max].en}.`,
+    ar: `لا تغادر السجلات المصنّفة «${CLASS_NAMES[c].ar}» عبر ${through.ar || through.en}. أعلى تصنيف مسموح به هناك هو «${CLASS_NAMES[max].ar}».`,
+  };
+}
+
 export function canSee(user: User, classification: DataClass | string, acl: string[] | null | undefined): boolean {
   if (classRank(classification as DataClass) > classRank(user.clearance)) return false;
   if (!acl || acl.length === 0) return true;
@@ -75,10 +98,18 @@ export interface ToolDecisionInput {
   alwaysApprove?: boolean;
 }
 
+/** Whether the emergency stop is on: only reading runs, and nothing that was waiting can be approved. */
+export const emergencyOn = () => !!getSetting<{ active: boolean }>('emergency_stop', { active: false })?.active;
+
+/** Why a yes is refused while the stop is on. Declining, and doing the step oneself, still work. */
+export const STOP_HOLDS = {
+  en: 'The emergency stop is on, so nothing can be approved now. Release it first, then approve. You can still decline.',
+  ar: 'إيقاف الطوارئ مفعّل، لذا لا يمكن اعتماد أي شيء الآن. ارفعه أولًا ثم اعتمد. ما زال بإمكانك الرفض.',
+};
+
 /** The Trust Ladder, enforced. */
 export function decide({ risk, rung, alwaysApprove }: ToolDecisionInput): { decision: Decision; reason: string } {
-  const stop = getSetting<{ active: boolean; scope?: string; reason?: string }>('emergency_stop', { active: false });
-  if (stop?.active && risk !== 'read') return { decision: 'deny', reason: 'Emergency stop is on. Only reading is allowed.' };
+  if (emergencyOn() && risk !== 'read') return { decision: 'deny', reason: 'Emergency stop is on. Only reading is allowed.' };
   if (risk === 'read') return { decision: 'allow', reason: 'Reading is allowed at every rung.' };
   if (risk === 'own') return { decision: 'allow', reason: 'This only saves or starts something inside Sullam itself.' };
   if (rung === 'watch') return { decision: 'deny', reason: 'At Watch the agent only observes.' };

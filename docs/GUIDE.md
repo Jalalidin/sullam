@@ -106,7 +106,9 @@ anything.
   person hands it work there, and what it does on its own (a goal, a watch, the phone, a hand-over)
   shows there live, then as its report. A check that found nothing leaves no trace. The assistant's
   name at the top opens its details beside the conversation: how it acts, its goals, its browser
-  while it works, its journal and its files. Sullam's own details also hold reminders, long work,
+  while it works, its journal and its files. A journal line written after its work read outside
+  text waits there for the person's Keep or Drop, and no run reads it until it is kept. Sullam's
+  own details also hold reminders, long work,
   the phone and the rules for adding assistants. The "+" beside "Assistants" adds a helper with a
   name, its one job and a picture; its conversation opens with a one-line greeting.
 - **Chat and Work (desktop app only).** Two tabs under Sullam's name at the top of the sidebar.
@@ -360,6 +362,9 @@ and how to grow this into a vector database.
   recordings and text, cited like any source. It saves, changes or moves files there only when you
   approve each change, after showing the text before and after, and keeps the earlier version. Key
   and password folders, system folders and Sullam's own data are never opened.
+  A change to a file that other programs run by themselves (a folder's `.envrc`, an editor's tasks,
+  git and CI hooks, `package.json`, Python's start-up files, login items) always shows a card, even
+  with "Always allow" for file changes.
 - **Files.** Ask for a Word document, an Excel workbook (with formulas), a web page, a drawing, or a
   Markdown, CSV or JSON file and Sullam makes it in the conversation. The file shows under the answer:
   **Open** previews it (a web page or drawing runs in a closed frame), **Save as…** keeps a copy, and
@@ -487,6 +492,16 @@ whole path (connect, ask, act with approval, schedule, embed, disconnect) agains
 - **MCP server and client.** Sullam can call tools on outside MCP servers and, in the desktop app
   (or with `SULLAM_MCP_LOCAL=1` or `mcp.local: true`), on connectors that run on the same computer. It also exposes its
   own tools to other agents (Bearer token).
+  - Each connector, and each live connected system, is **cleared for** a data class: Internal unless an
+    administrator chooses Public or Confidential (Settings → Integrations, Settings → Connected
+    systems). Secret material never leaves through an integration. In work above that class its tools,
+    its document reader and the system's operations are refused before anything is sent, and the
+    Ledger keeps the refusal. In Confidential work with a connector cleared for Confidential, Sullam
+    asks every time, names the class on the card, and offers no "Always allow". A live call for a
+    record above what the system is cleared for is held, whoever or whatever asks for it, and a
+    workflow's web call holds any record above Internal by the same rule. A draft Sullam writes into
+    a mail account signed in inside Sullam carries Internal material at most; Mail on the Mac is the
+    person's own app.
 - **A2A server.** Sullam publishes an agent card so other agent systems can hand it work. That work
   runs as a job for the token's owner, and is never passed on to another outside agent. It belongs to
   the token that sent it: a `contextId` is accepted only for a conversation that token started (any
@@ -519,7 +534,9 @@ same permission, data-class and approval checks.
 - API keys and client secrets are encrypted at rest. The browser only ever sees the last four
   characters.
 - The ledger is hash-chained, and auditors can verify it.
-- **Admin → Emergency stop** stops every agent from changing anything, at once. **Admin → Reset
+- **Admin → Emergency stop** stops every agent from changing anything, at once. A card that was
+  already waiting cannot be approved while the stop is on (it can still be declined); once the stop
+  is released it can be approved as before. **Admin → Reset
   demo** restores the original pack before a new demo.
 - Every page carries a strict content policy, and every answer says no sniffing, no framing and no
   referrer outside. Cookies are `Secure` when the public address is https, and expired sessions

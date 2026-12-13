@@ -232,12 +232,12 @@ export async function addFile(u: User, f: { name: string; type?: string; buf: Bu
   return a;
 }
 
-export async function addLink(u: User, raw: string, opts: { byAgent?: boolean; signal?: AbortSignal } = {}) {
+export async function addLink(u: User, raw: string, opts: { byAgent?: boolean; signal?: AbortSignal; hop?: (next: URL, from: URL) => void } = {}) {
   const url = String(raw || '').trim();
   if (!url) throw new AttachError('Paste a web address first.', 400);
   let got;
   try {
-    got = await fetchLink(url, opts.signal);
+    got = await fetchLink(url, opts.signal, { hop: opts.hop });
   } catch (e) {
     if (e instanceof LinkError) throw new AttachError(e.message, e.status);
     throw e;

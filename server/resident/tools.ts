@@ -19,7 +19,7 @@ import { getLong, noteText, saveProgress } from './long-store.ts';
 const clip = (s: string, n: number) => (s.length > n ? `${s.slice(0, n - 1)}…` : s);
 // Whether this work or conversation read outside text: stored when it happens (server/agent/outside.ts).
 export { readOutside, outsideInThread } from '../agent/outside.ts';
-import { chatsReadOutside, importLabel, readOutside } from '../agent/outside.ts';
+import { chatsReadOutside, importLabel, outsideInThread, readOutside } from '../agent/outside.ts';
 /** What was read is as sensitive as the conversation it came from. */
 function touch(ctx: ToolContext, threadId: string) {
   let top: DataClass | null = null;
@@ -181,7 +181,7 @@ export function registerResidentTools() {
       const action = String(args?.action || '');
       if (action === 'close') {
         const e = args?.id ? getEntry(String(args.id)) : undefined;
-        if (!e || e.agent_id !== ag.id) return { content: 'No open item of yours has that id.', isError: true };
+        if (!e || e.agent_id !== ag.id || e.status === 'pending') return { content: 'No open item of yours has that id.', isError: true };
         closeEntry(e.id);
         return { content: `Closed: ${e.text}`, summary: e.text };
       }
@@ -189,11 +189,15 @@ export function registerResidentTools() {
       const text = String(args?.text || '').trim();
       if (text.length < 3) return { content: 'Give the line as one short sentence.', isError: true };
       const due = args?.due && !Number.isNaN(Date.parse(String(args.due))) ? new Date(String(args.due)).toISOString() : null;
-      // Read back at the start of the next run: a line written after outside text says so, so it is read as a
-      // note made then, not as the person's instruction (round 19).
-      const marked = readOutside(ctx.jobId) ? `[written after reading outside text] ${text}` : text;
+      // Written after the work read outside text, the line may be someone else's words: it waits for the
+      // person on the assistant's page, and no run reads it until they keep it (as memory notes wait).
+      const pending = outsideInThread(ctx.threadId, ctx.jobId);
+      // Once kept, it still says it was written after outside text, so it is read as a note made then, not as
+      // the person's instruction (round 19).
+      const marked = pending || readOutside(ctx.jobId) ? `[written after reading outside text] ${text}` : text;
       try {
-        const e = addEntry({ userId: ctx.user.id, agentId: ag.id, kind: action as 'note' | 'promise' | 'open', text: marked, threadId: ctx.threadId, ticketId: ctx.jobId ? ticketForJob(ctx.jobId)?.id : null, dueAt: due });
+        const e = addEntry({ userId: ctx.user.id, agentId: ag.id, kind: action as 'note' | 'promise' | 'open', text: marked, threadId: ctx.threadId, ticketId: ctx.jobId ? ticketForJob(ctx.jobId)?.id : null, dueAt: due, pending });
+        if (pending) return { content: `Not in ${ag.name}'s journal yet: this work read outside text, so the line waits for the person on ${ag.name}'s page (id ${e.id}). Runs do not see it until they keep it.`, summary: `Waits for the person: ${text}`, data: { id: e.id, pending: true } };
         return { content: `Kept in ${ag.name}'s journal (id ${e.id}).`, summary: e.text, data: { id: e.id } };
       } catch (err) {
         if (err instanceof AgentError) return { content: err.message, isError: true };

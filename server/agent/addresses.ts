@@ -134,8 +134,12 @@ export function personSaid(threadId: string | null | undefined, jobId: string | 
   return false;
 }
 
-/** Whether this address came from the person or from what a tool showed in this conversation. */
-export function knownAddress(threadId: string | null | undefined, jobId: string | null | undefined, url: string) {
+/**
+ * Whether this address came from the person or from what a tool showed in this conversation. wholeSite: a site
+ * the person wrote by name covers every page on it; only for a conversation that has read no outside text
+ * (mac_open), where nothing read could ride along.
+ */
+export function knownAddress(threadId: string | null | undefined, jobId: string | null | undefined, url: string, o: { wholeSite?: boolean } = {}) {
   const web = addressKey(url);
   const k = web ?? uriKey(url);
   if (!k) return false;
@@ -153,8 +157,13 @@ export function knownAddress(threadId: string | null | undefined, jobId: string 
   if (!web) return false;
   const host = hostKey(url);
   if (!host) return false;
+  // A site written by name ("open apple.com", "github.com/acme/handbook") covers what was written and no more:
+  // its front page, or the path written after it. A path or a query Sullam added could carry what was read to
+  // whoever controls that page.
   const esc = host.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
-  return new RegExp(`(^|[^a-z0-9.-])(www\\.)?${esc}([^a-z0-9-]|$)`).test(wrote);
+  const named = new RegExp(`(?:^|[^a-z0-9.-])(?:www\\.)?${esc}((?::\\d+)?(?:[/?#][^\\s"'<>()[\\]{}\`]*)?)(?=[^a-z0-9-]|$)`, 'gi');
+  for (const m of said.matchAll(named)) if (o.wholeSite || addressKey(`https://${host}${m[1]}`) === web) return true;
+  return false;
 }
 
 /**

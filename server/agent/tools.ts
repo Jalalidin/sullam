@@ -70,6 +70,11 @@ export interface ToolResult {
    * list is worked out again before the next model turn.
    */
   retool?: boolean;
+  /**
+   * An error whose text is the outside source's own words (a server's error message, a system's error
+   * answer): it counts as outside text like a result does, so the conversation is marked (outside.ts).
+   */
+  fromSource?: boolean;
 }
 
 /** A place a tool call touches: what it touches (`value`) and what "Always allow" there would cover (`scope`). */
@@ -85,6 +90,12 @@ export interface Place {
 export type Reason = string | { en: string; ar: string };
 
 export interface ToolDef {
+  /**
+   * A step that is the person's to look at every time it applies, whatever they allowed always: no standing
+   * permission, "similar actions" or second check covers it (a change to a file other programs run by
+   * themselves, server/folders/tools.ts). Returns the reason the card shows, or null.
+   */
+  holds?: (args: any, ctx: ToolContext) => { en: string; ar: string } | null;
   name: string; // snake_case, unique, e.g. search_knowledge or crm_account_create
   title: { en: string; ar?: string }; // plain words for the step log
   description: string; // for the model
@@ -134,6 +145,14 @@ export interface ToolDef {
    * leaves Sullam (a simulated system).
    */
   sends?: (args: any) => { values: string[]; to: { en: string; ar: string }; tools: string } | null;
+  /**
+   * The most sensitive class the party this call reaches may receive (an outside MCP server, a live
+   * connected system, a mail account Sullam writes to), and its name. Work more sensitive than that is
+   * refused before anything is sent; work above Internal and within it asks every time, whatever was
+   * allowed before (server/agent/toolrun.ts). `change` says how that can change, when an administrator
+   * cannot. Null when nothing leaves Sullam.
+   */
+  ceiling?: (args: any, user: { id: string }) => { max: DataClass; to: { en: string; ar: string }; change?: string } | null;
   moduleId?: string;
   /**
    * Whether this workspace has what the tool works on. A tool that answers false is left out of every
