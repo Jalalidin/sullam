@@ -6,7 +6,7 @@
 import { clearGrants, narrowed } from '../agent/always.ts';
 import { plainError } from '../errors.ts';
 import { Hono, type Context } from 'hono';
-import { config, DATA_CLASSES, APP_VERSION, type DataClass } from '../config.ts';
+import { classRank, config, DATA_CLASSES, APP_VERSION, type DataClass } from '../config.ts';
 import { all, get, run, now, getSetting, setSetting, hydrate } from '../db.ts';
 import { actStatus, createSession, endSessions, freshBody, getUserById, mayActOn, mustStillAct, otherActiveAdmins, upsertUser, requirePerm, type AppEnv } from '../auth.ts';
 import { disablePerson, enablePerson, endAccess, endedWords, pauseWorkflowsOf, refuseAndRecord, removePerson } from './access.ts';
@@ -44,6 +44,16 @@ const fail = (c: Context, e: unknown) => {
   const ar = (e as { ar?: string } | null)?.ar;
   return c.json({ error: plainError(e, undefined, `${c.req.method} ${c.req.path}`), ...(ar ? { error_ar: ar } : {}) }, actStatus(e) ?? (e instanceof Refused ? 403 : e instanceof BadRequest ? 400 : 500));
 };
+/** Those who look after people (platform admins and anyone who manages identity) who can still sign in, leaving some out. */
+const peopleKeepers = (...except: string[]) =>
+  all<{ id: string; roles_json: string }>("SELECT id, roles_json FROM users WHERE source != 'removed' AND disabled_at IS NULL")
+    .filter((u) => !except.includes(u.id) && (JSON.parse(u.roles_json || '[]') as string[]).some((r) => r === 'admin' || ROLE_INFO[r]?.can.includes('identity')))
+    .map((u) => u.id);
+/** The others who look after people hear of every change to who may do what, as it happens. */
+function tellKeepers(me: Pick<User, 'id'>, about: string, title: string, body: string) {
+  const ids = peopleKeepers(me.id, about);
+  if (ids.length) notify(ids, { kind: 'info', title, body, href: '#/settings/users' });
+}
 const count = (sql: string, ...p: any[]) => {
   try {
     return (get<any>(sql, ...p)?.n as number) || 0;
@@ -227,6 +237,7 @@ export function adminRoutes() {
       const u = upsertUser({ name, name_ar: str(body.name_ar, 120) || undefined, email, title: str(body.title, 120) || undefined, roles, groups: [], clearance, locale: body.locale === 'ar' ? 'ar' : 'en', source: 'local' });
       await setPassword(u.id, body.password, me.id, true);
       record({ actor: me.id, actorType: 'user', action: 'identity.user.added', subject: u.id, summary: `${me.name} added ${u.name} (${roles.join(', ')}; clearance ${clearance}).`, data: { roles, clearance } });
+      tellKeepers(me, u.id, `${me.name} added ${u.name}`, `Roles ${roles.join(', ')}; clearance ${clearance}.`);
       return c.json({ user: userRow(hydrate(get('SELECT * FROM users WHERE id = ?', u.id))) });
     } catch (e) {
       return fail(c, e);
@@ -364,6 +375,9 @@ export function adminRoutes() {
         clearance = body.clearance as DataClass;
         if (!mayActOn(me, clearance)) throw aboveOwn(me);
       }
+      // Nobody raises their own access: more roles or a higher clearance come from someone else. Lowering stays open.
+      if (target.id === me.id && (roles.some((r) => r !== 'staff' && !target.roles.includes(r)) || classRank(clearance) > classRank(target.clearance)))
+        throw new Refused('You cannot give yourself more roles or a higher clearance. Ask another administrator.', 'لا يمكنكم منح أنفسكم أدوارًا إضافية أو مستوى اطلاع أعلى. اطلبوا ذلك من مسؤول آخر.');
       const rolesChanged = roles.join(',') !== target.roles.join(',');
       if (rolesChanged || clearance !== target.clearance) keepTopAdmin(target, { roles, clearance });
       if (!rolesChanged && clearance === target.clearance) return c.json({ user: userRow(hydrate(get('SELECT * FROM users WHERE id = ?', target.id))) });
@@ -386,6 +400,7 @@ export function adminRoutes() {
         (paused.length ? ` ${paused.length === 1 ? 'Their live workflow was' : `Their ${paused.length} live workflows were`} paused (${paused.map((w) => `“${w.name}”`).join(', ')}), since they may no longer publish.` : '') +
         (signIns ? ` ${signIns === 1 ? 'Their sign-in to a connector was' : `Their sign-ins to ${signIns} connectors were`} cleared, since they no longer manage connectors.` : '');
       record({ actor: me.id, actorType: 'user', action: 'identity.user.updated', subject: target.id, summary: `${me.name} changed ${target.name}'s ${parts.join('; ')}.${taken}`, data: { before: { roles: target.roles, clearance: target.clearance }, after: { roles, clearance }, ...(grants ? { grantsTaken: grants } : {}), ...(paused.length ? { workflowsPaused: paused.map((w) => w.id) } : {}), ...(signIns ? { connectorSignInsCleared: signIns } : {}) } });
+      tellKeepers(me, target.id, `${me.name} changed ${target.name}'s access`, `${parts.join('; ')}.`);
       notify(target.id, { kind: 'info', title: 'Your access in Sullam changed', body: `${parts.join('; ')}${grants ? `. Sullam will ask again before what you had set to "Always allow".` : ''}`, href: '#/' });
       publish(`user:${target.id}`, 'me.changed', { roles, clearance });
       return c.json({ user: userRow(hydrate(get('SELECT * FROM users WHERE id = ?', target.id))) });
