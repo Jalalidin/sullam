@@ -222,6 +222,7 @@ export function registerHelperTool() {
       required: ['tasks'],
     },
     risk: 'read',
+    outside: false, // a helper's own reading is marked on this work too (markOutside)
     source: 'core',
     available: () => config.agentLoop.helpers > 0,
     promptNote: () =>

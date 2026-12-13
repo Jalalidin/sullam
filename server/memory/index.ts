@@ -109,6 +109,7 @@ function registerMemoryTools() {
     description: 'List what is saved in memory about the person and in your own notes, optionally only the notes about a subject. Use it when they ask what you remember or know about them, or to find the id of a note that has changed (remember takes its id or the handle shown in memory).',
     parameters: { type: 'object', properties: { query: { type: 'string', description: 'A subject to look for. Leave out to list everything.' } } },
     risk: 'read',
+    outside: false, // only notes the person wrote or approved are active
     source: 'core',
     preview: (a) => (a?.query ? `Memory about “${String(a.query).slice(0, 60)}”` : 'Everything in memory'),
     handler: async (args, ctx) => {
