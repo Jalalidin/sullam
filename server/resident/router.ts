@@ -53,6 +53,8 @@ export interface Submit {
   long?: { id: string; part: number };
   /** Handed over by another agent (agent-tools.ts): where the report goes back to. */
   from?: { threadId: string; agent: string };
+  /** What the conversation that handed it over had read from outside. */
+  outside?: string[];
 }
 export type Submitted = { ticket: TicketRow } | { skipped: Bi };
 
@@ -99,6 +101,7 @@ function mandateFor(s: Submit): Mandate {
     agent,
     ...(s.long ? { long: s.long } : {}),
     ...(s.from ? { from: s.from } : {}),
+    ...(s.outside?.length ? { outside: s.outside } : {}),
   };
 }
 
