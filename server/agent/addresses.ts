@@ -78,9 +78,13 @@ function personWrote(threadId: string | null | undefined, jobId: string | null |
   if (threadId) {
     const ids = threadLine(threadId);
     // Text brought in from another assistant's export was not written to Sullam: its addresses are not the person's ask.
-    for (const r of all<{ content: string | null }>(`SELECT content FROM messages WHERE role = 'user' AND thread_id IN (${ids.map(() => '?').join(',')}) AND (meta_json IS NULL OR json_extract(meta_json, '$.imported') IS NULL)`, ...ids)) texts.push(r.content || '');
+    // Nor is a request heard in a meeting: anyone in the room, or on the call, may have said it.
+    for (const r of all<{ content: string | null }>(`SELECT content FROM messages WHERE role = 'user' AND thread_id IN (${ids.map(() => '?').join(',')}) AND (meta_json IS NULL OR (json_extract(meta_json, '$.imported') IS NULL AND json_extract(meta_json, '$.heard') IS NULL))`, ...ids)) texts.push(r.content || '');
   }
-  for (const id of jobId ? jobLine(jobId) : []) texts.push(String((S.getJob(id) as any)?.prompt || ''));
+  for (const id of jobId ? jobLine(jobId) : []) {
+    const j = S.getJob(id) as any;
+    if (!j?.mandate?.heard) texts.push(String(j?.prompt || ''));
+  }
   return texts.map((t) => t.split('<request-context>')[0]).join('\n');
 }
 

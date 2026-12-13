@@ -422,7 +422,9 @@ router.post('/chat', async (c) => {
   const chatOnly = b.chatOnly === true;
   // Typed in the Sullam window on this Mac (not through the phone door): screen control may start (stage 14).
   const atMac = macActOn() && !onPhone(c) && !chatOnly;
-  const asked = b.rung || sk.skills.length || isEffort(b.effort) || b.voice || b.web || atMac ? { ...(b.rung ? { rung: b.rung as Rung } : {}), ...(isEffort(b.effort) ? { effort: b.effort as Effort } : {}), ...(sk.skills.length ? { skills: sk.skills } : {}), ...(b.voice ? { spoken: true } : {}), ...(b.web === true ? { web: true } : {}), ...(atMac ? { atMac: true } : {}) } : undefined;
+  // Heard in a meeting (web/pages/home/Meeting.tsx), not typed: whoever said it, it is not the person's own words.
+  const heard = b.heard === 'mic' || b.heard === 'call' ? (b.heard as 'mic' | 'call') : undefined;
+  const asked = b.rung || sk.skills.length || isEffort(b.effort) || b.voice || b.web || atMac || heard ? { ...(b.rung ? { rung: b.rung as Rung } : {}), ...(isEffort(b.effort) ? { effort: b.effort as Effort } : {}), ...(sk.skills.length ? { skills: sk.skills } : {}), ...(b.voice ? { spoken: true } : {}), ...(b.web === true ? { web: true } : {}), ...(atMac ? { atMac: true } : {}), ...(heard ? { heard } : {}) } : undefined;
   // Chat or Work (round 18). A new conversation starts in the mode sent (Work when none is); "Continue in
   // Work" switches an existing one and carries on in the same request.
   const mode = S.isThreadMode(b.mode) ? b.mode : undefined;
