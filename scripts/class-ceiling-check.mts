@@ -108,7 +108,8 @@ setAlwaysAllowed(ME, getTool(NOTE)?.grant || alwaysKey(NOTE), true);
 /** A chat that first reads at `cls` (or nothing), then makes the calls. Cards get `answer`. */
 const runAt = async (tag: string, cls: 'internal' | 'confidential' | 'secret', calls: any[], answer: 'approve' | 'reject' = 'reject') => {
   k.script(tag, [...(cls === 'internal' ? [] : [{ name: `cc_read_${cls}`, arguments: {} }]), ...calls]);
-  const r = await k.chat(ME, `[K:${tag}] Read the file, then send it on.`, () => ({ decision: answer }));
+  // Secret work is someone's who is cleared for it: work above a person's clearance closes to them.
+  const r = await k.chat(cls === 'secret' ? ADMIN : ME, `[K:${tag}] Read the file, then send it on.`, () => ({ decision: answer }));
   const step = (tool: string) => r.steps.find((s: any) => s.tool === tool);
   return { r, step, cards: r.approvals as any[] };
 };
