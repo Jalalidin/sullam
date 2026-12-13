@@ -81,9 +81,10 @@ function personWrote(threadId: string | null | undefined, jobId: string | null |
     // Text brought in from another assistant's export was not written to Sullam: its addresses are not the person's ask.
     // Nor was a request that came with outside text in it (a task an outside agent handed in, work handed over
     // from a conversation that read outside text, what a watch found, a workflow's record): its addresses are not theirs.
-    for (const r of all<{ content: string | null }>(`SELECT content FROM messages m WHERE role = 'user' AND thread_id IN (${ids.map(() => '?').join(',')}) AND (meta_json IS NULL OR json_extract(meta_json, '$.imported') IS NULL) AND NOT EXISTS (SELECT 1 FROM outside_marks o WHERE o.job_id = m.job_id AND o.request = 1)`, ...ids)) texts.push(r.content || '');
+    // Nor is a request heard in a meeting: anyone in the room, or on the call, may have said it.
+    for (const r of all<{ content: string | null }>(`SELECT content FROM messages m WHERE role = 'user' AND thread_id IN (${ids.map(() => '?').join(',')}) AND (meta_json IS NULL OR (json_extract(meta_json, '$.imported') IS NULL AND json_extract(meta_json, '$.heard') IS NULL)) AND NOT EXISTS (SELECT 1 FROM outside_marks o WHERE o.job_id = m.job_id AND o.request = 1)`, ...ids)) texts.push(r.content || '');
   }
-  for (const id of jobId ? jobLine(jobId) : []) if (!requestFromOutside(id)) texts.push(String((S.getJob(id) as any)?.prompt || ''));
+  for (const id of jobId ? jobLine(jobId) : []) if (!requestFromOutside(id) && !(S.getJob(id) as any)?.mandate?.heard) texts.push(String((S.getJob(id) as any)?.prompt || ''));
   return texts.map((t) => t.split('<request-context>')[0]).join('\n');
 }
 

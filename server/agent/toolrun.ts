@@ -455,7 +455,7 @@ export async function runTool(rt: Runtime, call: ToolCall, callId: string | null
     const url = t.address(args);
     if (url && !knownAddress(rt.job.thread_id, rt.job.id, url)) {
       const from = outsideSources(rt.job.thread_id, rt.job.id);
-      if (from.length && !(mine && isAlwaysAllowed(rt.job.user_id, t.name, place))) {
+      if (from.length && !(mine && rt.job.origin !== 'routine' && isAlwaysAllowed(rt.job.user_id, t.name, place))) {
         d = { decision: 'approve' as const, reason: `This address came from neither you nor a search or page Sullam read, and this conversation read outside text (${from.slice(0, 3).join(', ')}).` };
         if (checked) via = 'check';
       }
@@ -504,7 +504,8 @@ export async function runTool(rt: Runtime, call: ToolCall, callId: string | null
     const earlier = reuse ? S.listApprovals("status = 'approved' AND step_id = ?", st.id)[0] : undefined;
     // "Always allow" counts only where the person who chose it is the one who would be asked, and never
     // against an organisation rule that asks every time.
-    const allowedAlways = !orgAsks && (!!t.remember || !!place) && mine && isAlwaysAllowed(rt.job.user_id, t.name, place);
+    // A workflow's run is never covered by its owner's standing permissions: the owner did not ask for this step.
+    const allowedAlways = !orgAsks && rt.job.origin !== 'routine' && (!!t.remember || !!place) && mine && isAlwaysAllowed(rt.job.user_id, t.name, place);
     // Outside text stops every standing permission: the person's own "Always allow", a row "Free" on this Mac
     // turns on, and one for a place. The one exception is a tool that claims it (ToolDef.afterOutside), and
     // then only where the permission is for the very place this call touches.
