@@ -184,6 +184,21 @@ export function endSessions(userId: string, keep: string | null = null): number 
   return Number(n);
 }
 
+/**
+ * Whether something a person opened on a session (a live stream) may go on: the session is still there and
+ * not expired, the person can still sign in, and their roles and clearance are what they were when it
+ * opened. Without a session (an API token), the person alone is asked.
+ */
+export function stillFor(sessionId: string | undefined, opened: Pick<User, 'id' | 'roles' | 'clearance'>): boolean {
+  if (sessionId) {
+    const s = get<{ user_id: string; expires_at: string }>('SELECT user_id, expires_at FROM sessions WHERE id = ?', sessionId);
+    if (!s || s.user_id !== opened.id || s.expires_at <= now()) return false;
+  }
+  const u = getActiveUser(opened.id);
+  const same = (a: string[], b: string[]) => a.length === b.length && [...a].sort().join() === [...b].sort().join();
+  return !!u && u.clearance === opened.clearance && same(u.roles, opened.roles);
+}
+
 /** Removes expired sessions; run at start and every few hours so the table does not grow forever. */
 export function pruneSessions() {
   return run('DELETE FROM sessions WHERE expires_at < ?', now()).changes;
