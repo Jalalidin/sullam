@@ -450,7 +450,8 @@ whole path (connect, ask, act with approval, schedule, embed, disconnect) agains
   other, or an unknown one, is refused and nothing starts), `tasks/get` and MCP `job_status` find only
   that token's work, and an answer stays in Sullam when anything in its conversation is above what
   Sullam shares with outside agents. A follow-up that names a finished task is told to send a new
-  message with the same `contextId`.
+  message with the same `contextId`, and `ListTasks` lists the token's own tasks (newest first, 1 to 100 a page, by
+  conversation or state) so an agent can find one again.
 - **Outbound webhooks.** Off by default.
 
 Every tool call, whether made by a person, by Sullam's agent or by an outside agent, passes the
