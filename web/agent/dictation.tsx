@@ -330,6 +330,9 @@ export function useDictation(box: Box) {
         const q = new URLSearchParams();
         if (pin.current) q.set('lang', pin.current);
         else if (s.last) q.set('last', s.last);
+        // The words go into this conversation: only a speech model allowed its class hears them.
+        const thread = boxRef.current.thread?.();
+        if (thread) q.set('thread', thread);
         const res = await fetch(`/api/dictate${q.size ? `?${q}` : ''}`, { method: 'POST', body: pcm16(audio), headers: { 'content-type': 'application/octet-stream' }, credentials: 'same-origin', signal: s.abort.signal });
         const data = await res.json().catch(() => null);
         if (!res.ok) throw new ApiError(data?.error || 'Request failed', res.status, data);
@@ -383,7 +386,8 @@ export function useDictation(box: Box) {
     for (const f of s.out) s.seg.push(f);
     s.out = [];
     s.outLen = 0;
-    const r = await api<{ ok: boolean; reason?: string; error?: string }>('dictate/ready', { method: 'POST', signal: s.abort.signal }).catch((e) => ({ ok: false, reason: 'failed', error: errorText(e) }));
+    const thread = boxRef.current.thread?.();
+    const r = await api<{ ok: boolean; reason?: string; error?: string }>(`dictate/ready${thread ? `?thread=${encodeURIComponent(thread)}` : ''}`, { method: 'POST', signal: s.abort.signal }).catch((e) => ({ ok: false, reason: 'failed', error: errorText(e) }));
     if (ses.current !== s || s.closing) return;
     if (!r.ok) {
       const [message, settings] = unavailable(r.reason, t);

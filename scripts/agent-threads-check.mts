@@ -104,4 +104,37 @@ k.check('a later turn in a conversation that read something confidential is held
 const led = all<any>("SELECT summary FROM ledger WHERE action = 'integrations.a2a.message' ORDER BY seq");
 k.check('each message that started work is in the Ledger with its token', led.length >= 3 && led.every((l) => /token "(Partner desk|Second agent)"/.test(l.summary)), led.length);
 
+// ---- 6. an agent lists its own tasks to find one again ------------------------------------------------
+const listTasks = (token: string, params: any = {}, method = 'ListTasks') => rpc(token, '/a2a', method, params);
+for (const tag of ['a4', 'a5']) {
+  k.script(tag, []);
+  const r = await send(tokA.token, `[K:${tag}] Another question.`);
+  await waitEnd(r?.result?.id);
+}
+const mineA2a = all<{ id: string }>("SELECT id FROM jobs WHERE origin = 'a2a' AND json_extract(mandate_json, '$.token') = ? ORDER BY created_at DESC, rowid DESC", tokA.id).map((r) => r.id);
+const pages: string[][] = [];
+let tokenNext = '';
+for (let i = 0; i < 10; i++) {
+  const r = await listTasks(tokA.token, { pageSize: 2, ...(tokenNext ? { pageToken: tokenNext } : {}) });
+  pages.push((r?.result?.tasks || []).map((t: any) => t.id));
+  tokenNext = r?.result?.nextPageToken || '';
+  if (!tokenNext) break;
+}
+k.check('ListTasks pages through the token’s own tasks, two at a time, newest first', mineA2a.length >= 4 && pages.every((p, i) => p.length === (i < pages.length - 1 ? 2 : mineA2a.length - 2 * (pages.length - 1))) && pages.flat().join() === mineA2a.join(), { pages, mineA2a });
+const page1 = await listTasks(tokA.token, { pageSize: 2 });
+k.check('…with the total and the page size', page1?.result?.totalSize === mineA2a.length && page1?.result?.pageSize === 2, page1?.result && { totalSize: page1.result.totalSize, pageSize: page1.result.pageSize });
+const listed = (await listTasks(tokA.token))?.result?.tasks || [];
+k.check('it holds neither the person’s own work in Sullam nor work handed in over MCP', !listed.some((t: any) => t.id === web.job.id || t.id === mjob), listed.map((t: any) => t.id));
+k.check('answers are left out unless asked for', listed.every((t: any) => !t.artifacts?.length) && ((await listTasks(tokA.token, { includeArtifacts: true }))?.result?.tasks || []).some((t: any) => t.artifacts?.length), listed[0]);
+const inCtx = (await listTasks(tokA.token, { contextId: t1?.contextId }))?.result?.tasks || [];
+k.check('a conversation id narrows the list to that conversation', inCtx.length >= 2 && inCtx.every((t: any) => t.contextId === t1?.contextId), inCtx.map((t: any) => t.contextId));
+const doneOnly = (await listTasks(tokA.token, { status: 'TASK_STATE_COMPLETED' }))?.result?.tasks || [];
+k.check('a state narrows it too', doneOnly.length >= 1 && doneOnly.every((t: any) => t.status?.state === 'TASK_STATE_COMPLETED'), doneOnly.map((t: any) => t.status?.state));
+const theirsList = await listTasks(tokB.token);
+k.check('another token sees none of them', Array.isArray(theirsList?.result?.tasks) && theirsList.result.tasks.length === 0 && theirsList.result.totalSize === 0, theirsList);
+const v0 = await listTasks(tokA.token, { pageSize: 1 }, 'tasks/list');
+k.check('the older method name answers the same way', v0?.result?.tasks?.length === 1 && v0.result.tasks[0].kind === 'task', v0);
+const badToken = await listTasks(tokA.token, { pageToken: 'not-a-token' });
+k.check('a page token Sullam did not give is refused', badToken?.error?.code === -32602, badToken);
+
 k.done('agent-threads-check');
