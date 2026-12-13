@@ -4,7 +4,8 @@ import { markOutside, outsideOf, outsideSources, outsideStamp } from './outside.
 import { ask } from '../providers/router.ts';
 import type { ToolCall, ToolSpec } from '../providers/types.ts';
 import { listTools, getTool, type ToolDef, type ToolContext, type Citation, type ToolResult, type Place } from './tools.ts';
-import { decide, can, type Rung } from '../policy.ts';
+import { decide, can, CLASS_NAMES, type Rung } from '../policy.ts';
+import { highestClass } from './clearance.ts';
 import { classRank, config, type DataClass } from '../config.ts';
 import { publish } from '../events.ts';
 import { notify } from '../notify.ts';
@@ -516,6 +517,29 @@ export async function runTool(rt: Runtime, call: ToolCall, callId: string | null
     editStep(rt, st.id, { status: 'denied', detail: why });
     return { content: `Not allowed: ${why}`, isError: true };
   }
+  // What the party a call reaches is cleared for (ToolDef.ceiling: an outside MCP server, a live connected
+  // system). Work more sensitive than that stays in Sullam: refused before anything is sent, and the Ledger
+  // says so. Above Internal and within it, the person is asked every time; nothing they allowed before covers it.
+  const ceil = t.ceiling?.(args, rt.user) || null;
+  const here = ceil ? highestClass([rt.dataClass, rt.job.thread_id ? S.threadClass(rt.job.thread_id) : null]) : 'internal';
+  if (ceil && classRank(here) > classRank(ceil.max)) {
+    const c = CLASS_NAMES[here];
+    const m = CLASS_NAMES[ceil.max];
+    const why = {
+      en: `This conversation holds ${c.en} material, and ${ceil.to.en} is cleared only for ${m.en} or lower, so nothing was sent to it.`,
+      ar: `تحتوي هذه المحادثة على مواد «${c.ar}»، و${ceil.to.ar} مسموح له بمواد «${m.ar}» أو أقل فقط، لذا لم يُرسل إليه شيء.`,
+    };
+    editStep(rt, st.id, { status: 'denied', detail: why.en, result: { summary: why, data: { class: here, ceiling: ceil.max } } });
+    ledger({ actor: rt.job.user_id, actorType: 'agent', action: 'tool.class_refused', subject: t.name, jobId: rt.job.id, summary: `Sullam for ${rt.user.name} did not use ${t.title.en}: ${why.en}`, data: { tool: t.name, class: here, ceiling: ceil.max } });
+    return { content: `Not allowed: ${why.en} Do not try it another way. Tell the person: they can start a new chat without that material, or ${ceil.change || `an administrator can clear ${ceil.to.en} for ${c.en} material`}.`, isError: true };
+  }
+  const classAsk =
+    ceil && classRank(here) > classRank('internal')
+      ? {
+          en: `This conversation is ${CLASS_NAMES[here].en}. ${ceil.to.en} is cleared for ${CLASS_NAMES[ceil.max].en}, so Sullam asks every time.`,
+          ar: `هذه المحادثة «${CLASS_NAMES[here].ar}». ${ceil.to.ar} مسموح له بمواد «${CLASS_NAMES[ceil.max].ar}»، لذا يسألك سُلّم في كل مرة.`,
+        }
+      : null;
   const mine = approverFor(rt, t) === `user:${rt.job.user_id}`;
   // The level this step is judged at, and whether the second check stands in for the person (rules.ts).
   // After three refusals running, this work is back at Draft: the person is asked, nothing runs unlooked-at.
@@ -573,6 +597,14 @@ export async function runTool(rt: Runtime, call: ToolCall, callId: string | null
       d = { decision: 'approve' as const, reason: own.en };
       if (checked) via = 'check';
     }
+  }
+  // Sensitive work going to a party cleared for it: the person says yes each time (the class rule above).
+  // A reason the step already had (an address from nowhere, the tool's own) stays on the card after it.
+  if (classAsk && d.decision !== 'deny') {
+    const had = d.decision === 'approve' && own && own.en === d.reason ? own : null;
+    own = had ? { en: `${classAsk.en} ${had.en}`, ar: `${classAsk.ar} ${had.ar}` } : classAsk;
+    d = { decision: 'approve' as const, reason: own.en };
+    via = 'person';
   }
   // A mission's terms say which kinds of outside step the second check may allow, and how many sends a day.
   // Only the browser's acting tools set riskyKind themselves (their fix drops whatever the call said).
@@ -637,7 +669,7 @@ export async function runTool(rt: Runtime, call: ToolCall, callId: string | null
     // "Always allow" counts only where the person who chose it is the one who would be asked, and never
     // against an organisation rule that asks every time.
     // A workflow's run is never covered by its owner's standing permissions: the owner did not ask for this step.
-    const allowedAlways = !orgAsks && rt.job.origin !== 'routine' && (!!t.remember || !!place) && mine && isAlwaysAllowed(rt.job.user_id, t.name, place);
+    const allowedAlways = !orgAsks && !classAsk && rt.job.origin !== 'routine' && (!!t.remember || !!place) && mine && isAlwaysAllowed(rt.job.user_id, t.name, place);
     // Outside text stops every standing permission: the person's own "Always allow", a row "Free" on this Mac
     // turns on, and one for a place. The one exception is a tool that claims it (ToolDef.afterOutside), and
     // then only where the permission is for the very place this call touches.
@@ -652,8 +684,9 @@ export async function runTool(rt: Runtime, call: ToolCall, callId: string | null
       };
     // "Similar actions" covers a step only while the work has read nothing from outside since it was approved.
     const stamp = outsideStamp(rt.job.id);
-    // Nor ever a send or anything else that reaches outside (similarCovers), nor a step held for the person (round 19).
-    const similarOn = rt.autoApprove.has(t.name) && similarCovers(t) && !orgAsks && !heldForPerson;
+    // Nor ever a send or anything else that reaches outside (similarCovers), nor a step held for the person (round 19),
+    // nor a step whose conversation is above what the place is cleared for.
+    const similarOn = rt.autoApprove.has(t.name) && similarCovers(t) && !orgAsks && !heldForPerson && !classAsk;
     const since = similarAt.get(rt)?.get(t.name);
     const similar = similarOn && (since === undefined ? !tainted : since === stamp);
     if (similarOn && !similar) {
@@ -665,10 +698,10 @@ export async function runTool(rt: Runtime, call: ToolCall, callId: string | null
     }
     // Asked after outside text with no permission set aside: the card still says what was read, so the person
     // weighs the step knowing where the request may have come from.
-    if (!voided && tainted && !(own && own.en === d.reason) && !/read outside text/.test(d.reason))
+    if (!voided && tainted && !(own && own.en === d.reason && !classAsk) && !/read outside text/.test(d.reason))
       voided = {
         en: `This conversation read outside text (${sourcesText(outsideFrom)}), so this step waits for your OK. ${d.reason}`,
-        ar: `قرأت هذه المحادثة نصًا من الخارج (${sourcesText(outsideFrom)})، لذا تنتظر هذه الخطوة موافقتك.`,
+        ar: `قرأت هذه المحادثة نصًا من الخارج (${sourcesText(outsideFrom)})، لذا تنتظر هذه الخطوة موافقتك.${classAsk && own ? ` ${own.ar}` : ''}`,
       };
     if (voided) d = { ...d, reason: voided.en };
     // A tool that decides per call (ToolDef.asks) is asked each time: "similar actions" does not cover a second agent.

@@ -67,6 +67,7 @@ function serverView(s: McpServer) {
     // Signing in (OAuth): who signed in and when; never a token. Only for outside servers on the library.
     signIn: !local && useSdk() ? { ...signInState(s.id), needed: s.status?.signIn === 'needed' } : null,
     riskDefault: s.riskDefault,
+    maxClass: s.maxClass,
     hasToken: s.hasToken,
     tokenHint: tokenHintFor(s.id),
     headerNames: Object.keys(s.headers || {}),
@@ -123,7 +124,16 @@ function readLocal(body: any, prev?: McpServer) {
   if (!parts[0]) throw new BadRequest('Enter the command that starts the connector, e.g. npx -y <package>.');
   const riskDefault = body.riskDefault === undefined ? prev?.riskDefault : (body.riskDefault as Risk);
   if (riskDefault && !RISKS.includes(riskDefault)) throw new BadRequest('riskDefault must be read, draft, write or external.');
-  return { name, url: '', transport: 'stdio' as const, command: parts[0], args: parts.slice(1), env: readEnv(body.env), riskDefault, token: null };
+  return { name, url: '', transport: 'stdio' as const, command: parts[0], args: parts.slice(1), env: readEnv(body.env), riskDefault, maxClass: readClass(body, prev), token: null };
+}
+
+/** The most sensitive class the server may receive: Internal unless an administrator raises it. */
+function readClass(body: any, prev?: McpServer): DataClass {
+  const v = body.maxClass === undefined ? prev?.maxClass || 'internal' : body.maxClass;
+  if (!DATA_CLASSES.includes(v)) throw new BadRequest('maxClass must be public, internal or confidential.');
+  // As for outside agents: Secret material never leaves Sullam through an integration.
+  if (classRank(v) > classRank('confidential')) throw new BadRequest('Secret material never leaves Sullam through an integration, so a server can be cleared for Confidential at most.');
+  return v;
 }
 
 function readServer(body: any, prev?: McpServer) {
@@ -137,7 +147,7 @@ function readServer(body: any, prev?: McpServer) {
   const riskDefault = body.riskDefault === undefined ? prev?.riskDefault : (body.riskDefault as Risk);
   if (riskDefault && !RISKS.includes(riskDefault)) throw new BadRequest('riskDefault must be read, draft, write or external.');
   const token = body.token === undefined ? undefined : body.token === null || body.token === '' ? null : str(body.token, 4000);
-  return { name, url, transport: 'http' as const, riskDefault, token, headers: readHeaders(body.headers) };
+  return { name, url, transport: 'http' as const, riskDefault, maxClass: readClass(body, prev), token, headers: readHeaders(body.headers) };
 }
 
 const whereText = (s: McpServer) => {
@@ -240,7 +250,7 @@ export function integrationRoutes() {
       const me = c.get('user');
       const s = readServer(await json(c));
       const saved = saveServer({ ...s, riskDefault: s.riskDefault || (s.transport === 'stdio' ? 'write' : 'external'), createdBy: me.id });
-      changed(me.id, 'integrations.mcp_server.added', saved.id, `Added ${saved.transport === 'stdio' ? 'connector' : 'outside MCP server'} ${saved.name} (${whereText(saved)}).`, { url: saved.url || undefined, command: saved.transport === 'stdio' ? serverView(saved).command : undefined, env: saved.envNames, riskDefault: saved.riskDefault });
+      changed(me.id, 'integrations.mcp_server.added', saved.id, `Added ${saved.transport === 'stdio' ? 'connector' : 'outside MCP server'} ${saved.name} (${whereText(saved)}).`, { url: saved.url || undefined, command: saved.transport === 'stdio' ? serverView(saved).command : undefined, env: saved.envNames, riskDefault: saved.riskDefault, maxClass: saved.maxClass });
       return c.json({ server: serverView(saved) });
     } catch (e) {
       return fail(c, e);
@@ -259,7 +269,8 @@ export function integrationRoutes() {
       const people = raised ? dropGrantsFor([...prev.tools, ...saved.tools].flatMap((t) => [localToolName(prev, t.name), localToolName(saved, t.name), grantFor(saved, t.name)])) : [];
       refreshServer(saved.id);
       const gone = people.length ? ` Took back "Always allow" on its tools from ${people.length} ${people.length === 1 ? 'person' : 'people'}.` : '';
-      changed(c.get('user').id, 'integrations.mcp_server.updated', saved.id, `Updated ${saved.transport === 'stdio' ? 'connector' : 'outside MCP server'} ${saved.name}${s.token ? ' (new token)' : ''}${raised ? ` (risk ${prev.riskDefault} → ${saved.riskDefault})` : ''}.${gone}`, { url: saved.url || undefined, command: saved.transport === 'stdio' ? serverView(saved).command : undefined, env: saved.envNames, riskDefault: saved.riskDefault, ...(raised ? { riskBefore: prev.riskDefault, grantsTakenFrom: people.length } : {}) });
+      const cleared = saved.maxClass !== prev.maxClass ? ` (cleared for ${prev.maxClass} → ${saved.maxClass})` : '';
+      changed(c.get('user').id, 'integrations.mcp_server.updated', saved.id, `Updated ${saved.transport === 'stdio' ? 'connector' : 'outside MCP server'} ${saved.name}${s.token ? ' (new token)' : ''}${raised ? ` (risk ${prev.riskDefault} → ${saved.riskDefault})` : ''}${cleared}.${gone}`, { url: saved.url || undefined, command: saved.transport === 'stdio' ? serverView(saved).command : undefined, env: saved.envNames, riskDefault: saved.riskDefault, ...(raised ? { riskBefore: prev.riskDefault, grantsTakenFrom: people.length } : {}) });
       return c.json({ server: serverView(getServer(saved.id)!), grantsTakenFrom: people.length });
     } catch (e) {
       return fail(c, e);

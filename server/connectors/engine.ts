@@ -7,7 +7,7 @@ import { plainError } from '../errors.ts';
 import { getRecord, listRecords, type RecordRow } from '../records.ts';
 import { getUserById } from '../auth.ts';
 import { record as ledger } from '../ledger.ts';
-import { canSee, type User } from '../policy.ts';
+import { canSee, recordHeld, type User } from '../policy.ts';
 import { actorBy, canWrite, createRecordAs, entityFor, resolveRecord, updateRecordAs, ValidationError, type Actor } from '../modules/registry.ts';
 import { localToday } from '../modules/compute.ts';
 import crypto from 'node:crypto';
@@ -211,6 +211,14 @@ export async function callOperation(a: Actor, connectorId: string, opId: string,
   const op = def.operations.find((o) => o.id === opId);
   if (!op) throw new ConnectorError(`${def.name.en} has no operation “${opId}”.`, 404);
   const rec = recordFor(a, op, args.record);
+  // A record more sensitive than the system is cleared for stays in Sullam, whoever asks (a person, a
+  // workflow, Sullam), as a web call holds a Confidential record. Nothing is sent; the Ledger says why.
+  const held = def.mode === 'live' && rec ? recordHeld(rec.classification, def.maxClass, def.name) : null;
+  if (held && rec) {
+    const { by, byType } = actorBy(a);
+    ledger({ actor: by, actorType: byType, action: 'system.held', subject: rec.id, jobId: a.jobId, summary: `${whoName(a)} asked to call ${def.name.en} · ${op.name.en} for ${rec.title}; nothing was sent. ${held.en}`, data: { connector: def.id, operation: op.id, class: rec.classification, ceiling: def.maxClass } });
+    throw new ConnectorError(`Held: ${rec.title} was not sent. ${held.en} An administrator can change what ${def.name.en} is cleared for.`, 403, `محجوز: لم يُرسل ${rec.title}. ${held.ar} ويمكن للمسؤول تغيير ما هو مسموح لـ${def.name.ar || def.name.en}.`);
+  }
   const seq = nextSeq(def.id);
   const email = String((a.user as any).email || '');
   // A person without an email (a personal installation) is named to the system by their name, not by an internal id.

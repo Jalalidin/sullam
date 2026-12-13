@@ -30,6 +30,11 @@ export function registerConnectorTools() {
         },
         risk: op.risk,
         source: 'system',
+        // A live call reaches the system: what it is cleared for holds (a simulated one sends nothing).
+        ceiling: () => {
+          const now = getConnector(def.id);
+          return now?.mode === 'live' ? { max: now.maxClass, to: { en: now.name.en, ar: now.name.ar || now.name.en } } : null;
+        },
         // What the model fills in goes to a live system: after outside text, a value it was not sent or shown
         // before in this conversation waits for the person. A choice from the system's own list does not.
         sends: (args) =>

@@ -8,11 +8,11 @@ import { entityFor } from '../modules/registry.ts';
 import { actorName } from '../modules/registry.ts';
 import crypto from 'node:crypto';
 import { callOperation, ConnectorError, inboundSample, opLabel, receiveInbound } from './engine.ts';
-import { callCounts, deleteConnector, getConnector, listConnectors, rawConnector, recentCalls, upsertConnector } from './store.ts';
+import { callCounts, deleteConnector, getConnector, listConnectors, rawConnector, recentCalls, setConnectorCeiling, upsertConnector } from './store.ts';
 import { registerConnectorTools, toolName } from './tools.ts';
 import { fromOpenApi, parseSpec, SpecError } from './openapi.ts';
 import { assertEgress, EgressError } from '../integrations/egress.ts';
-import { seal } from '../config.ts';
+import { DATA_CLASSES, seal, type DataClass } from '../config.ts';
 import { record as ledger } from '../ledger.ts';
 import { listTools } from '../agent/tools.ts';
 import { publicBase } from '../integrations/common.ts';
@@ -46,6 +46,7 @@ function view(d: ConnectorDef) {
     kind: d.kind,
     icon: d.icon,
     mode: d.mode,
+    maxClass: d.maxClass,
     host: d.baseUrl ? egressCheck(d.baseUrl).host : null,
     egress: d.baseUrl ? egressCheck(d.baseUrl) : null,
     secret: d.auth.type === 'none' ? null : { name: d.auth.secret || null, set: !!(d.auth.sealed || (d.auth.secret && process.env[d.auth.secret])), typed: !!d.auth.sealed },
@@ -210,6 +211,25 @@ connectorsRouter.patch(
     const user = c.get('user');
     ledger({ actor: user.id, actorType: 'user', action: 'system.changed', subject: id, summary: `${user.name} changed which operations of ${def.name.en} Sullam may use.`, data: { connector: id, agent } });
     return { connector: view(def) };
+  }),
+);
+// The most sensitive class a system may receive, for a pack's systems and connected ones alike.
+connectorsRouter.put(
+  '/:id/ceiling',
+  h(async (c) => {
+    const id = c.req.param('id') as string;
+    const d = getConnector(id);
+    if (!d) throw new ConnectorError(`There is no connected system “${id}”.`, 404);
+    const b = await c.req.json().catch(() => ({}));
+    const to = b?.maxClass as DataClass;
+    if (!DATA_CLASSES.includes(to)) throw new ConnectorError('maxClass must be public, internal or confidential.', 400, 'يجب أن يكون التصنيف عامًا أو داخليًا أو سريًا.');
+    // As for outside agents and MCP servers: Secret material never leaves Sullam through an integration.
+    if (to === 'secret') throw new ConnectorError('Secret material never leaves Sullam through an integration, so a system can be cleared for Confidential at most.', 400, 'لا تغادر المواد السرية للغاية سُلّم عبر أي تكامل، لذا أقصى ما يُسمح به للنظام هو «سري».');
+    setConnectorCeiling(id, to);
+    registerConnectorTools();
+    const user = c.get('user');
+    ledger({ actor: user.id, actorType: 'user', action: 'system.ceiling_changed', subject: id, summary: `${user.name} cleared ${d.name.en} for ${to} material (was ${d.maxClass}).`, data: { connector: id, from: d.maxClass, to } });
+    return { connector: view(getConnector(id)!) };
   }),
 );
 connectorsRouter.delete(
