@@ -31,13 +31,22 @@ router.post('/', async (c) => {
   const files = (Array.isArray(raw) ? raw : raw ? [raw] : []).filter((f): f is File => typeof f !== 'string');
   if (!files.length) return c.json({ error: 'Choose a file to attach.' }, 400);
   if (files.length > S.MAX_PER_MESSAGE) return c.json({ error: `Attach at most ${S.MAX_PER_MESSAGE} files at a time.` }, 400);
+  // The class the person gives the files as they attach them, and the conversation they go into: each file is
+  // read only by engines allowed the higher of the two.
+  let cls: DataClass;
+  try {
+    cls = S.chosenClass(u, typeof body?.classification === 'string' ? body.classification : null);
+  } catch (e) {
+    return fail(c, e);
+  }
+  const readAt = S.readClass(u, cls, typeof body?.threadId === 'string' ? body.threadId : null);
   const attachments: S.AttachmentBrief[] = [];
   const errors: { name: string; error: string }[] = [];
   let status = 422;
   for (const f of files) {
     try {
       if (f.size > S.MAX_FILE) throw new S.AttachError(`Files must be ${S.MAX_FILE / 1024 / 1024} MB or smaller.`, 413);
-      attachments.push(S.attachmentBrief(await S.addFile(u, { name: f.name, type: f.type, buf: Buffer.from(await f.arrayBuffer()) })));
+      attachments.push(S.attachmentBrief(await S.addFile(u, { name: f.name, type: f.type, buf: Buffer.from(await f.arrayBuffer()) }, undefined, { classification: cls, readAt })));
     } catch (e) {
       if (!(e instanceof S.AttachError)) return fail(c, e);
       status = e.status;
@@ -186,7 +195,7 @@ router.patch('/:id', async (c) => {
   const b = await c.req.json().catch(() => ({}));
   if (!(DATA_CLASSES as string[]).includes(b.classification)) return c.json({ error: `classification must be one of ${DATA_CLASSES.join(', ')}` }, 400);
   try {
-    return c.json({ attachment: S.attachmentBrief(S.setAttachmentClass(u, a, b.classification as DataClass, b.reason)) });
+    return c.json({ attachment: S.attachmentBrief(await S.setAttachmentClass(u, a, b.classification as DataClass, b.reason)) });
   } catch (e) {
     return fail(c, e);
   }

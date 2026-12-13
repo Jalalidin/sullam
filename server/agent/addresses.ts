@@ -38,7 +38,24 @@ const hostKey = (raw: string) => {
   }
 };
 
-export const addressesIn = (text: string) => [...new Set((String(text || '').match(URL_RE) || []).map(addressKey).filter((x): x is string => !!x))];
+/**
+ * One form for a document's address on another kind of server (docs://handbook, file:///notes/a.md): its
+ * scheme in lower case, no fragment or trailing slash. Web addresses use addressKey.
+ */
+export function uriKey(raw: string): string | null {
+  const s = String(raw || '')
+    .trim()
+    .replace(/[.,;:!?'"»”’]+$/, '');
+  const m = /^([a-z][a-z0-9+.-]{1,31}):(\S+)$/i.exec(s);
+  if (!m || /^(https?|javascript|data|vbscript|blob)$/i.test(m[1])) return null;
+  const rest = m[2].replace(/#.*$/, '').replace(/\/+$/, '');
+  return rest ? `${m[1].toLowerCase()}:${rest}` : null;
+}
+// Addresses with any scheme written out in text ("docs://handbook"); web ones keep their own form.
+const ANY_RE = /\b[a-z][a-z0-9+.-]{1,31}:\/\/[^\s"'<>()[\]{}`]+/gi;
+const keyOf = (raw: string) => addressKey(raw) ?? uriKey(raw);
+
+export const addressesIn = (text: string) => [...new Set((String(text || '').match(ANY_RE) || []).map(keyOf).filter((x): x is string => !!x))];
 
 /** Remembers the addresses a tool's answer showed, leaving out the ones the call itself was given. */
 export function noteAddresses(job: { id: string; thread_id?: string | null }, text: string, args: unknown) {
@@ -119,7 +136,8 @@ export function personSaid(threadId: string | null | undefined, jobId: string | 
 
 /** Whether this address came from the person or from what a tool showed in this conversation. */
 export function knownAddress(threadId: string | null | undefined, jobId: string | null | undefined, url: string) {
-  const k = addressKey(url);
+  const web = addressKey(url);
+  const k = web ?? uriKey(url);
   if (!k) return false;
   const jobs = jobId ? jobLine(jobId) : [];
   if (jobs.length && get(`SELECT 1 AS x FROM known_addresses WHERE url = ? AND job_id IN (${jobs.map(() => '?').join(',')}) LIMIT 1`, k, ...jobs)) return true;
@@ -128,10 +146,43 @@ export function knownAddress(threadId: string | null | undefined, jobId: string 
     if (get(`SELECT 1 AS x FROM known_addresses WHERE url = ? AND thread_id IN (${ids.map(() => '?').join(',')}) LIMIT 1`, k, ...ids)) return true;
   }
   // The person's own words: the address itself, or its site written by them ("open apple.com").
-  const wrote = personWrote(threadId, jobId).toLowerCase();
-  if (addressesIn(wrote).includes(k)) return true;
+  const said = personWrote(threadId, jobId);
+  const wrote = said.toLowerCase();
+  if (addressesIn(wrote).includes(k) || addressesIn(said).includes(k)) return true;
+  // A site by name is for web addresses only: a document server's name ("handbook") is an ordinary word.
+  if (!web) return false;
   const host = hostKey(url);
   if (!host) return false;
   const esc = host.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
   return new RegExp(`(^|[^a-z0-9.-])(www\\.)?${esc}([^a-z0-9-]|$)`).test(wrote);
+}
+
+/**
+ * Whether this value already went to, or came from, the same outside party in this work or conversation:
+ * it is in a finished step of one of that party's tools (what was sent and what it answered). Sending it
+ * there again tells that party nothing it did not have. Matched as a whole word.
+ */
+export function shownTo(threadId: string | null | undefined, jobId: string | null | undefined, tools: string, value: string) {
+  const want = JSON.stringify(String(value)).slice(1, -1);
+  if (!want || !tools) return false;
+  const jobs = new Set(jobId ? jobLine(jobId) : []);
+  if (threadId) {
+    const ids = threadLine(threadId);
+    for (const r of all<{ id: string }>(`SELECT id FROM jobs WHERE thread_id IN (${ids.map(() => '?').join(',')}) ORDER BY created_at DESC LIMIT 100`, ...ids)) jobs.add(r.id);
+  }
+  if (!jobs.size) return false;
+  const like = `${tools.replace(/[\\%_]/g, (c) => `\\${c}`)}%`;
+  const rows = all<{ result_json: string | null; args_json: string | null }>(
+    `SELECT result_json, args_json FROM job_steps WHERE job_id IN (${[...jobs].map(() => '?').join(',')}) AND status = 'done' AND tool LIKE ? ESCAPE '\\'`,
+    ...jobs,
+    like,
+  );
+  const word = /[\p{L}\p{N}]/u;
+  for (const r of rows)
+    for (const hay of [r.result_json || '', r.args_json || '']) {
+      for (let i = hay.indexOf(want); i >= 0; i = hay.indexOf(want, i + 1)) {
+        if (!word.test(hay[i - 1] || ' ') && !word.test(hay[i + want.length] || ' ')) return true;
+      }
+    }
+  return false;
 }

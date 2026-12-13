@@ -11,27 +11,19 @@ import type { Feature } from '../feature.ts';
 import { getActiveUser, getUserById, requireUser, type AppEnv } from '../auth.ts';
 import { get } from '../db.ts';
 import { record } from '../ledger.ts';
-import { onPush, previewFor, type NoticeRow } from '../notify.ts';
-import { fixedLine } from '../resident/preview.ts';
+import { onPush, type NoticeRow } from '../notify.ts';
 import { onPhone } from '../phone/door.ts';
+import { bannerText } from '../resident/outside.ts';
 import { endpointAllowed, sendPush, vapid } from './send.ts';
 import { dropDeviceSubs, dropEndpoint, dropSub, keepSub, markFail, markOk, subsOf, subsOfDevice } from './store.ts';
 
-const ar = (userId: string) => getUserById(userId)?.locale === 'ar';
-const T = (userId: string, en: string, arText: string) => (ar(userId) ? arText : en);
-const line = (s: string | null | undefined, n: number) => {
-  const t = String(s || '').replace(/\s+/g, ' ').trim();
-  return t.length > n ? `${t.slice(0, n - 1).trimEnd()}…` : t;
-};
+const T = (userId: string, en: string, arText: string) => (getUserById(userId)?.locale === 'ar' ? arText : en);
 
-/** What the phone shows: a title, one line, where a tap goes, and the number on the app's icon. */
+/** What the phone shows: a title, one line, where a tap goes, and the number on the app's icon. The words follow
+ * the one rule for what may leave Sullam (resident/outside.ts), as the Mac's banner and Telegram do. */
 export function payloadFor(n: NoticeRow) {
-  // The one preview rule (server/resident/preview.ts): "Hide details" or confidential work shows a fixed line.
-  const hidden = previewFor(n).hidden;
   const badge = get<{ n: number }>('SELECT COUNT(*) AS n FROM notifications WHERE user_id = ? AND attention = 1 AND read_at IS NULL', n.user_id)?.n ?? 0;
-  const needs = n.kind === 'approval' || n.kind === 'question';
-  const title = hidden ? 'Sullam' : needs ? fixedLine(n) : line(n.title, 80);
-  const body = hidden ? fixedLine(n) : needs ? line(n.title.replace(/^Approve:\s*/, ''), 160) : line(n.body || '', 160);
+  const { title, body } = bannerText(n);
   return { id: n.id, kind: n.kind, title, body, href: n.href || '#/', badge };
 }
 

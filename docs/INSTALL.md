@@ -267,7 +267,9 @@ Sullam listening on this computer only:
 3. Set `SULLAM_EGRESS=local-only` (`egress: local-only` in the config file). Sullam then only calls
    loopback and private addresses; names ending in `.internal`, `.lan`, `.local` or `.localhost`
    count as private. You can add exceptions with `egressAllow: [llm.gateway.example.gov]` in the
-   config file, or `SULLAM_EGRESS_ALLOW=llm.gateway.example.gov`.
+   config file, or `SULLAM_EGRESS_ALLOW=llm.gateway.example.gov`. Voice follows the same rule: calls and
+   voice typing use the voice on this computer, and an xAI (Grok) or Gemini key is not used unless
+   `api.x.ai` or `generativelanguage.googleapis.com` is allowed this way.
 
 Without the models folder, search uses a built-in keyword-and-hash method and still works.
 
@@ -310,7 +312,7 @@ config file it read, the data folder, egress, initiative, the own-level ceiling 
 | `SULLAM_SETUP_CODE` | environment only | generated | Code asked for on first run unless only this computer can reach Sullam (see [Sign-in](#sign-in-sso)) |
 | `SULLAM_MCP_LOCAL` | `mcp.local` (`true` or `false`) | on in the desktop app | Connectors that run a command on this computer: `1` or `0` in the environment, `true` or `false` in the file. `1` allows them and `0` switches them off. Once the variable is set, it alone decides: any other value (`false`, `off`) leaves them to the desktop app only, whatever the file says |
 | `SULLAM_MCP_IDLE_S` | environment only | `600` | Seconds a connector on this computer may sit unused before it is stopped |
-| `SULLAM_MAX_UPLOAD_MB` | `maxUploadMb` | `200` | Largest file upload accepted, in MB: any number 0 or more, fractions too (`0.5`). Anything else (`200MB`, `-5`) logs a warning and `200` is used |
+| `SULLAM_MAX_UPLOAD_MB` | `maxUploadMb` | `200` | Ceiling for any one upload, in MB: any number 0 or more, fractions too (`0.5`). Anything else (`200MB`, `-5`) logs a warning and `200` is used. Each kind of upload has its own smaller limit, which this can lower but never raise: a file in the message box or the Library 25 MB, a record's file 15 MB, a review's documents 60 MB together, an import 10 MB, a zip of skills 4 MB, chats brought in `SULLAM_MAX_CHAT_IMPORT_MB`. Everything else takes JSON of at most 2 MB |
 | `SULLAM_MAX_CHAT_IMPORT_MB` | `maxChatImportMb` | `50` | Largest ChatGPT or Claude export one chat import reads (Settings → General → Bring your chats), in MB, the unzipped conversations file included. Same rules as the upload limit, and never more than it |
 | `SULLAM_EGRESS` | `egress` | `open` | `open` or `local-only`. Any other value stops the start |
 | `SULLAM_SECRET` | environment only | generated | Key that encrypts stored API keys and client secrets, in place of `dataDir/.secret.key`. `base64:<content of .secret.key>` moves the file's key here unchanged; any other value is a passphrase. A key that cannot open what the data folder keeps stops the start with a message naming the setting |

@@ -11,7 +11,7 @@ import { setMemoryResolver } from '../agent/harness.ts';
 import { registerTool } from '../agent/tools.ts';
 import { startDream } from './dream.ts';
 import { memoryRouter } from './routes.ts';
-import { KINDS, LIMITS, SHARED, alike, countAgentNotes, countNotes, findNote, forgetNote, getPrefs, handleOf, insertNote, lastDream, listAgentNotes, listNotes, listPending, looksSecret, memoryBlock, notesAbout, openDream, ownersWithActivity, notesToRank, purgeRetired, relatedNotes, tidy, touchNote, wasForgotten, type Kind } from './store.ts';
+import { KINDS, LIMITS, SHARED, alike, duplicateScore, countAgentNotes, countNotes, findNote, forgetNote, getPrefs, handleOf, insertNote, lastDream, listAgentNotes, listNotes, listPending, looksSecret, memoryBlock, notesAbout, openDream, ownersWithActivity, notesToRank, purgeRetired, relatedNotes, tidy, touchNote, wasForgotten, type Kind } from './store.ts';
 import { prepareHint, type MemoryHint } from './meaning.ts';
 import { agentFor } from '../resident/agents.ts';
 import { ticketForJob } from '../resident/store.ts';
@@ -60,7 +60,7 @@ function registerMemoryTools() {
       const { agent, outside, proposes } = writer(ctx);
       const own = args?.about === 'my_work';
       const list = own ? listAgentNotes(ctx.user.id, agent.id) : listNotes(ctx.user.id);
-      const same = list.find((n) => alike(n.text, text) >= 0.8);
+      const same = list.find((n) => duplicateScore(n.text, text) >= 0.8);
       if (same) {
         touchNote(same.id);
         return { content: `Already in memory: "${same.text}"`, summary: same.text, data: { id: same.id, already: true } };

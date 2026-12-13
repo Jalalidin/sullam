@@ -265,12 +265,13 @@ registerAdapter({
   await raw(ME, 'POST', `/api/jobs/${t2.jobId}/stop`);
 }
 
-// Round 19: one preview rule for every channel. With "Hide details", Telegram and the Mac's banner show the
-// same fixed line as a lock screen, and a request that was not shown cannot be approved from the phone.
+// Round 19 on the one rule for what leaves Sullam (resident/outside.ts): with "Hide details", Telegram and the
+// Mac's banner show the same fixed line as a lock screen, and a request that was not shown cannot be approved
+// from the phone.
 {
   await prefs({ hideDetails: true, lapseHours: 12 });
   const banners: any[] = [];
-  const off = subscribe([`user:${ME}`], (ev) => (ev.type === 'notification' || ev.type === 'notification.push') && ev.data?.push !== false && ev.data?.preview && banners.push(ev.data));
+  const off = subscribe([`user:${ME}`], (ev) => ev.type === 'notification.banner' && banners.push(ev.data));
   const from = sent.length;
   const job = (await raw(ME, 'POST', '/api/chat', { prompt: '[X:lapse] change the secret record' })).body;
   const ap = await until(() => A.listApprovals("status = 'pending' AND job_id = ?", job.jobId)[0], 'the hidden approval');
@@ -278,8 +279,8 @@ registerAdapter({
   const buttons = (msg.reply_markup?.inline_keyboard || []).flat().map((b: any) => b.callback_data);
   check('with Hide details, Telegram shows the fixed line, not the request', !/secret record|night-record/.test(msg.text) && /Open Sullam|افتح سُلّم/.test(msg.text), msg.text);
   check('and offers no Approve for a request it did not show, only Decline', !buttons.includes(`ap:${ap.id}:y`) && buttons.includes(`ap:${ap.id}:n`), buttons);
-  const banner = banners.find((b) => b.kind === 'approval');
-  check('the Mac’s banner is told the same fixed line', !!banner && banner.preview.hidden === true && banner.preview.title === 'Sullam' && !/night-record/.test(banner.preview.body), banner?.preview);
+  const banner = await until(() => banners.find((b) => /Needs your OK|يحتاج موافقتك/.test(b.body)), 'the hidden approval’s banner');
+  check('the Mac’s banner is told the same fixed line', !!banner && banner.title === 'Sullam' && !/secret record|night-record/.test(`${banner.title} ${banner.body}`), banner);
   off?.();
   await raw(ME, 'POST', `/api/jobs/${job.jobId}/stop`);
   await prefs({ hideDetails: false, lapseHours: 0 });

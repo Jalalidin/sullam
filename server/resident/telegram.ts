@@ -15,16 +15,18 @@ import { startJob } from '../agent/api.ts';
 import { decideApproval, BusyError } from '../agent/harness.ts';
 import { answerAndTell } from '../agent/tell.ts';
 import * as A from '../agent/store.ts';
-import { keepRef, onPush, refsOf, type NoticeRow, previewFor } from '../notify.ts';
-import { fixedLine } from './preview.ts';
+import { keepRef, onPush, refsOf, type NoticeRow } from '../notify.ts';
 import { hasPushSubs } from '../push/store.ts';
-import { get } from '../db.ts';
+import { all, get } from '../db.ts';
 import { pause } from './router.ts';
 import { MAC_ONLY_AR, MAC_ONLY_ERROR, MAC_ONLY_TOOLS } from '../phone/door.ts';
 import * as R from './store.ts';
 import { stateOf } from './status.ts';
 import { changed } from './store.ts';
 import { defaultAgent, journalBrief, listAgents } from './agents.ts';
+import { CLASS_AR, className } from '../agent/clearance.ts';
+import type { DataClass } from '../config.ts';
+import { chatApps, chatCeiling, fixedLine, outside, workClass, workMayGo, type Outside } from './outside.ts';
 
 const API = () => (process.env.SULLAM_TELEGRAM_API || 'https://api.telegram.org').replace(/\/+$/, '');
 const POLL_SECONDS = () => Math.max(0, Number(process.env.SULLAM_TELEGRAM_POLL_SECONDS ?? 25));
@@ -71,8 +73,16 @@ export class ReachError extends Error {
 // decides whether it may be called at all, so a closed network makes no call to it.
 const CLOSED_EN = 'Sullam is set to call only addresses inside your network, so Telegram cannot be used here.';
 const CLOSED_AR = 'سُلّم مضبوط على ألا يتصل إلا بعناوين داخل شبكتك، لذلك لا يمكن استخدام تيليجرام هنا.';
-/** Why Telegram cannot be used on this installation, in the person's language; null when it can. */
-export const reachBlocked = (userId: string): string | null => (egressCheck(API()).ok ? null : T(userId, CLOSED_EN, CLOSED_AR));
+const OFF_EN = 'Chat apps are turned off for everyone here, so Telegram cannot be used.';
+const OFF_AR = 'تطبيقات المحادثة متوقفة للجميع هنا، لذلك لا يمكن استخدام تيليجرام.';
+/** Why Telegram cannot be used here: chat apps turned off for everyone, or a closed network; null when it can. */
+export type Blocked = 'off' | 'closed';
+export const blockedWhy = (): Blocked | null => (chatApps() === 'off' ? 'off' : egressCheck(API()).ok ? null : 'closed');
+/** The same, in the person's language. A page writes it in the language it is shown in, from `why`. */
+export const reachBlocked = (userId: string): string | null => {
+  const why = blockedWhy();
+  return why === 'off' ? T(userId, OFF_EN, OFF_AR) : why === 'closed' ? T(userId, CLOSED_EN, CLOSED_AR) : null;
+};
 
 // Telegram's servers fetch the first address in a message to draw a preview of it. Sullam's messages carry
 // answers and reports, so no message it sends or changes asks for one.
@@ -80,6 +90,8 @@ const NO_PREVIEW = { link_preview_options: { is_disabled: true } };
 const CARRIES_TEXT = new Set(['sendMessage', 'editMessageText']);
 
 async function call<T = any>(token: string, method: string, body: Record<string, unknown> = {}, signal?: AbortSignal): Promise<T> {
+  // With chat apps turned off for everyone, nothing at all is sent to Telegram.
+  if (chatApps() === 'off') throw new ReachError(403, OFF_EN);
   let res: Response;
   try {
     res = await egressFetch(`${API()}/bot${token}/${method}`, { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify(CARRIES_TEXT.has(method) ? { ...body, ...NO_PREVIEW } : body), signal, redirect: 'error' });
@@ -96,7 +108,8 @@ async function call<T = any>(token: string, method: string, body: Record<string,
 export function reachView(userId: string) {
   const s = load(userId);
   const blocked = reachBlocked(userId);
-  if (!s) return { telegram: null, blocked };
+  const why = blockedWhy();
+  if (!s) return { telegram: null, blocked, why };
   const pairing = s.pair && Date.parse(s.pair.until) > Date.now() ? s.pair : null;
   return {
     telegram: {
@@ -111,6 +124,7 @@ export function reachView(userId: string) {
       listening: pollers.has(userId),
     },
     blocked,
+    why,
   };
 }
 
@@ -233,26 +247,64 @@ const outcomeButtons = (n: NoticeRow): Button[][] | undefined =>
       ]
     : undefined;
 
+/** Why a message says only what kind of thing it is, in a few words. */
+export function whyKept(userId: string, o: Pick<Outside, 'why' | 'cls'>) {
+  return o.why === 'hide-details'
+    ? T(userId, 'Open Sullam to see it. You chose to hide details outside Sullam.', 'افتح سُلّم لتراه. اخترت إخفاء التفاصيل خارج سُلّم.')
+    : T(userId, `Open Sullam to see it. This work is ${className(o.cls)}, so what it says stays in Sullam.`, `افتح سُلّم لتراه. هذا العمل مصنّف «${CLASS_AR[o.cls]}»، فيبقى محتواه في سُلّم.`);
+}
+/**
+ * A notification whose words stay in Sullam: what kind of thing it is, why, and only the buttons that need
+ * nothing read first (decline, stop, done, later). Saying yes is done in Sullam, where it can be read.
+ */
+function keptBack(n: NoticeRow, o: Outside): { text: string; buttons?: Button[][] } | null {
+  const u = n.user_id;
+  const text = `${fixedLine(n)}\n\n${whyKept(u, o)}`;
+  switch (n.kind) {
+    case 'approval': {
+      const ap = n.data?.approvalId ? A.getApproval(n.data.approvalId) : undefined;
+      if (!ap || ap.status !== 'pending') return null;
+      return { text: `${text}${waits(u, ap.lapses_at)}`, buttons: [[{ text: T(u, 'Decline', 'رفض'), data: `ap:${ap.id}:n` }]] };
+    }
+    case 'question': {
+      const q = n.data?.questionId ? A.getQuestion(n.data.questionId) : undefined;
+      if (!q || q.status !== 'pending') return null;
+      return { text: `${text}${waits(u, q.lapses_at)}` };
+    }
+    case 'reminder': {
+      const id = n.data?.reminderId;
+      return { text, buttons: id ? [[{ text: T(u, 'Done', 'تم'), data: `rm:${id}:done` }, { text: T(u, 'In 1 hour', 'بعد ساعة'), data: `rm:${id}:hour` }, { text: T(u, 'Tomorrow', 'غدًا'), data: `rm:${id}:tomorrow` }]] : undefined };
+    }
+    case 'agent.long':
+      return { text, buttons: n.data?.longId ? [[{ text: T(u, 'Stop', 'أوقف'), data: `lw:${n.data.longId}:stop` }]] : undefined };
+    default:
+      return { text };
+  }
+}
+/** A button that says yes to something whose words stayed in Sullam is answered with where to say it. */
+function yesKept(userId: string, kind: string, id: string, choice: string): Outside | null {
+  const n = (data: Record<string, unknown>) => ({ user_id: userId, href: null, data });
+  const o = kind === 'ap' && choice === 'y' ? outside(n({ approvalId: id }), chatCeiling()) : kind === 'q' ? outside(n({ questionId: id }), chatCeiling()) : kind === 'lw' && choice === 'go' ? outside(n({ longId: id }), chatCeiling()) : null;
+  return o && !o.full ? o : null;
+}
+/** Each thing sent to the chat app is written down with its class, and whether its words went or stayed. */
+function told(userId: string, what: string, cls: DataClass, full: boolean, jobId?: string | null) {
+  record({ actor: 'system', actorType: 'system', action: full ? 'telegram.sent' : 'telegram.kept', subject: userId, jobId: jobId || undefined, summary: full ? `Sent to Telegram: ${what} (${className(cls)})` : `Sent to Telegram as a fixed line: ${what} (${className(cls)}); its words stayed in Sullam`, data: { kind: what, class: cls, full } });
+}
+/** A piece of work's answer, or only where it is when its class is above what may go to the chat app. */
+function answerFor(userId: string, jobId: string | null | undefined, threadId: string | null | undefined, text: string) {
+  const cls = workClass(jobId, threadId);
+  const full = workMayGo(cls, chatCeiling());
+  told(userId, 'an answer', cls, full, jobId);
+  return full ? text : `${T(userId, 'The answer is ready in Sullam.', 'الإجابة جاهزة في سُلّم.')}\n\n${whyKept(userId, { why: 'class', cls })}`;
+}
+
 /** What a notification says on the phone, with its buttons. Null when it no longer needs saying. */
 export function phoneMessage(n: NoticeRow): { text: string; buttons?: Button[][] } | null {
   const u = n.user_id;
+  const o = outside(n, chatCeiling());
+  if (!o.full) return keptBack(n, o);
   const plain = `${n.title}${n.body ? `\n\n${n.body}` : ''}`;
-  // "Hide details" or confidential work: the same fixed line as a lock screen (preview.ts). A request is
-  // not shown, so it cannot be approved here, only declined; a question is answered in Sullam (round 19).
-  if (previewFor(n).hidden) {
-    const open = T(u, 'Open Sullam to see it.', 'افتح سُلّم لرؤيته.');
-    if (n.kind === 'approval') {
-      const ap = n.data?.approvalId ? A.getApproval(n.data.approvalId) : undefined;
-      if (!ap || ap.status !== 'pending') return null;
-      return { text: `${fixedLine(n)}\n\n${open}${waits(u, ap.lapses_at)}`, buttons: [[{ text: T(u, 'Decline', 'رفض'), data: `ap:${ap.id}:n` }]] };
-    }
-    if (n.kind === 'question') {
-      const q = n.data?.questionId ? A.getQuestion(n.data.questionId) : undefined;
-      if (!q || q.status !== 'pending') return null;
-      return { text: `${fixedLine(n)}\n\n${open}${waits(u, q.lapses_at)}` };
-    }
-    return { text: `${fixedLine(n)}\n\n${open}` };
-  }
   switch (n.kind) {
     case 'approval': {
       const ap = n.data?.approvalId ? A.getApproval(n.data.approvalId) : undefined;
@@ -324,6 +376,8 @@ onPush(async (n) => {
   if (hasPushSubs(n.user_id)) return;
   const msg = phoneMessage(n);
   if (!msg) return;
+  const o = outside(n, chatCeiling());
+  told(n.user_id, `a notice (${n.kind})`, o.cls, o.full, n.data?.jobId);
   const id = await sendToPhone(n.user_id, msg.text, msg.buttons).catch(() => false as const);
   if (id && msg.buttons && !n.id.startsWith('push_')) {
     keepRef(n.id, 'telegram', { chat: s.chatId, message: id, text: msg.text });
@@ -368,7 +422,7 @@ async function answerResumed(userId: string, jobId: string) {
   const s = load(userId);
   const job = A.getJob(jobId);
   if (!s?.threadId || !job || job.thread_id !== s.threadId || !A.listSteps(job.id).some((st) => st.verb === 'resume')) return;
-  if (job.status === 'done' && job.final_text) await sendToPhone(userId, job.final_text);
+  if (job.status === 'done' && job.final_text) await sendToPhone(userId, answerFor(userId, job.id, job.thread_id, job.final_text));
   else if (job.status === 'failed') await sendToPhone(userId, T(userId, `That did not finish (${job.status}).`, `لم يكتمل ذلك (${job.status}).`));
 }
 
@@ -384,7 +438,7 @@ export function startPoller(userId: string) {
   const s = load(userId);
   if (!s || !unseal(s.token)) return;
   // On a closed network a bot connected earlier is not listened to; it is still there if the rule changes.
-  if (!egressCheck(API()).ok) return;
+  if (reachBlocked(userId)) return;
   const p: Poller = { abort: new AbortController(), unsubscribe: watchReads(userId) };
   pollers.set(userId, p);
   void loop(userId, p);
@@ -438,7 +492,7 @@ async function loop(userId: string, p: Poller) {
     } catch (e) {
       if (p.abort.signal.aborted) break;
       // The outbound rule refused the call: stop listening instead of trying again and again.
-      if (e instanceof ReachError && e.status === 403 && !egressCheck(API()).ok) {
+      if (e instanceof ReachError && e.status === 403 && reachBlocked(userId)) {
         stopPoller(userId);
         changed(userId);
         break;
@@ -469,7 +523,10 @@ async function handle(userId: string, u: any) {
     const [kind, id, choice] = String(cq.data || '').split(':');
     let said = '';
     const ap = kind === 'ap' ? A.getApproval(id) : undefined;
-    if (kind === 'ap' && choice === 'y' && MAC_ONLY_TOOLS.has(ap?.tool || '')) {
+    const kept = yesKept(userId, kind, id, choice);
+    if (kept) {
+      said = T(userId, 'Open Sullam to read this and answer it there.', 'افتح سُلّم لتقرأ هذا وتجيب عنه هناك.');
+    } else if (kind === 'ap' && choice === 'y' && MAC_ONLY_TOOLS.has(ap?.tool || '')) {
       said = T(userId, MAC_ONLY_ERROR.error, MAC_ONLY_AR);
     } else if (kind === 'ap' && choice === 'y' && ap && !whatRuns(ap).whole) {
       // Too long to have been read here (round 19): the yes is given in Sullam, where all of it is shown.
@@ -508,7 +565,9 @@ async function handle(userId: string, u: any) {
   if (m.chat.id !== s.chatId) return; // anyone else who finds the bot is ignored
   if (text === '/status') {
     const st = stateOf(user);
-    const line = st.paused ? T(userId, 'Paused.', 'متوقف مؤقتًا.') : st.working ? T(userId, `Working on ${st.working}: ${st.current || ''}`, `يعمل على ${st.working}: ${st.current || ''}`) : T(userId, 'Idle.', 'لا عمل الآن.');
+    // What the work in hand is called stays in Sullam when any of it is above what may go to the chat app.
+    const now = all<{ id: string; thread_id: string | null }>("SELECT id, thread_id FROM jobs WHERE user_id = ? AND status = 'running'", userId).every((j) => workMayGo(workClass(j.id, j.thread_id), chatCeiling())) ? st.current || '' : '';
+    const line = st.paused ? T(userId, 'Paused.', 'متوقف مؤقتًا.') : st.working ? T(userId, `Working on ${st.working}${now ? `: ${now}` : ''}`, `يعمل على ${st.working}${now ? `: ${now}` : ''}`) : T(userId, 'Idle.', 'لا عمل الآن.');
     const at = st.next ? new Date(st.next.at).toLocaleString(ar(userId) ? 'ar' : 'en-GB', { weekday: 'short', hour: '2-digit', minute: '2-digit' }) : '';
     const next = st.next && !st.paused ? `\n${T(userId, `Next: ${st.next.title}, ${at}`, `التالي: ${st.next.title}، ${at}`)}` : '';
     await sendToPhone(userId, `${line}\n${T(userId, `Needs you: ${st.needsYou}. Goals: ${st.goals}.`, `يحتاجك: ${st.needsYou}. الأهداف: ${st.goals}.`)}${next}`);
@@ -562,7 +621,8 @@ async function followOnPhone(userId: string, jobId: string): Promise<() => void>
   const off = subscribe([`job:${jobId}`], (ev) => {
     if (ev.type !== 'job.step' || ev.data?.kind === 'model') return;
     const title = String((ar(userId) && ev.data?.title_ar) || ev.data?.title || '').slice(0, 200);
-    if (!title) return;
+    // A step's title says what the work is doing; above what may go, the message stays "Working on it…".
+    if (!title || !workMayGo(workClass(jobId), chatCeiling())) return;
     next = `${T(userId, 'Working on it', 'أعمل على ذلك')}: ${title}`;
     if (!timer) timer = setTimeout(show, 2500);
   });
@@ -596,13 +656,13 @@ async function ask(userId: string, raw: string) {
     if (started.queued) {
       await sendToPhone(userId, T(userId, 'Added to what I am working on.', 'أضفته إلى ما أعمل عليه.'));
       const r = await started.done;
-      if (r.status === 'done') await sendToPhone(userId, named ? `${ag.name}: ${r.text}` : r.text);
-      else if (r.status === 'failed' && r.text) await sendToPhone(userId, r.text);
+      if (r.status === 'done') await sendToPhone(userId, answerFor(userId, started.jobId, started.threadId, named ? `${ag.name}: ${r.text}` : r.text));
+      else if (r.status === 'failed' && r.text) await sendToPhone(userId, answerFor(userId, started.jobId, started.threadId, r.text));
       return;
     }
     const progress = await followOnPhone(userId, started.jobId);
     const r = await started.done.finally(progress);
-    if (r.status === 'done') await sendToPhone(userId, named ? `${ag.name}: ${r.text}` : r.text);
+    if (r.status === 'done') await sendToPhone(userId, answerFor(userId, started.jobId, started.threadId, named ? `${ag.name}: ${r.text}` : r.text));
     else if (r.status !== 'waiting') await sendToPhone(userId, T(userId, `That did not finish (${r.status}).`, `لم يكتمل ذلك (${r.status}).`));
   } catch (e) {
     await sendToPhone(userId, e instanceof BusyError ? (e as Error).message : T(userId, `Could not start: ${(e as Error).message}`, `تعذّر البدء: ${(e as Error).message}`));

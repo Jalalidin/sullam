@@ -98,6 +98,8 @@ export async function api<T = any>(path: string, opts: { method?: string; body?:
 export interface ApiState<T> {
   data: T | undefined;
   error: string | undefined;
+  /** The status of a refusal (404, 403); undefined when it loaded or the server was not reached. */
+  status?: number;
   loading: boolean;
   reload: (silent?: boolean) => Promise<void>;
   setData: (d: T | ((prev: T | undefined) => T)) => void;
@@ -151,7 +153,8 @@ export function useApi<T = any>(path: string | null, deps: any[] = []): ApiState
     }
     reload();
   }, [reload, path]);
-  return { data, error: failure === undefined ? undefined : errorText(failure), loading, reload, setData: setData as any };
+  // status: the server's answer when it refused (404, 403), so a page can say which.
+  return { data, error: failure === undefined ? undefined : errorText(failure), status: failure instanceof ApiError ? failure.status : undefined, loading, reload, setData: setData as any };
 }
 
 // ---- live events ----------------------------------------------------------

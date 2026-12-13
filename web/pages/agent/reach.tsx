@@ -20,7 +20,14 @@ export interface Telegram {
 /** A handle or command kept left to right inside an Arabic sentence. */
 const Ltr = ({ children }: { children: ReactNode }) => <bdi dir="ltr">{children}</bdi>;
 
-export function PhoneCard({ telegram, blocked, onChange }: { telegram: Telegram | null; blocked?: string | null; onChange: () => void }) {
+/** Why Telegram cannot be used here, in the language the page is shown in; the server's own words otherwise. */
+export function blockedText(t: (en: string, ar: string) => string, why: 'off' | 'closed' | null | undefined, said?: string | null): string {
+  if (why === 'off') return t('Chat apps are turned off for everyone here, so Telegram cannot be used.', 'تطبيقات المحادثة متوقفة للجميع هنا، لذلك لا يمكن استخدام تيليجرام.');
+  if (why === 'closed') return t('Sullam is set to call only addresses inside your network, so Telegram cannot be used here.', 'سُلّم مضبوط على ألا يتصل إلا بعناوين داخل شبكتك، لذلك لا يمكن استخدام تيليجرام هنا.');
+  return said || '';
+}
+
+export function PhoneCard({ telegram, blocked, why, onChange }: { telegram: Telegram | null; blocked?: string | null; why?: 'off' | 'closed' | null; onChange: () => void }) {
   const { t } = useI18n();
   const [token, setToken] = useState('');
   const [busy, setBusy] = useState('');
@@ -55,10 +62,11 @@ export function PhoneCard({ telegram, blocked, onChange }: { telegram: Telegram 
           <Icon name="send" size={18} />
         </span>
         {blocked ? (
-          // The installation's outbound rule keeps Telegram out: say so, and offer only what still makes sense.
+          // The outbound rule, or chat apps turned off for everyone, keeps Telegram out: say which, and offer only
+          // what still makes sense.
           <div className="ag2-phone-body">
             <b>{t('Telegram is not available here', 'تيليجرام غير متاح هنا')}</b>
-            <p className="small muted">{t('Sullam is set to call only addresses inside your network, so Telegram cannot be used here.', 'سُلّم مضبوط على ألا يتصل إلا بعناوين داخل شبكتك، لذلك لا يمكن استخدام تيليجرام هنا.')}</p>
+            <p className="small muted">{blockedText(t, why, blocked)}</p>
             {telegram && (
               <div className="ag2-phone-row">
                 <button className="btn sm ghost" disabled={!!busy} onClick={off}>

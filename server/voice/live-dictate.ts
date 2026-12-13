@@ -12,6 +12,7 @@ import { Hono } from 'hono';
 import { requireUser, type AppEnv } from '../auth.ts';
 import { classRank } from '../config.ts';
 import { uid } from '../db.ts';
+import { assertEgress } from '../integrations/egress.ts';
 import { readingSettings } from '../kb/reading.ts';
 import { callClass, keyFor, ownThread, voiceSettings, type LiveKey } from './call.ts';
 
@@ -90,6 +91,8 @@ function open(userId: string, key: LiveKey, opts: { lang: string | null; name: s
     q.set('format', 'true');
   }
   if (opts.name) q.append('keyterm', opts.name.slice(0, 50));
+  // The same rule for where Sullam may call as everywhere else (keyFor already passes over a refused service).
+  assertEgress(key.base);
   const ws = new WebSocket(`${key.base.replace(/^http/, 'ws')}/v1/stt?${q}`, { headers: { Authorization: `Bearer ${key.key}` } } as any);
   const l: Live = { id: uid('dct'), userId, ws, ready: false, early: [], earlyBytes: 0, events: [], closed: false, failed: null, last: Date.now(), started: Date.now(), waiters: [] };
   ws.binaryType = 'arraybuffer';

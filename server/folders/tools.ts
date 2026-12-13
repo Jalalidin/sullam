@@ -10,6 +10,7 @@ import path from 'node:path';
 import { config, type DataClass } from '../config.ts';
 import { registerTool, type ToolContext } from '../agent/tools.ts';
 import { cutText } from '../agent/text.ts';
+import { jobDataClass } from '../agent/harness.ts';
 import { AttachError, MAX_FILE, addFile, citationFor, fileOf, partsOf, pickParts } from '../attachments/service.ts';
 import { attachToThread, mergeMeta, threadAttachments, type AttachmentRow } from '../attachments/store.ts';
 import { uid } from '../db.ts';
@@ -275,7 +276,8 @@ export function registerFolderTools() {
         const buf = fs.readFileSync(r.abs);
         if (holdsKey(buf.subarray(0, 4096))) return fail(`${r.shown} holds a private key; Sullam does not read it.`, 'Refused: the file holds a private key', 'رُفض: الملف يحتوي على مفتاح خاص');
         try {
-          a = await addFile(ctx.user, { name: path.basename(r.abs), buf }, { path: r.abs, shown: r.shown, mtime: r.stat.mtimeMs });
+          // A scan or a recording is read only by engines allowed the class of the work reading it.
+          a = await addFile(ctx.user, { name: path.basename(r.abs), buf }, { path: r.abs, shown: r.shown, mtime: r.stat.mtimeMs }, { readAt: jobDataClass(ctx) });
         } catch (e) {
           if (e instanceof AttachError) return fail(`Could not read ${r.shown}: ${e.message}`, `Could not read ${path.basename(r.abs)}: ${clip(e.message, 140)}`, `تعذّرت قراءة ${path.basename(r.abs)}: ${clip(e.message, 140)}`);
           throw e;

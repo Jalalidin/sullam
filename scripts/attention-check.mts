@@ -219,6 +219,31 @@ check('…and so does what tells the person', JSON.parse(nightTold?.data_json ||
   (await import('../server/db.ts')).run('UPDATE notifications SET read_at = ? WHERE id = ?', new Date().toISOString(), m6.notice_id);
   await RM.tick(new Date(at.getTime() + 4 * HOUR + 20 * 60_000));
   check('an item the person opened is not followed up', all<any>("SELECT id FROM notifications WHERE user_id = ? AND kind = 'agent.followup'", ME).length === before + 1);
+
+  // What the brief, the follow-up and the weekly review may say outside Sullam follows the one rule
+  // (resident/outside.ts), at the class of the work behind what they list.
+  {
+    const O = await import('../server/resident/outside.ts');
+    const RV = await import('../server/resident/review.ts');
+    const { run: sql } = await import('../server/db.ts');
+    const row = (r: any) => ({ ...r, data: r.data_json ? JSON.parse(r.data_json) : null });
+    check('an Internal brief and follow-up show their own words outside Sullam', O.outside(row(brief)).full && O.outside(row(follow[0])).full, [row(brief).data, row(follow[0]).data]);
+    const worked = R.getTicket(t1.id)!;
+    const goal = R.getGoal(worked.goal_id!)!;
+    const last = R.getTicket(goal.last_ticket || '');
+    const jobs = [...new Set([worked.job_id, last?.job_id].filter(Boolean) as string[])];
+    const was = jobs.map((id) => A.getJob(id)?.data_class);
+    for (const id of jobs) sql("UPDATE jobs SET data_class = 'confidential' WHERE id = ?", id);
+    check('an item’s class is its work’s, or for one with no work yet, its goal’s last work’s', jobs.length > 0 && RV.foundClass([{ ticket_id: worked.id, goal_id: goal.id }]) === 'confidential' && RV.foundClass([{ ticket_id: null, goal_id: goal.id }]) === 'confidential', jobs);
+    setSetting(`resident.brief.${ME}`, null);
+    setSetting(`resident.brief.last.${ME}`, null);
+    await RM.tick(at);
+    const b2 = all<any>("SELECT * FROM notifications WHERE user_id = ? AND kind = 'brief' ORDER BY rowid DESC", ME)[0];
+    const words = O.bannerText(row(b2));
+    check('with Confidential work behind what it lists, the brief shows only “Your day” outside Sullam', !!b2 && b2.id !== brief.id && !O.outside(row(b2)).full && words.title === 'Sullam' && /^(Your day|يومك)$/.test(words.body), { cls: b2 && row(b2).data?.dataClass, words });
+    check('a follow-up and the weekly review have fixed lines of their own', /Still waiting for you|ما زال بانتظارك/.test(O.fixedLine({ user_id: ME, kind: 'agent.followup' })) && /Your week with Sullam|أسبوعك مع سُلّم/.test(O.fixedLine({ user_id: ME, kind: 'review' })));
+    jobs.forEach((id, i) => sql('UPDATE jobs SET data_class = ? WHERE id = ?', was[i] || 'internal', id));
+  }
   await as(ME, 'PATCH', '/api/resident/prefs', { brief: { on: false } });
   await as(OM, 'PATCH', '/api/resident/prefs', { brief: { on: false } });
 }

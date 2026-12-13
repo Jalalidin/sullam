@@ -9,7 +9,7 @@ import { APP_VERSION } from '../config.ts';
 import { RUNG_LABEL } from '../policy.ts';
 import { record } from '../ledger.ts';
 import { getPolicy, tokenAuth, type TokenAuth } from './store.ts';
-import { handOff, HandoffError, isFinal, ownJob, packDesks, publicBase, tenantName, type JobView } from './common.ts';
+import { handOff, HandoffError, isFinal, ownJob, packDesks, publicBase, tenantName, tokenJobs, type JobView } from './common.ts';
 
 export const A2A_VERSION = '1.0';
 const WAIT_MS = 25_000;
@@ -204,6 +204,22 @@ export function a2aRoutes() {
           const v = ownJob(taskId(params), auth.user, auth.token.id);
           if (!v) throw new A2aError(-32001, 'Task not found.');
           result = toTask(v, d);
+          break;
+        }
+        case 'ListTasks':
+        case 'tasks/list': {
+          // The token's own tasks, newest first, to find one again (pageSize 1 to 100, 50 when not given).
+          const n = params?.pageSize == null ? 50 : Number(params.pageSize);
+          if (!Number.isInteger(n) || n < 1 || n > 100) throw new A2aError(-32602, 'pageSize must be a whole number from 1 to 100.');
+          let page;
+          try {
+            page = tokenJobs(auth.user, auth.token.id, 'a2a', { contextId: params?.contextId ? String(params.contextId) : null, state: params?.status ? String(params.status) : null, size: n, after: params?.pageToken ? String(params.pageToken) : null });
+          } catch (e) {
+            if (e instanceof HandoffError) throw new A2aError(-32602, e.message);
+            throw e;
+          }
+          const full = params?.includeArtifacts === true;
+          result = { tasks: page.jobs.map((v) => (full ? toTask(v, d) : { ...toTask(v, d), artifacts: [] })), nextPageToken: page.next, pageSize: n, totalSize: page.total };
           break;
         }
         case 'CancelTask':

@@ -111,7 +111,7 @@ opencode, Hermes Agent or any other whole agent.
 | 16J | An acceptance check against a stand-in job site; a measured trial of the engine on the Claude plan | Planned |
 | **Round 19: knows when to speak** | | |
 | 19A | Nothing a watch finds is lost: found items are kept (one row, counted), a decision log, and the reach rule's reason on every notification | Built 13 Dec, in review |
-| 19B | Seven safety fixes: one yes is one send; an address counts as the person's only from their own words; scheduling after outside text asks; one label on everything read; keys masked in errors; one preview rule for every channel; paying is the person's own click | Built 13 Dec, in review |
+| 19B | Seven safety fixes: one yes is one send; an address counts as the person's only from their own words; scheduling after outside text asks; one label on everything read; keys masked in errors; Telegram shows what will run, on the one rule for what leaves Sullam (`resident/outside.ts`, #920); paying is the person's own click | Built 13 Dec, in review |
 | 19C | Sorting between "something is new" and "start work": the person's rules in their words, floors and ceilings in code, shadow first for people who already had watches | Built 13 Dec, in review |
 | 19D | The morning brief says what needs you, what was checked and what was set aside; one follow-up; only the person's own "even at night" rule comes through quiet hours | Built 13 Dec, in review |
 | 19E | The approval card says everything: why now, what was read, whether it can be undone; what goes out is looked at; off limits in the person's words; the never list; Telegram shows what runs; an old yes is looked at again | Built 13 Dec, in review |

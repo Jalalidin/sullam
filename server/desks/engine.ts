@@ -19,6 +19,8 @@ import type { DraftEdit } from '../modules/outbox.ts';
 import { getDocumentFor, searchKnowledge, recordGap } from '../kb/api.ts';
 import { route, complete } from '../providers/router.ts';
 import { runStructuredJob } from '../agent/harness.ts';
+import { getJob } from '../agent/store.ts';
+import { className, cleared, highestClass, viewedOnce } from '../agent/clearance.ts';
 import { getRoutine } from '../routines/store.ts';
 import { scopeOf } from '../routines/engine.ts';
 import { templateLetter } from '../routines/steps.ts';
@@ -70,12 +72,27 @@ const isAdmin = (u: User) => u.roles.includes('admin');
 export const isMember = (u: User, d: DeskRow) => d.owner === u.id || d.members.includes(u.id) || u.groups.includes(d.id);
 export const canSeeDesk = (u: User, d: DeskRow) => isMember(u, d) || isAdmin(u) || can(u, 'ledger.read');
 const onlyWatches = (u: User) => !isAdmin(u) && u.roles.every((r) => r === 'auditor' || r === 'staff');
+
+// ---- what of a desk a person's clearance covers ------------------------------------------------------------
+// A review holds the record it is about and the letter; an edit signal and an outbox letter quote them. Seeing
+// the desk is not enough: nobody is shown one whose record, or the work that wrote it, is above their clearance.
+/** The class of what a review, a signal or a letter is about: its record's and its work's. */
+export function deskItemClass(x: { record_id?: string | null; job_id?: string | null; review_id?: string | null }): DataClass {
+  const rv = x.review_id ? St.getReview(x.review_id) : undefined;
+  const ids = [x.record_id, rv?.record_id].filter(Boolean) as string[];
+  const jobs = [x.job_id, rv?.job_id].filter(Boolean) as string[];
+  return highestClass([...ids.map((id) => getRecord(id)?.classification), ...jobs.map((id) => getJob(id)?.data_class)]);
+}
+export const coversItem = (u: User, x: Parameters<typeof deskItemClass>[0]) => cleared(u, deskItemClass(x));
+const coveredSignals = (u: User, rows: SignalRow[]) => rows.filter((s) => coversItem(u, s));
 export const mayApproveLesson = (u: User, d: DeskRow) => isAdmin(u) || (can(u, 'lesson.approve') && isMember(u, d));
 export const mayRaiseRung = (u: User, d: DeskRow) => isAdmin(u) || (d.owner === u.id && can(u, 'rung.approve'));
 const signOffRole = (t?: TaskRow | null) => t?.approvals?.find((a) => a.role)?.role || 'section_head';
 
 export function mayDecideReview(u: User, rv: ReviewRow, d?: DeskRow) {
   if (rv.status !== 'pending' || onlyWatches(u)) return false;
+  // Nobody decides what they may not read: it is then not on their list, their count or their attention items.
+  if (!coversItem(u, rv)) return false;
   if (rv.kind === 'decision' && rv.decision === 'approve_with_conditions') return u.roles.includes(signOffRole(St.getTask(rv.desk_id, rv.task_id)));
   const desk = d || St.getDesk(rv.desk_id);
   return isAdmin(u) || (!!rv.assignee && principals(u).includes(rv.assignee)) || desk?.owner === u.id;
@@ -587,7 +604,10 @@ export function bulkAccept(u: User, ids: string[]) {
   for (const id of ids.slice(0, 200)) {
     const rv = St.getReview(id);
     if (!rv) continue;
-    if (rv.status !== 'pending') skipped.push({ id, ref: rv.ref, reason: 'Already decided' });
+    // One the person may not open is answered as the single review is: not found, with nothing of it named.
+    const d = St.getDesk(rv.desk_id);
+    if (!d || !canSeeDesk(u, d) || !coversItem(u, rv)) skipped.push({ id, ref: null, reason: 'Not found' });
+    else if (rv.status !== 'pending') skipped.push({ id, ref: rv.ref, reason: 'Already decided' });
     else if (!mayDecideReview(u, rv)) skipped.push({ id, ref: rv.ref, reason: blockedReason(u, rv).en });
     else {
       applyDecision(u, rv, 'accepted', { en: rv.letter_en || '', ar: rv.letter_ar || '' });
@@ -1268,7 +1288,7 @@ function lessonView(u: User, l: LessonRow, d: DeskRow) {
   const mine = l.approvals.some((a) => a.by === u.id);
   return {
     ...l,
-    signalRows: St.listSignals('lesson_id = ?', l.id).map((s) => ({ ...s, byName: nameBi(s.by) })),
+    signalRows: coveredSignals(u, St.listSignals('lesson_id = ?', l.id)).map((s) => ({ ...s, byName: nameBi(s.by) })),
     approvalNames: l.approvals.map((a) => ({ ...a, name: nameBi(a.by) })),
     approvedByMe: mine,
     plan: applyOf(l) ? letterPlan(l) : null,
@@ -1331,16 +1351,22 @@ export function deskView(u: User, id: string) {
       })(),
       runs: St.listTestRuns(d.id, t.id, 6),
     })),
-    reviews: St.listReviews("desk_id = ? AND status = 'pending'", d.id).map((rv) => reviewView(u, rv, d)),
+    // Reviews above the reader's clearance are counted in the task's numbers, not listed.
+    reviews: St.listReviews("desk_id = ? AND status = 'pending'", d.id)
+      .filter((rv) => coversItem(u, rv))
+      .map((rv) => reviewView(u, rv, d)),
     decided: St.listReviews("desk_id = ? AND status IN ('accepted','edited','rejected')", d.id)
+      .filter((rv) => coversItem(u, rv))
       .sort((a, b) => String(b.decided_at || '').localeCompare(String(a.decided_at || '')))
       .slice(0, 40)
       .map((rv) => reviewView(u, rv, d)),
     lessons: St.listLessons('desk_id = ?', d.id).map((l) => lessonView(u, l, d)),
-    signals: St.listSignals('desk_id = ?', d.id)
+    signals: coveredSignals(u, St.listSignals('desk_id = ?', d.id))
       .slice(0, 40)
       .map((s) => ({ ...s, byName: nameBi(s.by) })),
-    outbox: St.listOutbox(d.id, 40).map((o) => ({ ...o, queuedByName: nameBi(o.queued_by) })),
+    outbox: St.listOutbox(d.id, 40)
+      .filter((o) => coversItem(u, o))
+      .map((o) => ({ ...o, queuedByName: nameBi(o.queued_by) })),
     starters: startersFor(u, d),
   };
 }
@@ -1349,6 +1375,11 @@ export function reviewDetail(u: User, id: string) {
   const rv = St.getReview(id) || fail(404, 'Review not found.');
   const d = getDeskOr404(rv.desk_id);
   if (!canSeeDesk(u, d)) fail(403, 'You are not a member of this desk.');
+  const cls = deskItemClass(rv);
+  if (!cleared(u, cls)) fail(403, u.locale === 'ar' ? 'مستوى اطلاعك لا يغطي السجل الذي تخصه هذه المراجعة.' : 'Your clearance does not cover the record this review is about.');
+  // Someone who is not on the desk reading one of its reviews (an administrator, an auditor): written once a day.
+  if (!isMember(u, d))
+    viewedOnce({ user: u, action: 'desk.review.viewed', subject: rv.id, deskId: d.id, jobId: rv.job_id, summary: `${u.name} opened a review on the ${d.name.en} desk (${className(cls)})`, data: { dataClass: cls } });
   const rec = rv.record_id ? getRecord(rv.record_id) : undefined;
   return { review: reviewView(u, rv, d), record: rec ? { id: rec.id, title: rec.title, status: rec.status, module: rec.module, entity: rec.entity, data: rec.data } : null, desk: { id: d.id, name: d.name } };
 }
@@ -1357,5 +1388,6 @@ export function lessonDetail(u: User, id: string) {
   const l = getLessonOr404(id);
   const d = getDeskOr404(l.desk_id);
   if (!canSeeDesk(u, d)) fail(403, 'You are not a member of this desk.');
+  if (!isMember(u, d)) viewedOnce({ user: u, action: 'desk.lesson.viewed', subject: l.id, deskId: d.id, summary: `${u.name} opened a lesson on the ${d.name.en} desk` });
   return { lesson: lessonView(u, l, d), desk: { id: d.id, name: d.name } };
 }

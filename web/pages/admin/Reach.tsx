@@ -10,12 +10,15 @@ import { pushState, sendTest, turnOff, turnOn, type PushState } from '../../lib/
 import { Icon, Loading, LoadError, Seg, Spinner, Switch, toast, toastError } from '../../ui/index.tsx';
 import { Head } from './shared.tsx';
 import { History } from '../agent/history.tsx';
+import { blockedText } from '../agent/reach.tsx';
 
 interface ReachState {
   prefs: { quiet: { on: boolean; from: string; to: string }; dailyCap: number; lapseHours: number; hideDetails: boolean; review?: { on: boolean; day: number; at: string } };
   today: { sent: number; cap: number; held: number; quietNow: boolean };
-  channels: { mac: boolean; telegram: { bot: string; paired: boolean; forward: boolean } | null; telegramBlocked?: string | null; phones?: number };
+  channels: { mac: boolean; telegram: { bot: string; paired: boolean; forward: boolean } | null; telegramBlocked?: string | null; telegramWhy?: 'off' | 'closed' | null; phones?: number };
+  chatApps?: { value: ChatApps; mayChange: boolean };
 }
+type ChatApps = 'off' | 'internal' | 'confidential';
 
 const LAPSE = [4, 12, 24, 0];
 const DAYS: [string, string][] = [
@@ -30,11 +33,20 @@ const DAYS: [string, string][] = [
 
 export function Reach() {
   const { t, num } = useI18n();
+  const personal = useSession().me?.workspace?.kind === 'personal';
   const q = useApi<ReachState>('resident/reach/state');
   const d = q.data;
   const save = async (patch: Record<string, unknown>) => {
     try {
       await api('resident/prefs', { method: 'PATCH', body: patch });
+      await q.reload(true);
+    } catch (e) {
+      toastError(e);
+    }
+  };
+  const setApps = async (value: ChatApps) => {
+    try {
+      await api('resident/reach/chat-apps', { method: 'PUT', body: { value } });
       await q.reload(true);
     } catch (e) {
       toastError(e);
@@ -49,6 +61,7 @@ export function Reach() {
     );
   const p = d.prefs;
   const tg = d.channels.telegram;
+  const wider = d.chatApps?.value === 'confidential';
   return (
     <>
       <Head id="reach" />
@@ -110,10 +123,19 @@ export function Reach() {
           </div>
           <div className="set-row">
             <div className="set-txt">
-              <b>{t('Hide details on the lock screen', 'إخفاء التفاصيل على شاشة القفل')}</b>
-              <span>{t('A fixed line (“Needs your OK”, “A report is ready”) instead of what it says.', 'سطر ثابت («يحتاج موافقتك»، «تقرير جاهز») بدلًا من محتواه.')}</span>
+              <b>{t('Hide details outside Sullam', 'إخفاء التفاصيل خارج سُلّم')}</b>
+              <span>
+                {/* With chat apps allowed up to Confidential, Telegram holds back only Secret work's words. */}
+                {personal
+                  ? wider
+                    ? t('On the lock screen, the Mac’s banner and Telegram: a fixed line (“Needs your OK”, “A report is ready”) instead of what it says. Sensitive work always shows only that line on the lock screen and the banner; on Telegram, your most private work does.', 'على شاشة القفل وإشعار Mac وتيليجرام: سطر ثابت («يحتاج موافقتك»، «تقرير جاهز») بدلًا من محتواه. العمل الحساس لا يظهر منه إلا هذا السطر دائمًا على شاشة القفل والإشعار، وعلى تيليجرام أكثر أعمالك خصوصية.')
+                    : t('On the lock screen, the Mac’s banner and Telegram: a fixed line (“Needs your OK”, “A report is ready”) instead of what it says. Sensitive work always shows only that line.', 'على شاشة القفل وإشعار Mac وتيليجرام: سطر ثابت («يحتاج موافقتك»، «تقرير جاهز») بدلًا من محتواه. العمل الحساس لا يظهر منه إلا هذا السطر دائمًا.')
+                  : wider
+                    ? t('On the lock screen, the Mac’s banner and Telegram: a fixed line (“Needs your OK”, “A report is ready”) instead of what it says. Work that is Confidential or above always shows only that line on the lock screen and the banner; on Telegram, Secret work does.', 'على شاشة القفل وإشعار Mac وتيليجرام: سطر ثابت («يحتاج موافقتك»، «تقرير جاهز») بدلًا من محتواه. العمل المصنّف «سرية» أو أعلى لا يظهر منه إلا هذا السطر دائمًا على شاشة القفل والإشعار، وعلى تيليجرام العمل المصنّف «سرية للغاية».')
+                    : t('On the lock screen, the Mac’s banner and Telegram: a fixed line (“Needs your OK”, “A report is ready”) instead of what it says. Work that is Confidential or above always shows only that line.', 'على شاشة القفل وإشعار Mac وتيليجرام: سطر ثابت («يحتاج موافقتك»، «تقرير جاهز») بدلًا من محتواه. العمل المصنّف «سرية» أو أعلى لا يظهر منه إلا هذا السطر دائمًا.')}
+              </span>
             </div>
-            <Switch on={p.hideDetails} onChange={(v) => void save({ hideDetails: v })} label={t('Hide details on the lock screen', 'إخفاء التفاصيل على شاشة القفل')} />
+            <Switch on={p.hideDetails} onChange={(v) => void save({ hideDetails: v })} label={t('Hide details outside Sullam', 'إخفاء التفاصيل خارج سُلّم')} />
           </div>
           {p.review && (
             <>
@@ -158,7 +180,7 @@ export function Reach() {
             <Icon name="send" size={18} className="muted" />
             <div className="set-txt">
               <b>{t('Telegram', 'تيليجرام')}</b>
-              <span>{d.channels.telegramBlocked ? t('Not available: Sullam is set to call only addresses inside your network.', 'غير متاح: سُلّم مضبوط على ألا يتصل إلا بعناوين داخل شبكتك.') : tg?.paired ? (tg.forward ? t(`On, through @${tg.bot}.`, `مفعّل عبر ‎@${tg.bot}.`) : t(`Paired with @${tg.bot}, but not sending.`, `مقترن بـ ‎@${tg.bot} لكنه لا يرسل.`)) : t('Not set up.', 'غير مُعدّ.')}</span>
+              <span>{d.channels.telegramBlocked ? blockedText(t, d.channels.telegramWhy, d.channels.telegramBlocked) : tg?.paired ? (tg.forward ? t(`On, through @${tg.bot}.`, `مفعّل عبر ‎@${tg.bot}.`) : t(`Paired with @${tg.bot}, but not sending.`, `مقترن بـ ‎@${tg.bot} لكنه لا يرسل.`)) : t('Not set up.', 'غير مُعدّ.')}</span>
             </div>
             {(!d.channels.telegramBlocked || tg) && (
               <Link to="/agent?tab=phone" className="btn sm">
@@ -166,6 +188,7 @@ export function Reach() {
               </Link>
             )}
           </div>
+          {d.chatApps && (d.chatApps.mayChange || d.chatApps.value !== 'off') && <ChatAppsRow apps={d.chatApps} personal={personal} onChange={setApps} />}
         </section>
       </div>
     </>
@@ -270,6 +293,42 @@ function Rules() {
         </button>
       </div>
     </section>
+  );
+}
+
+/**
+ * The organisation's rule for chat apps (Telegram): an administrator chooses it here; everyone else reads what
+ * it lets Telegram carry. Words of work above the limit go there only as a fixed line; Secret work's never do.
+ */
+function ChatAppsRow({ apps, personal, onChange }: { apps: { value: ChatApps; mayChange: boolean }; personal: boolean; onChange: (v: ChatApps) => void }) {
+  const { t } = useI18n();
+  const said: Record<ChatApps, string> = personal
+    ? {
+        off: t('Off: Telegram cannot be connected, and nothing is sent there.', 'متوقفة: لا يمكن ربط تيليجرام، ولا يُرسل إليه شيء.'),
+        internal: t('Telegram gets the words of everyday work. For sensitive work it gets only a fixed line.', 'يصل إلى تيليجرام نص العمل اليومي. أما العمل الحساس فلا يصله منه إلا سطر ثابت.'),
+        confidential: t('Telegram gets the words of sensitive work too, but never of your most private work.', 'يصل إلى تيليجرام نص العمل الحساس أيضًا، ولكن ليس نص أكثر أعمالك خصوصية أبدًا.'),
+      }
+    : {
+        off: t('Off: no one can connect Telegram, and nothing is sent there.', 'متوقفة: لا يستطيع أحد ربط تيليجرام، ولا يُرسل إليه شيء.'),
+        internal: t('Telegram gets the words of work up to Internal. For Confidential and Secret work it gets only a fixed line.', 'يصل إلى تيليجرام نص العمل حتى «داخلية». أما العمل المصنّف «سرية» أو «سرية للغاية» فلا يصله منه إلا سطر ثابت.'),
+        confidential: t('Telegram gets the words of work up to Confidential. For Secret work it gets only a fixed line.', 'يصل إلى تيليجرام نص العمل حتى «سرية». أما العمل المصنّف «سرية للغاية» فلا يصله منه إلا سطر ثابت.'),
+      };
+  const label = personal ? t('Chat apps', 'تطبيقات المحادثة') : t('Chat apps for everyone', 'تطبيقات المحادثة للجميع');
+  return (
+    <div className="set-row">
+      <Icon name="messages-square" size={18} className="muted" />
+      <div className="set-txt">
+        <b>{label}</b>
+        <span>{said[apps.value]}</span>
+      </div>
+      {apps.mayChange && (
+        <select className="select" value={apps.value} onChange={(e) => onChange(e.target.value as ChatApps)} aria-label={label}>
+          <option value="off">{t('Off', 'متوقفة')}</option>
+          <option value="internal">{personal ? t('On, not sensitive work', 'مفعّلة، دون العمل الحساس') : t('On, up to Internal', 'مفعّلة، حتى «داخلية»')}</option>
+          <option value="confidential">{personal ? t('On, sensitive work too', 'مفعّلة، مع العمل الحساس') : t('On, up to Confidential', 'مفعّلة، حتى «سرية»')}</option>
+        </select>
+      )}
+    </div>
   );
 }
 

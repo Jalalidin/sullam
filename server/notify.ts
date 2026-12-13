@@ -57,32 +57,13 @@ const reachOf = (r: Reached): { reach: Reach; reason: string | null } => (typeof
 let rule: Rule | null = null;
 /** The rule that decides whether a notification reaches out now, later, or stays in the bell. */
 export const setReachRule = (r: Rule) => void (rule = r);
-/** What a channel outside Sullam may show: the words, or a fixed line when they stay inside (round 19). */
-export interface Preview {
-  title: string;
-  body: string;
-  hidden: boolean;
-}
-let previewer: ((row: NoticeRow) => Preview) | null = null;
-/** The one rule for what leaves Sullam's own screen (server/resident/preview.ts). */
-export const setPreviewRule = (p: (row: NoticeRow) => Preview) => void (previewer = p);
-export function previewFor(row: NoticeRow): Preview {
-  try {
-    if (previewer) return previewer(row);
-  } catch (e) {
-    // When the rule cannot be read, nothing is told: a fixed line.
-    console.warn('[notify] preview', (e as Error).message);
-    return { title: 'Sullam', body: '', hidden: true };
-  }
-  return { title: row.title, body: row.body ?? '', hidden: false };
-}
 type Channel = (row: NoticeRow) => void | Promise<void>;
 const channels: Channel[] = [];
 /** A way of reaching the person (Telegram, the phone's notifications). Called for what goes out. */
 export const onPush = (fn: Channel) => void channels.push(fn);
 /** Hands a notification to every channel. The Mac's own banner hears the event instead. */
 export function pushOut(row: NoticeRow) {
-  publish(`user:${row.user_id}`, 'notification.push', { ...row, preview: previewFor(row) });
+  publish(`user:${row.user_id}`, 'notification.push', row);
   for (const fn of channels) Promise.resolve(fn(row)).catch((e) => console.warn('[notify] channel', (e as Error).message));
 }
 /** Something that only reaches out and has no row in the bell (a summary of what waited). */
@@ -148,8 +129,7 @@ export function notify(target: string | string[], n: NotifyInput) {
     );
     const { asked: _asked, ...rest } = n;
     const row = { id, user_id: userId, ...rest, attention: !!n.attention, created_at: at, read_at: null, push: reach === 'now', held: reach === 'hold' };
-    // What the Mac's banner may show of it, when it reaches out.
-    publish(`user:${userId}`, 'notification', reach === 'now' ? { ...row, preview: previewFor(row as NoticeRow) } : row);
+    publish(`user:${userId}`, 'notification', row);
     if (reach === 'now') for (const fn of channels) Promise.resolve(fn(row as NoticeRow)).catch((e) => console.warn('[notify] channel', (e as Error).message));
     return row;
   });

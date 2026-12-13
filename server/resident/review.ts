@@ -15,7 +15,9 @@ import { addRule, listRules } from './attention-rules.ts';
 import { decisions, logDecision, setEvent, type EventRow } from './events.ts';
 import { getPrefs } from './prefs.ts';
 import { addDays, localOf, localToDate } from './when.ts';
-import { getGoal } from './store.ts';
+import { getGoal, getTicket } from './store.ts';
+import { workClass } from './outside.ts';
+import { highestClass } from '../agent/clearance.ts';
 import { dayOf } from '../usage/store.ts';
 import { registerPhoneAction } from './telegram.ts';
 
@@ -193,6 +195,20 @@ export function reviewText(userId: string, r: Review) {
   return lines.filter(Boolean).join('\n');
 }
 
+/**
+ * The class of what the watches found, so outside.ts can decide what of a brief or a review may show outside
+ * Sullam: each item's work, or for an item with no work yet (or a rule offered about a goal), the last work
+ * its goal did.
+ */
+export function foundClass(list: { ticket_id?: string | null; goal_id: string | null }[]) {
+  return highestClass(
+    list.map((e) => {
+      const t = getTicket(e.ticket_id || (e.goal_id && getGoal(e.goal_id)?.last_ticket) || '');
+      return t ? workClass(t.job_id, t.thread_id) : null;
+    }),
+  );
+}
+
 const reviewKey = (userId: string) => `resident.review.${userId}`;
 /** Once a week at the person's chosen day and time (prefs.review): the review goes to the bell. */
 export function maybeReview(userId: string, at = new Date()) {
@@ -211,7 +227,7 @@ export function maybeReview(userId: string, at = new Date()) {
   const r = weekReview(userId, at);
   // A week with nothing told, asked or done says nothing.
   if (!r.told && !r.asked && !r.briefs && !r.setAside && !r.own.requests && !r.proposals.length) return null;
-  const [row] = notify(`user:${userId}`, { kind: 'review', title: Tx(userId, 'Your week with Sullam', 'أسبوعك مع سُلّم'), body: reviewText(userId, r), href: '#/agent/history', attention: false, push: true, data: { week: addDays(l.date, -7) } });
+  const [row] = notify(`user:${userId}`, { kind: 'review', title: Tx(userId, 'Your week with Sullam', 'أسبوعك مع سُلّم'), body: reviewText(userId, r), href: '#/agent/history', attention: false, push: true, data: { week: addDays(l.date, -7), dataClass: foundClass(listRules(userId).filter((x) => x.status === 'proposed')) } });
   logDecision({ userId, kind: 'review', subject: userId, decision: 'sent', reason: `${r.told} told, ${r.asked} asked`, data: r, at: at.toISOString() });
   record({ actor: 'agent:review', actorType: 'agent', action: 'agent.review.sent', subject: userId, summary: `Weekly review: ${r.told} told, ${r.asked} asked`, data: { push: !!row?.push } });
   return r;
