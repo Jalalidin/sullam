@@ -20,7 +20,7 @@ export interface Telegram {
 /** A handle or command kept left to right inside an Arabic sentence. */
 const Ltr = ({ children }: { children: ReactNode }) => <bdi dir="ltr">{children}</bdi>;
 
-export function PhoneCard({ telegram, onChange }: { telegram: Telegram | null; onChange: () => void }) {
+export function PhoneCard({ telegram, blocked, onChange }: { telegram: Telegram | null; blocked?: string | null; onChange: () => void }) {
   const { t } = useI18n();
   const [token, setToken] = useState('');
   const [busy, setBusy] = useState('');
@@ -54,7 +54,21 @@ export function PhoneCard({ telegram, onChange }: { telegram: Telegram | null; o
         <span className="ag2-phone-ico" aria-hidden>
           <Icon name="send" size={18} />
         </span>
-        {!telegram ? (
+        {blocked ? (
+          // The installation's outbound rule keeps Telegram out: say so, and offer only what still makes sense.
+          <div className="ag2-phone-body">
+            <b>{t('Telegram is not available here', 'تيليجرام غير متاح هنا')}</b>
+            <p className="small muted">{t('Sullam is set to call only addresses inside your network, so Telegram cannot be used here.', 'سُلّم مضبوط على ألا يتصل إلا بعناوين داخل شبكتك، لذلك لا يمكن استخدام تيليجرام هنا.')}</p>
+            {telegram && (
+              <div className="ag2-phone-row">
+                <button className="btn sm ghost" disabled={!!busy} onClick={off}>
+                  <Icon name="unplug" />
+                  {t('Disconnect', 'فصل')}
+                </button>
+              </div>
+            )}
+          </div>
+        ) : !telegram ? (
           <div className="ag2-phone-body">
             <b>{t('Talk to your assistant from Telegram', 'تحدّث إلى مساعدك من تيليجرام')}</b>
             <p className="small muted">{t('Ask it things on the go, get its reports, and approve or decline with a tap.', 'اسأله وأنت في الطريق، واستلم تقاريره، ووافق أو ارفض بلمسة.')}</p>

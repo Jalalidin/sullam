@@ -417,7 +417,7 @@ residentRouter.get('/reach/state', (c) => {
   return c.json({
     prefs: { quiet: p.quiet, dailyCap: p.dailyCap, lapseHours: p.lapseHours, hideDetails: p.hideDetails },
     today: reachToday(u.id),
-    channels: { mac: config.desktop, telegram: reachView(u.id).telegram, phones: subsOf(u.id).length },
+    channels: { mac: config.desktop, telegram: reachView(u.id).telegram, telegramBlocked: reachView(u.id).blocked, phones: subsOf(u.id).length },
   });
 });
 residentRouter.post('/reach/telegram', reach(async (c) => connectTelegram(c.get('user').id, (await body(c)).token)));
