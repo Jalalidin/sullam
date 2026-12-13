@@ -25,7 +25,7 @@ const { all, get, getSetting, setSetting } = await import('../server/db.ts');
 const { config } = await import('../server/config.ts');
 const { getActiveUser, getUserById, isActive, newApiToken, otherActiveAdmins } = await import('../server/auth.ts');
 const { tokenAuth } = await import('../server/integrations/store.ts');
-const { loginRules, reserveTry, setPassword, signInWays } = await import('../server/signin.ts');
+const { loginRules, passwordProblem, reserveTry, setPassword, signInWays } = await import('../server/signin.ts');
 const { DEFAULT_OIDC, getOidc, groupsNotSaid, matchUser } = await import('../server/admin/identity.ts');
 const { disablePerson, enablePerson } = await import('../server/admin/access.ts');
 const { notify } = await import('../server/notify.ts');
@@ -59,6 +59,12 @@ function cli(args: string[], env: Record<string, string> = {}) {
   return { code: r.status, out: r.stdout || '', err: r.stderr || '' };
 }
 const tempPassword = (out: string) => /^ {4}([a-z2-9]{4}(?:-[a-z2-9]{4}){3})$/m.exec(out)?.[1] || '';
+
+// ---- a refused password is explained (#451) ------------------------------------------------------------------
+{
+  const asked = await raw(ADMIN, 'POST', '/api/admin/users', { name: 'Maitha Example', email: `maitha.${Date.now()}@wadialnoor.example`, roles: ['staff'], clearance: 'internal', password: 'Maitha Example 2026' });
+  check('an administrator adding someone is told why their password is refused, in English and Arabic', asked.status === 400 && /your name/.test(asked.body?.error || '') && /اسمكم/.test(asked.body?.error_ar || ''), asked.body);
+}
 
 // ---- 1. switching a person off, and on again (#414) ----------------------------------------------------------
 {
@@ -359,6 +365,19 @@ let provider: http.Server | null = null;
   check('…keeping when the password was set and that it need not change', after?.set_at === '2026-01-02T03:04:05.000Z' && !after?.must_change, after && { set_at: after.set_at, must_change: after.must_change });
   check('…and the password goes on working', (await byPassword(u.email!, pw)).status === 200);
   run("UPDATE users SET source = 'removed', roles_json = '[]' WHERE id = ?", u.id);
+}
+
+// ---- what a password may be: not mostly what a guess tries first (#451) -------------------------------------
+{
+  const bob = { email: 'bob@x.test', name: 'Bob Staff' };
+  const refused = ['1234567890a', 'aaaaaaaaab', 'qwerty12345', 'bob@x.test1', 'sullam12345', 'Password1!', 'Bob Staff 1', 'Welcome2026!', 'zxcvbnm2025'];
+  const let_through = refused.filter((pw) => !passwordProblem(pw, bob));
+  check('passwords made mostly of common words, keyboard runs, repeats, years or the person\'s own details are refused', let_through.length === 0, let_through);
+  const org = getSetting<any>('branding', {})?.orgName || 'Wadi Al Noor';
+  const orgPw = `${org} 2026!`;
+  check("…and the organisation's name", /organisation/.test(passwordProblem(orgPw, bob)?.en || ''), { orgPw, said: passwordProblem(orgPw, bob) });
+  const good = ['cedar window ninety ferry', 'Kestrel-meadow-42-lantern', 'x7#Kq9!mPz', 'copper kettle river lantern 2026'];
+  check('a few unrelated words, or a random string, are fine', good.every((pw) => passwordProblem(pw, bob) === null), good.map((pw) => passwordProblem(pw, bob)));
 }
 
 provider?.close();

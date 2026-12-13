@@ -119,7 +119,8 @@ export async function delegate(a: OutsideAgent, task: string, context: string, c
     case 'acp': {
       const decl = localDecl(a.config.localId)!;
       let temp: { id: string; token: string } | null = null;
-      if (a.config.shareLibrary) temp = newApiToken(ctx.user.id, `Temporary: ${a.name} (${ctx.jobId || 'test'})`, ['mcp']);
+      // Ends a few minutes after the call's own time limit, should the clean-up below never run (#202).
+      if (a.config.shareLibrary) temp = newApiToken(ctx.user.id, `Temporary: ${a.name} (${ctx.jobId || 'test'})`, ['mcp'], { expiresInMs: timeoutMs + 5 * 60_000 });
       try {
         const r = await runAcp(decl, {
           task: full,

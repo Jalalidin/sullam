@@ -166,6 +166,26 @@ export function orgRule(tool: string, place?: Place | null): OrgRule | null {
 }
 
 /**
+ * The "never" rule for everyone that covers a tool everywhere (one with no site), if any (#791). Such a tool is
+ * not offered at all: not to the model, not in "What Sullam can do". A rule for one site, and an "ask" rule,
+ * leave it offered; the site check and the card handle those.
+ */
+export function orgNever(tool: string): OrgRule | null {
+  const r = orgRule(tool, null);
+  return r?.effect === 'deny' && !r.site ? r : null;
+}
+
+/** Of the rows given (row → the tool it stands for, where that tool is there at all), those a "never" rule switches off, with its note. */
+export function switchedOff(rows: Record<string, string>, present: (tool: string) => boolean): Record<string, { note: string | null }> {
+  const out: Record<string, { note: string | null }> = {};
+  for (const [row, tool] of Object.entries(rows)) {
+    const r = present(tool) ? orgNever(tool) : null;
+    if (r) out[row] = { note: r.note?.trim() || null };
+  }
+  return out;
+}
+
+/**
  * The stored permission a name from Settings stands for: the key as given, or the same under the identity of
  * the tool that has that name now (a connector's tool is stored under its server's identity).
  */
