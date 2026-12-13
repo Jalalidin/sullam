@@ -5,7 +5,9 @@
 // server (on the Mac: 127.0.0.1, open without the launch token like the ChatGPT return page).
 import crypto from 'node:crypto';
 import { auth, type OAuthClientProvider, type FetchLike } from '@modelcontextprotocol/client';
-import { registerMigration, get, run, now, J, P } from '../db.ts';
+import { registerMigration, all, get, run, now, J, P } from '../db.ts';
+import { getActiveUser } from '../auth.ts';
+import { can } from '../policy.ts';
 import { config, seal, unseal } from '../config.ts';
 import { publicBase } from './common.ts';
 
@@ -52,12 +54,36 @@ const unsealJson = (s: string | null) => {
   }
 };
 
+/**
+ * A sign-in is used only while the person who made it may still hold the connector: someone active in Sullam who
+ * manages connectors. Their sign-ins are cleared when they leave or lose that right (forgetSignInsBy), and this
+ * holds even where that was not seen, such as roles changed at the identity provider. A sign-in that names nobody
+ * (its return outlived a restart of Sullam) is judged by nobody.
+ */
+function signerHolds(r: Row | undefined): boolean {
+  if (!r?.signed_in_by) return true;
+  const u = getActiveUser(r.signed_in_by);
+  return !!u && can(u, 'admin');
+}
+
 /** Where the last sign-in stands, for the page. Never any token. */
 export function signInState(id: string): { signedIn: boolean; by: string | null; at: string | null } {
   const r = row(id);
-  return { signedIn: !!r?.tokens_sealed, by: r?.signed_in_by || null, at: r?.signed_in_at || null };
+  return { signedIn: !!r?.tokens_sealed && signerHolds(r), by: r?.signed_in_by || null, at: r?.signed_in_at || null };
 }
-export const hasSignIn = (id: string) => !!row(id)?.tokens_sealed;
+export const hasSignIn = (id: string) => {
+  const r = row(id);
+  return !!r?.tokens_sealed && signerHolds(r);
+};
+/**
+ * Clears the connector sign-ins a person made, when they leave or may no longer manage connectors: nobody's calls go
+ * on with their outside account. Each connector then asks to be signed in to again. Returns those connectors' ids.
+ */
+export function forgetSignInsBy(userId: string): string[] {
+  const ids = all<{ server_id: string }>('SELECT server_id FROM mcp_auth WHERE signed_in_by = ? AND tokens_sealed IS NOT NULL', userId).map((r) => r.server_id);
+  if (ids.length) run('UPDATE mcp_auth SET tokens_sealed = NULL, verifier_sealed = NULL, state = NULL WHERE signed_in_by = ?', userId);
+  return ids;
+}
 export function forgetSignIn(id: string) {
   run('DELETE FROM mcp_auth WHERE server_id = ?', id);
   pendingUrls.delete(id);
@@ -97,7 +123,8 @@ export class SullamOAuth implements OAuthClientProvider {
     patch(this.serverId, { client_sealed: sealJson(info) });
   }
   tokens() {
-    return unsealJson(row(this.serverId)?.tokens_sealed ?? null);
+    const r = row(this.serverId);
+    return r && signerHolds(r) ? unsealJson(r.tokens_sealed) : undefined;
   }
   saveTokens(tokens: any) {
     patch(this.serverId, { tokens_sealed: sealJson(tokens) });
