@@ -23,6 +23,7 @@ import { record } from '../ledger.ts';
 import { publish } from '../events.ts';
 import { CLASS_INFO } from '../providers/catalog.ts';
 import { revokePhonesOf } from '../phone/index.ts';
+import { forgetSignInsBy } from '../integrations/mcpAuth.ts';
 import { dropSubsOf } from '../push/store.ts';
 import { forgetTelegram } from '../resident/telegram.ts';
 import * as Goals from '../resident/store.ts';
@@ -82,6 +83,8 @@ export interface AccessEnded {
   notifications: number;
   telegram: boolean;
   tokens: number;
+  /** Connectors they had signed Sullam in to, whose sign-in is now cleared. */
+  connectors: number;
   /** Workflows that were live under this person's authority and are now paused. */
   workflows: { id: string; name: string }[];
   /** Their own runs that were waiting (a timer, a sign-off) and are now stopped. */
@@ -99,7 +102,7 @@ export interface EndAccess {
 
 /** Ends the access (see the top of this file) and says what was ended. The caller writes the record. */
 export function endAccess(userId: string, o: EndAccess): AccessEnded {
-  const ended: AccessEnded = { sessions: 0, phones: 0, notifications: 0, telegram: false, tokens: 0, workflows: [], runs: 0, signoffs: 0, goals: 0 };
+  const ended: AccessEnded = { sessions: 0, phones: 0, notifications: 0, telegram: false, tokens: 0, connectors: 0, workflows: [], runs: 0, signoffs: 0, goals: 0 };
 
   // Every way of being signed in.
   ended.phones = revokePhonesOf(userId);
@@ -111,6 +114,8 @@ export function endAccess(userId: string, o: EndAccess): AccessEnded {
 
   // What acts for them while they are away.
   ended.tokens = Number(run('DELETE FROM api_tokens WHERE user_id = ?', userId).changes);
+  // Connectors they signed Sullam in to: nobody's calls go on with their outside account.
+  ended.connectors = forgetSignInsBy(userId).length;
 
   ended.workflows = pauseWorkflowsOf(userId);
   // Nothing goes on in their name, and nothing waits for their answer. The person is marked as gone before
@@ -178,6 +183,7 @@ export function endedWords(e: AccessEnded): string {
     n(e.notifications, 'phone notification subscription'),
     e.telegram ? 'the Telegram link' : '',
     n(e.tokens, 'API token'),
+    n(e.connectors, 'connector sign-in'),
     e.workflows.length ? `${n(e.workflows.length, 'live workflow')} paused (${e.workflows.map((w) => `“${w.name}”`).join(', ')})` : '',
     n(e.runs, 'waiting run') && `${n(e.runs, 'waiting run')} stopped`,
     n(e.signoffs, 'sign-off') && `${n(e.signoffs, 'sign-off')} passed on`,
