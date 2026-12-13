@@ -183,7 +183,7 @@ router.get('/threads/:id', (c) => {
   return c.json({
     thread: t,
     parent: parent && mayReadThread(u, parent) ? threadBrief(parent) : null,
-    sides: S.listSideThreads(t.id).map((x) => ({ id: x.id, title: x.title, updated_at: x.updated_at, last_status: x.last_status })),
+    sides: sidesFor(u, t),
     messages,
     from: rows[0]?.seq ?? null,
     more,
@@ -353,8 +353,14 @@ router.get('/threads/:id/sides', (c) => {
   const r = readThread(c, c.req.param('id'));
   if (r.res) return r.res;
   const t = r.t;
-  return c.json({ sides: S.listSideThreads(t.id).map((x) => ({ id: x.id, title: x.title, updated_at: x.updated_at, last_status: x.last_status })) });
+  return c.json({ sides: sidesFor(c.get('user'), t) });
 });
+// A side chat can reach a higher class than the conversation it was asked beside: someone else reading the
+// conversation is shown only the side chats they may read too (threadAccess).
+const sidesFor = (u: any, t: S.ThreadRow) =>
+  S.listSideThreads(t.id)
+    .filter((x) => t.user_id === u.id || mayReadThread(u, x))
+    .map((x) => ({ id: x.id, title: x.title, updated_at: x.updated_at, last_status: x.last_status }));
 
 // What a conversation has gathered: what the person attached (its parent's files too) and the sources its answers used.
 router.get('/threads/:id/files', (c) => {
