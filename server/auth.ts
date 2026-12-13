@@ -3,7 +3,7 @@
 import type { Context, MiddlewareHandler } from 'hono';
 import { getCookie, setCookie, deleteCookie } from 'hono/cookie';
 import crypto from 'node:crypto';
-import { config, isLoopbackName } from './config.ts';
+import { config, isLoopbackName, DATA_CLASSES, type DataClass } from './config.ts';
 import { all, get, run, now, uid, hydrate, J, getSetting, setSetting } from './db.ts';
 import { can, type User } from './policy.ts';
 
@@ -45,6 +45,30 @@ export function toUser(row: any): User {
 export function getUserById(id: string): User | undefined {
   const row = get('SELECT * FROM users WHERE id = ?', id);
   return row ? toUser(row) : undefined;
+}
+
+// ---- who is still here, and who may act on whom ----------------------------------------------
+// A removed person's row stays, so past work keeps a name (getUserById still finds it). Anything that lets
+// a person in, or acts for them, asks for the active person instead: a new way in cannot then forget to.
+/** False for a person who was removed. */
+export const isActive = (row: { source?: string | null } | null | undefined) => !!row && row.source !== 'removed';
+
+/** The person, unless they were removed. For sign-in, tokens, phones, notifications and work done in their name. */
+export function getActiveUser(id: string): User | undefined {
+  const row = get<any>('SELECT * FROM users WHERE id = ?', id);
+  return isActive(row) ? toUser(row) : undefined;
+}
+
+/**
+ * The one rule for acting on a person or on data: the actor's clearance is at least the target's. Changing,
+ * signing out, removing or acting as someone cleared higher, and reading what is classed higher, all ask this.
+ * A target class Sullam does not know counts as the highest, and an unknown clearance as the lowest.
+ */
+export function mayActOn(actor: { clearance?: DataClass | string | null } | null | undefined, target: { clearance?: DataClass | string | null } | DataClass | string | null | undefined): boolean {
+  const of = (v: unknown) => DATA_CLASSES.indexOf(v as DataClass);
+  const targetClass = target && typeof target === 'object' ? target.clearance : target;
+  const need = of(targetClass) < 0 ? DATA_CLASSES.length - 1 : of(targetClass);
+  return !!actor && of(actor.clearance) >= need;
 }
 
 export function listUsers(): any[] {
@@ -128,6 +152,27 @@ function putSessionCookie(c: Context, id: string, seconds: number, phone: boolea
   const secure = phone || HTTPS;
   if (secure && !phone) warnSecureOverHttp(c);
   setCookie(c, COOKIE, id, { httpOnly: true, sameSite: phone ? 'Strict' : 'Lax', path: '/', maxAge: seconds, secure });
+}
+
+// Whatever holds something open for a signed-in person (a live stream) is told when their sessions end.
+type SessionsEnded = (userId: string, keep: string | null) => void;
+const enders: SessionsEnded[] = [];
+export const onSessionsEnded = (fn: SessionsEnded) => void enders.push(fn);
+
+/**
+ * Ends a person's sessions: all of them, or all but `keep` (their own, when they sign out everywhere else).
+ * Every place that signs a person out goes through here, so what rides on a session ends with it.
+ */
+export function endSessions(userId: string, keep: string | null = null): number {
+  const n = keep ? run('DELETE FROM sessions WHERE user_id = ? AND id != ?', userId, keep).changes : run('DELETE FROM sessions WHERE user_id = ?', userId).changes;
+  for (const fn of enders) {
+    try {
+      fn(userId, keep);
+    } catch (e) {
+      console.error('[sullam] ending sessions:', e);
+    }
+  }
+  return Number(n);
 }
 
 /** Removes expired sessions; run at start and every few hours so the table does not grow forever. */
@@ -275,6 +320,32 @@ export const sameOriginWrites: MiddlewareHandler<AppEnv> = async (c, next) => {
     return c.json({ error: 'Send this as JSON.', error_ar: 'أرسلوا هذا بصيغة JSON.' }, 415);
   await next();
 };
+
+// ---- which computer a request came from ------------------------------------------------------
+// Sign-in tries are counted for each client as well as for each account (server/signin.ts). The client is
+// the address the connection came from. Behind a proxy that is the proxy for everyone, so the address the
+// proxy passes on (X-Forwarded-For) is believed, but only from a proxy named in SULLAM_TRUSTED_PROXIES
+// (trustedProxies in the config file): anyone else could write whatever they liked in that header.
+const plainAddress = (a: string) => a.trim().toLowerCase().replace(/^\[|\]$/g, '').replace(/^::ffff:(?=\d+\.)/, '');
+const isProxy = (address: string, trusted: string[]) => trusted.some((t) => (t === 'loopback' ? isLoopbackName(address) : plainAddress(t) === address));
+
+/** The client's address as far as it can be trusted, or 'local' when the request did not come over the network (a check, the app itself). */
+export function clientAddress(socketAddress: string | null | undefined, forwardedFor: string | null | undefined, trusted: string[] = config.trustedProxies): string {
+  const direct = plainAddress(socketAddress || '');
+  if (!direct) return 'local';
+  if (!isProxy(direct, trusted)) return direct;
+  // The proxy appends who it heard from: read from the right, past any further trusted proxies.
+  const hops = (forwardedFor || '').split(',').map(plainAddress).filter(Boolean);
+  while (hops.length && isProxy(hops[hops.length - 1], trusted)) hops.pop();
+  const client = hops.pop();
+  return client && /^[0-9a-f.:]{2,45}$/.test(client) ? client : direct;
+}
+
+/** The client this request came from (see clientAddress). */
+export function clientOf(c: Context): string {
+  const socket = (c.env as any)?.incoming?.socket?.remoteAddress as string | undefined;
+  return clientAddress(socket, c.req.header('x-forwarded-for'));
+}
 
 export const requireUser: MiddlewareHandler<AppEnv> = async (c, next) => {
   if (!c.get('user')) return c.json({ error: 'Sign in first.' }, 401);

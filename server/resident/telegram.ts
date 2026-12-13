@@ -131,6 +131,14 @@ export function disconnectTelegram(userId: string) {
   return reachView(userId);
 }
 
+/** The same when the person did not ask: their access was ended (server/admin/access.ts), and that is what the record says. True when a bot was connected. */
+export function forgetTelegram(userId: string) {
+  const had = !!load(userId);
+  stopPoller(userId);
+  if (had) save(userId, null);
+  return had;
+}
+
 // ---- sending -------------------------------------------------------------------------------------------
 const chunks = (text: string) => {
   const out: string[] = [];
