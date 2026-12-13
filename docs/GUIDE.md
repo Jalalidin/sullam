@@ -404,7 +404,10 @@ and how to grow this into a vector database.
   names or numbers from what else Sullam read there (a Library document, a record, a file, a note),
   and from neither you nor the web, wait for your OK on a card that shows the words, and so do search
   words holding an address from nowhere. Every search that goes out is in the Ledger, with its words,
-  the engine that received them and the class of the work.
+  the engine that received them and the class of the work. For a question about something current,
+  Sullam searches with your question's words before the model starts, and the step says "Searched the
+  web before answering". Turn that off with **Search the web first** under **Settings → General**;
+  **Web** on a message still searches first.
 - **Your folders.** In the desktop app, share a folder (**+ → Share a folder…** or **Settings → Tools
   and access**) and Sullam lists, finds and reads the files in it: PDF, Word, Excel, slides, images,
   recordings and text, cited like any source. It saves, changes or moves files there only when you
@@ -417,7 +420,8 @@ and how to grow this into a vector database.
   Markdown, CSV or JSON file and Sullam makes it in the conversation. The file shows under the answer:
   **Open** previews it (a web page or drawing runs in a closed frame), **Save as…** keeps a copy, and
   in the desktop app Sullam can save it into a shared folder once you approve. It never replaces a
-  file that is already there.
+  file that is already there. A file takes the class of the work that made it, and its Library copy
+  keeps that class.
 - **Working things out with code.** For totals, statistics, a chart or a cleaned-up table, Sullam
   writes a short Python or JavaScript program and runs it on your computer in a closed box: no
   internet, it sees only its own folder, and it stops after a minute unless it asks for longer. It

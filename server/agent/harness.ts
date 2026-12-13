@@ -795,6 +795,7 @@ async function runChat(rt: Runtime, hist: { msgs: ChatMessage[]; saved: number }
     const pre = plain && firstStep ? firstStep({ user: rt.user, prompt: job.prompt, web: !!job.mandate?.web, tools: toolsFor(rt).map((t) => t.name) }) : null;
     if (pre) {
       const call: ToolCall = { id: `first_${job.id.slice(-8)}`, name: pre.name, arguments: pre.arguments };
+      if (pre.title) rt.opening = { callId: call.id, ...pre.title };
       append(rt, st, { role: 'assistant', content: '', toolCalls: [call] });
       st.pending = [call];
     }
