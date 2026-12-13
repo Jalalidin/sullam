@@ -816,7 +816,14 @@ match:
     note: { en: "Cleared by statement line {{bank_ref}}", ar: "..." }
   - { id: fees, when: { kind: charge }, status: skipped, reason: { en: Bank charge, ar: رسوم بنكية } }
 roles: [treasury]                     # optional; default anyone who may add lines
+run_workflows: false                  # optional; true when the lines are new work (see below)
 ```
+
+- Lines are past records by default: creating them starts no workflow that runs "when a record is
+  created", and each keeps the status, assignee and dates its file gives. The preview names those
+  workflows and says they will not start. Set `run_workflows: true` for a file whose lines really are
+  new work, such as a daily export of new requests; the preview then says they will start. Changes
+  that `then` makes to the records found are ordinary edits and start the workflows for those.
 
 - A match needs exactly one record. Two candidates, or one another line already took through the
   same `link` field, leave the line unmatched with the reason. Rules with different `link` fields may

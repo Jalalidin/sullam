@@ -62,6 +62,7 @@ export interface ImportDef {
   preview: string[];
   match: MatchRule[];
   roles?: string[]; // who may import; default anyone who can add lines
+  runWorkflows: boolean; // run_workflows: true when the lines are new work; default false, they are past records
   sample?: string; // a file in the pack (e.g. demo/files/statement.csv) offered as "Use the sample file"
 }
 
@@ -131,6 +132,7 @@ export function normalizeImport(raw: any): ImportDef {
         note: biOpt(m.note),
       };
     }),
+    runWorkflows: raw.run_workflows === true,
     ...(Array.isArray(raw.roles) && raw.roles.length ? { roles: raw.roles.map(String) } : {}),
     ...(raw.sample ? { sample: String(raw.sample) } : {}),
   };

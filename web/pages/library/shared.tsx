@@ -297,6 +297,9 @@ const NOUNS = {
   passage: { en: ['passage', 'passages'], ar: ['مقطع واحد', 'مقطعان', 'مقاطع', 'مقطعًا'] },
   image: { en: ['image', 'images'], ar: ['صورة واحدة', 'صورتان', 'صور', 'صورة'] },
   person: { en: ['person', 'people'], ar: ['شخص واحد', 'شخصان', 'أشخاص', 'شخصًا'] },
+  row: { en: ['row', 'rows'], ar: ['صف واحد', 'صفان', 'صفوف', 'صفًا'] },
+  column: { en: ['column', 'columns'], ar: ['عمود واحد', 'عمودان', 'أعمدة', 'عمودًا'] },
+  slide: { en: ['slide', 'slides'], ar: ['شريحة واحدة', 'شريحتان', 'شرائح', 'شريحة'] },
 } as const;
 export function useCount() {
   const { lang, num } = useI18n();

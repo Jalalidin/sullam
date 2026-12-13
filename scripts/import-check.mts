@@ -180,6 +180,66 @@ const same = (a: any, b: any) => Object.is(a, b) || JSON.stringify(a) === JSON.s
   k.check('a file without the columns names the import in Arabic and keeps the column names as they are', /كشف الرسوم/.test(noHeader.body?.error_ar || '') && /Date، Amount/.test(noHeader.body?.error_ar || ''), noHeader.body);
 }
 
+// 5. Issue 787: a register of past records is old work. Its rows keep what the file says and start no "created"
+//    workflow (the demo's live "Ask once for a missing site plan" drafts mail and sets Needs information), unless the
+//    import says run_workflows: true. The preview names the workflows either way.
+{
+  const { listRecords } = await import('../server/records.ts');
+  const { runsForRecord } = await import('../server/routines/store.ts');
+  const { all } = await import('../server/db.ts');
+  const register = (id: string, extra: Record<string, any> = {}) =>
+    upsertImport({
+      id,
+      name: { en: 'Applications register', ar: 'سجل الطلبات' },
+      target: 'licensing.application',
+      format: 'csv',
+      header: { find: ['Ref', 'Status'] },
+      date_format: 'DD/MM/YYYY',
+      unique: 'ref',
+      columns: { ref: 'Ref', kind: 'Kind', business_name: 'Business', business_name_ar: 'Business AR', activity: 'Activity', applicant_name: 'Applicant', applicant_email: 'Email', submitted_at: { from: 'Submitted', type: 'date' }, status: 'Status' },
+      preview: ['ref', 'business_name', 'status'],
+      ...extra,
+    });
+  register('chk-register');
+  register('chk-register-new', { run_workflows: true });
+  const cookie = await k.login('u_aisha');
+  const head = 'Ref,Kind,Business,Business AR,Activity,Applicant,Email,Submitted,Status\n';
+  const row = (ref: string, status: string) => `${ref},new,Cedar Bakery,مخبز الأرز,cafe,Hala Nasser,hala@cedar.example,02/03/2025,${status}\n`;
+  const importFile = async (id: string, csv: string) => {
+    const form = new FormData();
+    form.append('file', new File([csv], 'register.csv', { type: 'text/csv' }));
+    const res = await k.app.fetch(new Request(`http://x/api/imports/${id}/preview`, { method: 'POST', headers: { cookie }, body: form }));
+    const pv = (await res.json().catch(() => null)) as any;
+    const done = pv?.runId ? await k.raw('u_aisha', 'POST', `/api/imports/runs/${pv.runId}/commit`, {}) : null;
+    return { status: res.status, pv, done };
+  };
+  const byRef = (ref: string) => listRecords(null, { module: 'licensing', entity: 'application', limit: 100_000 }).find((r) => r.data.ref === ref)!;
+  const settle = () => new Promise((r) => setTimeout(r, 400));
+
+  const old = await importFile('chk-register', head + row('OLD-0001', 'in_review') + row('OLD-0002', 'approved'));
+  const names = (pv: any) => (pv?.workflows?.list || []).map((w: any) => w.id);
+  k.check(
+    'the preview of a register says no workflow will run, and names the ones a new application would start',
+    old.status === 200 && old.pv?.workflows?.run === false && names(old.pv).includes('missing-site-plan') && old.pv.workflows.list.every((w: any) => w.name?.en && w.name?.ar),
+    old.pv?.workflows ?? old.pv,
+  );
+  await settle();
+  const a = byRef('OLD-0001'), b = byRef('OLD-0002');
+  k.check('the register is imported', old.done?.status === 200 && old.done.body?.created === 2 && !!a && !!b, old.done);
+  k.check('imported rows keep the status the file gives', a?.data.status === 'in_review' && b?.data.status === 'approved', [a?.data.status, b?.data.status]);
+  k.check('no workflow run starts on an imported row', !!a && runsForRecord(a.id).length === 0 && runsForRecord(b.id).length === 0, a && runsForRecord(a.id).map((r) => r.routine_id));
+  const queued = all<{ n: number }>('SELECT COUNT(*) AS n FROM record_outbox WHERE record_id IN (?,?)', a?.id || '', b?.id || '')[0]?.n;
+  k.check('no message is drafted to the applicant of an old case', queued === 0, queued);
+  const line = all<{ summary: string; data_json: string }>("SELECT summary, data_json FROM ledger WHERE action = 'import.committed' ORDER BY seq DESC LIMIT 1")[0];
+  k.check('the ledger line says the import started no workflow', /no workflow/i.test(line?.summary || '') && JSON.parse(line?.data_json || '{}').workflows === false, line);
+
+  const fresh = await importFile('chk-register-new', head + row('NEW-0001', 'new'));
+  k.check('with run_workflows: true the preview says the workflows will start', fresh.pv?.workflows?.run === true && names(fresh.pv).includes('missing-site-plan'), fresh.pv?.workflows);
+  const c = byRef('NEW-0001');
+  const runs = c ? await k.until(async () => runsForRecord(c.id), (r) => r.length > 0, 'a workflow run on the new row').catch(() => []) : [];
+  k.check('…and its rows start them, as a new application does', runs.some((r) => r.routine_id === 'missing-site-plan'), runs.map((r) => r.routine_id));
+}
+
 // 6. Issue 788: Excel on an Arabic Windows saves "CSV (comma delimited)" in Windows-1256, not UTF-8, and every Arabic
 //    letter was stored as U+FFFD. The file is now read as Windows-1256 when it is not UTF-8, and the preview says so. A
 //    cell that still cannot be read (U+FFFD, or "????" where another save already lost the letters) is shown before
