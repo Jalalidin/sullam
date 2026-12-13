@@ -16,7 +16,7 @@ import { desktop, inQuick } from '../lib/desktop.ts';
 import { useWorkMode } from '../shell/workMode.ts';
 import { refreshSummary } from '../lib/summary.ts';
 import { ACCEPT, LIMITS } from '../lib/files.ts';
-import type { AttachmentBrief, SearchHit } from '../lib/types.ts';
+import type { AttachmentBrief, DataClass, SearchHit } from '../lib/types.ts';
 import { setJustSent, started, tapped } from '../lib/speed.ts';
 import { cx, Icon, Spinner, toast, toastError } from '../ui/index.tsx';
 import { toWavFile } from '../voice/wav.ts';
@@ -212,7 +212,7 @@ export function Composer({
   const [heldKick, setHeldKick] = useState(0);
   const [stopping, setStopping] = useState(false);
   const ref = useRef<HTMLTextAreaElement>(null);
-  const tray = useTray();
+  const tray = useTray(() => threadId || null);
   const [dialog, setDialog] = useState<'link' | 'library' | 'task' | null>(null);
   // "Work on it in the background": the next new conversation from this box becomes a task, listed
   // under Tasks, that Sullam carries on by itself and reports back from. Only a new conversation can.
@@ -256,11 +256,15 @@ export function Composer({
   // `stream`: Grok types it as it is said; `ok`: the speech model on this computer can.
   const speech = useApi<{ ok: boolean; reason?: string; convert?: boolean; stream?: { engine: string } | null }>('dictate');
   const convert = !!speech.data?.convert;
-  /** Attaches files; where the server has no converter, recordings become plain sound first. */
-  const attach = async (files: File[]) => {
-    if (!convert) return tray.addFiles(files);
-    tray.addFiles(await Promise.all(files.map((f) => (/^audio\//.test(f.type) || /\.(m4a|mp3|ogg|oga|opus|webm|aac|flac|weba)$/i.test(f.name) ? toWavFile(f, LIMITS.fileMb) : f))));
+  /** Attaches files; where the server has no converter, recordings become plain sound first. `cls`: marked sensitive first. */
+  const attach = async (files: File[], cls?: DataClass) => {
+    if (!convert) return tray.addFiles(files, cls);
+    tray.addFiles(await Promise.all(files.map((f) => (/^audio\//.test(f.type) || /\.(m4a|mp3|ogg|oga|opus|webm|aac|flac|weba)$/i.test(f.name) ? toWavFile(f, LIMITS.fileMb) : f))), cls);
   };
+  // A file marked sensitive before it is chosen is read only by engines allowed its class (classes within the
+  // person's clearance, above Internal).
+  const nextClass = useRef<DataClass | undefined>(undefined);
+  const sensitive = (['confidential', 'secret'] as DataClass[]).filter((c) => SENSITIVE_RANK[c] <= (SENSITIVE_RANK[(me?.user?.clearance || 'internal') as DataClass] ?? 1));
   const voice = useVoiceNote((f) => void attach([f]));
   const dict = useDictation({
     el: () => ref.current,
@@ -814,7 +818,9 @@ export function Composer({
   const workflowHref = `/routines${text.trim() ? `?describe=${encodeURIComponent(text.trim())}` : ''}`;
   const busy = sending || externalBusy;
   const pickFiles = (input: HTMLInputElement) => {
-    void attach(Array.from(input.files || []));
+    const cls = nextClass.current;
+    nextClass.current = undefined;
+    void attach(Array.from(input.files || []), cls);
     input.value = '';
   };
   // While Sullam works here a message may still be sent: it waits on the server and joins the work at
@@ -982,7 +988,9 @@ export function Composer({
             onBackground={setBg}
             web={web}
             onWeb={setWeb}
-            onFiles={() => fileInput.current?.click()}
+            onFiles={() => ((nextClass.current = undefined), fileInput.current?.click())}
+            sensitive={sensitive}
+            onSensitive={(c) => ((nextClass.current = c), fileInput.current?.click())}
             onPhoto={() => photoInput.current?.click()}
             onLibrary={() => setDialog('library')}
             onVoice={voice.start}
@@ -1106,7 +1114,10 @@ export function Composer({
 }
 
 /** The attachments waiting to go with the next message. Files upload one by one so each shows its own progress and error. */
-function useTray() {
+const SENSITIVE_RANK: Record<DataClass, number> = { public: 0, internal: 1, confidential: 2, secret: 3 };
+
+/** `thread`: the conversation the files go into; each is read at no lower a class than it. */
+function useTray(thread: () => string | null) {
   const { t } = useI18n();
   const [items, setItems] = useState<TrayItem[]>([]);
   const live = useRef(items);
@@ -1117,11 +1128,11 @@ function useTray() {
   const room = () => LIMITS.perMessage - live.current.filter((i) => i.state !== 'error').length;
   const full = () => toast(t(`Attach at most ${LIMITS.perMessage} things to one message.`, `يمكن إرفاق ${LIMITS.perMessage} عناصر كحدّ أقصى في الرسالة الواحدة.`), { tone: 'danger' });
 
-  const upload = (key: string, file: File) => {
+  const upload = (key: string, file: File, cls?: DataClass) => {
     patch(key, { state: 'uploading', progress: 0, error: undefined, retry: undefined });
     const xhr = new XMLHttpRequest();
     xhrs.current.set(key, xhr);
-    const fail = (msg: string) => patch(key, { state: 'error', error: msg, retry: () => upload(key, file) });
+    const fail = (msg: string) => patch(key, { state: 'error', error: msg, retry: () => upload(key, file, cls) });
     xhr.upload.onprogress = (e) => e.lengthComputable && patch(key, { progress: e.loaded / e.total });
     xhr.upload.onload = () => patch(key, { state: 'reading', progress: 1 });
     xhr.onload = () => {
@@ -1142,10 +1153,13 @@ function useTray() {
     xhr.open('POST', '/api/attachments');
     const fd = new FormData();
     fd.append('file', file, file.name);
+    if (cls) fd.append('classification', cls);
+    const t0 = thread();
+    if (t0) fd.append('threadId', t0);
     xhr.send(fd);
   };
 
-  const addFiles = (files: File[]) => {
+  const addFiles = (files: File[], cls?: DataClass) => {
     if (!files.length) return;
     let left = room();
     const add: TrayItem[] = [];
@@ -1171,7 +1185,7 @@ function useTray() {
       left--;
     }
     setItems((list) => [...list, ...add]);
-    start.forEach(([k, f]) => upload(k, f));
+    start.forEach(([k, f]) => upload(k, f, cls));
   };
 
   /** Links, pasted text and Library documents: one request each, read on the server. */
