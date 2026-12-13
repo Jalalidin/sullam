@@ -14,7 +14,7 @@ import { describeError, readSSE, safeJson, FriendlyError, type CallCtl } from '.
 import { assertEgress, isLocalHost } from './egress.ts';
 import { ConnGone, StdioConn } from './stdio.ts';
 import { getServer, listServers, serverEnv, serverToken, setServerState, type McpServer, type McpServerStatus, type RemoteTool } from './store.ts';
-import { beginSignIn, callbackPage, finishSignIn, serverForState } from './mcpAuth.ts';
+import { beginSignIn, callbackPage, finishSignIn, issuerMismatch, serverForState } from './mcpAuth.ts';
 import { record } from '../ledger.ts';
 import { publish } from '../events.ts';
 import { NeedsSignIn, ServerSaid, guardedFetch, takeDeclined, sdkCall, sdkClose, sdkDocs, sdkLive, sdkOpen, sdkReadDoc, sdkResetAll, sdkTools, type Live } from './mcpSdk.ts';
@@ -590,14 +590,16 @@ export async function signInReturned(q: URLSearchParams): Promise<{ ok: boolean;
   waitingFor.delete(id);
   const err = q.get('error');
   if (err) {
-    const why = (q.get('error_description') || err).slice(0, 200);
-    record({ actor: by || 'system', actorType: by ? 'user' : 'system', action: 'integrations.mcp_server.signin_failed', subject: id, summary: `Signing in to ${server.name} did not finish: ${why}`, data: { error: err } });
-    return { ok: false, html: callbackPage(false, server.name, `${server.name} said: ${why}`) };
+    // Whoever sent the browser here chose the words of a failed return (error_description), so they are never
+    // shown or kept; only the standard error code is, when it is one.
+    const code = /^[a-z_]{1,40}$/.test(err) ? err : 'unknown';
+    record({ actor: by || 'system', actorType: by ? 'user' : 'system', action: 'integrations.mcp_server.signin_failed', subject: id, summary: `Signing in to ${server.name} did not finish: it was refused or cancelled (${code}).`, data: { error: code } });
+    return { ok: false, html: callbackPage(false, server.name, `${server.name} did not complete the sign-in: it was refused or cancelled. Press Sign in in Sullam to try again.`) };
   }
   try {
-    await finishSignIn(id, server.url, q.get('code') || '', guardedFetch, by);
+    await finishSignIn(id, server.url, q.get('code') || '', guardedFetch, by, q.get('iss'));
   } catch (e) {
-    const why = errText(e, server.name);
+    const why = issuerMismatch(e) ? `The answer was not from ${server.name}’s own sign-in server, so it was not used. Press Sign in again.` : errText(e, server.name);
     record({ actor: by || 'system', actorType: by ? 'user' : 'system', action: 'integrations.mcp_server.signin_failed', subject: id, summary: `Signing in to ${server.name} did not finish: ${why}`, data: {} });
     return { ok: false, html: callbackPage(false, server.name, why) };
   }

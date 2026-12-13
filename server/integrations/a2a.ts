@@ -9,7 +9,7 @@ import { APP_VERSION } from '../config.ts';
 import { RUNG_LABEL } from '../policy.ts';
 import { record } from '../ledger.ts';
 import { getPolicy, tokenAuth, type TokenAuth } from './store.ts';
-import { handOff, HandoffError, internalError, isFinal, ownJob, packDesks, publicBase, tenantName, tokenJobs, type JobView } from './common.ts';
+import { handOff, HandoffError, internalError, isFinal, originOk, ownJob, packDesks, publicBase, tenantName, tokenJobs, type JobView } from './common.ts';
 
 export const A2A_VERSION = '1.0';
 const WAIT_MS = 25_000;
@@ -177,7 +177,9 @@ export function a2aRoutes() {
   r.post('/', async (c) => {
     const policy = getPolicy();
     if (!policy.enabled || !policy.a2a) return c.json(rpcErr(null, -32004, 'A2A is switched off in Sullam.'), 403);
-    const auth = tokenAuth(c.req.header('authorization'), ['a2a', 'mcp']);
+    if (!originOk(c.req.header('origin'), c.req.url)) return c.json(rpcErr(null, -32600, 'This origin may not call Sullam.'), 403);
+    // Its own scope only (#203): a token made for MCP does not hand work in over A2A.
+    const auth = tokenAuth(c.req.header('authorization'), 'a2a');
     if (!auth) {
       c.header('WWW-Authenticate', 'Bearer realm="sullam", error="invalid_token"');
       return c.json(rpcErr(null, -32600, 'Use a Sullam API token with the a2a scope (Authorization: Bearer sk_sullam_…).'), 401);
