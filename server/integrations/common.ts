@@ -102,6 +102,20 @@ export function ownJob(jobId: string, user: User, tokenId: string): JobView | nu
   };
 }
 
+/**
+ * Browsers may call /mcp and /a2a only from Sullam's own origin (the DNS-rebinding guard from the MCP spec).
+ * An agent calling from a program sends no Origin.
+ */
+export function originOk(origin: string | undefined | null, requestUrl: string) {
+  if (!origin) return true;
+  try {
+    const o = new URL(origin).origin;
+    return o === new URL(publicBase()).origin || o === new URL(requestUrl).origin;
+  } catch {
+    return false;
+  }
+}
+
 export class HandoffError extends Error {}
 
 /**
