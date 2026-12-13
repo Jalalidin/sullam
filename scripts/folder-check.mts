@@ -336,6 +336,8 @@ async function approveNext(c: { jobId: string }, decision: 'approve' | 'reject' 
     ['write_file', { path: 'Docs/report.docx', content: 'x' }],
     ['write_file', { path: 'Docs/.env', content: 'x', how: 'replace' }],
     ['write_file', { path: 'Docs/Archive', content: 'x', how: 'replace' }],
+    ['write_file', { path: 'Docs/invoice‮txt.sh', content: 'echo hi' }],
+    ['move_file', { from: 'Docs/notes.md', to: 'Docs/notes​.md' }],
   );
   const c = await chat('[F:guarded] try these');
   const d = await waitEnd(c.jobId);
@@ -345,6 +347,9 @@ async function approveNext(c: { jobId: string }, decision: 'approve' | 'reject' 
   check('Word files are left to create_file', st[1]?.status === 'denied' && /create_file/.test(st[1].detail), st[1]);
   check('a key file cannot be written', st[2]?.status === 'denied' && /refused/i.test(st[2].detail), st[2]);
   check('a folder cannot be written over', st[3]?.status === 'denied' && /is a folder/.test(st[3].detail), st[3]);
+  check('a new name with a character nobody sees is refused, with the character named and marked', st[4]?.status === 'denied' && /nobody sees \(U\+202E\)/.test(st[4].detail) && /invoice‹U\+202E›txt\.sh/.test(st[4].detail) && !fs.existsSync(path.join(DOCS, 'invoice‮txt.sh')), st[4]);
+  const mv = stepOf(d, 'move_file')[0];
+  check('so is a move or copy to such a name', mv?.status === 'denied' && /U\+200B/.test(mv.detail) && fs.existsSync(path.join(DOCS, 'notes.md')), mv);
 }
 {
   plan('move', ['move_file', { from: 'Docs/budget-2026.csv', to: 'Docs/Archive' }]);

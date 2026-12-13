@@ -62,6 +62,20 @@ export function nameProblem(name: string): { char: string; at: number } | null {
   return null;
 }
 
+/** How much of a link's text the quick-ask box takes (desktop sullam://ask). */
+export const LINK_TEXT_MAX = 1000;
+
+/**
+ * Words handed over by a link (sullam://ask?text=…) for a person to read before they send them: the hidden
+ * characters taken out (counted), and cut to LINK_TEXT_MAX characters (said), so that what the box shows is
+ * all of what would be sent.
+ */
+export function fromLink(raw: string, max = LINK_TEXT_MAX): { text: string; removed: number; cut: boolean } {
+  const { text, removed } = stripHidden(typeof raw === 'string' ? raw : '');
+  const chars = [...text];
+  return { text: chars.slice(0, max).join(''), removed, cut: chars.length > max };
+}
+
 /** A name with nothing hidden in it: every hidden character, direction mark and stray joiner written out as a visible mark. */
 export function showName(name: string): string {
   if (typeof name !== 'string' || !name) return name ?? '';

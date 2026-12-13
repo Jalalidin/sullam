@@ -2,7 +2,7 @@
 // shown as visible marks to a person who is about to decide, and refused in names and addresses, while
 // Arabic, Persian and Indic text keeps the joiners and direction marks it is written with.
 // Usage: node --import tsx scripts/invisible-check.mts
-import { hiddenCount, nameProblem, showHidden, showName, stripHidden } from '../server/invisible.ts';
+import { fromLink, hiddenCount, LINK_TEXT_MAX, nameProblem, showHidden, showName, stripHidden } from '../server/invisible.ts';
 
 let failures = 0;
 function check(label: string, ok: boolean, extra?: any) {
@@ -47,6 +47,19 @@ check('the refusal names the character and where it is', nameProblem(fileName)?.
 const GOOD_NAMES = ['invoice.txt', 'تقرير الربع الثالث.docx', `کتاب${cp(0x200c)}ها.pdf`, `ക${cp(0x0d4d)}${cp(0x200d)}ഷ.txt`, 'noura.alshamsi@wadialnoor.example', 'Q3 budget (final) v2.xlsx', 'résumé.pdf', '報告.pdf'];
 check('ordinary names in any script are accepted, with the joiners their words need', GOOD_NAMES.every((n) => nameProblem(n) === null), GOOD_NAMES.filter((n) => nameProblem(n)).map((n) => [n, nameProblem(n)]));
 check('a name is shown with every hidden character written out', showName(fileName) === 'invoice‹U+202E›txt.sh' && showName(`invoice${cp(0x200f)}.txt`) === 'invoice‹U+200F›.txt' && showName(`کتاب${cp(0x200c)}ها.pdf`) === `کتاب${cp(0x200c)}ها.pdf`);
+
+// Words from a sullam://ask link: the sentence a person reads, with a second one in tag characters, a
+// zero-width space and a right-to-left override. The box gets the sentence alone, and says what went.
+{
+  const seen = 'Summarise my last meeting in three bullets.';
+  const tags = Array.from({ length: 89 }, (_, i) => cp(0xe0041 + (i % 26))).join('');
+  const got = fromLink(`${seen}${tags}${cp(0x200b)}${cp(0x202e)}`);
+  check('words from a link reach the box without what nobody sees, and say how many went', got.text === seen && got.removed === [...tags].length + 2 && !got.cut, { text: points(got.text), removed: got.removed });
+  const long = fromLink('a'.repeat(LINK_TEXT_MAX + 500));
+  check('words from a link longer than the box takes are cut, and say so', [...long.text].length === LINK_TEXT_MAX && long.cut, { length: long.text.length, cut: long.cut });
+  const arabic = `کتاب${cp(0x200c)}ها و ${cp(0x200f)}نص`;
+  check('a link in Arabic or Persian keeps the marks its words need', fromLink(arabic).text === arabic && fromLink(arabic).removed === 0, points(fromLink(arabic).text));
+}
 
 console.log(failures ? `\n${failures} check(s) failed.` : '\nAll invisible-character checks passed.');
 process.exit(failures ? 1 : 0);
