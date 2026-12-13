@@ -459,7 +459,10 @@ same permission, data-class and approval checks.
 ## Security model
 
 - Roles and clearances decide what each person sees. The agent never sees more than the person it
-  works for.
+  works for. When an administrator lowers someone's clearance, their own conversations, meetings,
+  work and made files above it close to them too: listed by class alone ("A Secret conversation"),
+  not found by search, not opened, continued or copied. An administrator cleared to it can still
+  read it.
 - Each piece of work has a data class, and only models approved for it are used. Sullam raises it
   by itself when it sees personal data: an Emirates ID, Saudi ID or iqama, passport, IBAN or card
   number (each only with its check digit right), a list of many people's contacts in what you send,

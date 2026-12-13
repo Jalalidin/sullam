@@ -5,6 +5,7 @@ import { askPerson, setPlan } from './harness.ts';
 import { canSee } from '../policy.ts';
 import { classRank, type DataClass } from '../config.ts';
 import { importedFrom, importedSpeaker, searchMessages, threadDataClasses } from './store.ts';
+import { ownLocked } from './threadAccess.ts';
 import { importLabel } from './outside.ts';
 import { getTool } from './tools.ts';
 import { get } from '../db.ts';
@@ -57,7 +58,8 @@ export function registerCoreTools() {
     handler: async (args, ctx) => {
       const q = String(args?.query || '').trim();
       if (!q) return { content: 'Give a few words to look for.', isError: true };
-      const hits = searchMessages(ctx.user.id, q, { limit: 6, exceptThread: ctx.threadId });
+      // Not from a conversation that holds more than the person's clearance now covers.
+      const hits = searchMessages(ctx.user.id, q, { limit: 6, exceptThread: ctx.threadId }).filter((h) => !ownLocked(ctx.user, h.thread_id));
       if (!hits.length) return { content: `No earlier conversation mentions “${q}”.`, summary: 'Nothing found', data: { summary: { en: 'Nothing found', ar: 'لم يُعثر على شيء' }, chats: [] } };
       // What was found is as sensitive as the conversations it came from.
       let top: DataClass | null = null;

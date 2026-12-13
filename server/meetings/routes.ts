@@ -20,6 +20,7 @@ import { MEETING_HEAD } from '../agent/prompts.ts';
 import { addThreadContext } from '../agent/api.ts';
 import { createThread, getThread, touchThread } from '../agent/store.ts';
 import { markThreadOutside } from '../agent/outside.ts';
+import { aboveClearance, listedTitle, ownLocked } from '../agent/threadAccess.ts';
 import { cutText } from '../agent/text.ts';
 import * as M from './store.ts';
 
@@ -98,12 +99,19 @@ export type MeetingView = ReturnType<typeof view>;
 
 const changed = (m: M.MeetingRow) => publish(`thread:${m.id}`, 'meeting.updated', view(m));
 
-/** The person's own meeting, or nothing (someone else's meeting is not found, not forbidden). */
+/**
+ * The person's own meeting, or nothing (someone else's meeting is not found, not forbidden). One that holds more
+ * than their clearance now covers is closed to them, as their other conversations are (threadAccess).
+ */
 function mine(c: any) {
   const m = M.getMeeting(c.req.param('id'));
-  return m && m.user_id === c.get('user').id ? m : undefined;
+  return m && m.user_id === c.get('user').id && !ownLocked(c.get('user'), m.id) ? m : undefined;
 }
-const missing = (c: any) => c.json({ error: 'That meeting was not found.' }, 404);
+const missing = (c: any) => {
+  const m = M.getMeeting(c.req.param('id'));
+  if (m && m.user_id === c.get('user').id) return c.json({ error: aboveClearance(c.get('user')) }, 403);
+  return c.json({ error: 'That meeting was not found.' }, 404);
+};
 
 // ---- what every answer in a meeting's conversation reads ------------------------------------------
 addThreadContext((threadId, userId) => {
@@ -206,7 +214,14 @@ export function resetWriting() {
 // ---- routes --------------------------------------------------------------------------------------
 meetingsRouter.get('/', (c) => {
   const u = c.get('user');
-  return c.json({ meetings: M.listMeetings(u.id).map((m) => ({ ...view(m), lineCount: m.lines })) });
+  // One that holds more than the person's clearance now covers is listed by its class alone, nothing of it shown.
+  return c.json({
+    meetings: M.listMeetings(u.id).map((m) =>
+      ownLocked(u, m.id)
+        ? { ...view({ ...m, title: listedTitle(u, m), summary: '', decisions_json: null, actions_json: null, wrap_error: null } as any), lineCount: 0, locked: true }
+        : { ...view(m), lineCount: m.lines },
+    ),
+  });
 });
 
 meetingsRouter.post('/', async (c) => {

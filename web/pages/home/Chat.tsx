@@ -548,7 +548,8 @@ export function ChatPage({ id, variant = 'page', agent }: { id: string; variant?
         </div>
       );
     }
-    // An administrator whose clearance does not cover what the conversation holds: trying again will not help.
+    // Someone whose clearance does not cover what the conversation holds (an administrator, or its owner after their
+    // clearance was lowered): trying again will not help.
     if (error?.status === 403) {
       return (
         <div className="page narrow">

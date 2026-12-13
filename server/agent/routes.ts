@@ -9,7 +9,7 @@ import { listLedger, record, verifyChain } from '../ledger.ts';
 import { alwaysAllowed, isAlwaysAllowed, ladderView, LADDER, orgRules, orgRulesRev, rungOf, setAlwaysAllowed, setLadder, setOrgRules, setOrgRulesIf, type LadderId, type OrgRule, grantTool, storedGrant } from './always.ts';
 import { listGrants } from '../folders/store.ts';
 import { startJob } from './api.ts';
-import { aboveClearance, mayReadThread, noteThreadViewed, threadAccess } from './threadAccess.ts';
+import { aboveClearance, listedTitle, mayReadThread, noteThreadViewed, ownLocked, threadAccess } from './threadAccess.ts';
 import { BusyError, canViewJob, decideApproval, jobAccess, jobBrief, jobSettled, noteJobViewed, stopJob, isLive, mayDecide, noteTap, partialText, partialThought, partialTurn, placeOf, queueFor, sendQueuedNow, suggestNext, withdrawQueued } from './harness.ts';
 import { activitySummary, myApprovals } from './attention.ts';
 import * as S from './store.ts';
@@ -85,14 +85,16 @@ router.get('/threads', (c) => {
   if (c.req.query('kind') === 'task') {
     return c.json({
       threads: S.listThreads(u.id, limit, ['task']).map((t) => {
+        if (ownLocked(u, t.id)) return { ...t, title: listedTitle(u, t), plan: null, locked: true };
         const plan = t.last_job ? S.getJob(t.last_job)?.plan?.steps : null;
         return { ...t, plan: plan?.length ? { done: plan.filter((p) => p.status === 'done').length, total: plan.length } : null };
       }),
     });
   }
   // What was archived, to find it again: restore it or delete it for good.
-  if (c.req.query('archived')) return c.json({ threads: S.listArchived(u.id, Math.min(300, limit)).map((t) => ({ id: t.id, title: t.title, kind: t.kind, updated_at: t.updated_at, messages: t.messages, version: !!t.version_of })) });
-  return c.json({ threads: S.listThreads(u.id, limit, undefined, c.req.query('projects') === 'none') });
+  if (c.req.query('archived')) return c.json({ threads: S.listArchived(u.id, Math.min(300, limit)).map((t) => ({ id: t.id, title: listedTitle(u, t), kind: t.kind, updated_at: t.updated_at, messages: t.messages, version: !!t.version_of })) });
+  // A conversation that holds more than the person's clearance now covers is listed by its class alone.
+  return c.json({ threads: S.listThreads(u.id, limit, undefined, c.req.query('projects') === 'none').map((t) => (ownLocked(u, t.id) ? { ...t, title: listedTitle(u, t), locked: true } : t)) });
 });
 
 const threadBrief = (t: S.ThreadRow | undefined) => (t ? { id: t.id, title: t.title, kind: t.kind } : null);
@@ -106,7 +108,7 @@ router.get('/threads/search', (c) => {
   const u = c.get('user');
   const q = (c.req.query('q') || '').trim().slice(0, 200);
   if (q.length < 2) return c.json({ hits: [] });
-  const hits = S.searchMessages(u.id, q, { limit: 30, prefix: true });
+  const hits = S.searchMessages(u.id, q, { limit: 30, prefix: true }).filter((h) => !ownLocked(u, h.thread_id));
   return c.json({ hits: hits.map((h) => ({ id: h.thread_id, title: h.title, kind: h.kind, updated_at: h.updated_at, imported_from: h.imported_from, snippet: h.snippets[0]?.text || '' })) });
 });
 
@@ -329,6 +331,7 @@ router.post('/messages/:id/next', async (c) => {
   const m = S.getMessage(c.req.param('id'));
   const t = m ? S.getThread(m.thread_id) : undefined;
   if (!m || !t || t.user_id !== u.id || m.role !== 'assistant') return c.json({ error: 'Answer not found' }, 404);
+  if (!mayReadThread(u, t)) return c.json({ error: aboveClearance(u) }, 403);
   if (Array.isArray(m.meta?.next)) return c.json({ next: m.meta!.next });
   // Only the newest answer, and only in a chat of the person's own: not old answers, tasks or agents' work.
   const newest = S.recentMessages(t.id, 1)[0];
@@ -341,6 +344,7 @@ router.post('/threads/:id/branch', async (c) => {
   const u = c.get('user');
   const t = S.getThread(c.req.param('id'));
   if (!t || t.user_id !== u.id) return c.json({ error: 'Conversation not found' }, 404);
+  if (!mayReadThread(u, t)) return c.json({ error: aboveClearance(u) }, 403);
   const b = await c.req.json().catch(() => ({}));
   const all = S.listMessages(t.id);
   const at = b.messageId ? all.find((m) => m.id === String(b.messageId)) : all[all.length - 1];
@@ -364,8 +368,8 @@ router.get('/threads/:id/sides', (c) => {
 // conversation is shown only the side chats they may read too (threadAccess).
 const sidesFor = (u: any, t: S.ThreadRow) =>
   S.listSideThreads(t.id)
-    .filter((x) => t.user_id === u.id || mayReadThread(u, x))
-    .map((x) => ({ id: x.id, title: x.title, updated_at: x.updated_at, last_status: x.last_status }));
+    .filter((x) => x.user_id === u.id || mayReadThread(u, x))
+    .map((x) => ({ id: x.id, title: listedTitle(u, x), updated_at: x.updated_at, last_status: x.last_status }));
 
 // What a conversation has gathered: what the person attached (its parent's files too) and the sources its answers used.
 router.get('/threads/:id/files', (c) => {
