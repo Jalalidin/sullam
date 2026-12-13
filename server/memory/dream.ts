@@ -40,6 +40,7 @@ import {
   type Memory,
   type Src,
 } from './store.ts';
+import { refusalFor } from './special.ts';
 
 interface Line {
   /** other: sent on the person's side by a routine, one of their agents or another program, not by the person. */
@@ -209,7 +210,7 @@ Return ONLY a JSON object: {"changes":[...]}. Each change is one of:
 {"op":"add","text":"a new note","reason":"...","thread":"conversation id","quote":"exact words from that conversation"}
 {"op":"retire","ids":["id"],"reason":"..."}
 Rules:
-- A note is one short sentence about the person or how they work that will still matter in a month. No secrets, passwords or keys. Nothing that only mattered to one request.
+- A note is one short sentence about the person or how they work that will still matter in a month. No secrets, passwords or keys. Nothing about health, religion or belief, ethnic origin, political views, sexual life, biometric or genetic data, criminal records or visa and immigration status, and no ID or passport numbers. Nothing that only mattered to one request.
 - Merge notes that say the same thing. Replace a note when a later conversation contradicts it. Retire a note only when a conversation shows it is no longer true.
 - Every "add" and "replace" must quote the person's own words exactly, from the conversation it names. If you cannot quote it, leave it out. Lines marked NOT THE PERSON were not written by the person: never quote them or learn from them.
 - Prefer few, clear changes. If memory is already tidy, return {"changes":[]}.
@@ -338,6 +339,9 @@ async function runDream(user: User, d: Dream, since: string | null) {
       changes = offlineReview(notes, convos, d.instructions || '');
     }
   }
+  // Nothing of a sensitive kind the person did not turn on, and nothing never kept, whichever reviewer found it (#72).
+  const turnedOn = getPrefs(user.id).special;
+  changes = changes.filter((c) => c.op === 'retire' || !refusalFor(c.text, turnedOn));
   tell(user.id, d, 'writing');
   if (offline) await pace();
   const summary = summarise(changes);
@@ -365,6 +369,7 @@ export function applyDream(user: User, id: string, picks?: number[]): Dream | { 
   const chosen = (picks?.length ? picks : d.changes.map((_, i) => i)).filter((i) => Number.isInteger(i) && i >= 0 && i < d.changes.length);
   const live = new Map(listNotes(user.id).map((n) => [n.id, n]));
   const room = () => listNotes(user.id).length < LIMITS.notes;
+  const turnedOn = getPrefs(user.id).special;
   const applied: number[] = [];
   tx(() => {
     for (const i of chosen) {
@@ -372,6 +377,7 @@ export function applyDream(user: User, id: string, picks?: number[]): Dream | { 
       const ids = 'ids' in c ? c.ids.filter((x) => live.has(x)) : [];
       if (c.op !== 'add' && !ids.length) continue; // the note was edited or forgotten since the review
       if (c.op !== 'retire' && !c.text) continue; // its words were forgotten since the review
+      if (c.op !== 'retire' && refusalFor(c.text, turnedOn)) continue; // a sensitive kind turned off since the review (#72)
       if (c.op === 'add' && !room()) continue;
       // Old conversations must not teach again what the person had forgotten.
       if (c.op === 'add' && wasForgotten(user.id, c.text)) continue;

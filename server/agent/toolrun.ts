@@ -4,7 +4,7 @@ import { markOutside, outsideOf, outsideSources, outsideStamp } from './outside.
 import { ask } from '../providers/router.ts';
 import type { ToolCall, ToolSpec } from '../providers/types.ts';
 import { listTools, getTool, type ToolDef, type ToolContext, type Citation, type ToolResult, type Place } from './tools.ts';
-import { decide, can, emergencyOn, CLASS_NAMES, type Rung } from '../policy.ts';
+import { decide, can, emergencyOn, stopAllows, CLASS_NAMES, type Rung } from '../policy.ts';
 import { highestClass } from './clearance.ts';
 import { classRank, config, type DataClass } from '../config.ts';
 import { publish } from '../events.ts';
@@ -26,6 +26,8 @@ import { HELPER_NEVER, lapseClock, unattended, askedNow, StopError, DeadError, t
 
 // ---- tools ------------------------------------------------------------------------------------------
 /** A person's memory, their other conversations, their agents' work and their skills stay out of work an outside agent handed over. */
+/** The person's own memory and earlier conversations: not offered to work whose answer reaches other people (#834). */
+export const OWN_MEMORY_TOOLS = new Set(['remember', 'recall_memory', 'forget_memory', 'search_chats', 'read_chat', 'search_agent_work', 'agent_journal']);
 export const MEMORY_TOOLS = new Set(['save_progress', 'remember', 'recall_memory', 'forget_memory', 'search_chats', 'read_chat', 'search_agent_work', 'agent_journal', 'my_agenda', 'set_reminder', 'list_agents', 'create_agent', 'hand_to_agent', 'change_agent', 'load_skill', 'read_skill_file', 'propose_skill']);
 /** Ways of working, not actions: offered even when the work names which tools it may use (stage 4B). */
 export const SKILL_TOOLS = new Set(['load_skill', 'read_skill_file']);
@@ -108,7 +110,11 @@ export function toolsFor(rt: Runtime): ToolDef[] {
   // never in unattended work, from the phone, or in a confidential conversation.
   const screen = rt.job.origin === 'chat' && !!rt.job.mandate?.atMac && classRank((rt.job.data_class || 'internal') as DataClass) < classRank('confidential');
   const chat = rt.job.origin === 'chat' && !!rt.job.mandate?.chat;
-  return listTools((t) => (t.name !== OFFER_WORK || chat) && (!chat || chatTool(t)) && (t.name !== 'read_attachment' || attached) && (!t.name.startsWith('screen_') || screen) && (t.name !== 'ask_helpers' || !spoken) && (t.name !== 'save_progress' || long) && (t.name !== 'start_mission' || (!long && rt.job.origin === 'chat' && !rt.job.parent_job_id)) && usable(t) && !offDesk(t) && !(relayed && (t.source === 'agent' || t.source === 'personal' || MEMORY_TOOLS.has(t.name))) && (!allow?.length || allow.includes(t.name) || mandateFree(t.name))).sort((a, b) =>
+  // Work whose answer reaches other people neither reads nor changes the person's own memory or conversations
+  // (#834); and no workflow run forgets a note, since nobody is in the conversation to ask for it.
+  const forOthers = !!rt.job.mandate?.forOthers;
+  const ownMemory = (t: ToolDef) => (forOthers && OWN_MEMORY_TOOLS.has(t.name)) || (rt.job.origin === 'routine' && t.name === 'forget_memory');
+  return listTools((t) => !ownMemory(t) && (t.name !== OFFER_WORK || chat) && (!chat || chatTool(t)) && (t.name !== 'read_attachment' || attached) && (!t.name.startsWith('screen_') || screen) && (t.name !== 'ask_helpers' || !spoken) && (t.name !== 'save_progress' || long) && (t.name !== 'start_mission' || (!long && rt.job.origin === 'chat' && !rt.job.parent_job_id)) && usable(t) && !offDesk(t) && !(relayed && (t.source === 'agent' || t.source === 'personal' || MEMORY_TOOLS.has(t.name))) && (!allow?.length || allow.includes(t.name) || mandateFree(t.name))).sort((a, b) =>
     a.name < b.name ? -1 : a.name > b.name ? 1 : 0,
   );
 }
@@ -554,7 +560,7 @@ export async function runTool(rt: Runtime, call: ToolCall, callId: string | null
   let d =
     t.risk === 'read' && mine && !helper && asksFirst(rt.job.user_id, t.name) && !isAlwaysAllowed(rt.job.user_id, t.name, place)
       ? { decision: 'approve' as const, reason: 'You asked Sullam to ask before it uses the web.' }
-      : decide({ risk: t.risk, rung, alwaysApprove: t.alwaysApprove });
+      : decide({ risk: t.risk, rung, alwaysApprove: t.alwaysApprove, duringStop: stopAllows(t) });
   // A tool that decides per call whether to ask (ToolDef.asks): never against a refusal above.
   // Its reason in both languages is kept only while nothing below replaces it (checked against d.reason).
   let own: { en: string; ar: string } | null = null;
@@ -795,7 +801,7 @@ export async function runTool(rt: Runtime, call: ToolCall, callId: string | null
         return { content: `Not done: ${theirs} ${res.status === 'rejected' ? `${by} declined it.` : 'Ask them to do it themselves.'}`, isError: true };
       } else if (res.status === 'approved' && emergencyOn()) {
         // The stop went on between the yes and this step: it holds the step like any other.
-        editStep(rt, st.id, { status: 'denied', detail: 'Emergency stop is on. Only reading is allowed.' });
+        editStep(rt, st.id, { status: 'denied', detail: 'Emergency stop is on. Only reading what Sullam holds is allowed.' });
         return { content: 'Not done: the emergency stop went on before this step could run. Do not try it again; tell the person what was not done.', isError: true };
       } else if (res.status !== 'approved') {
         editStep(rt, st.id, { status: 'denied', detail: `Rejected by ${by}${res.note ? `: ${res.note}` : ''}` });

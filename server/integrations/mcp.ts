@@ -6,7 +6,7 @@ import { Hono, type Context } from 'hono';
 import type { AppEnv } from '../auth.ts';
 import { classRank, APP_VERSION, type DataClass } from '../config.ts';
 import { findInOtherText, sensitiveSettings } from '../sensitive.ts';
-import { decide, RUNG_LABEL, type Decision, type Risk, type User } from '../policy.ts';
+import { decide, RUNG_LABEL, stopAllows, type Decision, type Risk, type User } from '../policy.ts';
 import { getTool, listTools, type Citation, type ToolDef, type ToolResult } from '../agent/tools.ts';
 import { record } from '../ledger.ts';
 import { getPolicy, tokenAuth, type ExposurePolicy, type TokenAuth } from './store.ts';
@@ -93,7 +93,7 @@ const isExposable = (t: ToolDef | undefined): t is ToolDef => !!t && t.source !=
  * request's words are the outside agent's. It goes through start_job, where a person can see and approve it.
  */
 function decideOutside(t: ToolDef, policy: ExposurePolicy) {
-  const d = decide({ risk: t.risk, rung: policy.rung, alwaysApprove: t.alwaysApprove });
+  const d = decide({ risk: t.risk, rung: policy.rung, alwaysApprove: t.alwaysApprove, duringStop: stopAllows(t) });
   return t.risk === 'own' && d.decision === 'allow' ? { decision: 'approve' as const, reason: 'This saves or starts something in Sullam, so a person approves it inside Sullam.' } : d;
 }
 
