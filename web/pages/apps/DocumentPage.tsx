@@ -6,7 +6,7 @@ import { api, useApi } from '../../lib/api.ts';
 import { useI18n } from '../../lib/i18n.tsx';
 import { Link } from '../../lib/router.tsx';
 import { useSession } from '../../lib/session.tsx';
-import { Empty, Icon, Loading, Spinner, toast, toastError } from '../../ui/index.tsx';
+import { confirmDialog, Empty, Icon, Loading, Spinner, toast, toastError } from '../../ui/index.tsx';
 import { renderMarkdown } from '../../ui/markdown.tsx';
 import type { Bi } from './shared.tsx';
 
@@ -20,6 +20,8 @@ interface DocView {
     en: string | null;
     ar: string | null;
     record: { id: string; title: string; module: string; entity: string; label: Bi | null };
+    /** Places the record could not fill, and "approval" while nobody has signed it off. */
+    missing?: { id: string; label: { en: string; ar: string } }[];
   };
   issued: { at: string; by: string; data: { copy?: number } }[];
 }
@@ -75,10 +77,34 @@ export function DocumentPage({ id, doc }: { id: string; doc: string }) {
   const logo = brand?.logoText || (d.org.en || 'S').slice(0, 1);
   const today = new Date().toISOString();
 
+  const missing = d.missing || [];
+  const missingNames = missing.map((m) => tx(m.label)).join(t(', ', '، '));
+  /** With empty places, printing waits for a reason, which is logged with the copy. */
+  const askReason = async () => {
+    const box = { reason: '' };
+    const ok = await confirmDialog({
+      title: t('Print with empty places?', 'الطباعة مع وجود مواضع فارغة؟'),
+      body: (
+        <div className="col">
+          <p className="subtle">{t(`Still empty: ${missingNames}. Say why it should be printed now; the reason is kept in the ledger with this copy.`, `ما زال فارغًا: ${missingNames}. اذكر سبب طباعته الآن، ويُحفظ السبب في السجل مع هذه النسخة.`)}</p>
+          <textarea className="input" rows={3} autoFocus aria-label={t('Reason', 'السبب')} onChange={(e) => (box.reason = e.target.value)} />
+        </div>
+      ),
+      confirm: t('Print as it is', 'اطبع كما هو'),
+    });
+    if (!ok) return null;
+    if (box.reason.trim().length < 3) {
+      toast(t('Write the reason to print it as it is.', 'اكتب السبب لطباعته كما هو.'), { tone: 'danger' });
+      return null;
+    }
+    return box.reason.trim();
+  };
   const print = async () => {
+    const reason = missing.length ? await askReason() : '';
+    if (reason === null) return;
     setBusy(true);
     try {
-      const r = await api<{ copy: number }>(`documents/${id}/${doc}/issue`, { method: 'POST', body: {} });
+      const r = await api<{ copy: number }>(`documents/${id}/${doc}/issue`, { method: 'POST', body: reason ? { reason } : {} });
       await s.reload(true);
       toast(r.copy > 1 ? t(`Copy ${r.copy} logged. Opening the print dialog.`, `سُجّلت النسخة ${num(r.copy)}. يُفتح مربع الطباعة.`) : t('Logged as the original. Opening the print dialog.', 'سُجّلت كنسخة أصلية. يُفتح مربع الطباعة.'), { tone: 'ok' });
       setTimeout(() => window.print(), 150);
@@ -108,6 +134,16 @@ export function DocumentPage({ id, doc }: { id: string; doc: string }) {
         </button>
       </div>
 
+      {missing.length > 0 && (
+        <div className="doc-missing" role="status">
+          <Icon name="triangle-alert" size={16} />
+          <span>
+            {missing.length === 1
+              ? t(`1 place is empty: ${missingNames}. Fill it in the record before printing the original.`, `موضع فارغ: ${missingNames}. املأه في السجل قبل طباعة النسخة الأصلية.`)
+              : t(`${num(missing.length)} places are empty: ${missingNames}. Fill them in the record before printing the original.`, `مواضع فارغة (${num(missing.length)}): ${missingNames}. املأها في السجل قبل طباعة النسخة الأصلية.`)}
+          </span>
+        </div>
+      )}
       <article className={`doc-sheet ${d.layout}`} aria-label={tx(d.title)}>
         <header className="doc-head">
           <span className="doc-logo" aria-hidden="true">

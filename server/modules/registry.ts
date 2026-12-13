@@ -257,7 +257,8 @@ export function validate(module: string, e: EntityDef, input: Record<string, any
   for (const f of e.fields) {
     if (isAutomatic(f)) continue;
     const missing = data[f.id] == null || data[f.id] === '';
-    if (f.required && missing && (!partial || f.id in data))
+    // A value that was given and refused already has its message; "is required" after it would say it twice (issue 790).
+    if (f.required && missing && (!partial || f.id in data) && !errors.some((x) => x.field === f.id))
       errors.push({ field: f.id, en: `${f.label.en} is required.`, ar: `حقل «${f.label.ar || f.label.en}» مطلوب.` });
   }
   return { data, errors };
