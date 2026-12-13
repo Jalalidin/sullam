@@ -43,6 +43,7 @@ import { actionShape, runCustomAction, customToolName } from './tools.ts';
 import { seedInstall } from './seeding.ts';
 import { discardOutboxDraft, editOutboxDraft, getOutboxItem, outboxEditable, queueOutboxDraft } from './outbox.ts';
 import { DraftError } from '../drafts.ts';
+import { canViewJob } from '../agent/harness.ts';
 import { ProactiveError, approveFinding, discardFindingDraft, editFindingDraft, mayEditDraft } from '../proactive/engine.ts';
 import { getFinding } from '../proactive/store.ts';
 import type { OutboxRow } from './store.ts';
@@ -296,7 +297,8 @@ function hasTable(name: string) {
 }
 
 /** Agent jobs that touched or mention this record. The jobs table belongs to the agent area, so it is read defensively. */
-function linkedJobs(r: RecordRow) {
+/** Work linked to a record (through the activity record, a change, a note or a mention): only work the reader may open. */
+function linkedJobs(r: RecordRow, user: User) {
   const found = new Map<string, { at: string; via: string }>();
   const add = (id: string | null, at: string, via: string) => {
     if (!id) return;
@@ -325,6 +327,9 @@ function linkedJobs(r: RecordRow) {
     }
   }
   return [...found.entries()]
+    // A record can be shared with people who may not open the work that touched it: its title is the start of
+    // what was asked, and its owner is named, so work the reader may not open is left out, not shown greyed.
+    .filter(([id]) => info.has(id) && canViewJob(user, info.get(id)))
     .map(([id, v]) => {
       const j = info.get(id);
       return { id, at: v.at || j?.created_at || null, via: v.via, title: j?.title || null, status: j?.status || null, user: j?.user_id ? bothNames(j.user_id) : null };
@@ -424,7 +429,7 @@ recordsRouter.get('/:id', (c) => {
     outbox: listOutbox(r.id).map((o) => outboxView(user, o, writable)),
     refs,
     related,
-    jobs: linkedJobs(r),
+    jobs: linkedJobs(r, user),
     ...recordExtras(user, r),
   });
 });

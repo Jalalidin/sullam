@@ -113,7 +113,7 @@ for some records and marks it "skipped" otherwise)
 | `wait` | `days/hours/minutes` | persisted; a ticker resumes it after a restart |
 | `remind` | `to` (`assignee`, `owner`, `u_x`, `role:x`, `group:x`) | re-checks the conditions first, then notifies |
 | `notify` | `to, title?, text?, content?` | in-app notification (`notify.ts`) |
-| `run_agent` | `prompt, write_to?, output?` | `startJob({background:true})` under the owner |
+| `run_agent` | `prompt, write_to?, output?, may_change?` | `startJob({background:true})` under the owner, with the reading tools only unless `may_change`; never on the owner's "Always allow"; a run on a record, or a step set up after outside text (`outside`), starts marked as outside text |
 | `create_record` | `module, entity, data` | new record |
 | `create_series` | `module, entity, link, count, every_months, start, data` | one linked record per period (instalments, inspections); skipped if they already exist |
 | `call_system` | `connector, operation` | calls an outside system (simulated or live) and saves the response fields on the record |

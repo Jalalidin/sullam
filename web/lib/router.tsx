@@ -35,6 +35,21 @@ export function navigate(to: string, opts: { replace?: boolean } = {}) {
   } else window.location.hash = h;
 }
 
+// A request that a click inside Sullam asks to send as soon as Home opens. It is kept here, in this page's
+// memory, and never in the address: an address can come from anywhere (another site, a mail, the desktop
+// app's sullam:// link), so it can fill the message box but never send.
+let toSend: { text: string; until: number } | null = null;
+
+/** Opens Home with this request in the message box and sends it at once. Only for a click inside Sullam. */
+export function askNow(text: string) {
+  toSend = { text, until: Date.now() + 30_000 };
+  navigate(`/?prompt=${encodeURIComponent(text)}`);
+}
+/** Whether a click inside Sullam asked for this text to be sent (askNow); a prompt from the address alone is not. */
+export const sendAsked = (text: string | null | undefined) => !!text && !!toSend && toSend.text === text && toSend.until > Date.now();
+/** Once it is sent: going back, or opening the same address again, only fills the box. */
+export const sendDone = () => void (toSend = null);
+
 /** Updates one query parameter on the current route. */
 export function setQuery(key: string, value: string | null, replace = true) {
   const r = parse();
