@@ -128,6 +128,8 @@ router.get('/documents/:id', (c) => {
         ...(meta.speech ? { speech: meta.speech, media: meta.media } : {}),
         ...(d.kind === 'xlsx' ? { sheets: meta.sheets, columns: meta.columns, rows: meta.rows, totalRows: meta.totalRows } : {}),
         ...(d.kind === 'pptx' ? { slides: meta.slides } : {}),
+        // What an Office file hides from its reader, labelled in its text (#383).
+        ...(meta.hidden ? { hidden: meta.hidden } : {}),
         ...(d.kind === 'eml' ? { mail: meta.mail } : {}),
         ...(d.kind === 'html' ? { pageTitle: meta.pageTitle, description: meta.description } : {}),
         // Where it came from: a web address, or "a conversation" (the attachment id itself stays private).

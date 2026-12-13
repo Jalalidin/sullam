@@ -14,7 +14,7 @@ import type { DataClass } from '../config.ts';
 import { HASH_MODEL, hashEmbed, toBlob } from './embed.ts';
 import { indexText, plain, slug } from './text.ts';
 import { docById, ensureCollection, invalidate, MD_KINDS, TABLE_KINDS, type DocRow, type Kind } from './store.ts';
-import { extractDocx, extractEml, extractOdt, extractPptx, extractRtf, extractXlsx, htmlToMarkdown, looksLikeText, openZip, srtToVtt } from './formats.ts';
+import { extractDocx, extractEml, extractOdt, extractPptx, extractRtf, extractXlsx, hiddenWordPart, htmlToMarkdown, looksLikeText, openZip, srtToVtt, takeHiddenWord } from './formats.ts';
 import { imageCoverage, ocrEnabled, pageImages, recognize, type OcrResult } from './ocr.ts';
 import { readingSettings } from './reading.ts';
 import { speechEnabled, toVtt, transcribe } from './transcribe.ts';
@@ -426,18 +426,21 @@ function pdfChunks(text: string[], lang: string | null | undefined, ocrPages: Se
  */
 export const WORD_CONVERT_MAX = 2 * 1024 * 1024;
 
-async function parseDocx(buf: Buffer, lang?: string | null): Promise<ChunkIn[]> {
+async function parseDocx(buf: Buffer, lang?: string | null): Promise<{ chunks: ChunkIn[]; hidden: number }> {
   const { z, xml } = await openZip(buf); // what it really expands to, before anything is read
-  if (xml > WORD_CONVERT_MAX) return parseMarkdown(await extractDocx(z), lang);
+  // What Word hides from the reader is taken out where it stood and kept apart, labelled, at the end (#383).
+  const hidden = await takeHiddenWord(z);
+  const part = hiddenWordPart(hidden, lang === 'ar');
+  if (xml > WORD_CONVERT_MAX) return { chunks: parseMarkdown((await extractDocx(z)) + part, lang), hidden: hidden.length };
   const mod: any = await import('mammoth');
   const mammoth = mod.convertToMarkdown ? mod : mod.default;
   // A picture is kept as its description. Its bytes are not read: the converter would write each one into the text.
-  const res = await mammoth.convertToMarkdown({ buffer: buf }, { convertImage: mammoth.images.imgElement(() => ({ src: '' })) });
+  const res = await mammoth.convertToMarkdown({ buffer: hidden.length ? await z.generateAsync({ type: 'nodebuffer' }) : buf }, { convertImage: mammoth.images.imgElement(() => ({ src: '' })) });
   const md = String(res.value || '')
     .replace(/!\[((?:\\.|[^\]\\])*)\]\(\)/g, '$1')
     .replace(/\\([\\`*_{}[\]()#+\-.!])/g, '$1')
     .replace(/__(.+?)__/g, '**$1**');
-  return parseMarkdown(md, lang);
+  return { chunks: parseMarkdown(md + part, lang), hidden: hidden.length };
 }
 
 // ---- CSV ----------------------------------------------------------------------------------
@@ -512,20 +515,31 @@ async function parseXlsx(buf: Buffer, lang?: string | null): Promise<{ chunks: C
   const sheets = await extractXlsx(buf);
   const many = sheets.length > 1;
   const chunks: ChunkIn[] = [];
+  const ar = lang === 'ar';
+  let hiddenRows = 0;
+  let hiddenColumns = 0;
   const meta = sheets.map((s, i) => {
     // The header is the first row with at least two filled cells (titles above a table are common).
     const hi = Math.max(0, s.rows.findIndex((r) => r.filter((c) => c.trim()).length >= 2));
     const above = s.rows.slice(0, hi).map((r) => r.filter(Boolean).join(' ')).filter(Boolean);
     const width = Math.max(...s.rows.map((r) => r.length));
-    const header = Array.from({ length: width }, (_, j) => s.rows[hi]?.[j]?.trim() || `Column ${j + 1}`);
+    // A column or row Excel hides is labelled wherever its values appear (#383).
+    const header = Array.from({ length: width }, (_, j) => {
+      const name = s.rows[hi]?.[j]?.trim() || `Column ${j + 1}`;
+      return s.hiddenColumns?.has(j) ? `${name} (${ar ? 'عمود مخفي' : 'hidden column'})` : name;
+    });
     const body = s.rows.slice(hi + 1).map((r) => Array.from({ length: width }, (_, j) => r[j] ?? ''));
-    chunks.push(...tableChunks(header, body, lang, many ? { name: s.name, n: i + 1 } : undefined, above.join(' · ')));
+    const hiddenBody = new Map([...(s.hiddenRows || [])].filter(([at]) => at > hi).map(([at, n]) => [at - hi - 1, n] as [number, number]));
+    hiddenRows += hiddenBody.size;
+    hiddenColumns += [...(s.hiddenColumns || [])].filter((j) => j < width).length;
+    chunks.push(...tableChunks(header, body, lang, many ? { name: s.name, n: i + 1 } : undefined, above.join(' · '), hiddenBody));
     return { name: s.name, columns: header, rows: body.slice(0, 1000), totalRows: body.length };
   });
-  return { chunks, meta: { sheets: meta, columns: meta[0].columns, rows: meta[0].rows, totalRows: meta[0].totalRows } };
+  const hidden = { ...(hiddenRows ? { rows: hiddenRows } : {}), ...(hiddenColumns ? { columns: hiddenColumns } : {}) };
+  return { chunks, meta: { sheets: meta, columns: meta[0].columns, rows: meta[0].rows, totalRows: meta[0].totalRows, ...(hiddenRows || hiddenColumns ? { hidden } : {}) } };
 }
 
-function tableChunks(header: string[], body: string[][], lang?: string | null, sheet?: { name: string; n: number }, caption = ''): ChunkIn[] {
+function tableChunks(header: string[], body: string[][], lang?: string | null, sheet?: { name: string; n: number }, caption = '', hiddenRows?: Map<number, number>): ChunkIn[] {
   // Small tables get small groups so one row can win a search; big ones stay in blocks of 12.
   const per = body.length <= 30 ? 3 : body.length <= 120 ? 6 : 12;
   const out: ChunkIn[] = [];
@@ -549,7 +563,13 @@ function tableChunks(header: string[], body: string[][], lang?: string | null, s
   // Blank cells are left out so wide sheets stay readable.
   for (let i = 0; i < body.length; i += per) {
     const part = body.slice(i, i + per);
-    const text = part.map((r) => header.map((h, j) => ((r[j] ?? '').trim() ? `${humanise(h)}: ${cell(r[j])}` : '')).filter(Boolean).join(' · ')).join('\n');
+    const text = part
+      .map((r, k) => {
+        const line = header.map((h, j) => ((r[j] ?? '').trim() ? `${humanise(h)}: ${cell(r[j])}` : '')).filter(Boolean).join(' · ');
+        const n = hiddenRows?.get(i + k);
+        return n ? `${lang === 'ar' ? `صف مخفي (${n} في Excel)` : `Hidden row (${n} in Excel)`} · ${line}` : line;
+      })
+      .join('\n');
     const from = i + 1;
     const to = i + part.length;
     const label = from === to ? (lang === 'ar' ? `الصف ${from}` : `row ${from}`) : lang === 'ar' ? `الصفوف ${from}–${to}` : `rows ${from}–${to}`;
@@ -716,7 +736,11 @@ function parsePptxSlides(slides: Awaited<ReturnType<typeof extractPptx>>, lang?:
     .filter((s) => s.title || s.text || s.notes)
     .map((s) => {
       const notes = s.notes ? `${ar ? 'ملاحظات المتحدث' : 'Speaker notes'}: ${s.notes}` : '';
-      return { label: `${ar ? 'شريحة' : 'Slide'} ${s.n}`, section: `S${s.n}`, heading: s.title, level: 2, head: !!s.title, text: [s.text, notes].filter(Boolean).join('\n\n') || s.title || '' };
+      // A slide left out of the slideshow says so, in its label and its text (#383).
+      const shown = [s.text, notes].filter(Boolean).join('\n\n') || s.title || '';
+      const label = s.hidden ? `${ar ? 'شريحة مخفية' : 'Hidden slide'} ${s.n}` : `${ar ? 'شريحة' : 'Slide'} ${s.n}`;
+      const text = s.hidden ? `${ar ? 'هذه الشريحة مخفية في العرض.' : 'This slide is hidden in the slideshow.'}\n\n${shown}` : shown;
+      return { label, section: `S${s.n}`, heading: s.title, level: 2, head: !!s.title, text };
     });
 }
 
@@ -733,7 +757,10 @@ export async function parseFile(file: string, buf: Buffer, input: Pick<IngestInp
     const r = await parsePdf(buf, lang, input);
     return { kind, chunks: r.chunks, meta: { pages: r.pages, ...(r.ocr ? { ocr: r.ocr } : {}) } };
   }
-  if (kind === 'docx') return { kind, chunks: await parseDocx(buf, lang), meta: {} };
+  if (kind === 'docx') {
+    const r = await parseDocx(buf, lang);
+    return { kind, chunks: r.chunks, meta: r.hidden ? { hidden: { text: r.hidden } } : {} };
+  }
   if (kind === 'odt') return { kind, chunks: parseMarkdown(await extractOdt(buf), lang), meta: {} };
   if (kind === 'rtf') return { kind, chunks: parseTxt(extractRtf(buf)), meta: {} };
   if (kind === 'html') {
@@ -780,7 +807,8 @@ export async function parseFile(file: string, buf: Buffer, input: Pick<IngestInp
   }
   if (kind === 'pptx') {
     const slides = await extractPptx(buf);
-    return { kind, chunks: parsePptxSlides(slides, lang), meta: { slides: slides.length } };
+    const hiddenSlides = slides.filter((s) => s.hidden).length;
+    return { kind, chunks: parsePptxSlides(slides, lang), meta: { slides: slides.length, ...(hiddenSlides ? { hidden: { slides: hiddenSlides } } : {}) } };
   }
   if (kind === 'csv') {
     const r = parseCsv(decodeText(buf), lang, path.extname(file).toLowerCase() === '.tsv' ? '\t' : undefined);
