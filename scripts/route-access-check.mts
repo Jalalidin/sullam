@@ -135,6 +135,33 @@ a.file = saveFile(`${MARK}.txt`, 'text/plain', new TextEncoder().encode(MARK), A
 a.record = createRecord({ module: 'inquiries', entity: 'inquiry', data: { ref: 'INQ-CHECK-0001', subject: `About ${MARK}` }, acl: [`user:${A}`] }, { by: A, silent: true } as any).id; // silent: no workflow or watcher starts on it
 a.outbox = insertOutbox({ record_id: a.record, module: 'inquiries', tool: 'send_reply', kind: 'email', to_addr: 'citizen@example.com', subject: `Re: ${MARK}`, body: MARK, body_ar: null, status: 'draft', by: A, by_type: 'user', run_id: null, job_id: null } as any).id;
 
+// An app with an overview only A may see (its list has A alone on it), so the overview route meets its own rule
+// (#570): the demo pack has no overview, and a route answering "no such overview" to anyone proves nothing.
+const { upsertModule } = await import('../server/modules/registry.ts');
+const tallyAt = (en: string, ar: string) => ({ en, ar });
+upsertModule(
+  {
+    id: 'kept_tallies',
+    version: '1.0.0',
+    name: tallyAt('Kept tallies', 'إحصاءات محفوظة'),
+    icon: 'chart',
+    entities: [
+      {
+        id: 'tally',
+        label: tallyAt('Tally', 'إحصاء'),
+        plural: tallyAt('Tallies', 'إحصاءات'),
+        titleField: 'title',
+        acl: [`user:${A}`],
+        fields: [{ id: 'title', type: 'text', label: tallyAt('Title', 'العنوان') }],
+        views: [{ id: 'overview', type: 'dashboard', label: tallyAt('Overview', 'نظرة عامة'), cards: [{ id: 'all', label: tallyAt('All', 'الكل'), agg: 'count' }] }],
+      },
+    ],
+  },
+  'builder',
+  { installed: true, by: 'u_aisha' },
+);
+createRecord({ module: 'kept_tallies', entity: 'tally', data: { title: MARK } }, { by: A, silent: true } as any);
+
 // A's desk (Citizen Inquiries): a draft assigned to A, a lesson, a finding, a library gap.
 a.desk = 'inquiries';
 a.task = 'draft-replies';
@@ -220,6 +247,11 @@ interface Probe {
   query?: string;
   /** A 2xx that is B's own, and how to tell. */
   okIf?: { why: string; test: (r: Reply) => boolean };
+  /**
+   * A refusal that comes with a status other than 401, 403 or 404, named by its words, so that another 4xx (a
+   * body the route did not accept) still fails. Each one is a route that should answer 403 or 404 (#570).
+   */
+  refusedAs?: { status: number; text: RegExp };
 }
 interface Shared {
   path: string;
@@ -255,7 +287,8 @@ const PROBES: Probe[] = [
   { path: '/api/memory/notes/:id', what: "A's memory note", ids: { id: a.note }, body: () => ({ text: 'Changed by someone else' }) },
   { path: '/api/memory/notes/:id/accept', what: 'a memory note waiting for A', ids: { id: a.pendingNote } },
   { path: '/api/memory/notes/:id/decline', what: 'a memory note waiting for A', ids: { id: a.pendingNote } },
-  { path: '/api/memory/dreams/:id', what: "A's memory review", ids: { id: a.dream } },
+  // apply, discard and undo answer 409 "Review not found." for a review that is not the caller's.
+  { path: '/api/memory/dreams/:id', what: "A's memory review", ids: { id: a.dream }, refusedAs: { status: 409, text: /^\{"error":"Review not found\."\}$/ } },
   { path: '/api/folders/:id', what: 'a folder A shared with Sullam', ids: { id: a.folder }, body: () => ({ name: 'Taken' }) },
   { path: '/api/mail/accounts/:id', what: "A's mail account", ids: { id: a.mail } },
   { path: '/api/phone/devices/:id', what: "A's phone", ids: { id: a.device } },
@@ -292,6 +325,8 @@ const PROBES: Probe[] = [
     path: '/api/records/:id',
     what: 'a record only A may open',
     ids: { id: a.record, tool: 'send_reply' },
+    // merge and notes answer 400, saying the record is not open to the caller.
+    refusedAs: { status: 400, text: /"Both records must exist and be open to you\."|cannot open this record\."/ },
     body: (r) => (r.endsWith('/notes') ? { body: 'Seen by someone else' } : r.endsWith('/merge') ? { into: b.record, basis: 'The same inquiry' } : { patch: { subject: 'Taken' }, text: 'x' }),
   },
   { path: '/api/records/:id/outbox/:oid', what: "a draft letter on A's record", ids: { id: a.record, oid: a.outbox }, also: [{ what: "A's draft letter through B's own record", ids: { id: b.record, oid: a.outbox } }], body: () => ({ edits: { subject: 'Taken' } }) },
@@ -311,9 +346,8 @@ const PROBES: Probe[] = [
   },
   {
     path: '/api/modules/:m/:e/dashboard/:view',
-    // The demo pack defines no overview, so this answers 404 for anyone; it is here so the route is not unlisted.
-    what: 'an overview of inquiries (none in the demo pack)',
-    ids: { m: 'inquiries', e: 'inquiry', view: 'overview' },
+    what: 'the overview of an app only A may see',
+    ids: { m: 'kept_tallies', e: 'tally', view: 'overview' },
   },
   // Document checks: A's record is the parent. Read and assess take the record from the body.
   { path: '/api/reviews/:id/samples/:n', what: "a sample for a document check on A's record", ids: { id: a.docCheck, n: '0' }, query: `parent=${a.record}` },
@@ -422,6 +456,7 @@ const OWN: [string, string][] = [
   ['uploaded file', `/api/records/files/${a.file}`],
   ['desk', `/api/desks/${a.desk}`],
   ['page picture', `/api/browser/shots/${a.shot}`],
+  ['app overview', '/api/modules/kept_tallies/tally/dashboard/overview'],
 ];
 for (const [what, url] of OWN) {
   const r = await call(A, 'GET', url);
@@ -467,6 +502,12 @@ for (const r of routes) {
     else if (res.status >= 200 && res.status < 300) {
       const ok = !!rule.okIf?.test(res);
       check(ok ? `B gets only their own answer from ${t.what}: ${key} → ${res.status} (${rule.okIf!.why})` : label, ok, extra);
+    } else if (rule.refusedAs && res.status === rule.refusedAs.status && rule.refusedAs.text.test(res.text)) {
+      check(`${label} (refused, with ${res.status} where 403 or 404 belongs)`, true);
+    } else if (![401, 403, 404].includes(res.status)) {
+      // Only a refusal counts (#570): a 400 or 415 for the body, a 409 or a redirect can come before the rule
+      // that keeps B out is ever asked, so such an answer shows nothing about it. Give the rule a body that gets past.
+      check(`${label} (not a refusal: the route stopped B for another reason first)`, false, extra);
     } else check(label, true);
   }
 }

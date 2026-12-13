@@ -662,6 +662,12 @@ if (ap) {
     const part = await app.fetch(new Request(`http://x/api/library/file/${notice.id}`, { headers: { cookie, range: 'bytes=0-99' } }));
     const bytes = new Uint8Array(await part.arrayBuffer());
     check('a byte range comes back as 206 with exactly those bytes', part.status === 206 && /^bytes 0-99\//.test(part.headers.get('content-range') || '') && bytes.length === 100, [part.status, part.headers.get('content-range'), bytes.length]);
+    // The Library sends its files through the same sendFile as attachments and record files (#570): if it stopped,
+    // these headers would go.
+    const dl = await app.fetch(new Request(`http://x/api/library/file/${notice.id}?download=1`, { headers: { cookie } }));
+    await dl.arrayBuffer();
+    const hd = (r: Response) => ({ disposition: r.headers.get('content-disposition'), sniff: r.headers.get('x-content-type-options'), csp: r.headers.get('content-security-policy') });
+    check('a Library file downloads under its own name, with no sniffing and in a sandbox, like every other file', dl.status === 200 && /^attachment; filename\*=UTF-8''/.test(dl.headers.get('content-disposition') || '') && [dl, part].every((r) => r.headers.get('x-content-type-options') === 'nosniff' && /sandbox/.test(r.headers.get('content-security-policy') || '')), [hd(dl), hd(part)]);
   }
   const hf = new FormData();
   hf.append('file', new File(['<script>alert(1)</script>'], 'page.html', { type: 'text/html' }));

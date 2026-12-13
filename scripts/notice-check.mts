@@ -54,7 +54,7 @@ const plainParts = await parts(plainDoc.buf);
   const { starter } = await as(ADMIN, 'GET', '/api/admin/notice');
   const blank = await raw(ADMIN, 'PUT', '/api/admin/notice', starter);
   const filledEn = await raw(ADMIN, 'PUT', '/api/admin/notice', { en: 'How we use AI', ar: starter.ar });
-  check('the starting text is not published while its [bracket] blanks are left, in either language', blank.status === 400 && !!blank.body.error_ar && blank.body.blanks?.length > 0 && filledEn.status === 400 && /\[/.test(filledEn.body.error_ar), [blank, filledEn]);
+  check('the starting text is not published while its [bracket] blanks are left, in either language', blank.status === 400 && !!blank.body.error_ar && blank.body.blanks?.length > 0 && filledEn.status === 400 && filledEn.body.blanks?.length > 0 && filledEn.body.blanks.every((b: string) => starter.ar.includes(b) && filledEn.body.error_ar.includes(b)), [blank, filledEn]);
   check('so still nothing is shown', (await as(STAFF, 'GET', '/api/me')).aiNotice === null);
 }
 
@@ -184,6 +184,21 @@ const V1 = { en: '# How we use AI\n\nWe use Sullam to draft letters. A person de
     const line = viaLine(approvedOnCard);
     check('a letter a person approved on its card names that person, not the owner of the conversation', /Reviewed by Khalid Al Nuaimi\./.test(body) && !/Reviewed by Noura/.test(body), body.slice(-300));
     check('its ledger line keeps who approved it', line.length === 1 && line[0].actor === STAFF && line[0].reviewedBy === HEAD, line);
+  }
+
+  // The same through a real card (#570): the two above hand the tool who approved, so they would pass if the
+  // tool runner stopped passing it on. Here Noura's own conversation asks to send the letter, she says yes on the
+  // card, and the runner sets who approved it.
+  const viaCard = await draftOf('TL-2026-0409');
+  check('a fresh draft for 0409 is waiting', !!viaCard, viaCard);
+  if (viaCard) {
+    k.script('notice_letter', [{ name: 'send_letter', arguments: { id: viaCard } }]);
+    const run = await k.chat(STAFF, '[K:notice_letter] Send the letter for TL-2026-0409');
+    const body = await queued(viaCard);
+    const line = viaLine(viaCard);
+    const card = run.approvals.find((a: any) => a.tool === 'send_letter');
+    check('a letter sent from a conversation after a yes on its card names who said yes', card?.status === 'approved' && /Reviewed by Noura/.test(body) && /Drafted with AI help\./.test(body), { card: card && [card.status, card.decided_by], steps: run.steps.map((x: any) => [x.tool, x.status]), body: body.slice(-300) });
+    check('its ledger line keeps who said yes', line.length === 1 && line[0].via === 'chat' && line[0].reviewedBy === STAFF, line);
   }
 
   await as(ADMIN, 'PUT', '/api/admin/notice/labels', { letters: false });
