@@ -14,7 +14,7 @@ const { all, get, run, uid, now, getSetting, setSetting } = await import('../ser
 const { seal } = await import('../server/config.ts');
 const { mayActOn, getActiveUser, getUserById, isActive, endSessions, onSessionsEnded, clientAddress, newApiToken, upsertUser } = await import('../server/auth.ts');
 const { refuseActOn, endAccess, endedWords, removePerson } = await import('../server/admin/access.ts');
-const { reserveTry, blockedFor, failed, clearTries } = await import('../server/signin.ts');
+const { reserveTry, clearTries, clearLoginTries } = (await import('../server/signin.ts')) as any as typeof import('../server/signin.ts');
 const Rt = await import('../server/routines/store.ts');
 const Res = await import('../server/resident/store.ts');
 const { keepSub, subsOf } = await import('../server/push/store.ts');
@@ -157,12 +157,147 @@ const count = (sql: string, ...p: any[]) => Number(get<any>(sql, ...p)?.n || 0);
   // Forgotten a quarter of an hour after the last wrong try.
   run("UPDATE signin_tries SET last_at = ?, until = 0 WHERE key = 't:acct0'", Date.now() - 16 * 60_000);
   check('wrong tries are forgotten after fifteen quiet minutes', reserveTry([{ key: 't:acct0' }]).wait === 0 && count("SELECT COUNT(*) AS n FROM signin_tries WHERE key = 't:acct0'") === 0);
-  // The older calls share the same counts.
-  for (let i = 0; i < 5; i++) failed('t:old');
-  check('blockedFor and failed count in the same place', blockedFor('t:old') > 50_000 && reserveTry([{ key: 't:old' }]).wait > 0);
+  // Forgetting from outside: one count, or an account's from every client and from anywhere, and no other account's.
+  const keys = ['t:old', 'login:t@example.org|203.0.113.9', 'login:t@example.org|local', 'login:t@example.org', 'login:t@example.orgx|local'];
+  for (const key of keys) for (let i = 0; i < 5; i++) reserveTry([{ key }]).done(false);
   clearTries('t:old');
-  check('…and clearTries clears it', blockedFor('t:old') === 0);
+  clearLoginTries?.('t@example.org');
+  const left = all<any>("SELECT key FROM signin_tries WHERE key = 't:old' OR key LIKE 'login:t@%'").map((r) => r.key);
+  check('clearTries forgets one count; clearLoginTries an account\'s from everywhere, and no other\'s', JSON.stringify(left) === JSON.stringify(['login:t@example.orgx|local']), left);
+  run("DELETE FROM signin_tries WHERE key LIKE 'login:t@%'");
   run("DELETE FROM signin_tries WHERE key LIKE 't:%'");
+}
+
+// ---- password sign-in: counted before the check, per client, per account and across accounts -------------
+{
+  const S = (await import('../server/signin.ts')) as any;
+  const { setPassword } = S;
+  const LOGIN_ACCOUNT_MAX: number = S.LOGIN_ACCOUNT_MAX ?? 25;
+  const LOGIN_CLIENT_MAX: number = S.LOGIN_CLIENT_MAX ?? 20;
+  const pw = 'Kestrel-meadow-42-lantern';
+  const acct = upsertUser({ name: 'Mona Signin', email: 'mona.signin@example.org', roles: ['officer'], groups: [], clearance: 'internal', source: 'local' });
+  await setPassword(acct.id, pw, 'system');
+  /** A request from a client at this address. */
+  const from = async (ip: string, path: string, body: any, cookie = '') => {
+    const res = await k.app.fetch(new Request('http://x' + path, { method: 'POST', headers: { 'content-type': 'application/json', ...(cookie ? { cookie } : {}) }, body: JSON.stringify(body) }), { incoming: { socket: { remoteAddress: ip } } } as any);
+    return { status: res.status, body: (await res.json().catch(() => null)) as any, cookie: (res.headers.get('set-cookie') || '').split(';')[0] };
+  };
+  const signIn = (ip: string, email: string, password: string) => from(ip, '/api/auth/login', { email, password });
+  const tally = (xs: { status: number }[]) => xs.reduce<Record<number, number>>((t, x) => ((t[x.status] = (t[x.status] || 0) + 1), t), {});
+  run('DELETE FROM signin_tries');
+
+  const together = await Promise.all(Array.from({ length: 60 }, () => signIn('203.0.113.10', acct.email!, 'not-the-password')));
+  check('sixty wrong passwords sent together from one client: five are checked, the rest wait', JSON.stringify(tally(together)) === JSON.stringify({ 401: 5, 429: 55 }), tally(together));
+  const right = await signIn('203.0.113.10', acct.email!, pw);
+  check('…then even the right password waits there, saying so in English and Arabic', right.status === 429 && right.body?.retryInS > 0 && /Too many wrong tries/.test(right.body?.error) && /محاولات/.test(right.body?.error_ar || ''), right);
+  const elsewhere = await signIn('198.51.100.20', acct.email!, pw);
+  check('…while the owner signs in from another client', elsewhere.status === 200 && elsewhere.body?.user?.id === acct.id, elsewhere.status);
+
+  run('DELETE FROM signin_tries');
+  for (let i = 0; i < LOGIN_ACCOUNT_MAX; i++) await signIn(`192.0.2.${i + 1}`, acct.email!, 'wrong-again');
+  const paused = await signIn('198.51.100.21', acct.email!, pw);
+  const pauseLine = all<any>("SELECT summary FROM ledger WHERE action = 'session.tries_paused' AND subject = ?", acct.id);
+  check(`${LOGIN_ACCOUNT_MAX} wrong passwords for one account from many clients: it waits a minute, and the record says so`, paused.status === 429 && paused.body?.retryInS <= 60 && pauseLine.length === 1, { status: paused.status, retry: paused.body?.retryInS, pauseLine });
+
+  run('DELETE FROM signin_tries');
+  const spray: number[] = [];
+  for (let i = 0; i <= LOGIN_CLIENT_MAX; i++) spray.push((await signIn('203.0.113.66', `nobody${i}@example.org`, 'Summer-2026-guess')).status);
+  const sprayLine = all<any>("SELECT summary FROM ledger WHERE action = 'session.tries_paused' AND subject = '203.0.113.66'");
+  check(`one client trying a password on many accounts waits after ${LOGIN_CLIENT_MAX}, and the record says so`, spray.slice(0, LOGIN_CLIENT_MAX).every((x) => x === 401) && spray[LOGIN_CLIENT_MAX] === 429 && sprayLine.length === 1, { spray, sprayLine });
+
+  run('DELETE FROM signin_tries');
+  const changes = await Promise.all(Array.from({ length: 30 }, () => from('198.51.100.20', '/api/me/password', { current: 'not-it', next: 'Another-long-pass-77' }, elsewhere.cookie)));
+  check('thirty wrong current passwords sent together: five are checked, the rest wait', JSON.stringify(tally(changes)) === JSON.stringify({ 400: 5, 429: 25 }), tally(changes));
+  run('DELETE FROM signin_tries');
+}
+
+// ---- a live stream ends with the session it lives on ------------------------------------------------------
+{
+  const { publish } = await import('../server/events.ts');
+  /** A session of its own each time, so one person can have several. */
+  const signIn = async (id: string) => {
+    const r = await k.app.fetch(new Request('http://x/api/auth/demo', { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ userId: id }) }));
+    return (r.headers.get('set-cookie') || '').split(';')[0];
+  };
+  const as = (cookie: string, method: string, p: string, body?: any) => k.app.fetch(new Request('http://x' + p, { method, headers: { cookie, 'content-type': 'application/json' }, body: body === undefined ? undefined : JSON.stringify(body) }));
+  /** A live stream as its person hears it; `over` once the server has closed it. */
+  const listen = async (cookie: string) => {
+    const ctl = new AbortController();
+    const res = await k.app.fetch(new Request('http://x/api/events', { headers: { cookie }, signal: ctl.signal }));
+    const reader = res.body!.getReader();
+    let said = '';
+    let over = false;
+    let reading: Promise<ReadableStreamReadResult<Uint8Array>> | null = null;
+    const read = async (until: (s: string) => boolean, ms: number) => {
+      for (const end = Date.now() + ms; !until(said) && !over && Date.now() < end; ) {
+        reading ||= reader.read();
+        const r = await Promise.race([reading, new Promise<null>((ok) => setTimeout(() => ok(null), 50))]);
+        if (!r) continue;
+        reading = null;
+        if (r.done) over = true;
+        else said += new TextDecoder().decode(r.value);
+      }
+    };
+    await read((s) => /event: ready/.test(s), 3000);
+    return {
+      hears: async (word: string) => (await read((s) => s.includes(word), 1500), said.includes(word)),
+      closes: async () => (await read(() => false, 1500), over),
+      stop: () => (ctl.abort(), reader.cancel().catch(() => {})),
+    };
+  };
+  const person = (name: string) => upsertUser({ name, email: `${uid('s')}@example.org`, roles: ['staff'], groups: [], clearance: 'internal', source: 'local' });
+  let n = 0;
+  const say = () => {
+    const word = `said-${++n}`;
+    publish('global', 'check.said', { word });
+    return word;
+  };
+  const PW = 'Quiet-River-Lantern-42';
+
+  const one = person('Sumaya Example');
+  const s1 = await listen(await signIn(one.id));
+  check('a live stream hears what is said', await s1.hears(say()));
+  await raw('u_aisha', 'POST', `/api/admin/users/${one.id}/signout`);
+  const w1 = say();
+  check('signing a person out closes their live stream at once, and nothing more reaches it', (await s1.closes()) && !(await s1.hears(w1)));
+
+  const two = person('Fatma Example');
+  const s2 = await listen(await signIn(two.id));
+  await raw('u_aisha', 'DELETE', `/api/admin/users/${two.id}`);
+  check('…and so does removing them', (await s2.closes()) && !(await s2.hears(say())));
+
+  const three = person('Ghanim Example');
+  const s3 = await listen(await signIn(three.id));
+  const reset = await raw('u_aisha', 'POST', `/api/admin/users/${three.id}/password`, { password: PW });
+  check('…and an administrator setting a new password for them', reset.status === 200 && (await s3.closes()), reset.status);
+
+  // Their own new password signs them out everywhere else: the stream on the session they used goes on.
+  const four = person('Hind Example');
+  const here = await signIn(four.id);
+  const kept = await listen(here);
+  const other = await listen(await signIn(four.id));
+  const own = await as(here, 'POST', '/api/me/password', { next: PW });
+  const w4 = say();
+  check('choosing a new password closes their streams elsewhere, not the one where they chose it', own.status === 200 && (await other.closes()) && (await kept.hears(w4)), own.status);
+  kept.stop();
+
+  // What they may hear changes: the stream closes before its next event, and the page opens a new one.
+  const five = person('Ibrahim Example');
+  const s5 = await listen(await signIn(five.id));
+  await raw('u_aisha', 'PATCH', `/api/admin/users/${five.id}`, { clearance: 'public' });
+  const w5 = say();
+  check('a change of clearance closes the stream before anything more is sent on it', !(await s5.hears(w5)) && (await s5.closes()));
+  const six = person('Jawaher Example');
+  const s6 = await listen(await signIn(six.id));
+  await raw('u_aisha', 'PATCH', `/api/admin/users/${six.id}`, { roles: ['officer'] });
+  check('…and so does a change of role', !(await s6.hears(say())) && (await s6.closes()));
+
+  // Signing out of one session closes the stream on it at its next event or ping.
+  const seven = person('Khawla Example');
+  const mine = await signIn(seven.id);
+  const s7 = await listen(mine);
+  await as(mine, 'POST', '/api/auth/logout');
+  check('signing out closes the stream on that session', !(await s7.hears(say())) && (await s7.closes()));
 }
 
 // ---- who is still here, and ending a person's access ----------------------------------------------------

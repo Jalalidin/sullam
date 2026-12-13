@@ -10,7 +10,7 @@ import type { Context, Hono } from 'hono';
 import { config, isLoopbackName, rootDir, DATA_CLASSES } from './config.ts';
 import { resetAll } from './lifecycle.ts';
 import { get, run, now, tx, registerMigration, getSetting, setSetting } from './db.ts';
-import { clientOf, createSession, getActiveUser, getUserById, isActive, listPeople, upsertUser, requireUser, type AppEnv } from './auth.ts';
+import { clientOf, createSession, endSessions, getActiveUser, getUserById, isActive, listPeople, upsertUser, requireUser, type AppEnv } from './auth.ts';
 import { record } from './ledger.ts';
 import { isService, type User } from './policy.ts';
 import { isDemo } from './demoFlag.ts';
@@ -267,14 +267,51 @@ export function reserveTry(rules: TryRule[]): TrySlot {
   };
 }
 
-// The older three calls, for a check that is instant (a pairing code compared in memory): ask, then count.
+// Forgetting counts: a right answer does it through reserveTry; these are for a fresh start given by someone else.
 export const clearTries = (key: string) => void run('DELETE FROM signin_tries WHERE key = ?', key);
-export function blockedFor(key: string) {
-  const t = triesOf(key);
-  return t && t.n >= MAX_TRIES ? Math.max(0, t.until - Date.now()) : 0;
+/** Forgets every count whose key starts so (an account's, from every client; a door's, from every client). */
+export const clearTriesFrom = (prefix: string) => void run('DELETE FROM signin_tries WHERE substr(key, 1, ?) = ?', prefix.length, prefix);
+/** An administrator gave this account a new password: its wrong tries, from everywhere, are forgotten. */
+export const clearLoginTries = (email: string) => {
+  clearTries(`login:${email}`);
+  clearTriesFrom(`login:${email}|`);
+};
+/** A short wait for a count that many people share: 1 minute, doubling, up to 5. */
+const shortLock = (over: number) => Math.min(5 * 60_000, 60_000 * 2 ** Math.max(0, over));
+export const LOGIN_ACCOUNT_MAX = 25;
+export const LOGIN_CLIENT_MAX = 20;
+
+/**
+ * A password sign-in is counted three ways. This account from this client waits after five wrong tries. This
+ * account from anywhere waits only briefly, after more, so wrong tries from one place cannot keep its owner out
+ * when they sign in from another. This client across accounts waits after twenty, so one place cannot try a
+ * password on everyone.
+ */
+export const loginRules = (email: string, client: string): TryRule[] => [
+  { key: `login:${email}|${client}` },
+  { key: `login:${email}`, max: LOGIN_ACCOUNT_MAX, lock: shortLock },
+  { key: `login-from:${client}`, max: LOGIN_CLIENT_MAX, forgive: false },
+];
+
+const minutes = (ms: number) => Math.max(1, Math.ceil(ms / 60_000));
+function tooMany(c: Context, wait: number) {
+  const m = minutes(wait);
+  return c.json(
+    {
+      error: `Too many wrong tries. Wait ${m} minute${m === 1 ? '' : 's'} and try again.`,
+      error_ar: m === 1 ? 'محاولات خاطئة كثيرة. انتظروا دقيقة ثم حاولوا من جديد.' : `محاولات خاطئة كثيرة. انتظروا ${m} دقائق ثم حاولوا من جديد.`,
+      retryInS: Math.ceil(wait / 1000),
+    },
+    429,
+  );
 }
-export function failed(key: string) {
-  countWrong(key, MAX_TRIES, lockFor);
+
+/** A wait that holds up more than one client and account is written down, so an administrator can see why. */
+function noteWaits(started: string[], email: string, client: string, row: { id: string; name: string } | undefined) {
+  if (started.includes(`login:${email}`) && row)
+    record({ actor: 'system', actorType: 'system', action: 'session.tries_paused', subject: row.id, summary: `Password sign-in for ${row.name} waits a minute or more: ${LOGIN_ACCOUNT_MAX} wrong passwords were tried for this account.`, data: { client } });
+  if (started.includes(`login-from:${client}`))
+    record({ actor: 'system', actorType: 'system', action: 'session.tries_paused', subject: client, summary: `Password sign-in from ${client} waits a minute or more: ${LOGIN_CLIENT_MAX} wrong passwords were tried from there, across accounts.`, data: { client } });
 }
 
 const str = (v: any, max = 200) => (typeof v === 'string' ? v.trim().slice(0, max) : '');
@@ -315,16 +352,17 @@ export function registerSignIn(api: Hono<AppEnv>) {
     const email = str(b.email, 254).toLowerCase();
     const password = typeof b.password === 'string' ? b.password : '';
     if (!email || !password) return c.json({ error: 'Enter your email and password.' }, 400);
-    const wait = blockedFor(email);
-    if (wait) return c.json({ error: `Too many wrong tries. Wait ${Math.ceil(wait / 60_000)} minute${wait > 60_000 ? 's' : ''} and try again.`, retryInS: Math.ceil(wait / 1000) }, 429);
-    const row = get<any>('SELECT u.id, s.password_hash FROM users u LEFT JOIN user_secrets s ON s.user_id = u.id WHERE lower(u.email) = ?', email);
+    const client = clientOf(c);
+    const slot = reserveTry(loginRules(email, client));
+    if (slot.wait) return tooMany(c, slot.wait);
+    const row = get<any>('SELECT u.id, u.name, s.password_hash FROM users u LEFT JOIN user_secrets s ON s.user_id = u.id WHERE lower(u.email) = ?', email);
     const ok = await checkPassword(password, row?.password_hash);
     const u = ok ? getUserById(row.id) : undefined;
     if (!u || isService(u)) {
-      failed(email);
-      return c.json({ error: 'That email and password do not match.' }, 401);
+      noteWaits(slot.done(false), email, client, row);
+      return c.json({ error: 'That email and password do not match.', error_ar: 'البريد وكلمة المرور غير متطابقين.' }, 401);
     }
-    clearTries(email);
+    slot.done(true);
     // Said only after the right password, so it tells nobody else whether the account exists (#414).
     if (!getActiveUser(u.id)) return c.json({ error: 'This account is switched off. Ask your administrator.', error_ar: 'هذا الحساب موقوف. تواصلوا مع المسؤول.' }, 403);
     createSession(c, u.id, 'password');
@@ -337,20 +375,20 @@ export function registerSignIn(api: Hono<AppEnv>) {
     const b = await body(c);
     const had = hasPassword(u.id);
     if (had) {
-      const wait = blockedFor(`pw:${u.id}`);
-      if (wait) return c.json({ error: 'Too many wrong tries. Wait a few minutes and try again.' }, 429);
+      // Counted before the check, like signing in: tries sent together get no more guesses.
+      const slot = reserveTry([{ key: `pw:${u.id}` }]);
+      if (slot.wait) return tooMany(c, slot.wait);
       const row = get<any>('SELECT password_hash FROM user_secrets WHERE user_id = ?', u.id);
-      if (!(await checkPassword(typeof b.current === 'string' ? b.current : '', row?.password_hash))) {
-        failed(`pw:${u.id}`);
-        return c.json({ error: 'Your current password is not right.' }, 400);
-      }
+      const right = await checkPassword(typeof b.current === 'string' ? b.current : '', row?.password_hash);
+      slot.done(right);
+      if (!right) return c.json({ error: 'Your current password is not right.', error_ar: 'كلمة المرور الحالية غير صحيحة.' }, 400);
       if (b.current === b.next) return c.json({ error: 'Choose a password you have not used here.' }, 400);
     }
     const bad = passwordProblem(b.next, u);
     if (bad) return c.json({ error: bad }, 400);
     await setPassword(u.id, b.next, u.id);
-    // Everywhere else this person is signed in is signed out.
-    run('DELETE FROM sessions WHERE user_id = ? AND id != ?', u.id, c.get('session') || '');
+    // Everywhere else this person is signed in is signed out, and what rides on those sessions ends with them.
+    endSessions(u.id, c.get('session') || '');
     record({ actor: u.id, actorType: 'user', action: 'identity.password.changed', subject: u.id, summary: `${u.name} ${had ? 'changed' : 'set'} their password.` });
     return c.json({ ok: true });
   });

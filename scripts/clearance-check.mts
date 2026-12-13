@@ -332,6 +332,75 @@ const open = async (user: string, topics: string) => {
   }
 }
 
+// ---- questions the Library could not answer ------------------------------------------------------------------
+{
+  const { addGap } = await import('../server/kb/gaps.ts');
+  const person = (id: string, roles: string[], groups: string[], clearance: string) => upsertUser({ id, name: `Check ${id.slice(2)}`, email: `${id}@check.example`, roles, groups, clearance: clearance as any, source: 'local' }).id;
+  // Each role that sees every gap, cleared only for Internal; and a desk owner of another desk.
+  const low = {
+    'an administrator': person('u_gap_admin', ['admin'], [], 'internal'),
+    'a desk owner': person('u_gap_owner', ['desk_owner'], ['licensing'], 'internal'),
+    'a section head': person('u_gap_head', ['section_head'], [], 'internal'),
+    'an auditor': person('u_gap_audit', ['auditor'], [], 'internal'),
+  };
+  const other = person('u_gap_other', ['desk_owner'], ['investment'], 'secret');
+  const secretJob = S.insertJob({ user_id: AISHA, thread_id: null, title: 'Work', prompt: 'Work', origin: 'chat', rung: 'draft', data_class: 'secret' } as any);
+  const SECRET_Q = 'falcon lagoon tender reserve price';
+  const PLAIN_Q = 'opening hours of the permits counter on public holidays';
+  const secretGap = addGap({ question: SECRET_Q, userId: AISHA, deskId: 'licensing', jobId: secretJob.id, dataClass: 'secret', note: 'x' })!;
+  const plainGap = addGap({ question: PLAIN_Q, userId: NOURA, deskId: 'licensing', note: 'x' })!;
+  // A row from before gaps kept a class answers from its work's class.
+  const oldJob = S.insertJob({ user_id: AISHA, thread_id: null, title: 'Work', prompt: 'Work', origin: 'chat', rung: 'draft', data_class: 'secret' } as any);
+  const oldGap = addGap({ question: 'heron quay lease terms', userId: AISHA, deskId: 'licensing', jobId: oldJob.id, note: 'x' })!;
+  try {
+    run('UPDATE kb_gaps SET data_class = NULL WHERE id = ?', oldGap);
+  } catch {
+    /* a copy without the column: every row is like this one */
+  }
+  const listed = async (user: string) => JSON.stringify((await raw(user, 'GET', '/api/library/gaps?status=all')).body?.gaps || []);
+  for (const [role, id] of Object.entries(low)) {
+    const text = await listed(id);
+    check(`${role} cleared for Internal is not shown a question from Secret work`, !text.includes(SECRET_Q) && !text.includes(secretGap), text.slice(0, 300));
+    check(`… nor one from Secret work logged before gaps kept a class (${role})`, !text.includes('heron quay') && !text.includes(oldGap));
+    check(`… and is still shown the Internal one (${role})`, text.includes(PLAIN_Q));
+  }
+  check('an administrator cleared for Secret is shown it', (await listed(AISHA)).includes(SECRET_Q));
+  const notYours = await raw(other, 'POST', `/api/library/gaps/${plainGap}/resolve`, { note: 'Answered' });
+  check('an owner of another desk cannot close a desk’s gap', notYours.status === 403, notYours);
+  const yours = await raw(low['a desk owner'], 'POST', `/api/library/gaps/${plainGap}/resolve`, { note: 'Answered' });
+  check('an owner of the gap’s own desk can', yours.status === 200, yours);
+  const shut = await raw(AISHA, 'POST', `/api/library/gaps/${secretGap}/resolve`, { note: 'Answered' });
+  const line = all<any>("SELECT * FROM ledger WHERE action = 'library.gap.resolved' AND subject = ?", secretGap)[0];
+  check('closing a question from Secret work writes its class, not its words, to the activity record', shut.status === 200 && !!line && !JSON.stringify(line).includes('falcon lagoon') && /Secret/.test(line.summary), line);
+  // A conversation deleted for good takes the questions its work logged with it (#778).
+  const t = S.createThread(NOURA, 'Asked about a permit');
+  const j = S.insertJob({ user_id: NOURA, thread_id: t.id, title: 'Work', prompt: 'Work', origin: 'chat', rung: 'draft', data_class: 'internal' } as any);
+  S.updateJob(j.id, { status: 'done' });
+  S.addMessage({ threadId: t.id, role: 'user', content: 'Where is the stall permit form?', jobId: j.id });
+  const asked = addGap({ question: 'stall permit form for the night market', userId: NOURA, deskId: 'licensing', jobId: j.id, note: 'x' })!;
+  const del = await raw(NOURA, 'DELETE', `/api/threads/${t.id}`);
+  check('deleting the conversation removes the question its work logged', del.status === 200 && !all<any>('SELECT 1 FROM kb_gaps WHERE id = ?', asked).length, del.status);
+}
+
+// ---- work linked to a shared record ---------------------------------------------------------------------------
+{
+  const { createRecord } = await import('../server/records.ts');
+  const { record: ledger } = await import('../server/ledger.ts');
+  // A record both may open; Noura's own chat and a task of hers mention it, and her work changed it.
+  const rec = createRecord({ module: 'inquiries', entity: 'inquiry', data: { ref: 'INQ-LINK-0001', subject: 'Market stall permit for the spring fair' } }, { by: NOURA, silent: true } as any);
+  const t = S.createThread(NOURA, 'Private question');
+  const chat = S.insertJob({ user_id: NOURA, thread_id: t.id, title: `Private question about ${rec.id}`, prompt: `Private question about ${rec.id}`, origin: 'chat', rung: 'draft', data_class: 'internal' } as any);
+  const worked = S.insertJob({ user_id: NOURA, thread_id: null, title: 'Updated the permit', prompt: 'Update the permit', origin: 'chat', rung: 'draft', data_class: 'internal' } as any);
+  ledger({ actor: NOURA, actorType: 'agent', action: 'record.updated', subject: rec.id, jobId: worked.id, summary: 'Updated a record' });
+  const sara = await raw(SARA, 'GET', `/api/records/${rec.id}`);
+  const owner = await raw(NOURA, 'GET', `/api/records/${rec.id}`);
+  const ids = (r: any) => (r.body?.jobs || []).map((j: any) => j.id);
+  check('a shared record opens for both', sara.status === 200 && owner.status === 200, [sara.status, owner.status]);
+  check('it lists to someone else none of the work they may not open, mentioned or linked', !ids(sara).includes(chat.id) && !ids(sara).includes(worked.id), sara.body?.jobs);
+  check('… and nothing of it shows (its title or its owner)', !JSON.stringify(sara.body?.jobs || []).includes('Private question'), sara.body?.jobs);
+  check('its owner still sees her own work on it', ids(owner).includes(chat.id) && ids(owner).includes(worked.id), owner.body?.jobs);
+}
+
 // ---- conversations that are not one's own (#14) ---------------------------------------------------------------
 {
   const A = await import('../server/attachments/store.ts');

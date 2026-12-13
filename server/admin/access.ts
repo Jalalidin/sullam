@@ -188,15 +188,22 @@ export function endedWords(e: AccessEnded): string {
 }
 
 /**
+ * The row of a person who has left. It stays so past work still shows a name. Its email is free again; it holds
+ * no role, no group, no password and the lowest clearance, so even a path that forgot to ask whether the person
+ * is still here gives them nothing. Also used when a restore brings back someone removed since (backup-carry.ts).
+ */
+export function markRemoved(userId: string) {
+  run("UPDATE users SET source = 'removed', email = NULL, roles_json = '[]', groups_json = '[]', clearance = ? WHERE id = ?", DATA_CLASSES[0], userId);
+  run('DELETE FROM user_secrets WHERE user_id = ?', userId);
+}
+
+/**
  * Removes a person who has left. Their past work stays in the record under their name; nothing lets them in
  * and nothing acts for them any more. Writes one line to the record listing what was ended.
  */
 export function removePerson(target: Pick<User, 'id' | 'name'>, by: Pick<User, 'id' | 'name'>): AccessEnded {
-  // The row stays so past work still shows a name. Its email is free again; it holds no role, no group and
-  // the lowest clearance, so even a path that forgot to ask whether the person is still here gives them nothing.
   // Marked first, so everything endAccess stops already sees a person who has gone.
-  run("UPDATE users SET source = 'removed', email = NULL, roles_json = '[]', groups_json = '[]', clearance = ? WHERE id = ?", DATA_CLASSES[0], target.id);
-  run('DELETE FROM user_secrets WHERE user_id = ?', target.id);
+  markRemoved(target.id);
   const ended = endAccess(target.id, { reach: 'leave' });
   const what = endedWords(ended);
   record({

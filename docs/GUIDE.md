@@ -445,7 +445,12 @@ whole path (connect, ask, act with approval, schedule, embed, disconnect) agains
   (or with `SULLAM_MCP_LOCAL=1` or `mcp.local: true`), on connectors that run on the same computer. It also exposes its
   own tools to other agents (Bearer token).
 - **A2A server.** Sullam publishes an agent card so other agent systems can hand it work. That work
-  runs as a job for the token's owner, and is never passed on to another outside agent.
+  runs as a job for the token's owner, and is never passed on to another outside agent. It belongs to
+  the token that sent it: a `contextId` is accepted only for a conversation that token started (any
+  other, or an unknown one, is refused and nothing starts), `tasks/get` and MCP `job_status` find only
+  that token's work, and an answer stays in Sullam when anything in its conversation is above what
+  Sullam shares with outside agents. A follow-up that names a finished task is told to send a new
+  message with the same `contextId`.
 - **Outbound webhooks.** Off by default.
 
 Every tool call, whether made by a person, by Sullam's agent or by an outside agent, passes the
@@ -455,6 +460,13 @@ same permission, data-class and approval checks.
 
 - Roles and clearances decide what each person sees. The agent never sees more than the person it
   works for.
+- Each piece of work has a data class, and only models approved for it are used. Sullam raises it
+  by itself when it sees personal data: an Emirates ID, Saudi ID or iqama, passport, IBAN or card
+  number (each only with its check digit right), a list of many people's contacts in what you send,
+  or mail its sender marked confidential («سري»). It looks in what you type and attach and in what
+  every tool brings back, before the next model reads it. With no model approved for the new class,
+  the work stops and says why, and nothing is sent. A pack can tune this (`docs/PACK_FORMAT.md`, What
+  raises the data class).
 - Risky actions, such as sending, paying or deleting, always stop for an approval card. The
   approver sees a preview and the evidence first.
 - API keys and client secrets are encrypted at rest. The browser only ever sees the last four
