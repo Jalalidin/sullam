@@ -5,7 +5,7 @@ import { openShortcuts } from './Shortcuts.tsx';
 import { openCapabilities } from './Capabilities.tsx';
 import { useEffect, useMemo, useRef, useState } from 'react';
 import { api } from '../lib/api.ts';
-import { navigate } from '../lib/router.tsx';
+import { askNow, navigate } from '../lib/router.tsx';
 import { useI18n } from '../lib/i18n.tsx';
 import { useSession } from '../lib/session.tsx';
 import type { SearchHit } from '../lib/types.ts';
@@ -98,7 +98,8 @@ export function CommandPalette() {
   const compose = () => {
     const text = q.trim();
     close();
-    navigate(text ? `/?prompt=${encodeURIComponent(text)}&send=1` : '/?focus=1');
+    if (text) askNow(text);
+    else navigate('/?focus=1');
   };
 
   const groups = useMemo(() => {

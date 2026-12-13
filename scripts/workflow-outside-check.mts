@@ -112,6 +112,7 @@ await runNow(flow('wf-change', { prompt: '[K:wf2] File this record.', may_change
 const j2 = await lastRoutineJob(j1);
 const w2 = await card(ADMIN, j2);
 k.check('a step that may change things asks for each change; the owner’s "Always allow" does not cover it', w2.ap?.tool === 'wo_write' && !ran.includes('wf2'), { ap: w2.ap?.tool, ran, steps: w2.d.steps.map((s: any) => [s.tool, s.status, s.detail]) });
+k.check('…and its card names the record the run read, in both languages', (w2.ap?.reason || '').includes(`the record ${rec.id}`) && (w2.ap?.reason_ar || '').includes(`the record ${rec.id}`) && /قرأت هذه المحادثة نصًا من الخارج/.test(w2.ap?.reason_ar || ''), [w2.ap?.reason, w2.ap?.reason_ar]);
 await answer(ADMIN, w2.ap, j2, 'reject');
 setAlwaysAllowed(ADMIN, alwaysKey('wo_write'), false);
 
