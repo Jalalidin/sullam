@@ -560,6 +560,46 @@ let approveTicket: any;
   check('Disconnect forgets the token', off.status === 200 && off.body.telegram === null && !all<any>("SELECT value_json AS value FROM settings WHERE key = 'resident.telegram.u_noura'")[0]?.value?.includes('chatId'));
 }
 
+// 9b. A pairing code takes five wrong codes, then it is cancelled and only a new one from the computer pairs;
+// a greeting is not a wrong code. The pairing says who paired, keeps it in the Ledger, and tells the person in
+// the bell (issue 185).
+{
+  const stored = () => JSON.parse(all<any>("SELECT value_json AS value FROM settings WHERE key = 'resident.telegram.u_noura'")[0]?.value || 'null');
+  // Updates are handled in order: once a later one is taken, the earlier ones are done.
+  const settle = async () => {
+    const id = ++updateId;
+    updates.push({ update_id: id, message: { message_id: 900 + id, chat: { id: 778, type: 'group' }, text: 'x' } });
+    await until(() => (stored()?.offset || 0) >= id, 'the poll to catch up');
+  };
+  const c = await raw(ME, 'POST', '/api/resident/reach/telegram', { token: TOKEN });
+  const code = String(c.body.telegram.pairCode);
+  const wrong = (k: number) => String(((Number(code) - 100000 + k) % 900000) + 100000);
+  const from777 = (text: string) => updates.push({ update_id: ++updateId, message: { message_id: 800 + updateId, chat: { id: 777, type: 'private' }, from: { id: 777, first_name: 'Someone' }, text } });
+  from777('/start');
+  from777('hello');
+  for (let k = 1; k <= 4; k++) from777(wrong(k));
+  await settle();
+  const view4 = (await raw(ME, 'GET', '/api/resident/reach')).body.telegram;
+  check('a greeting and four wrong codes leave the code working', stored()?.pair?.wrong === 4 && view4?.pairCode === code && !view4?.pairCancelled, { pair: stored()?.pair, view: view4 });
+  from777(wrong(5));
+  from777(`/start ${code}`);
+  await settle();
+  const view5 = (await raw(ME, 'GET', '/api/resident/reach')).body.telegram;
+  check('the fifth wrong code cancels it, and the right code after that pairs nothing', !stored()?.chatId && !view5?.pairCode && !!view5?.pairCancelled && !view5?.paired && !sent.some((s) => s.chat_id === 777), view5);
+  check('the Ledger and the bell say the code was cancelled', all<any>("SELECT 1 FROM ledger WHERE action = 'reach.telegram.pair_cancelled'").length === 1 && all<any>("SELECT 1 FROM notifications WHERE user_id = ? AND title IN ('Telegram pairing was cancelled', 'أُلغي ربط تيليجرام')", ME).length === 1);
+  const fresh = (await raw(ME, 'POST', '/api/resident/reach/telegram/pair')).body.telegram;
+  check('a new code from the computer starts again', /^\d{6}$/.test(fresh.pairCode) && !fresh.pairCancelled && !stored()?.pair?.wrong, fresh);
+  updates.push({ update_id: ++updateId, message: { message_id: 899, chat: { id: 555, type: 'private' }, from: { id: 555, first_name: 'Owner', last_name: 'Example', username: 'owner_example' }, text: `/start ${fresh.pairCode}` } });
+  await until(() => stored()?.chatId === 555, 'pairing with the new code');
+  const view = (await raw(ME, 'GET', '/api/resident/reach')).body.telegram;
+  check('the page says who paired and when', view.paired && view.chatName === 'Owner Example' && view.chatUsername === 'owner_example' && !!view.pairedAt && !view.pairCancelled, view);
+  const led = all<any>("SELECT summary, data_json FROM ledger WHERE action = 'reach.telegram.paired' ORDER BY seq DESC LIMIT 1")[0];
+  const ld = JSON.parse(led?.data_json || '{}');
+  check('the Ledger keeps the Telegram id, name and username', ld.telegramId === 555 && ld.name === 'Owner Example' && ld.username === 'owner_example' && /@owner_example/.test(led.summary), led);
+  check('the bell says a chat was connected, and who', all<any>("SELECT body FROM notifications WHERE user_id = ? AND title IN ('A Telegram chat was connected', 'رُبطت محادثة على تيليجرام')", ME).some((n) => /owner_example/.test(n.body)));
+  await raw(ME, 'POST', '/api/resident/reach/telegram/off');
+}
+
 // 10. A task handed over from the Agent page is the agent's work too; a goal's last run is one that ended.
 {
   const r = (await raw(ME, 'POST', '/api/chat', { prompt: 'Fix a third record [R:approve]', task: true })).body;
