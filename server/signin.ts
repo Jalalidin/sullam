@@ -10,7 +10,7 @@ import type { Context, Hono } from 'hono';
 import { config, rootDir, DATA_CLASSES } from './config.ts';
 import { resetAll } from './lifecycle.ts';
 import { get, run, now, tx, registerMigration, getSetting, setSetting } from './db.ts';
-import { createSession, getUserById, listPeople, upsertUser, requireUser, type AppEnv } from './auth.ts';
+import { createSession, getActiveUser, getUserById, isActive, listPeople, upsertUser, requireUser, type AppEnv } from './auth.ts';
 import { record } from './ledger.ts';
 import { isService, type User } from './policy.ts';
 import { isDemo } from './demoFlag.ts';
@@ -70,19 +70,22 @@ export { isDemo };
 /**
  * personas: choose a sample person, no password. Only on a demonstration, and only when the server
  *   answers on this computer alone, unless the installation says SULLAM_AUTH_MODE=demo (or both).
- * password: email and password for accounts created here.
+ * password: email and password for accounts created here. SULLAM_AUTH_MODE=oidc closes it while single sign-on
+ *   is on, and only then (#415): before single sign-on is set up, and after it is turned off (in Settings, or by
+ *   `npm run admin -- disable-sso` when the provider is down), an account with a password can still get in.
  */
 export function signInWays() {
   const mode = config.auth.mode;
   const personas = mode === 'demo' || mode === 'both' || (mode === 'auto' && isDemo() && (LOOPBACK || config.desktop));
-  return { personas, password: mode !== 'oidc' && mode !== 'demo', demo: isDemo() };
+  const ssoOn = !!getSetting<{ enabled?: boolean }>('sso_public', {})?.enabled;
+  return { personas, password: mode !== 'demo' && (mode !== 'oidc' || !ssoOn), demo: isDemo() };
 }
 
 const person = (u: any) => ({ id: u.id, name: u.name, name_ar: u.name_ar, email: u.email, title: u.title, title_ar: u.title_ar, roles: u.roles || [], clearance: u.clearance, locale: u.locale });
 
 /** People who may sign in by choosing their name: sample people on a demonstration, and on the desktop app the owner who set no password. */
 export function openAccounts() {
-  const people = listPeople().filter((u) => u.source !== 'oidc');
+  const people = listPeople().filter((u) => u.source !== 'oidc' && isActive(u));
   if (signInWays().personas) return people.map(person);
   if (config.desktop) return people.filter((u) => !hasPassword(u.id)).map(person);
   return [];
@@ -290,6 +293,8 @@ export function registerSignIn(api: Hono<AppEnv>) {
       return c.json({ error: 'That email and password do not match.' }, 401);
     }
     clearTries(email);
+    // Said only after the right password, so it tells nobody else whether the account exists (#414).
+    if (!getActiveUser(u.id)) return c.json({ error: 'This account is switched off. Ask your administrator.', error_ar: 'هذا الحساب موقوف. تواصلوا مع المسؤول.' }, 403);
     createSession(c, u.id, 'password');
     record({ actor: u.id, actorType: 'user', action: 'session.started', subject: u.id, summary: `${u.name} signed in.` });
     return c.json({ user: u, mustChangePassword: mustChangePassword(u.id) });

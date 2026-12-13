@@ -8,7 +8,8 @@ import { plainError } from '../errors.ts';
 import { Hono, type Context } from 'hono';
 import { config, DATA_CLASSES, classRank, APP_VERSION, type DataClass } from '../config.ts';
 import { all, get, run, now, getSetting, setSetting, hydrate } from '../db.ts';
-import { createSession, getUserById, upsertUser, requirePerm, type AppEnv } from '../auth.ts';
+import { createSession, getUserById, otherActiveAdmins, upsertUser, requirePerm, type AppEnv } from '../auth.ts';
+import { disablePerson, enablePerson, endAccess, endedWords, refuseActOn, removePerson } from './access.ts';
 import { hasPassword, isDemo, passwordProblem, setPassword, signInWays, switchPack, STARTER_PACK } from '../signin.ts';
 import { ROLE_INFO } from '../policy.ts';
 import { record, verifyChain } from '../ledger.ts';
@@ -24,10 +25,18 @@ import { registerRoutes } from './register.ts';
 import { incidentRoutes } from './incidents.ts';
 import { processingRoutes } from './processing.ts';
 
-class BadRequest extends Error {}
+class BadRequest extends Error {
+  constructor(
+    message: string,
+    public ar?: string,
+  ) {
+    super(message);
+  }
+}
 const str = (v: any, max = 200) => (typeof v === 'string' ? v.trim().slice(0, max) : '');
 const json = (c: Context) => c.req.json().catch(() => ({}));
-const fail = (c: Context, e: unknown) => c.json({ error: plainError(e, undefined, `${c.req.method} ${c.req.path}`) }, e instanceof BadRequest ? 400 : 500);
+const fail = (c: Context, e: unknown) =>
+  c.json({ error: plainError(e, undefined, `${c.req.method} ${c.req.path}`), ...(e instanceof BadRequest && e.ar ? { error_ar: e.ar } : {}) }, e instanceof BadRequest ? 400 : 500);
 const count = (sql: string, ...p: any[]) => {
   try {
     return (get<any>(sql, ...p)?.n as number) || 0;
@@ -91,6 +100,12 @@ const safeHost = (u: string) => {
   }
 };
 
+/** Who switched a person off, in both languages; null for the server's command line ("system"). */
+function disabledBy(at: string, by: string | null) {
+  const who = by && by !== 'system' ? getUserById(by) : undefined;
+  return { at, by: who?.name || null, by_ar: who?.name_ar || who?.name || null };
+}
+
 function userRow(u: any) {
   return {
     id: u.id,
@@ -106,6 +121,8 @@ function userRow(u: any) {
     source: u.source || 'local',
     linked: !!u.external_id,
     hasPassword: hasPassword(u.id),
+    // Switched off (#414): when, and by whom ("system" for the server's command line).
+    disabled: u.disabled_at ? disabledBy(u.disabled_at, u.disabled_by) : null,
     created_at: u.created_at,
     last_seen: u.last_seen,
     sessions: count('SELECT COUNT(*) AS n FROM sessions WHERE user_id = ? AND expires_at > ?', u.id, now()),
@@ -198,27 +215,65 @@ export function adminRoutes() {
     }
   });
 
-  // Remove a person who has left. Their past work stays in the ledger under their name.
+  // Who may switch off or remove a person (#414): not yourself, not an integration account, not someone
+  // cleared above you, a platform admin only by a platform admin, and never the last one who can sign in.
+  const mayEnd = (me: any, target: any, verb: 'remove' | 'switch off') => {
+    const off = verb === 'switch off';
+    if (target.id === me.id) throw new BadRequest(`You cannot ${verb} yourself.`, off ? 'لا يمكنكم إيقاف حسابكم.' : 'لا يمكنكم إزالة أنفسكم.');
+    if (target.roles.includes('service')) throw new BadRequest('Integration accounts are set in the installation pack.', 'حسابات التكامل تُضبط في حزمة التثبيت.');
+    const above = refuseActOn(me, target);
+    if (above) throw new BadRequest(above.error, above.error_ar);
+    if (target.roles.includes('admin')) {
+      if (!me.roles.includes('admin')) throw new BadRequest(`Only a platform admin can ${verb} a platform admin.`, off ? 'لا يوقف حسابَ مسؤول المنصة إلا مسؤولُ منصة.' : 'لا يزيل مسؤولَ المنصة إلا مسؤولُ منصة.');
+      if (!otherActiveAdmins(target.id)) throw new BadRequest('This is the last platform admin who can sign in.', 'هذا آخر مسؤول منصة يستطيع الدخول.');
+    }
+  };
+
+  // Remove a person who has left. Their past work stays in the ledger under their name. A person who signs in
+  // through single sign-on can be removed too: their identity then finds a removed person and is refused.
   r.delete('/users/:id', requirePerm('identity'), (c) => {
     const me = c.get('user');
     const target = getUserById(c.req.param('id'));
     if (!target) return c.json({ error: 'Not found.' }, 404);
     try {
-      if (target.id === me.id) throw new BadRequest('You cannot remove yourself.');
-      if (target.roles.includes('service')) throw new BadRequest('Integration accounts are set in the installation pack.');
-      if (target.roles.includes('admin')) {
-        if (!me.roles.includes('admin')) throw new BadRequest('Only a platform admin can remove a platform admin.');
-        if (!all<any>("SELECT id FROM users WHERE id != ? AND roles_json LIKE '%\"admin\"%'", target.id).length) throw new BadRequest('This is the last platform admin.');
-      }
+      mayEnd(me, target, 'remove');
       const src = get<any>('SELECT source FROM users WHERE id = ?', target.id)?.source;
-      if (src !== 'local') throw new BadRequest(src === 'oidc' ? 'This person comes from single sign-on. Remove them in your identity provider, then sign them out here.' : 'Sample people belong to the demonstration and cannot be removed.');
-      run('DELETE FROM sessions WHERE user_id = ?', target.id);
-      run('DELETE FROM api_tokens WHERE user_id = ?', target.id);
-      run('DELETE FROM user_secrets WHERE user_id = ?', target.id);
-      // The row stays so past work still shows a name; it can no longer sign in and its email is free again.
-      run("UPDATE users SET source = 'removed', email = NULL, roles_json = '[]', groups_json = '[]' WHERE id = ?", target.id);
-      record({ actor: me.id, actorType: 'user', action: 'identity.user.removed', subject: target.id, summary: `${me.name} removed ${target.name}. They can no longer sign in.` });
-      return c.json({ ok: true });
+      if (src !== 'local' && src !== 'oidc') throw new BadRequest('Sample people belong to the demonstration and cannot be removed.', 'الأشخاص النموذجيون جزء من العرض التجريبي ولا تمكن إزالتهم.');
+      const ended = removePerson(target, me);
+      return c.json({ ok: true, ended: endedWords(ended) });
+    } catch (e) {
+      return fail(c, e);
+    }
+  });
+
+  // Switch a person off, or on again (#414). Switched off, they keep their roles and past work and nothing lets them in.
+  r.post('/users/:id/disable', requirePerm('identity'), (c) => {
+    const me = c.get('user');
+    const row = get<any>("SELECT * FROM users WHERE id = ? AND source IS NOT 'removed'", c.req.param('id'));
+    if (!row) return c.json({ error: 'Not found.' }, 404);
+    const target = getUserById(row.id)!;
+    try {
+      if (row.disabled_at) throw new BadRequest(`${target.name} is already switched off.`, `حساب ${target.name_ar || target.name} موقوف أصلًا.`);
+      mayEnd(me, target, 'switch off');
+      const ended = disablePerson(target, me);
+      return c.json({ ok: true, ended: endedWords(ended), user: userRow(hydrate(get('SELECT * FROM users WHERE id = ?', target.id))) });
+    } catch (e) {
+      return fail(c, e);
+    }
+  });
+
+  r.post('/users/:id/enable', requirePerm('identity'), (c) => {
+    const me = c.get('user');
+    const row = get<any>("SELECT * FROM users WHERE id = ? AND source IS NOT 'removed'", c.req.param('id'));
+    if (!row) return c.json({ error: 'Not found.' }, 404);
+    const target = getUserById(row.id)!;
+    try {
+      if (!row.disabled_at) throw new BadRequest(`${target.name} is not switched off.`, `حساب ${target.name_ar || target.name} غير موقوف.`);
+      const above = refuseActOn(me, target);
+      if (above) throw new BadRequest(above.error, above.error_ar);
+      if (target.roles.includes('admin') && !me.roles.includes('admin')) throw new BadRequest('Only a platform admin can switch a platform admin on.', 'لا يعيد تشغيل حساب مسؤول المنصة إلا مسؤولُ منصة.');
+      enablePerson(target, me);
+      return c.json({ ok: true, user: userRow(hydrate(get('SELECT * FROM users WHERE id = ?', target.id))) });
     } catch (e) {
       return fail(c, e);
     }
@@ -240,7 +295,7 @@ export function adminRoutes() {
         if (adminChange && !me.roles.includes('admin')) throw new BadRequest('Only a platform admin can grant or remove the platform admin role.');
         if (target.roles.includes('admin') && !roles.includes('admin')) {
           if (target.id === me.id) throw new BadRequest('You cannot remove your own admin role. Ask another admin.');
-          if (!all<any>("SELECT id FROM users WHERE id != ? AND roles_json LIKE '%\"admin\"%'", target.id).length) throw new BadRequest('This is the last platform admin.');
+          if (!otherActiveAdmins(target.id)) throw new BadRequest('This is the last platform admin who can sign in.');
         }
       }
       let clearance = target.clearance;
@@ -272,10 +327,13 @@ export function adminRoutes() {
     const me = c.get('user');
     const target = getUserById(c.req.param('id'));
     if (!target) return c.json({ error: 'Not found.' }, 404);
-    const n = count('SELECT COUNT(*) AS n FROM sessions WHERE user_id = ?', target.id);
-    run('DELETE FROM sessions WHERE user_id = ?' + (target.id === me.id ? ' AND id != ?' : ''), ...(target.id === me.id ? [target.id, c.get('session') || ''] : [target.id]));
-    record({ actor: me.id, actorType: 'user', action: 'identity.user.signed_out', subject: target.id, summary: `${me.name} signed ${target.id === me.id ? 'out their other sessions' : `${target.name} out everywhere`} (${n} sessions).` });
-    return c.json({ ok: true, sessions: n });
+    const above = target.id === me.id ? null : refuseActOn(me, target);
+    if (above) return c.json(above, 403);
+    // Every way of being signed in ends here (#871): sessions, paired phones and their notifications, the Telegram link.
+    const ended = endAccess(target.id, { reach: 'signout', keepSession: target.id === me.id ? c.get('session') || '' : null });
+    const what = endedWords(ended);
+    record({ actor: me.id, actorType: 'user', action: 'identity.user.signed_out', subject: target.id, summary: `${me.name} signed ${target.id === me.id ? 'out their other sessions' : `${target.name} out everywhere`} (${what || 'nothing was open'}).`, data: { ended } });
+    return c.json({ ok: true, sessions: ended.sessions, ended: what });
   });
 
   // ---- branding ---------------------------------------------------------------
