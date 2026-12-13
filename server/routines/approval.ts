@@ -85,6 +85,42 @@ export function shownFields(step: Step, rec: RecordRow | null): { id: string; la
     .filter((x): x is { id: string; label: Bi; value: Bi } => !!x);
 }
 
+/**
+ * The fields a sign-off covers: those on its card and those its conditions read; where the card shows no
+ * field, the record's amounts (its money fields). When one of them changes afterwards, the sign-off is void
+ * (engine.ts voidSignoffs).
+ */
+export function boundFields(step: Step, rec: RecordRow | null): string[] {
+  if (!rec) return [];
+  const ent = entityFor(rec.module, rec.entity);
+  const ids = new Set<string>([...(step.show || []), ...(step.when || []).map((c) => c.field)]);
+  if (!step.show?.length) for (const f of ent?.fields || []) if (f.type === 'money') ids.add(f.id);
+  return [...ids].filter((id) => !!id && (!ent || !!getField(ent, id)));
+}
+
+/** The values of those fields as the approver sees them now, kept with the sign-off. */
+export function seenOf(step: Step, rec: RecordRow | null): Record<string, any> {
+  return Object.fromEntries(boundFields(step, rec).map((id) => [id, rec!.data[id] ?? null]));
+}
+
+const numeric = (v: any) => (typeof v === 'number' || (typeof v === 'string' && v.trim() !== '')) && Number.isFinite(Number(v));
+const same = (a: any, b: any) => JSON.stringify(a ?? null) === JSON.stringify(b ?? null) || (numeric(a) && numeric(b) && Number(a) === Number(b));
+
+/** Fields a sign-off covered whose value is no longer what the approver saw, each with its label and both values in words. */
+export function changedSince(seen: Record<string, any>, rec: RecordRow, only?: Set<string>): { id: string; label: Bi; from: Bi; to: Bi }[] {
+  const ent = entityFor(rec.module, rec.entity);
+  const out: { id: string; label: Bi; from: Bi; to: Bi }[] = [];
+  for (const id of Object.keys(seen)) {
+    if (only && !only.has(id)) continue;
+    if (same(seen[id], rec.data[id])) continue;
+    const f = ent ? getField(ent, id) : undefined;
+    const say = (v: any, l: 'en' | 'ar') => (v === null || v === undefined || v === '' ? '—' : formatValue(f, v, l, namer(l)) || String(v));
+    const label: Bi = f ? { en: f.label.en, ar: f.label.ar || f.label.en } : { en: id, ar: id };
+    out.push({ id, label, from: { en: say(seen[id], 'en'), ar: say(seen[id], 'ar') }, to: { en: say(rec.data[id], 'en'), ar: say(rec.data[id], 'ar') } });
+  }
+  return out;
+}
+
 export interface ApprovalView {
   runId: string;
   routineId: string;

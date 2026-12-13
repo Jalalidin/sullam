@@ -93,7 +93,10 @@ A department builds one in the step editor or describes it in a sentence, in Eng
 Steps include checks, field changes, notes, letters, waits, reminders, agent work, webhooks and
 **sign-offs**: one approver, everyone, or one after another, with a deadline and an escalation
 contact. Any step can run "only when" a condition holds (for example, over AED 5,000). Running
-cases stay on the version they started with.
+cases stay on the version they started with. A sign-off covers the figures its approver saw: the
+fields on the card and those its condition reads (the record's amounts when the card shows none).
+If one of them is changed afterwards by anyone but the workflow itself, the earlier sign-offs are
+void, the record and the Ledger say what changed and who changed it, and the sign-off starts again.
 
 ## Assistants (always on)
 
