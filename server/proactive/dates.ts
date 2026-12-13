@@ -3,8 +3,17 @@
 const TZ = 'Asia/Dubai';
 const DAY = 86_400_000;
 
-export const dubaiDate = (d: Date | string = new Date()) => new Intl.DateTimeFormat('en-CA', { timeZone: TZ, year: 'numeric', month: '2-digit', day: '2-digit' }).format(new Date(d));
-export const dubaiTime = (d: Date = new Date()) => new Intl.DateTimeFormat('en-GB', { timeZone: TZ, hour: '2-digit', minute: '2-digit', hour12: false }).format(d);
+// A formatter is costly to make and cheap to use, so each kind is made once (issue 393: a run made thousands).
+const formats = new Map<string, Intl.DateTimeFormat>();
+const fmt = (locale: string, o: Intl.DateTimeFormatOptions) => {
+  const key = locale + JSON.stringify(o);
+  let f = formats.get(key);
+  if (!f) formats.set(key, (f = new Intl.DateTimeFormat(locale, o)));
+  return f;
+};
+
+export const dubaiDate = (d: Date | string = new Date()) => fmt('en-CA', { timeZone: TZ, year: 'numeric', month: '2-digit', day: '2-digit' }).format(new Date(d));
+export const dubaiTime = (d: Date = new Date()) => fmt('en-GB', { timeZone: TZ, hour: '2-digit', minute: '2-digit', hour12: false }).format(d);
 
 const ms = (iso: string) => {
   const [y, m, d] = iso.slice(0, 10).split('-').map(Number);
@@ -27,8 +36,8 @@ export function weekStart(d: string) {
 }
 
 export function shortDate(d: string, lang: 'en' | 'ar') {
-  return new Intl.DateTimeFormat(lang === 'ar' ? 'ar-AE-u-nu-latn' : 'en-GB', { day: 'numeric', month: 'short', timeZone: 'UTC' }).format(new Date(ms(d)));
+  return fmt(lang === 'ar' ? 'ar-AE-u-nu-latn' : 'en-GB', { day: 'numeric', month: 'short', timeZone: 'UTC' }).format(new Date(ms(d)));
 }
 export function longDate(d: string, lang: 'en' | 'ar') {
-  return new Intl.DateTimeFormat(lang === 'ar' ? 'ar-AE-u-nu-latn' : 'en-GB', { day: 'numeric', month: 'long', year: 'numeric', timeZone: 'UTC' }).format(new Date(ms(d)));
+  return fmt(lang === 'ar' ? 'ar-AE-u-nu-latn' : 'en-GB', { day: 'numeric', month: 'long', year: 'numeric', timeZone: 'UTC' }).format(new Date(ms(d)));
 }
