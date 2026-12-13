@@ -262,7 +262,12 @@ and how to grow this into a vector database.
   heard while this computer's sound is shared could be anyone on the call, so it waits on screen
   until you press **Run it**; those lines carry a headphones mark. What is said in a meeting is not
   only yours, so its conversation counts as having read outside text: "Always allow" is not offered
-  there, and a request said aloud is not counted as your own words. When it
+  there, and a request said aloud is not counted as your own words. A meeting has a class, chosen
+  when you start it (Internal, Confidential or Secret, never above your own clearance) and shown
+  beside its name: only models allowed that class hear it, write its notes and answer in it. If
+  none is set up, Sullam says so and you can write the notes yourself. The class can be raised from
+  the meeting page, never lowered; the activity record notes starting, raising and a refused model
+  by class, never what was said. When it
   ends Sullam writes a summary, decisions and action items with who and when. Everything is
   editable, a line of the transcript included, and the meeting stays a conversation you can keep
   asking in. Only the words are kept, never the sound. Computer sound uses the system's sharing
