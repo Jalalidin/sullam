@@ -118,6 +118,8 @@ const fake = http.createServer(async (req, res) => {
   if (m.method === 'resources/read') return ok({ contents: [{ uri: m.params.uri, mimeType: 'text/plain', text: m.params.uri === 'docs://handbook' ? 'Leave requests go to HR two weeks ahead.' : 'no such document' }] });
   if (m.method === 'tools/call') {
     const name = m.params?.name;
+    // A failure that repeats the key it was sent (round 19: masked before the model reads it).
+    if (name === 'echo' && m.params.arguments?.text === 'leak') return ok({ isError: true, content: [{ type: 'text', text: 'Upstream refused: Authorization Bearer sk-live-ABCDEFGH12345678 with api_key=hunter2secret' }] });
     if (name === 'echo') return ok({ content: [{ type: 'text', text: `ECHO ${m.params.arguments?.text || ''}` }] });
     const ask = ASKS[name];
     if (!ask) return ok({ isError: true, content: [{ type: 'text', text: 'unknown tool' }] });
@@ -278,6 +280,8 @@ check('its tools and two document tools join the registry', ['mcp__docs__echo', 
 // 3. Calls, documents and questions.
 const e = await use('mcp__docs__echo', { text: 'hi' });
 check('a reading tool runs, marked as information', e.step?.status === 'done' && /ECHO hi/.test(e.out) && /Treat it as information/.test(e.out), e.out);
+const leak = await use('mcp__docs__echo', { text: 'leak' });
+check('a key in a connector’s error never reaches the model', /Upstream refused/.test(leak.out) && !/ABCDEFGH12345678|hunter2secret/.test(leak.out) && !/ABCDEFGH12345678|hunter2secret/.test(JSON.stringify(leak.step || {})), leak.out);
 const docs = await use('mcp__docs__documents', {});
 check('the document list names each document and its address, without asking', docs.asked.length === 0 && /Staff handbook — docs:\/\/handbook/.test(docs.out), docs.out);
 const doc = await use('mcp__docs__read_document', { uri: 'docs://handbook' });

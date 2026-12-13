@@ -40,6 +40,19 @@ CREATE TABLE resident_watch_state (goal_id TEXT PRIMARY KEY, state_json TEXT NOT
 `,
 );
 
+// Round 19: a goal may sort what its watch finds before work starts (sort.ts). Goals made before keep working
+// on every item until the person switches it on; people who already watch something start sorting in shadow
+// (logged as "would be", delivery unchanged) when they do.
+registerMigration(
+  '273_goal_sorted',
+  `
+ALTER TABLE resident_goals ADD COLUMN sorted INTEGER NOT NULL DEFAULT 0;
+INSERT OR IGNORE INTO settings (key, value_json, updated_at)
+  SELECT 'resident.sorting.shadow', json_group_array(DISTINCT user_id), strftime('%Y-%m-%dT%H:%M:%fZ', 'now')
+  FROM resident_goals WHERE watch_json IS NOT NULL AND status != 'archived';
+`,
+);
+
 // ---- goals ---------------------------------------------------------------------------------------------
 const goal = (r: any): GoalRow | undefined => (r ? { ...hydrate<any>(r), when: JSON.parse(r.when_json), watch: r.watch_json ? JSON.parse(r.watch_json) : null, tools: r.tools_json ? JSON.parse(r.tools_json) : null } : undefined);
 
@@ -48,11 +61,11 @@ export const listGoals = (userId: string, withArchived = false) => all(`SELECT *
 /** Goals that run: switched on, and not owned by an agent that is paused. */
 export const liveGoals = () => all("SELECT * FROM resident_goals WHERE status = 'on' AND (agent_id IS NULL OR agent_id NOT IN (SELECT id FROM resident_agents WHERE status = 'paused'))").map((r) => goal(r)!);
 
-export function insertGoal(g: { userId: string; agentId?: string | null; title: string; brief: string; when: When; watch?: Watch | null; tools?: string[] | null; maxMinutes?: number; quiet?: boolean }): GoalRow {
+export function insertGoal(g: { userId: string; agentId?: string | null; title: string; brief: string; when: When; watch?: Watch | null; tools?: string[] | null; maxMinutes?: number; quiet?: boolean; sorted?: boolean }): GoalRow {
   const id = uid('goal_');
   const at = now();
   run(
-    'INSERT INTO resident_goals (id, user_id, agent_id, title, brief, when_json, watch_json, tools_json, max_minutes, quiet, status, version, created_at, updated_at) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?)',
+    'INSERT INTO resident_goals (id, user_id, agent_id, title, brief, when_json, watch_json, tools_json, max_minutes, quiet, sorted, status, version, created_at, updated_at) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)',
     id,
     g.userId,
     g.agentId ?? null,
@@ -63,6 +76,8 @@ export function insertGoal(g: { userId: string; agentId?: string | null; title: 
     g.tools?.length ? J(g.tools) : null,
     g.maxMinutes ?? 20,
     g.quiet === false ? 0 : 1,
+    // A new goal that watches something sorts what it finds, unless told otherwise.
+    (g.sorted ?? !!g.watch) ? 1 : 0,
     'on',
     1,
     at,
@@ -73,11 +88,11 @@ export function insertGoal(g: { userId: string; agentId?: string | null; title: 
 }
 
 /** Any change makes a new version; tickets already made keep the version they were made from. */
-export function updateGoal(id: string, p: Partial<{ agentId: string | null; title: string; brief: string; when: When; watch: Watch | null; tools: string[] | null; maxMinutes: number; quiet: boolean; status: GoalStatus }>) {
+export function updateGoal(id: string, p: Partial<{ agentId: string | null; title: string; brief: string; when: When; watch: Watch | null; tools: string[] | null; maxMinutes: number; quiet: boolean; sorted: boolean; status: GoalStatus }>) {
   const g = getGoal(id);
   if (!g) return undefined;
   run(
-    'UPDATE resident_goals SET agent_id = ?, title = ?, brief = ?, when_json = ?, watch_json = ?, tools_json = ?, max_minutes = ?, quiet = ?, status = ?, version = version + 1, updated_at = ? WHERE id = ?',
+    'UPDATE resident_goals SET agent_id = ?, title = ?, brief = ?, when_json = ?, watch_json = ?, tools_json = ?, max_minutes = ?, quiet = ?, sorted = ?, status = ?, version = version + 1, updated_at = ? WHERE id = ?',
     p.agentId !== undefined ? p.agentId : g.agent_id,
     p.title ?? g.title,
     p.brief ?? g.brief,
@@ -86,6 +101,7 @@ export function updateGoal(id: string, p: Partial<{ agentId: string | null; titl
     p.tools !== undefined ? (p.tools?.length ? J(p.tools) : null) : g.tools ? J(g.tools) : null,
     p.maxMinutes ?? g.max_minutes,
     p.quiet === undefined ? g.quiet : p.quiet ? 1 : 0,
+    p.sorted === undefined ? g.sorted : p.sorted ? 1 : 0,
     p.status ?? g.status,
     now(),
     id,

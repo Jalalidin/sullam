@@ -14,6 +14,7 @@
 // Pattern matching here catches honest mistakes, not an attacker: the box is the control for a command in
 // it, the outside-text rule for planted instructions, and the person reading the exact command for one
 // outside it. The command's starting environment is built fresh, with no secrets in it.
+import { outsideHead } from '../agent/outside.ts';
 import { spawnSync } from 'node:child_process';
 import crypto from 'node:crypto';
 import fs from 'node:fs';
@@ -78,7 +79,7 @@ function program(words: string[]): { name: string; rest: string[] } {
   return { name: path.basename(words[i] || ''), rest: words.slice(i + 1) };
 }
 
-const REFUSED = new Set(['sudo', 'su', 'doas', 'passwd', 'security', 'tccutil', 'csrutil', 'spctl', 'dscl', 'chpass', 'systemsetup', 'nvram', 'kextload', 'kmutil', 'fdesetup', 'bless', 'pmset']);
+export const REFUSED = new Set(['sudo', 'su', 'doas', 'passwd', 'security', 'tccutil', 'csrutil', 'spctl', 'dscl', 'chpass', 'systemsetup', 'nvram', 'kextload', 'kmutil', 'fdesetup', 'bless', 'pmset']);
 /** Work only another app, a service or the network can do: never run in the box, and asked about outside it. */
 const NEEDS_OUTSIDE = new Set(['open', 'osascript', 'launchctl', 'defaults', 'shortcuts', 'automator', 'pbcopy', 'pbpaste', 'screencapture', 'say', 'afplay', 'curl', 'wget', 'ssh', 'scp', 'sftp', 'rsync', 'ftp', 'nc', 'ncat', 'telnet', 'softwareupdate', 'installer', 'kill', 'killall', 'pkill', 'diskutil', 'hdiutil', 'mount', 'umount', 'networksetup', 'scutil', 'mdutil', 'tmutil']);
 const NET_SUBCOMMANDS: Record<string, RegExp> = { git: /^(push|pull|fetch|clone|submodule|ls-remote|remote)$/, npm: /^(install|i|ci|add|update|upgrade|publish|login|exec|create|init)$/, npx: /./, pnpm: /^(install|i|add|update|up|dlx|create)$/, yarn: /^(install|add|upgrade|dlx|create)?$/, pip: /^(install|download)$/, pip3: /^(install|download)$/, brew: /./, gem: /^(install|update)$/, cargo: /^(install|add|update|fetch)$/, go: /^(get|install|mod)$/, uv: /^(pip|add|sync|tool|run)$/ };
@@ -285,7 +286,7 @@ async function startKeptCommand(p: Plan, ctx: ToolContext) {
     return { content: `It did not keep running: ${k.why}.\n${text}${hint}`, summary: `Ended: ${k.why}`, isError: true, data: { id: k.id, exit: k.exit } };
   }
   return {
-    content: `Started ${k.id}, ${portsLine(k)} · ${p.shown}. It keeps running until stopped (command_stop) or for 4 hours; the person sees it with Stop.\n${text}Read it again with command_check.`,
+    content: `Started ${k.id}, ${portsLine(k)} · ${p.shown}. It keeps running until stopped (command_stop) or for 4 hours; the person sees it with Stop.\n${outsideHead('the command’s output')}\n${text}Read it again with command_check.`,
     summary: `Started ${k.id}${k.ports.length ? ` on ${k.ports[0]}` : ''}`,
     data: { id: k.id, ports: k.ports, summary: { en: `Started a command that keeps running${k.ports.length ? ` on ${k.ports[0]}` : ''}`, ar: `بدأ أمرًا يبقى يعمل${k.ports.length ? ` على ${k.ports[0]}` : ''}` } },
   };
@@ -415,7 +416,7 @@ export function registerCommandTool() {
       const out = freshOutput(k);
       const body = out ? `--- new output ---\n${clip(out, LIMITS.outChars)}` : `(nothing new)${lastLines(k) ? `\n--- last lines ---\n${clip(lastLines(k), 2000)}` : ''}`;
       const page = args.path && k.status === 'running' ? `\n--- page ---\n${await fetchOwn(k, String(args.path))}` : '';
-      return { content: `${keptLine(k)}\n${body}${page}`, summary: k.status === 'running' ? `${k.id} running` : `${k.id} ended`, data: { command: keptView(k) } };
+      return { content: `${keptLine(k)}\n${outsideHead('the command’s output')}\n${body}${page}`, summary: k.status === 'running' ? `${k.id} running` : `${k.id} ended`, data: { command: keptView(k) } };
     },
   });
 

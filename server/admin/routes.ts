@@ -8,7 +8,7 @@ import { plainError } from '../errors.ts';
 import { Hono, type Context } from 'hono';
 import { config, DATA_CLASSES, APP_VERSION, type DataClass } from '../config.ts';
 import { all, get, run, now, getSetting, setSetting, hydrate } from '../db.ts';
-import { createSession, endSessions, getUserById, mayActOn, otherActiveAdmins, upsertUser, requirePerm, type AppEnv } from '../auth.ts';
+import { actStatus, createSession, endSessions, freshBody, getUserById, mayActOn, mustStillAct, otherActiveAdmins, upsertUser, requirePerm, type AppEnv } from '../auth.ts';
 import { disablePerson, enablePerson, endAccess, endedWords, pauseWorkflowsOf, refuseAndRecord, removePerson } from './access.ts';
 import { hasPassword, isDemo, passwordProblem, setPassword, signInWays, switchPack, STARTER_PACK } from '../signin.ts';
 import { can, ROLE_INFO, type User } from '../policy.ts';
@@ -37,9 +37,12 @@ class BadRequest extends Error {
 /** Refused because of who the person is: answered 403. */
 class Refused extends BadRequest {}
 const str = (v: any, max = 200) => (typeof v === 'string' ? v.trim().slice(0, max) : '');
-const json = (c: Context) => c.req.json().catch(() => ({}));
-const fail = (c: Context, e: unknown) =>
-  c.json({ error: plainError(e, undefined, `${c.req.method} ${c.req.path}`), ...(e instanceof BadRequest && e.ar ? { error_ar: e.ar } : {}) }, e instanceof Refused ? 403 : e instanceof BadRequest ? 400 : 500);
+/** The body, and then the person acting asked about again (freshBody): an edit acts on who they are now. */
+const json = freshBody;
+const fail = (c: Context, e: unknown) => {
+  const ar = (e as { ar?: string } | null)?.ar;
+  return c.json({ error: plainError(e, undefined, `${c.req.method} ${c.req.path}`), ...(ar ? { error_ar: ar } : {}) }, actStatus(e) ?? (e instanceof Refused ? 403 : e instanceof BadRequest ? 400 : 500));
+};
 const count = (sql: string, ...p: any[]) => {
   try {
     return (get<any>(sql, ...p)?.n as number) || 0;
@@ -232,17 +235,29 @@ export function adminRoutes() {
   // A new temporary password for someone who forgot theirs. It signs them out everywhere.
   r.post('/users/:id/password', requirePerm('identity'), async (c) => {
     const me = c.get('user');
-    const target = getUserById(c.req.param('id'));
-    if (!target) return c.json({ error: 'Not found.' }, 404);
-    try {
+    if (!getUserById(c.req.param('id'))) return c.json({ error: 'Not found.' }, 404);
+    /** The person as they are now, if this administrator may give them a new password. */
+    const mayReset = () => {
+      const target = getUserById(c.req.param('id'));
+      if (!target) throw new BadRequest('That person is not here any more.');
       if (target.roles.includes('service')) throw new BadRequest('Integration accounts do not sign in.');
       if (target.id === me.id) throw new BadRequest('Change your own password from your account menu.');
       mustActOn(me, target, 'set a new password for');
       if (target.roles.includes('admin') && !me.roles.includes('admin')) throw new BadRequest('Only a platform admin can reset a platform admin\'s password.');
+      return target;
+    };
+    try {
+      mayReset();
       const body = await json(c);
+      const target = mayReset();
       const bad = passwordProblem(body.password, target);
       if (bad) throw new BadRequest(bad);
-      await setPassword(target.id, body.password, me.id, true);
+      // Asked once more after the password is hashed, right before it is written: the administrator and the
+      // person may both have changed while it was.
+      await setPassword(target.id, body.password, me.id, true, () => {
+        mustStillAct(c);
+        mayReset();
+      });
       endSessions(target.id);
       record({ actor: me.id, actorType: 'user', action: 'identity.password.reset', subject: target.id, summary: `${me.name} set a temporary password for ${target.name}.` });
       notify(target.id, { kind: 'info', title: 'Your password was reset', body: `${me.name} set a temporary password. Choose your own when you next sign in.`, href: '#/' });
@@ -317,12 +332,18 @@ export function adminRoutes() {
 
   r.patch('/users/:id', requirePerm('identity'), async (c) => {
     const me = c.get('user');
-    const target = getUserById(c.req.param('id'));
-    if (!target) return c.json({ error: 'Not found.' }, 404);
+    const first = getUserById(c.req.param('id'));
+    if (!first) return c.json({ error: 'Not found.' }, 404);
     try {
       // The person's clearance as it is now, not only the one asked for: lowering someone cleared higher is acting on them too.
-      mustActOn(me, target, 'change the access of');
+      mustActOn(me, first, 'change the access of');
       const body = await json(c);
+      // Read again once the body is here: what is decided, written and recorded is the person as they are now,
+      // not as they were when the request began (another administrator may have changed them meanwhile).
+      // Nothing below waits, so nothing changes them between this read and the write.
+      const target = getUserById(c.req.param('id'));
+      if (!target) return c.json({ error: 'Not found.' }, 404);
+      mustActOn(me, target, 'change the access of');
       let roles = target.roles;
       if (body.roles !== undefined) {
         if (!Array.isArray(body.roles)) throw new BadRequest('Roles must be a list.');
@@ -345,7 +366,9 @@ export function adminRoutes() {
       const rolesChanged = roles.join(',') !== target.roles.join(',');
       if (rolesChanged || clearance !== target.clearance) keepTopAdmin(target, { roles, clearance });
       if (!rolesChanged && clearance === target.clearance) return c.json({ user: userRow(hydrate(get('SELECT * FROM users WHERE id = ?', target.id))) });
-      run('UPDATE users SET roles_json = ?, clearance = ? WHERE id = ?', JSON.stringify(roles), clearance, target.id);
+      // Only what the request changes is written.
+      if (rolesChanged) run('UPDATE users SET roles_json = ? WHERE id = ?', JSON.stringify(roles), target.id);
+      if (clearance !== target.clearance) run('UPDATE users SET clearance = ? WHERE id = ?', clearance, target.id);
       // Less access takes back the "Always allow" choices given with more (#434): the person is asked again.
       const grants = narrowed(target, { roles, clearance }) ? clearGrants(target.id) : 0;
       // A workflow acts under its publisher's authority: once that right is gone, theirs pause until a desk owner publishes them again.
@@ -418,7 +441,12 @@ export function adminRoutes() {
 
   r.post('/emergency', requirePerm('emergency'), async (c) => {
     const me = c.get('user');
-    const body = await json(c);
+    let body: any;
+    try {
+      body = await json(c);
+    } catch (e) {
+      return fail(c, e);
+    }
     const active = !!body.active;
     const reason = str(body.reason, 300);
     if (active && !reason) return c.json({ error: 'Say why, in a few words. Everyone will see it.' }, 400);
@@ -448,7 +476,12 @@ export function adminRoutes() {
   // ---- reset demo ----------------------------------------------------------------
   r.post('/reset', requirePerm('admin'), async (c) => {
     const me = c.get('user');
-    const body = await json(c);
+    let body: any;
+    try {
+      body = await json(c);
+    } catch (e) {
+      return fail(c, e);
+    }
     // Only a demonstration can be wiped from the screen. A working installation is restored from a backup instead.
     if (!isDemo()) return c.json({ error: 'Reset is only for a demonstration installation.' }, 403);
     if (body.confirm !== 'RESET') return c.json({ error: 'Type RESET to confirm.' }, 400);

@@ -20,12 +20,14 @@ process.env.SULLAM_MAX_JOBS_PER_PERSON = '0';
 const TOKEN = '123456789:AAHfake-token-for-tests-only-0123456789';
 const sent: any[] = [];
 const edits: any[] = [];
+let hits = 0; // every request the stand-in receives
 let updates: any[] = [];
 let updateId = 100;
 const tg = http.createServer((req, res) => {
   let raw = '';
   req.on('data', (c) => (raw += c));
   req.on('end', () => {
+    hits++;
     const m = req.url!.match(/^\/bot([^/]+)\/(\w+)$/);
     const body = raw ? JSON.parse(raw) : {};
     const reply = (result: any, ok = true, status = 200) => {
@@ -268,6 +270,9 @@ for (const cls of ['confidential', 'secret'] as Cls[]) {
   const open = await until(() => sent.slice(before).find((s) => /open-words-71/.test(s.text || '')), 'the Internal answer').catch(() => null);
   check('an Internal answer reaches Telegram in full', !!open);
   const thread = phoneThreadId(ME)!;
+  // A person goes on in their own conversation only at classes their clearance covers, so for a Secret
+  // answer they are cleared to Secret (and back afterwards).
+  run("UPDATE users SET clearance = 'secret' WHERE id = ?", ME);
   A.raiseThreadClass(thread, 'secret');
   const before2 = sent.length;
   const editsBefore = edits.length;
@@ -278,6 +283,7 @@ for (const cls of ['confidential', 'secret'] as Cls[]) {
   check('a Secret answer reaches Telegram only as where it is; the words stay in the conversation', !!kept && !/KESTREL/.test(all2), all2);
   const job = get<{ final_text: string }>("SELECT final_text FROM jobs WHERE thread_id = ? ORDER BY created_at DESC LIMIT 1", thread);
   check('and the conversation in Sullam has the answer', /KESTREL-secret-answer/.test(job?.final_text || ''), job);
+  run("UPDATE users SET clearance = 'confidential' WHERE id = ?", ME);
 }
 
 // 7. Each send is written down with its class, and whether its words went or stayed; never the words.
@@ -285,6 +291,55 @@ for (const cls of ['confidential', 'secret'] as Cls[]) {
   const lines = all<{ action: string; summary: string; data_json: string }>("SELECT action, summary, data_json FROM ledger WHERE action IN ('telegram.sent','telegram.kept')");
   check('what went to Telegram is in the activity record, with its class', lines.some((l) => l.action === 'telegram.sent' && /\(Internal\)/.test(l.summary)) && lines.some((l) => l.action === 'telegram.kept' && /\(Secret\)/.test(l.summary)), lines.slice(0, 4));
   check('and the record never holds the words', !lines.some((l) => /KESTREL/.test(`${l.summary} ${l.data_json}`)));
+}
+
+// 8. The organisation's rule for chat apps, set by an administrator on Settings → Reaching you. Up to
+// Confidential, a Confidential notice's words go to Telegram and a Secret one's still do not; the lock screen
+// and the Mac's banner keep their own limit. Off, no bot is connected or listened to, nothing at all is sent,
+// and the person reads why. Each change is in the activity record.
+{
+  const ADMIN = 'u_aisha'; // the platform administrator
+  const apps = (who: string, value: string) => raw(who, 'PUT', '/api/resident/reach/chat-apps', { value });
+  const state = async () => (await raw(ME, 'GET', '/api/resident/reach/state')).body;
+  const s0 = await state();
+  check('the rule for chat apps is Internal unless an administrator changes it, and the person reads it', s0?.chatApps?.value === 'internal' && s0.chatApps.mayChange === false, s0?.chatApps);
+  const refused = await apps(ME, 'off');
+  check('only an administrator can change it', refused.status === 403 && (await state()).chatApps.value === 'internal', refused.status);
+
+  check('an administrator sets it up to Confidential', (await apps(ADMIN, 'confidential')).status === 200 && (await state()).chatApps.value === 'confidential');
+  const conf = fixture('confidential');
+  const sec = fixture('secret');
+  fresh();
+  const report = (f: ReturnType<typeof fixture>, cls: Cls) => one(() => notify(`user:${ME}`, { kind: 'job.done', title: `Done: ${word(cls, 'wider')}`, body: `The minute says ${word(cls, 'wider')}`, href: `#/chat/${f.thread}`, push: true, data: { jobId: f.job } })[0]);
+  const cRow = await report(conf, 'confidential');
+  const sRow = await report(sec, 'secret');
+  await settle();
+  const cw = outsideWords(cRow);
+  const sw = outsideWords(sRow);
+  check('up to Confidential: a Confidential report reaches Telegram in full', /KESTREL-confidential-wider/.test(cw.telegram), cw.telegram);
+  check('a Secret one still reaches it only as a fixed line', !!sw.telegram && !/KESTREL/.test(sw.telegram) && OPEN.test(sw.telegram), sw.telegram);
+  check("the lock screen and the Mac's banner keep their own limit", !/KESTREL/.test(cw.phone) && !/KESTREL/.test(cw.banner), { phone: cw.phone, banner: cw.banner });
+
+  check('an administrator turns chat apps off', (await apps(ADMIN, 'off')).status === 200);
+  await sleep(600); // a call to Telegram already under way ends
+  const s1 = await state();
+  check('off: the person reads why on Settings → Reaching you, in the language the page is in', /turned off|متوقفة/.test(s1.channels.telegramBlocked || '') && s1.channels.telegramWhy === 'off', s1.channels);
+  check('and the bot connected before is no longer listened to', s1.channels.telegram?.listening === false, s1.channels.telegram);
+  const hitsOff = hits;
+  const conn = await raw(ME, 'POST', '/api/resident/reach/telegram', { token: TOKEN });
+  check('connecting a bot is refused, with the reason', conn.status === 403 && /turned off|متوقفة/.test(conn.body?.error || ''), conn);
+  fresh();
+  const internal = fixture('internal');
+  notify(`user:${ME}`, { kind: 'job.done', title: `Done: ${word('internal', 'off')}`, body: 'Nothing should go', href: `#/chat/${internal.thread}`, push: true, data: { jobId: internal.job } });
+  await sleep(800);
+  check('and nothing at all reaches Telegram: no message, no listening, no check of the token', hits === hitsOff, { before: hitsOff, after: hits });
+
+  check('turned on again, it is Internal', (await apps(ADMIN, 'internal')).status === 200 && (await state()).chatApps.value === 'internal');
+  let back = false;
+  for (let i = 0; i < 100 && !back; i++) back = !!(await state()).channels.telegram?.listening || (await sleep(50), false);
+  check('and the bot connected before is listened to again', back);
+  const lines = all<{ summary: string; data_json: string }>("SELECT summary, data_json FROM ledger WHERE action = 'admin.chat_apps' ORDER BY rowid");
+  check('each change is in the activity record, with who made it', lines.length === 3 && lines.every((l) => /set chat apps \(Telegram\) for everyone/.test(l.summary)) && /"now":"off"/.test(lines[1].data_json), lines);
 }
 
 tg.close();

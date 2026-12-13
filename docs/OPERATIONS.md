@@ -16,7 +16,8 @@ show the size of each change, not a capacity promise. Each fix has an end-to-end
 | PDFs | Embedded images larger than 40 megapixels are skipped | `server/kb/ingest.ts` |
 | Live updates | Topics a person may not see are dropped (unknown topics fail closed), at most 16 topics per connection, and a connection that falls 500 events behind is told to reload instead of growing the server's memory | `server/events.ts`, `server/app.ts` |
 | Model addresses | Cloud metadata and link-local addresses are never called, by anyone, unless listed in `SULLAM_EGRESS_ALLOW` (`egressAllow` in the config file). Personal model accounts must use https and a public address, including after DNS lookup; `SULLAM_PERSONAL_HOSTS` (`personalHosts`) adds exceptions | `server/integrations/egress.ts`, `server/providers/routes.ts` |
-| Request sizes | Search results are limited to 1–50, personal preferences to 100 keys and 32 KB | `server/app.ts` |
+| Chat apps | A chat app (Telegram) is an outside destination. An administrator sets, on Settings → Reaching you, whether people may use one and the highest class whose words it may carry: off, up to Internal (the default) or up to Confidential; Secret work's words never go there. Above that limit, and with a person's "Hide details" on, it gets a fixed line. Off, no bot is connected or listened to and nothing is sent; with `SULLAM_EGRESS=local-only` the same. Each message sent and each change of the rule is in the activity record | `server/resident/outside.ts`, `server/resident/telegram.ts` |
+| Request sizes | A request's bytes are counted as they arrive and it is refused as soon as they pass its route's limit, whatever it says its type is: JSON at most 2 MB on every route; a form with files only on the routes that take files, each with room for what it accepts (25 MB for a file in the message box or the Library, 60 MB for a review's documents, 4 MB for a zip of skills, and so on), never more than `SULLAM_MAX_UPLOAD_MB`. Search results are limited to 1–50, personal preferences to 100 keys and 32 KB | `server/app.ts` |
 | Fair use | One person can have at most `SULLAM_MAX_JOBS_PER_PERSON` (default 3) jobs working at once. Routines and jobs waiting for someone's answer do not count. The next request gets a polite "you already have 3 jobs working" | `server/agent/harness.ts` |
 | Shared models | At most `SULLAM_MAX_MODEL_CALLS` (default 8) model requests run at once; the rest wait in line. A call that fails before writing anything because the model was busy, overloaded or dropped the connection is tried again twice (after 1.5 s and 5 s), with a "The model was busy" step in the job | `server/agent/harness.ts` |
 | Waiting jobs | A job waiting for an approval or an answer is stopped after `SULLAM_WAIT_DAYS` (default 14) days and the person is told, so its working state does not stay in memory for good | `server/agent/harness.ts` |
@@ -69,6 +70,16 @@ sent, what it would have sent without the saver, and what the vendor reported as
 - **Stopping.** On `SIGTERM` or `SIGINT` Sullam stops taking requests, closes open connections,
   stops routines, watches and helper processes, stops local agents (waiting up to two seconds),
   then closes the database.
+- **One Sullam per data folder.** Two Sullams on one data folder would run every schedule twice and
+  split the activity record, after which no later backup can be restored. So a second one started on a
+  folder in use stops within seconds, before it opens anything, with exit code 73 and a message naming
+  the process that holds the folder; one that is still stopping gets five seconds to let go. The hold
+  is the operating system's lock on `sullam.lock` in the data folder (`sullam.lock.json` says who holds
+  it), so a crash leaves nothing to clear; do not delete `sullam.lock` while Sullam runs. Keep the data
+  folder on a local disk or volume: a network file system that does not pass file locks on cannot keep
+  two apart. `npm run admin` is not held back (see [Getting back in](#getting-back-in)). When updating,
+  stop the old Sullam before the new one starts: Compose and systemd do; on Kubernetes use the
+  `Recreate` strategy, since a rolling update starts the new pod first.
 - **Memory.** Plan about 300 MB for the server, plus about 1.5 GB for the speech helper when
   built-in speech-to-text is on. Text recognition uses one worker thread.
 - **ffmpeg.** Built-in speech-to-text needs ffmpeg (`SULLAM_FFMPEG` if it is not on the path). The
