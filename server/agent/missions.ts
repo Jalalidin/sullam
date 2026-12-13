@@ -4,7 +4,8 @@
 //
 //   sites      the only sites the browser may act on (reading stays open)
 //   may        which kinds of outside step the second check may allow in the person's place (send, upload,
-//              grant); a kind left out goes to the person
+//              grant); a kind left out goes to the person. Paying, signing in, deleting, giving someone access
+//              and approving or merging are the person's own whatever the terms say (server/agent/words.ts).
 //   perDay     the most steps that send in one day, counted here, not by the model
 //   doneWhen   what "finished" means, for the check that judges a claim of being finished
 //
@@ -129,7 +130,9 @@ export function siteAllowed(t: MissionTerms, host: string) {
   return !!h && t.sites.some((s) => h === s || h.endsWith(`.${s}`));
 }
 
-const KIND_WORDS: Record<MayKind, string> = { send: 'send or submit (forms, applications, messages)', upload: 'upload a file', grant: 'grant access or accept terms' };
+const KIND_WORDS: Record<MayKind, string> = { send: 'send or submit (forms, applications, messages)', upload: 'upload a file', grant: 'accept terms or let an app into an account' };
+/** What no terms let the second check allow (server/agent/words.ts, server/browser/tools.ts CHECKABLE). */
+const PERSON_OWN = 'Always the person’s own: pay, sign in, delete, give someone access, approve or merge';
 /** The terms in plain lines, for the model, the second check and the person. */
 export function termsLines(t: MissionTerms): string[] {
   return [
@@ -137,6 +140,7 @@ export function termsLines(t: MissionTerms): string[] {
     t.sites.length ? `Acts only on: ${t.sites.join(', ')} (reading other pages is fine)` : 'Acts on: any site the person’s request calls for',
     t.may.length ? `The second check may allow: ${t.may.map((k) => KIND_WORDS[k]).join('; ')}` : 'The second check may allow nothing outside: every step that sends, uploads or accepts is left to the person',
     t.perDay ? `At most ${t.perDay} step${t.perDay === 1 ? '' : 's'} that send${t.perDay === 1 ? 's' : ''} a day` : 'No daily limit beyond the work itself',
+    PERSON_OWN,
   ];
 }
 

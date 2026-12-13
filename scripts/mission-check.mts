@@ -13,7 +13,7 @@ const { check, as, raw, chat, script, reviewer, reviews, until, sent, instructio
 const { registerTool } = await import('../server/agent/tools.ts');
 const { config } = await import('../server/config.ts');
 const { getAdapter, registerAdapter } = await import('../server/providers/store.ts');
-const { readTerms, siteAllowed, siteOf } = await import('../server/agent/missions.ts');
+const { readTerms, siteAllowed, siteOf, termsLines } = await import('../server/agent/missions.ts');
 const L = await import('../server/resident/long-store.ts');
 const R = await import('../server/resident/store.ts');
 const A = await import('../server/agent/store.ts');
@@ -81,6 +81,8 @@ const stop = (id: string) => raw(ME, 'POST', `/api/resident/long/${id}/stop`);
 {
   const t = readTerms({ done_when: ['Three applications sent', ''], sites: ['https://www.Jobs.Example/apply?x=1', 'not a site', 'careers.example.org'], may: ['send', 'delete', 'UPLOAD'], per_day: 500 });
   check('terms keep sites as hosts, drop what is not one, keep only the kinds the second check may allow, and cap the daily limit', JSON.stringify(t.sites) === JSON.stringify(['jobs.example', 'careers.example.org']) && JSON.stringify(t.may) === JSON.stringify(['send', 'upload']) && t.perDay === 50 && t.doneWhen.length === 1, t);
+  const lines = termsLines(readTerms({ may: ['send', 'upload', 'grant', 'access', 'approve'] })).join('\n');
+  check('the terms say what stays the person’s own whatever they allow: paying, signing in, deleting, giving someone access, approving or merging', /always the person’s own: pay, sign in, delete, give someone access, approve or merge/i.test(lines) && !/may allow:.*(give someone access|approve or merge)/.test(lines), lines);
   const none = readTerms({});
   check('terms the model left out narrow everything: nothing the second check may allow, no daily limit to lean on', none.may.length === 0 && none.sites.length === 0 && none.perDay === null, none);
   check('a sub-domain of a listed site counts; another site does not', siteAllowed(t, 'apply.jobs.example') && siteAllowed(t, 'www.jobs.example') && !siteAllowed(t, 'jobs.example.evil.test') && !siteAllowed(t, 'other.example') && siteOf('localhost') === null);
