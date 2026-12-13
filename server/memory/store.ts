@@ -13,6 +13,7 @@
 import crypto from 'node:crypto';
 import { registerMigration, all, get, run, uid, now, getSetting, setSetting } from '../db.ts';
 import { byMeaningOn, rankByMeaning, type MemoryHint } from './meaning.ts';
+import { plainForPrompt } from '../agent/text.ts';
 
 registerMigration(
   '130_memory',
@@ -537,15 +538,16 @@ export function memoryBlock(userId: string, request?: string, agent?: { id: stri
     for (const m of list.slice(0, max)) {
       if (room < m.text.length) break;
       room -= m.text.length + 3;
-      out.push(handles ? `- [${handleOf(m.id)}] ${m.text}` : `- ${m.text}`);
+      out.push(handles ? `- [${handleOf(m.id)}] ${plainForPrompt(m.text)}` : `- ${plainForPrompt(m.text)}`);
       read.push(m.id);
     }
     return out;
   };
-  if (sharedBrief) lines.push('About this team:', sharedBrief.slice(0, 1200), '');
+  // Stored text is written in as plain text (plainForPrompt): none of it can close this section early.
+  if (sharedBrief) lines.push('About this team:', plainForPrompt(sharedBrief.slice(0, 1200)), '');
   const s = take(forRequest(shared, 15, room, request, hint), 15, false);
   if (s.length) lines.push('Shared notes (for everyone here):', ...s, '');
-  if (brief) lines.push('About the person, in their own words:', brief.slice(0, 1500), '');
+  if (brief) lines.push('About the person, in their own words:', plainForPrompt(brief.slice(0, 1500)), '');
   const p = take(forRequest(mine, LIMITS.blockNotes, room, request, hint), LIMITS.blockNotes);
   if (p.length) lines.push('Notes from earlier conversations with this person:', ...p, '');
   let handled = p.length > 0;
@@ -554,7 +556,7 @@ export function memoryBlock(userId: string, request?: string, agent?: { id: stri
   if (agent) {
     room = LIMITS.agentBlockChars;
     const own = take(forRequest(listAgentNotes(userId, agent.id), LIMITS.agentBlockNotes, room, request, hint), LIMITS.agentBlockNotes);
-    if (own.length) lines.push(`Your own notes as ${agent.name.replace(/[<>]/g, '')} (what you learned doing your job; no other agent reads them):`, ...own, '');
+    if (own.length) lines.push(`Your own notes as ${plainForPrompt(agent.name).replace(/[<>]/g, '')} (what you learned doing your job; no other agent reads them):`, ...own, '');
     handled ||= own.length > 0;
   }
   markUsed(read);

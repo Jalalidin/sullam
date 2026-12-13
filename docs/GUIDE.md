@@ -190,8 +190,10 @@ rail). It is small on purpose: one sentence per note, read at the start of every
   conversation reads ("We close the books on the 25th"). Personal notes are never visible to
   anyone else.
 - **Limits.** Passwords, keys and card numbers are refused. The Ledger records that a note was
-  saved, changed or removed, never what it says. Memory can be paused; paused memory is neither
-  read nor written. With a connected model the review is written by that model and every proposed
+  saved, changed or removed, never what it says. Notes, briefs, an agent's name, instructions and
+  journal, and a desk's rules reach the model as plain text: anything in them that reads as a tag or
+  as a role ("system:") is written so it cannot start or end a part of Sullam's instructions. Memory
+  can be paused; paused memory is neither read nor written. With a connected model the review is written by that model and every proposed
   note must quote the conversation; offline, a built-in reviewer does the same job by comparison.
 
 Memory is separate from **lessons**: a lesson changes how a desk decides and needs testing and two
@@ -269,8 +271,8 @@ and how to grow this into a vector database.
   when you start it (Internal, Confidential or Secret, never above your own clearance) and shown
   beside its name: only models allowed that class hear it, write its notes and answer in it. If
   none is set up, Sullam says so and you can write the notes yourself. The class can be raised from
-  the meeting page, never lowered; the activity record notes starting, raising and a refused model
-  by class, never what was said. When it
+  the meeting page, never lowered; the activity record notes starting, raising, the notes being
+  written and a refused model by class and by where the model runs, never what was said. When it
   ends Sullam writes a summary, decisions and action items with who and when. Everything is
   editable, a line of the transcript included, and the meeting stays a conversation you can keep
   asking in. Only the words are kept, never the sound. Computer sound uses the system's sharing
@@ -478,7 +480,10 @@ same permission, data-class and approval checks.
 ## Security model
 
 - Roles and clearances decide what each person sees. The agent never sees more than the person it
-  works for.
+  works for. When an administrator lowers someone's clearance, their own conversations, meetings,
+  work and made files above it close to them too: listed by class alone ("A Secret conversation"),
+  not found by search, not opened, continued or copied. An administrator cleared to it can still
+  read it.
 - Each piece of work has a data class, and only models approved for it are used. Sullam raises it
   by itself when it sees personal data: an Emirates ID, Saudi ID or iqama, passport, IBAN or card
   number (each only with its check digit right), a list of many people's contacts in what you send,
