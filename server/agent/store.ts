@@ -3,6 +3,8 @@
 // SQLite so an auditor can read it without the app.
 import { reduceToOutline } from './transcript.ts';
 import { registerMigration, all, get, run, tx, uid, now, J, hydrate } from '../db.ts';
+import { classRank, DATA_CLASSES, type DataClass } from '../config.ts';
+import { highestClass } from './clearance.ts';
 import type { Citation } from './tools.ts';
 import { stripToolMarkup } from '../providers/clean.ts';
 import type { Draft, DraftEdits } from '../drafts.ts';
@@ -783,8 +785,40 @@ export function saveFold(threadId: string, fromSeq: number, last: { id: string; 
  * The most sensitive information any request in this conversation touched, and the class its imported
  * text was given (a conversation brought in from another assistant has no work of its own to say it).
  */
-export const threadDataClasses = (threadId: string) =>
-  all<{ data_class: string }>('SELECT DISTINCT data_class FROM jobs WHERE thread_id = ? UNION SELECT data_class FROM threads WHERE id = ? AND data_class IS NOT NULL', threadId, threadId).map((r) => r.data_class);
+export const threadDataClasses = (threadId: string): string[] => [...classesOf(threadId, 0)];
+/**
+ * Every class a conversation holds: its own work's, the class it was given (an import, or a report posted
+ * into it: raiseThreadClass), the work behind answers it copied (a branch keeps its parent's answers), and,
+ * for a conversation that reads another as background (a side chat), that conversation's too.
+ */
+function classesOf(threadId: string, depth: number): Set<string> {
+  const out = new Set(
+    all<{ data_class: string }>(
+      `SELECT DISTINCT data_class FROM jobs WHERE thread_id = ?
+       UNION SELECT data_class FROM threads WHERE id = ? AND data_class IS NOT NULL
+       UNION SELECT DISTINCT j.data_class FROM messages m JOIN jobs j ON j.id = m.job_id WHERE m.thread_id = ?`,
+      threadId,
+      threadId,
+      threadId,
+    ).map((r) => r.data_class),
+  );
+  const t = depth < 4 ? get<{ parent_id: string | null; branch_seq: number | null }>('SELECT parent_id, branch_seq FROM threads WHERE id = ?', threadId) : undefined;
+  if (t?.parent_id && t.branch_seq == null) for (const c of classesOf(t.parent_id, depth + 1)) out.add(c);
+  return out;
+}
+/**
+ * A conversation's class: the highest its work reached (never below Internal, as a piece of work starts).
+ * Everything made from the conversation inherits it: the next message, a file, a note, a hand-over.
+ */
+export function threadClass(threadId: string | null | undefined): DataClass {
+  return threadId ? highestClass(threadDataClasses(threadId)) : 'internal';
+}
+/** Keeps a conversation at no lower than `c`: something of that class was put into it (a report, a meeting's class). */
+export function raiseThreadClass(threadId: string, c: DataClass | string | null | undefined) {
+  if (!c || !DATA_CLASSES.includes(c as DataClass)) return;
+  const now0 = get<{ data_class: string | null }>('SELECT data_class FROM threads WHERE id = ?', threadId);
+  if (now0 && (!now0.data_class || classRank(c) > classRank(now0.data_class))) run('UPDATE threads SET data_class = ? WHERE id = ?', c, threadId);
+}
 
 // ---- finding earlier conversations by what was said -----------------------------------------
 export interface ChatHit {
