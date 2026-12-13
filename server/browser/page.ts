@@ -260,6 +260,7 @@ const describe = (it: Item) => {
   if (it.secret) bits.push('(Sullam never types here)');
   if (it.file) bits.push(canUpload() ? '(a file goes here: browser_upload)' : '(Sullam does not upload files)');
   if (it.disabled) bits.push('(not available)');
+  if (it.submits) bits.push(`(sends its form${it.submits.fields.length ? `, with a ${it.submits.fields.join(', ')} field` : ''}${it.submits.to ? `, to ${it.submits.to}` : ''})`);
   if (it.frame) bits.push(`(in the frame “${it.frame}”)`);
   return bits.filter(Boolean).join(' ');
 };
