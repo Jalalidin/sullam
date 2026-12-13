@@ -200,7 +200,9 @@ export function registerAgentTools() {
       if (handed >= HANDED_PER_JOB) return { content: `You have handed over ${HANDED_PER_JOB} requests in this piece of work, which is the limit.`, isError: true };
       // What this conversation read from outside goes with the request: the other agent's work is held as this one is.
       const outside = outsideSources(ctx.threadId, ctx.jobId);
-      const r = submit({ userId: ctx.user.id, source: 'manual', why: `Handed over by ${me.name}`, dataClass: jobDataClass(ctx), brief: request, title: clip(args?.title, 120) || request.slice(0, 80), agentId: to.id, from: ctx.threadId ? { threadId: ctx.threadId, agent: me.name } : undefined, outside });
+      // Never wider than the work that hands it over, as with an agent it makes.
+      const within = ((ctx.jobId ? (A.getJob(ctx.jobId)?.mandate as any)?.tools : null) as string[] | null) || null;
+      const r = submit({ userId: ctx.user.id, source: 'manual', within, why: `Handed over by ${me.name}`, dataClass: jobDataClass(ctx), brief: request, title: clip(args?.title, 120) || request.slice(0, 80), agentId: to.id, from: ctx.threadId ? { threadId: ctx.threadId, agent: me.name } : undefined, outside });
       if ('skipped' in r) return { content: `${to.name} could not take it: ${r.skipped.en}.`, isError: true };
       return { content: `Handed to ${to.name}. Its report will arrive in this conversation when it is done. Tell the person in one line and do not do the same work yourself.`, summary: `${to.name}: ${r.ticket.title}`, data: { ticketId: r.ticket.id, agentId: to.id } };
     },
