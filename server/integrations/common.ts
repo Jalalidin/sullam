@@ -116,7 +116,19 @@ export function originOk(origin: string | undefined | null, requestUrl: string) 
   }
 }
 
-export class HandoffError extends Error {}
+export class HandoffError extends Error {
+  constructor(
+    message: string,
+    /** For the caller's program: the limit and what was received, say. */
+    public data?: Record<string, unknown>,
+  ) {
+    super(message);
+  }
+}
+
+/** The most an outside agent's request may hold, in characters (#821). More is refused, never cut. */
+export const PROMPT_LIMIT = 8000;
+const n = (x: number) => x.toLocaleString('en');
 
 /**
  * A failure inside Sullam, as opposed to a sentence written for the caller ("you already have 3 jobs working",
@@ -218,6 +230,11 @@ export async function handOff(input: {
   if (emergencyOn()) throw new HandoffError('Emergency stop is on in Sullam. No new agent work can start.');
   const prompt = (input.prompt || '').trim();
   if (!prompt) throw new HandoffError('Say what you need: the prompt is empty.');
+  if (prompt.length > PROMPT_LIMIT)
+    throw new HandoffError(`The request is ${n(prompt.length)} characters long; Sullam takes at most ${n(PROMPT_LIMIT)}, so nothing was started. Send a shorter request, or split it.`, {
+      limit: PROMPT_LIMIT,
+      received: prompt.length,
+    });
   const deskId = input.deskId || null;
   if (deskId && !packDesks().some((d) => d.id === deskId)) throw new HandoffError(`Unknown desk "${deskId}". Known desks: ${packDesks().map((d) => d.id).join(', ') || 'none'}.`);
   // A conversation id the token was not given (the person's own conversation, another token's, or none at all)
@@ -228,7 +245,7 @@ export async function handOff(input: {
   try {
     started = await startJob({
       title: (input.title || '').trim() || prompt.slice(0, 90),
-      prompt: prompt.slice(0, 8000),
+      prompt,
       userId: input.user.id,
       deskId,
       threadId: input.threadId || null,

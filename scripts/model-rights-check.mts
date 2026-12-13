@@ -93,7 +93,7 @@ check('nobody else\'s notices, and nothing for people who are not administrators
   const { getModelsPolicy } = await import('../server/providers/service.ts');
   const sessionFor = (id: string) => {
     const sid = `s_${Math.random().toString(36).slice(2)}`;
-    run('INSERT INTO sessions (id, user_id, created_at, expires_at, via) VALUES (?,?,?,?,?)', sid, id, now(), new Date(Date.now() + 3600_000).toISOString(), 'password');
+    run('INSERT INTO sessions (id, user_id, created_at, expires_at, via) VALUES (?,?,?,?,?)', A.sessionKey(sid), id, now(), new Date(Date.now() + 3600_000).toISOString(), 'password');
     return `sullam_session=${sid}`;
   };
   /** A request whose body arrives only when `send` is called, as over a slow connection. */

@@ -21,6 +21,9 @@ ALTER TABLE oidc_states ADD COLUMN link_user TEXT;
 ALTER TABLE oidc_states ADD COLUMN link_session TEXT;
 `,
 );
+// Sessions are now kept by their hash (auth.ts sessionKey): a link started before names one by its old id, and
+// is started again.
+registerMigration('319_oidc_states_link_rehashed', 'DELETE FROM oidc_states WHERE link_session IS NOT NULL;');
 
 // Incidents (#287, server/admin/incidents.ts): one row each, with its clock, checklist, the facts for the notice,
 // the reminders it set and its scoping results. What was done about it is in the ledger (subject: the incident's
