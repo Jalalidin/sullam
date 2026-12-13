@@ -483,6 +483,7 @@ export interface Mail {
   date: string | null;
   body: string; // Markdown
   attachments: string[];
+  sensitivity?: string | null; // Outlook's Sensitivity header: Personal, Private or Company-Confidential
 }
 
 function decodeBytes(bytes: Buffer, charset?: string | null) {
@@ -562,7 +563,7 @@ export function extractEml(buf: Buffer): Mail {
   const html = texts.find((t) => t.type === 'text/html');
   const body = plain ? tidy(plain.text) : html ? htmlToMarkdown(html.text).markdown : '';
   const h = (k: string) => (top.headers.get(k) ? decodeWords(decodeBytes(Buffer.from(top.headers.get(k)!, 'latin1'))).trim() : null);
-  return { subject: h('subject'), from: h('from'), to: h('to'), cc: h('cc'), date: h('date'), body, attachments };
+  return { subject: h('subject'), from: h('from'), to: h('to'), cc: h('cc'), date: h('date'), body, attachments, sensitivity: h('sensitivity') };
 }
 
 // ---- SubRip subtitles (.srt) ------------------------------------------------------------------
