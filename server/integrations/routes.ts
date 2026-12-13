@@ -8,6 +8,7 @@ import { getUserById, newApiToken, requirePerm, type AppEnv } from '../auth.ts';
 import { refuseAndRecord } from '../admin/access.ts';
 import { RUNG_LABEL, type Risk } from '../policy.ts';
 import { record } from '../ledger.ts';
+import { notify } from '../notify.ts';
 import { dropGrantsFor } from '../agent/always.ts';
 import { publish } from '../events.ts';
 import { FriendlyError } from '../providers/http.ts';
@@ -230,6 +231,16 @@ export function integrationRoutes() {
       if (above) return c.json(above, 403);
       const { id, token } = newApiToken(owner.id, name, scopes);
       changed(me.id, 'integrations.token.created', id, `Created API token "${name}" acting as ${owner.name} (${scopes.join(', ')}).`, { owner: owner.id, scopes });
+      // The person it acts as hears of it, and finds it under Settings → General, where they may end it (#202).
+      if (owner.id !== me.id) {
+        const ar = owner.locale === 'ar';
+        notify(owner.id, {
+          kind: 'info',
+          title: ar ? `أنشأ ${me.name_ar || me.name} رمز API يعمل باسمكم` : `${me.name} made an API token that acts as you`,
+          body: ar ? `«${name}». تجدونه في الإعدادات ← عام، ويمكنكم إنهاؤه هناك.` : `"${name}". You find it under Settings → General, where you can end it.`,
+          href: '#/settings/general',
+        });
+      }
       return c.json({ id, token, token_shown_once: true, tokens: listTokens() });
     } catch (e) {
       return fail(c, e);

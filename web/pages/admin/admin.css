@@ -38,6 +38,10 @@
 .set-row > .set-place { flex: none; width: 190px; }
 /* A pair of buttons at the end of a row (Settings → Voice, Ways to call). */
 .set-row > .set-keys { flex: none; }
+.own-token-list { list-style: none; margin: 8px 0 0; padding: 0; display: flex; flex-direction: column; gap: 8px; }
+.own-token-list li { display: flex; align-items: center; gap: 10px; }
+.own-token-txt { flex: 1; min-width: 0; display: flex; flex-direction: column; gap: 1px; }
+.set-txt .own-token-txt b { font-weight: 550; overflow-wrap: anywhere; }
 .set-txt a { color: var(--accent-text); font-weight: 550; text-decoration: underline; text-underline-offset: 2px; }
 @media (max-width: 560px) {
   .set-row { flex-wrap: wrap; }
