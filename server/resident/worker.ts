@@ -64,6 +64,9 @@ export async function work(t: TicketRow): Promise<void> {
       aliasId: ag?.aliasId ?? null,
       task: true,
       background: true,
+      // Handed on from sensitive work: it starts as sensitive as that work was (the router then picks only models
+      // approved for it, whatever model the agent was given).
+      dataClass: m.dataClass ?? null,
       // Marked before its first step: what the conversation that handed it over read, and what a watch found
       // (new mail, new events, new files: stage 12).
       outside: [...(m.outside || []), ...(t.source === 'watch' && m.found ? [`what a watch found (${m.why || 'new items'})`] : [])],
