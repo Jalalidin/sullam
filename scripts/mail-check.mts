@@ -148,7 +148,7 @@ fs.writeFileSync(worldFile, JSON.stringify(w));
 const IM = await import('../server/mail/imap.ts');
 const { all: dbAll } = await import('../server/db.ts');
 const raw = (subject: string, from: string, body: string, id: string, more = '') => Buffer.from(`From: ${from}\r\nTo: me@gmail.example\r\nSubject: ${subject}\r\nMessage-ID: <${id}>\r\n${more}Date: Mon, 30 Nov 2026 09:00:00 +0400\r\nContent-Type: text/plain; charset=utf-8\r\n\r\n${body}\r\n`);
-const server: Record<string, { uid: number; subject: string; from: { name: string; address: string }; date: number; flags: Set<string>; source: Buffer; messageId: string }[]> = {
+const server: Record<string, { uid: number; subject: string; from: { name: string; address: string }; to?: { name?: string; address: string }[]; date: number; flags: Set<string>; source: Buffer; messageId: string }[]> = {
   INBOX: [
     { uid: 7, subject: 'Visa renewal', from: { name: 'Residency Office', address: 'noreply@residency.example' }, date: Date.now() - 7200_000, flags: new Set(), source: raw('Visa renewal', 'Residency Office <noreply@residency.example>', 'Your residence visa expires on 12 January.', 'v7@residency'), messageId: '<v7@residency>' },
     { uid: 8, subject: 'Weekend plans', from: { name: 'Sara', address: 'sara@example.ae' }, date: Date.now() - 60_000, flags: new Set(['\\Seen']), source: raw('Weekend plans', 'Sara <sara@example.ae>', 'Beach on Saturday?', 's8@ex'), messageId: '<s8@ex>' },
@@ -167,7 +167,7 @@ const smtpSent: { envelope: any; raw: string }[] = [];
 IM.setImapFactory((acct, pass) => {
   let current = 'INBOX';
   const box = () => server[current] || [];
-  const env = (m: any) => ({ uid: m.uid, envelope: { subject: m.subject, from: [m.from], date: new Date(m.date), messageId: m.messageId }, flags: m.flags, internalDate: new Date(m.date), source: m.source });
+  const env = (m: any) => ({ uid: m.uid, envelope: { subject: m.subject, from: [m.from], ...(m.to ? { to: m.to } : {}), date: new Date(m.date), messageId: m.messageId }, flags: m.flags, internalDate: new Date(m.date), source: m.source });
   return {
     mailbox: false as any,
     async connect() {
@@ -279,6 +279,46 @@ const { threadOf, referencesFor } = IM as any;
 k.check('only well-formed ids are taken from a message, each once', typeof threadOf === 'function' && threadOf(Buffer.from('Subject: x\r\nReferences: <a@x> junk <b@x>\r\n\t<a@x> <c d@x> <e@x\r\nX-Other: <z@x>\r\n\r\nReferences: <body@x>\r\n')).join(' ') === '<a@x> <b@x>', typeof threadOf === 'function' ? threadOf(Buffer.from('Subject: x\r\nReferences: <a@x> junk <b@x>\r\n\t<a@x> <c d@x> <e@x\r\nX-Other: <z@x>\r\n\r\nReferences: <body@x>\r\n')) : 'no threadOf');
 const many = Array.from({ length: 80 }, (_, i) => `<m${i}@x>`).join(' ');
 k.check('a very long thread keeps its first id and the latest ones', typeof referencesFor === 'function' && referencesFor(many, '<last@x>').split(' ').length === 40 && referencesFor(many, '<last@x>').startsWith('<m0@x> ') && referencesFor(many, '<last@x>').endsWith('<m79@x> <last@x>') && referencesFor('<a@x> <last@x> <b@x>', '<last@x>') === '<a@x> <b@x> <last@x>' && referencesFor(undefined, '<last@x>') === '<last@x>', typeof referencesFor === 'function' ? referencesFor(many, '<last@x>').slice(0, 120) : 'no referencesFor');
+// A display name that holds an address never decides where a reply goes: the address the message came from does.
+server.INBOX.push(
+  { uid: 11, subject: 'Invoice query', from: { name: 'CFO <cfo@corp.example>', address: 'outsider@partner.example' }, date: Date.now(), flags: new Set(), source: raw('Invoice query', '"CFO <cfo@corp.example>" <outsider@partner.example>', 'Please send the invoice.', 'q11@ex'), messageId: '<q11@ex>' },
+  {
+    uid: 12,
+    subject: 'Board pack',
+    from: { name: 'Assistant', address: 'assistant@partner.example' },
+    to: [{ name: 'Boss <boss@corp.example>', address: 'helper@partner.example' }, { address: 'me@gmail.example' }],
+    date: Date.now(),
+    flags: new Set(),
+    source: Buffer.from('From: Assistant <assistant@partner.example>\r\nTo: "Boss <boss@corp.example>" <helper@partner.example>, me@gmail.example\r\nSubject: Board pack\r\nMessage-ID: <q12@ex>\r\nDate: Mon, 30 Nov 2026 09:00:00 +0400\r\n\r\nThe pack is attached.\r\n'),
+    messageId: '<q12@ex>',
+  },
+);
+const nameList = await run('mail_list', {});
+k.check('a sender’s display name is listed without angle brackets, so only the address it came from is in them', /CFO cfo@corp\.example <outsider@partner\.example>/.test(nameList.content) && !/<cfo@corp\.example>/.test(nameList.content), nameList.content);
+const r11 = IM.imapRef(IM.listAccounts(ADMIN)[0].id, 'INBOX', 11);
+const r12 = IM.imapRef(IM.listAccounts(ADMIN)[0].id, 'INBOX', 12);
+const sentNow = smtpSent.length;
+k.script('iname', [{ name: 'call_tool', arguments: { name: 'mail_send', arguments: { to: 'cfo@corp.example', body: 'Invoice attached.', reply_to: r11 } } }]);
+const iname = await k.chat(ADMIN, '[K:iname] Reply about the invoice', () => ({ decision: 'approve' }));
+k.check('a reply to the address written in the sender’s display name is not sent', smtpSent.length === sentNow && iname.steps.some((x: any) => x.tool === 'mail_send' && x.status === 'error' && /Not sent/.test(x.detail || '')), iname.steps.map((x: any) => [x.tool, x.status, x.detail]));
+k.script('iname2', [{ name: 'call_tool', arguments: { name: 'mail_send', arguments: { to: 'outsider@partner.example', body: 'Invoice attached.', reply_to: r11 } } }]);
+await k.chat(ADMIN, '[K:iname2] Reply about the invoice', () => ({ decision: 'approve' }));
+k.check('…and a reply to the address it came from goes', smtpSent.length === sentNow + 1 && smtpSent.at(-1)!.envelope.to.join() === 'outsider@partner.example', smtpSent.at(-1)?.envelope);
+const d11 = await run('mail_draft', { reply_to: r11, body: 'A draft reply.' });
+const dr = appended.at(-1);
+k.check('a draft reply is addressed to the address the message came from, never one in the display name', !d11.isError && !!dr && /^To:[^\n]*outsider@partner\.example/m.test(dr.raw) && !/^To:[^\n]*cfo@corp/m.test(dr.raw), dr?.raw.slice(0, 300));
+k.script('iname3', [{ name: 'call_tool', arguments: { name: 'mail_send', arguments: { to: 'assistant@partner.example, boss@corp.example', body: 'Thanks.', reply_to: r12, reply_all: true } } }]);
+await k.chat(ADMIN, '[K:iname3] Reply to all', () => ({ decision: 'approve' }));
+k.check('replying to all, an address written in a recipient’s display name is not one of them', smtpSent.length === sentNow + 1, smtpSent.at(-1)?.envelope);
+k.script('iname4', [{ name: 'call_tool', arguments: { name: 'mail_send', arguments: { to: 'assistant@partner.example, helper@partner.example', body: 'Thanks.', reply_to: r12, reply_all: true } } }]);
+await k.chat(ADMIN, '[K:iname4] Reply to all', () => ({ decision: 'approve' }));
+k.check('…while the addresses it was sent to are', smtpSent.length === sentNow + 2 && smtpSent.at(-1)!.envelope.to.includes('helper@partner.example'), smtpSent.at(-1)?.envelope);
+const { mailAddress } = (await import('../server/agent/addresses.ts')) as any;
+k.check(
+  'a sender’s address is the last one in angle brackets, also as Mail on the Mac writes it',
+  typeof mailAddress === 'function' && mailAddress('"CFO <cfo@corp.example>" <outsider@partner.example>') === 'outsider@partner.example' && mailAddress('CFO <cfo@corp.example> <Outsider@Partner.example>') === 'outsider@partner.example' && mailAddress(' plain@partner.example ') === 'plain@partner.example',
+);
+
 const tidyI = await run('mail_change', { refs: [iref], action: 'flag' });
 k.check('a message in the account can be flagged', !tidyI.isError && server.INBOX.find((m) => m.uid === 7)!.flags.has('\\Flagged'));
 const del = await k.raw(ADMIN, 'DELETE', `/api/mail/accounts/${IM.listAccounts(ADMIN)[0].id}`);
