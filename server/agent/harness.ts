@@ -23,7 +23,7 @@ import { classRank, config, type DataClass } from '../config.ts';
 import { publish } from '../events.ts';
 import { notify } from '../notify.ts';
 import { record as ledger } from '../ledger.ts';
-import { getUserById } from '../auth.ts';
+import { getUserById, stillFor } from '../auth.ts';
 import { chatAgent, defaultAgentBrief, setJobStarter, threadContext, type Effort, type SkillBrief, type StartJobInput, type StartedJob } from './api.ts';
 import { attachmentBrief, claimAttachments, earlierNote, linkToMessage, madeBy, prepareForModel } from '../attachments/service.ts';
 import { getAttachment, threadAttachments, type AttachmentRow } from '../attachments/store.ts';
@@ -243,6 +243,11 @@ export async function approveInTool(ctx: ToolContext, a: { tool: string; risk: R
   const st = addStep(rt, { kind: 'approval', verb: verbFor({ name: a.tool, risk: a.risk }), title: a.preview, tool: a.tool, args: a.args });
   const res = await requestApproval(rt, st.id, { name: a.tool, risk: a.risk }, a.args ?? null, a.preview, a.reason, approverFor(rt, { risk: a.risk } as ToolDef));
   const by = getUserById(res.by)?.name || res.by;
+  // Approved after the access of the person it is for changed: not done with the access they had (toolrun.ts does the same).
+  if (res.status === 'approved' && !stillFor(undefined, rt.user)) {
+    editStep(rt, st.id, { status: 'denied', detail: 'Not done: the access of the person this work is for changed while it waited.' });
+    return { ok: false, by, note: 'The access of the person this work is for changed while this step waited.' };
+  }
   const ok = res.status === 'approved';
   editStep(rt, st.id, { status: ok ? 'done' : 'denied', detail: res.lapsed ? `Nobody answered within ${res.lapsed} hours` : `${ok ? 'Approved' : 'Rejected'} by ${by}${res.note ? `: ${res.note}` : ''}` });
   return { ok, by, note: res.note };
@@ -2059,6 +2064,10 @@ export async function runStructuredJob(
     approve: async (a) => {
       const stepId = a.stepId || addStep(rt, { kind: 'approval', verb: verbFor({ name: a.tool, risk: a.risk }), title: a.preview, tool: a.tool, args: a.args }).id;
       const res = await requestApproval(rt, stepId, { name: a.tool, risk: a.risk }, a.args ?? null, a.preview, a.reason, a.assignee || approverFor(rt, { risk: a.risk } as ToolDef));
+      if (res.status === 'approved' && !stillFor(undefined, rt.user)) {
+        editStep(rt, stepId, { status: 'denied', detail: 'Not done: the access of the person this work is for changed while it waited.' });
+        return false;
+      }
       editStep(rt, stepId, { status: res.status === 'approved' ? 'done' : 'denied', detail: res.lapsed ? `Nobody answered within ${res.lapsed} hours` : `${res.status === 'approved' ? 'Approved' : 'Rejected'} by ${getUserById(res.by)?.name || res.by}${res.note ? `: ${res.note}` : ''}` });
       return res.status === 'approved';
     },

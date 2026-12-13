@@ -10,6 +10,7 @@ import { alwaysAllowed, isAlwaysAllowed, ladderView, LADDER, orgRules, orgRulesR
 import { listGrants } from '../folders/store.ts';
 import { startJob } from './api.ts';
 import { aboveClearance, listedTitle, mayReadThread, noteThreadViewed, ownLocked, threadAccess } from './threadAccess.ts';
+import { isAssignee, waitingOnly } from './decisions.ts';
 import { BusyError, canViewJob, decideApproval, jobAccess, jobBrief, jobSettled, noteJobViewed, stopJob, isLive, mayDecide, noteTap, partialText, partialThought, partialTurn, placeOf, queueFor, sendQueuedNow, suggestNext, withdrawQueued } from './harness.ts';
 import { activitySummary, myApprovals } from './attention.ts';
 import * as S from './store.ts';
@@ -677,7 +678,7 @@ router.get('/approvals', (c) => {
     return !!j && canViewJob(u, j);
   };
   const rows = c.req.query('mine') === '1' || !can(u, 'admin') ? (status === 'pending' ? myApprovals(u) : S.listApprovals('status = ?', status).filter(mine)) : S.listApprovals('status = ?', status).filter((a) => mine(a) || others(a));
-  return c.json({ approvals: rows.map((a) => ({ ...a, similar: similarCovers(getTool(a.tool || '')), personDoes: getTool(a.tool || '')?.personDoes?.(a.args) || null, canDecide: a.status === 'pending' && mayDecide(u, a), remember: offerAlways(u.id, a), place: offerPlace(u, a), assigneeName: assigneeName(a.assignee), job: (() => { const j = S.getJob(a.job_id); return j ? jobBrief(j) : null; })() })) });
+  return c.json({ approvals: rows.map((r) => (isAssignee(u, r) ? r : waitingOnly(r))).map((a) => ({ ...a, similar: similarCovers(getTool(a.tool || '')), personDoes: getTool(a.tool || '')?.personDoes?.(a.args) || null, canDecide: a.status === 'pending' && mayDecide(u, a), remember: offerAlways(u.id, a), place: offerPlace(u, a), assigneeName: assigneeName(a.assignee), job: (() => { const j = S.getJob(a.job_id); return j ? jobBrief(j) : null; })() })) });
 });
 
 router.post('/approvals/:id', async (c) => {

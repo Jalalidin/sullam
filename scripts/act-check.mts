@@ -455,4 +455,58 @@ const send = (to: string) => ({ name: 'act_send', arguments: { to } });
   check("a step approved after the person's access changed is not done with the access they had", (ran.act_careful || []).length === before && step?.status === 'denied' && /access .* changed/.test(step?.detail || ''), { step: step && { status: step.status, detail: step.detail }, ran: ran.act_careful });
 }
 
+// ---- the same for a step that asks for approval itself ------------------------------------------------------
+{
+  const { run } = await import('../server/db.ts');
+  const { getUserById } = await import('../server/auth.ts');
+  const { approveInTool } = await import('../server/agent/harness.ts');
+  const answered: { ok: boolean; note?: string }[] = [];
+  registerTool({
+    name: 'act_asks_itself',
+    title: { en: 'A step that asks for approval itself', ar: 'A step that asks for approval itself' },
+    description: 'A step that asks for approval itself (test).',
+    parameters: { type: 'object', properties: {} },
+    source: 'core',
+    risk: 'read',
+    handler: async (_a: any, ctx: any) => {
+      const r = await approveInTool(ctx, { tool: 'act_asks_itself', risk: 'write', preview: 'Change a note', reason: 'It changes a note.' });
+      answered.push(r);
+      return { content: r.ok ? 'changed' : `not changed: ${r.note}`, summary: r.ok ? 'Changed' : 'Not changed' };
+    },
+  } as any);
+  const roles = JSON.stringify(getUserById(ME)!.roles);
+  script('asksItself', [{ name: 'act_asks_itself', arguments: {} }]);
+  await chat(ME, 'Change the note. [K:asksItself]', (kind) => {
+    if (kind === 'approval') run(`UPDATE users SET roles_json = '["staff"]' WHERE id = ?`, ME);
+    return { decision: 'approve' };
+  });
+  run('UPDATE users SET roles_json = ? WHERE id = ?', roles, ME);
+  check("a step that asks for approval itself is not done when the person's access changed while it waited", answered.length === 1 && answered[0].ok === false && /access .* changed/.test(answered[0].note || ''), answered);
+}
+
+// ---- a person who leaves: their running work stops, and what waited for approval closes with it ---------------
+{
+  const { get, uid } = await import('../server/db.ts');
+  const { upsertUser } = await import('../server/auth.ts');
+  const leaver = upsertUser({ name: 'Shamma Example', email: `${uid('l')}@example.org`, roles: ['staff'], groups: [], clearance: 'internal', source: 'local' });
+  script('leaving', [{ name: 'act_careful', arguments: { to: 'leaving' } }]);
+  const started = (await as(leaver.id, 'POST', '/api/chat', { prompt: 'Tidy it up. [K:leaving]' })) as { jobId: string };
+  const d = await until(
+    () => as(leaver.id, 'GET', `/api/jobs/${started.jobId}`),
+    (x: any) => x.approvals?.some((a: any) => a.status === 'pending') || ['done', 'failed', 'stopped'].includes(x.job?.status),
+    'the step to wait for approval',
+  );
+  const ap = d.approvals.find((a: any) => a.status === 'pending');
+  const gone = await raw('u_aisha', 'DELETE', `/api/admin/users/${leaver.id}`);
+  const job = await until(
+    async () => get<any>('SELECT status FROM jobs WHERE id = ?', started.jobId),
+    (x: any) => ['done', 'failed', 'stopped'].includes(x?.status),
+    'the work to stop',
+  );
+  const card = ap && get<any>('SELECT status FROM approvals WHERE id = ?', ap.id);
+  const line = get<any>("SELECT summary FROM ledger WHERE action = 'job.finished' AND subject = ? ORDER BY seq DESC LIMIT 1", started.jobId);
+  const removal = get<any>("SELECT summary FROM ledger WHERE action = 'identity.user.removed' AND subject = ? ORDER BY seq DESC LIMIT 1", leaver.id);
+  check('removing a person stops their running work, closes the step that waited for approval, and records both', !!ap && gone.status === 200 && job.status === 'stopped' && card?.status === 'expired' && /access ended/.test(line?.summary || '') && /1 piece of running work stopped/.test(removal?.summary || '') && !(ran.act_careful || []).includes('leaving'), { ap: !!ap, gone: gone.status, job, card, line, removal });
+}
+
 k.done('act-check');
