@@ -113,7 +113,7 @@ const runLines = [dockerfile, install].flatMap((t) => t.match(/docker run [^\n]*
 check('every docker run line in the Dockerfile and the install guide has --init', runLines.length >= 2 && runLines.every((l) => /\s--init\b/.test(l)), runLines);
 
 // ---- 4. a mounted settings file ----------------------------------------------------------------------------
-check('server/config.ts reads SULLAM_CONFIG, else sullam.config.yaml at its root', /process\.env\.SULLAM_CONFIG \|\| path\.join\(ROOT, 'sullam\.config\.yaml'\)/.test(config));
+check('server/config.ts reads SULLAM_CONFIG, else sullam.config.yaml at its root', /const named = process\.env\.SULLAM_CONFIG;\s*const file = named \|\| path\.join\(ROOT, 'sullam\.config\.yaml'\)/.test(config));
 const mount = compose.match(/^\s*#\s*-\s*\.\/sullam\.config\.yaml:(\S+):ro\b/m)?.[1];
 check('Compose has a commented, read-only mount for sullam.config.yaml', !!mount);
 check('…at the path Sullam reads in the image', mount === `${workdir}/sullam.config.yaml`, mount);
@@ -125,7 +125,8 @@ check('…to copy the file before uncommenting the mount, or Docker makes a fold
 const envBlock = runtime.match(/^ENV ((?:.*\\\n)*.*)$/m)?.[1] || '';
 const setByImage = [...envBlock.matchAll(/\b(SULLAM_\w+)=/g)].map((m) => m[1]);
 const setByCompose = Object.keys(services.sullam?.environment || {}).filter((k) => k.startsWith('SULLAM_'));
-const overFile = [...setByImage, ...setByCompose].filter((k) => new RegExp(`env\\.${k} (\\|\\||\\?\\?) raw\\.`).test(config));
+// Either written out (env.X || raw.…) or through choice('X', …, raw.…), which takes the variable first.
+const overFile = [...setByImage, ...setByCompose].filter((k) => new RegExp(`env\\.${k} (\\|\\||\\?\\?) raw\\.|choice\\('${k}', '[^']+', raw\\.`).test(config));
 check('the image and Compose set variables that win over the file', overFile.includes('SULLAM_EGRESS') && overFile.includes('SULLAM_PORT'), { setByImage, setByCompose, overFile });
 const unnamed = overFile.filter((k) => !dockerDocs.includes(`\`${k}\``));
 check('…and the install guide names each of them as winning over the file, to be set in .env', unnamed.length === 0 && /win over the file/.test(dockerDocs) && /`\.env`/.test(dockerDocs), unnamed);
