@@ -271,8 +271,8 @@ and how to grow this into a vector database.
   when you start it (Internal, Confidential or Secret, never above your own clearance) and shown
   beside its name: only models allowed that class hear it, write its notes and answer in it. If
   none is set up, Sullam says so and you can write the notes yourself. The class can be raised from
-  the meeting page, never lowered; the activity record notes starting, raising and a refused model
-  by class, never what was said. When it
+  the meeting page, never lowered; the activity record notes starting, raising, the notes being
+  written and a refused model by class and by where the model runs, never what was said. When it
   ends Sullam writes a summary, decisions and action items with who and when. Everything is
   editable, a line of the transcript included, and the meeting stays a conversation you can keep
   asking in. Only the words are kept, never the sound. Computer sound uses the system's sharing
