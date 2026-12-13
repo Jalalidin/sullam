@@ -13,6 +13,8 @@ import { useReady } from './useReady.ts';
 interface Caps {
   model: { name: string; plan: boolean } | null;
   can: { web: boolean; browser: 'off' | 'read' | 'act'; folders: string[]; code: boolean; files: boolean; library: boolean; memory: boolean; reminders: boolean };
+  /** Rows the organisation's "never" rule switched off, with the rule's note. */
+  orgOff?: Partial<Record<keyof Caps['can'], { note: string | null }>>;
   connectors: string[];
   agents: Bi[];
   skills: Bi[];
@@ -63,6 +65,13 @@ function Capabilities() {
       )}
     </li>
   );
+  // A row the organisation's "never" rule switched off says so, with the rule's note, and offers no switch (#791).
+  const ruled = (k: keyof Caps['can'], on: boolean, icon: string, what: string, detail: string | null, to: string, more?: { action?: ReactNode; note?: ReactNode }) => {
+    const o = d.orgOff?.[k];
+    if (!o) return row(on, icon, what, detail, to, more);
+    const why = t(`Switched off by your organisation${o.note ? ` (${o.note})` : ''}`, `أوقفته مؤسستك${o.note ? ` (${o.note})` : ''}`);
+    return row(false, icon, what, why, to, { action: <span className="tiny muted">{t('Set for everyone', 'مُعدّ للجميع')}</span> });
+  };
   // Its own browser, while off: switched on here when this person may. After a refusal the row says why and goes back to the link.
   const browser = ready.view?.canSwitch ? ready.view.capabilities.find((c) => c.id === 'browser') : undefined;
   const browserRefused = ready.failed.browser !== undefined;
@@ -95,11 +104,11 @@ function Capabilities() {
       <section>
         <h3 className="cando-head caps">{t('Can reach', 'يستطيع الوصول إلى')}</h3>
         <ul>
-          {row(d.can.web, 'search', t('The web: search and read pages', 'الويب: البحث وقراءة الصفحات'), null, '/settings/tools')}
-          {row(d.can.browser !== 'off', 'monitor', t('Its own browser', 'متصفحه الخاص'), d.can.browser === 'act' ? t('Reads pages and acts on them, asking before anything that counts', 'يقرأ الصفحات ويتصرف فيها، ويسأل قبل أي أمر مهم') : d.can.browser === 'read' ? t('Reads pages', 'يقرأ الصفحات') : null, '/settings/tools', browserMore)}
-          {row(d.can.folders.length > 0, 'folder-open', t('Folders on this computer', 'مجلدات على هذا الجهاز'), d.can.folders.join(', ') || null, '/settings/tools')}
-          {row(d.can.code, 'square-terminal', t('Running code', 'تشغيل الشيفرة'), null, '/settings/tools')}
-          {row(d.can.library, 'library', t('Your library', 'مكتبتك'), null, '/library')}
+          {ruled('web', d.can.web, 'search', t('The web: search and read pages', 'الويب: البحث وقراءة الصفحات'), null, '/settings/tools')}
+          {ruled('browser', d.can.browser !== 'off', 'monitor', t('Its own browser', 'متصفحه الخاص'), d.can.browser === 'act' ? t('Reads pages and acts on them, asking before anything that counts', 'يقرأ الصفحات ويتصرف فيها، ويسأل قبل أي أمر مهم') : d.can.browser === 'read' ? t('Reads pages', 'يقرأ الصفحات') : null, '/settings/tools', browserMore)}
+          {ruled('folders', d.can.folders.length > 0, 'folder-open', t('Folders on this computer', 'مجلدات على هذا الجهاز'), d.can.folders.join(', ') || null, '/settings/tools')}
+          {ruled('code', d.can.code, 'square-terminal', t('Running code', 'تشغيل الشيفرة'), null, '/settings/tools')}
+          {ruled('library', d.can.library, 'library', t('Your library', 'مكتبتك'), null, '/library')}
           {row(d.connectors.length > 0, 'plug-zap', t('Connectors', 'الموصّلات'), d.connectors.join(', ') || null, '/settings/integrations')}
           {d.agents.length > 0 && row(true, 'bot', t('Outside agents', 'وكلاء خارجيون'), d.agents.map((a) => tx(a)).join(', '), '/settings/agents')}
         </ul>
@@ -107,9 +116,9 @@ function Capabilities() {
       <section>
         <h3 className="cando-head caps">{t('Makes and keeps', 'يُنشئ ويحفظ')}</h3>
         <ul>
-          {row(d.can.files, 'file-text', t('Files: documents, sheets, slides', 'ملفات: مستندات وجداول وشرائح'), null, '/settings/tools')}
-          {row(d.can.memory, 'brain', t('Memory of what matters to you', 'ذاكرة لما يهمك'), null, '/memory')}
-          {row(d.can.reminders, 'alarm-clock', t('Reminders', 'التذكيرات'), null, '/agent?tab=reminders')}
+          {ruled('files', d.can.files, 'file-text', t('Files: documents, sheets, slides', 'ملفات: مستندات وجداول وشرائح'), null, '/settings/tools')}
+          {ruled('memory', d.can.memory, 'brain', t('Memory of what matters to you', 'ذاكرة لما يهمك'), null, '/memory')}
+          {ruled('reminders', d.can.reminders, 'alarm-clock', t('Reminders', 'التذكيرات'), null, '/agent?tab=reminders')}
           {row(d.skills.length > 0, 'wand-sparkles', t('Skills', 'المهارات'), d.skills.map((s) => tx(s)).join(', ') || null, '/skills')}
         </ul>
       </section>
