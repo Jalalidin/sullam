@@ -168,6 +168,70 @@ const count = (sql: string, ...p: any[]) => Number(get<any>(sql, ...p)?.n || 0);
   run("DELETE FROM signin_tries WHERE key LIKE 't:%'");
 }
 
+// ---- an administrator's edit acts on people as they are when it arrives, not when it began ---------------
+{
+  const A = (await import('../server/auth.ts')) as any;
+  /** A session of its own for someone who is not a sample person. */
+  const sessionFor = (id: string) => {
+    const sid = uid('s_');
+    run('INSERT INTO sessions (id, user_id, created_at, expires_at, via) VALUES (?,?,?,?,?)', sid, id, now(), new Date(Date.now() + 3600_000).toISOString(), 'password');
+    return `sullam_session=${sid}`;
+  };
+  /** A request whose body arrives only when `send` is called, as over a slow connection. */
+  const slow = async (cookie: string, method: string, path: string, body: any) => {
+    let push: (() => void) | null = null;
+    const bytes = new TextEncoder().encode(JSON.stringify(body));
+    const stream = new ReadableStream<Uint8Array>({ start: (ctl) => void (push = () => (ctl.enqueue(bytes), ctl.close())) });
+    // Its length is said up front, as a browser says it, so nothing reads the body before the route does.
+    const answer = Promise.resolve(k.app.fetch(new Request('http://x' + path, { method, headers: { cookie, 'content-type': 'application/json', 'content-length': String(bytes.length) }, body: stream, duplex: 'half' } as any))).then(async (r) => ({ status: r.status, body: (await r.json().catch(() => null)) as any }));
+    await new Promise((ok) => setTimeout(ok, 30)); // its headers are read and it waits for the body
+    const hung = new Promise<{ status: string; body: null }>((ok) => setTimeout(() => ok({ status: 'still waiting', body: null }), 3000));
+    return { send: () => (push?.(), Promise.race([answer, hung])), answer: () => Promise.race([answer, hung]) };
+  };
+  const made: string[] = [];
+  const admin = (name: string) => upsertUser({ name, email: `${uid('a')}@example.org`, roles: ['admin'], groups: [], clearance: 'secret', source: 'local' });
+  const officer = (name: string) => upsertUser({ name, email: `${uid('o')}@example.org`, roles: ['officer'], groups: [], clearance: 'confidential', source: 'local' });
+  const keep = <T extends { id: string }>(u: T) => (made.push(u.id), u);
+  const rolesOf = (id: string) => getUserById(id)!.roles.slice().sort();
+
+  // A role taken away while another administrator's edit of the same person is on its way does not come back.
+  const t = keep(officer('Lubna Example'));
+  const b = keep(admin('Majid Example'));
+  await raw('u_aisha', 'PATCH', `/api/admin/users/${t.id}`, { roles: ['officer', 'admin'] });
+  const edit = await slow(sessionFor(b.id), 'PATCH', `/api/admin/users/${t.id}`, { clearance: 'secret' });
+  const demoted = await raw('u_aisha', 'PATCH', `/api/admin/users/${t.id}`, { roles: ['officer'] });
+  const late = await edit.send();
+  const line = all<any>("SELECT summary, data_json FROM ledger WHERE action = 'identity.user.updated' AND subject = ? AND actor = ? ORDER BY seq DESC LIMIT 1", t.id, b.id)[0];
+  check('an edit that arrives after a role was taken away does not give the role back', demoted.status === 200 && late.status === 200 && JSON.stringify(rolesOf(t.id)) === '["officer"]' && getUserById(t.id)!.clearance === 'secret', { late: late.status, roles: rolesOf(t.id) });
+  check('…and its record line starts from the person as they were when it arrived', !!line && !/roles/.test(line.summary) && JSON.stringify(JSON.parse(line.data_json).before.roles) === '["officer"]', line);
+
+  // An administrator removed while their edit is on its way: it does not complete with their old rights.
+  const c2 = keep(admin('Nadia Example'));
+  const k2 = keep(officer('Omar Example'));
+  const grant = await slow(sessionFor(c2.id), 'PATCH', `/api/admin/users/${k2.id}`, { roles: ['officer', 'admin'] });
+  const removed = await raw('u_aisha', 'DELETE', `/api/admin/users/${c2.id}`);
+  const after = await grant.send();
+  check('an administrator removed while their edit was on its way: it is refused (401), in English and Arabic', removed.status === 200 && after.status === 401 && !!after.body?.error_ar && !rolesOf(k2.id).includes('admin'), { removed: removed.status, after, roles: rolesOf(k2.id) });
+
+  // An administrator who loses the role while setting someone's password: nothing is set.
+  const c3 = keep(admin('Qasim Example'));
+  const p3 = keep(officer('Rana Example'));
+  const reset = await slow(sessionFor(c3.id), 'POST', `/api/admin/users/${p3.id}/password`, { password: 'Slow-Harbour-Lantern-61' });
+  await raw('u_aisha', 'PATCH', `/api/admin/users/${c3.id}`, { roles: ['officer'] });
+  const resetAfter = await reset.send();
+  check('an administrator demoted while setting a password: refused, and no password is set', resetAfter.status === 401 && !get<any>('SELECT 1 AS x FROM user_secrets WHERE user_id = ?', p3.id), resetAfter);
+
+  // A body that never arrives is not waited for.
+  A.setBodyWaitForTests?.(200);
+  const stuck = await slow(sessionFor(keep(admin('Salim Example')).id), 'PATCH', `/api/admin/users/${keep(officer('Tahani Example')).id}`, { clearance: 'secret' });
+  const gaveUp = await stuck.answer();
+  A.setBodyWaitForTests?.(10_000);
+  check('an edit whose body never arrives is given up on (408)', gaveUp.status === 408, gaveUp);
+  // The people made here leave again, so the sections after this one find the demonstration as it was.
+  for (const id of made) run("UPDATE users SET source = 'removed', email = NULL, roles_json = '[]', clearance = 'public' WHERE id = ?", id);
+  run(`DELETE FROM sessions WHERE user_id IN (${made.map(() => '?').join(',')})`, ...made);
+}
+
 // ---- password sign-in: counted before the check, per client, per account and across accounts -------------
 {
   const S = (await import('../server/signin.ts')) as any;
