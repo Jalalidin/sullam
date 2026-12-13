@@ -131,9 +131,10 @@ if (!s.box) {
   const v = await as(ME, 'GET', '/api/code');
   check('without a box, run_code is not offered', !listTools().some((t) => t.name === 'run_code'), listTools().map((t) => t.name));
   check('and the settings say there is no box', v.box === null && !!v.why, v);
+  console.log('SKIP  running code in the box (no box on this computer: only the "not offered" checks ran)');
   srv.close();
   fs.rmSync(ROOT, { recursive: true, force: true });
-  console.log(failures ? `\n${failures} code check(s) failed` : '\nAll code checks passed (no box on this computer: only the "not offered" checks ran)');
+  console.log(failures ? `\n${failures} code check(s) failed` : '\nAll code checks passed');
   process.exit(failures ? 1 : 0);
 }
 const py = !!s.python;
@@ -156,14 +157,18 @@ console.log(`box: ${s.box}; python: ${s.python?.version || 'none'} (${s.python?.
   // From stage 14 the packed app's binary no longer runs as plain Node (its RunAsNode fuse is off): such a
   // build is never started here, since without the fuse it would open as the whole app. Its fuses are read.
   const fuses = s.box === 'macos' && fs.existsSync(packed) ? await import('@electron/fuses') : null;
-  const sealed = fuses ? (await fuses.getCurrentFuseWire(packed))[fuses.FuseV1Options.RunAsNode] === fuses.FuseState.DISABLE : false;
-  if (sealed) check("the packed app's binary does not run as plain Node, so JavaScript uses the Mac's own Node", true);
+  const wire = fuses ? await fuses.getCurrentFuseWire(packed) : null;
+  const sealed = !!fuses && wire![fuses.FuseV1Options.RunAsNode] === fuses.FuseState.DISABLE;
+  // The three fuses desktop/pack.mjs turns off, read from the binary itself (#145): with RunAsNode off, Node
+  // options and a debugger must be off too, or another program could still start the app's runtime as Node.
+  if (sealed)
+    check("the packed app's binary does not run as plain Node, with Node options or under a debugger, so JavaScript uses the Mac's own Node", [fuses!.FuseV1Options.RunAsNode, fuses!.FuseV1Options.EnableNodeOptionsEnvironmentVariable, fuses!.FuseV1Options.EnableNodeCliInspectArguments].every((f) => wire![f] === fuses!.FuseState.DISABLE), wire);
   else if (s.box === 'macos' && fs.existsSync(packed)) {
     const work = fs.mkdtempSync(path.join(ROOT, 'packed-'));
     fs.writeFileSync(path.join(work, 'main.js'), 'console.log(17 * 23)');
     const out = await runInBox({ lang: 'javascript', bin: path.join(packed, 'Contents/MacOS/Sullam'), version: '', reads: [packed], args: [], env: { ELECTRON_RUN_AS_NODE: '1' }, packages: [] }, { work, script: path.join(work, 'main.js'), timeoutMs: 15000, memoryMb: 256 });
     check("the packed app's own runtime runs inside the box", out.exitCode === 0 && out.stdout.trim() === '391', out);
-  } else console.log('(skipped: no packed app to run inside the box)');
+  } else console.log(`SKIP  the packed app inside the box (${s.box === 'macos' ? 'no packed app in release/: npm run desktop:pack makes one' : 'only on a Mac'})`);
 }
 
 // 1. It asks first, showing the program; "Allow once" runs it; the output comes back.

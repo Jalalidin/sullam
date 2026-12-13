@@ -9,7 +9,7 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { runChild, stopAll } from './run-step.mts';
+import { runChild, shortOf, stopAll, tally } from './run-step.mts';
 
 const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
 const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'sullam-runner-'));
@@ -142,6 +142,41 @@ if (!onWindows) {
   check('CI\u2019s Mac job picks them by that mark, not by a list of names', /run-checks\.mts[^\n]*--mac\b/.test(yml) && !/--only command-check/.test(yml), yml.match(/run-checks\.mts[^\n]*/g));
   // In a group shared by the branch, GitHub cancels a waiting run when the next merge arrives; a group for each commit keeps them all.
   check('a run for a merge has a group of its own, so the next merge does not cancel it while it waits', /group: check-\$\{\{ github\.event\.pull_request\.number \|\| github\.sha \}\}/.test(yml) && !/\|\| github\.ref \}\}/.test(yml), yml.match(/group: [^\n]*/g));
+}
+
+// 8. Skips are counted apart from passes, and a script that reports fewer checks than its number in
+// scripts/check-counts.json, with no SKIP line saying why, fails the run: a check that stops running is seen (#552).
+{
+  const t = tally('PASS  one\nSKIP  two (no browser here)\nFAIL  three  {}\nPASS  four\nsaid PASS in passing\n');
+  check('PASS, SKIP and FAIL lines are counted apart', t.pass === 2 && t.skips.length === 1 && t.fails.length === 1, t);
+  const floors = { 'resident-check': 5 };
+  const four = { pass: 4, skips: [], fails: [] };
+  check('a script that reports fewer than its number, and says nothing was skipped, is short (on another clock too)', shortOf('resident-check', four, floors) === 5 && shortOf('resident-check@Dubai', four, floors) === 5);
+  check('…not once it reaches it, when a SKIP line says why, or with no number at all', shortOf('resident-check', { ...four, pass: 5 }, floors) === undefined && shortOf('resident-check', { ...four, skips: ['SKIP  the brief (why)'] }, floors) === undefined && shortOf('another-check', four, floors) === undefined);
+  const counts = path.join(dir, 'counts.json');
+  const runner = (...args: string[]) => runChild(['--import', 'tsx', path.join(ROOT, 'scripts/run-checks.mts'), '--only', 'toast-check', ...args], { cwd: ROOT, env: { ...process.env, SULLAM_CHECK_COUNTS: counts }, limitMs: 120_000 });
+  fs.writeFileSync(counts, JSON.stringify({ 'toast-check': 100_000 }));
+  const short = await runner();
+  check('the runner fails a script short of its number, and says what to do', short.code === 1 && /toast-check: .*checks where scripts\/check-counts\.json has 100000/.test(short.out.replace(/\n\s+/g, ': ')) && /lowers the number/.test(short.out), short.out.slice(-600));
+  fs.writeFileSync(counts, JSON.stringify({ 'toast-check': 1 }));
+  const raised = await runner('--counts');
+  const written = JSON.parse(fs.readFileSync(counts, 'utf8'));
+  check('--counts raises the number to what a passing run reported', raised.code === 0 && written['toast-check'] > 1, { code: raised.code, written, out: raised.out.slice(-300) });
+  fs.writeFileSync(counts, JSON.stringify({ 'toast-check': 100_000 }));
+  await runner('--counts');
+  check('…and never lowers it, nor writes from a failed run', JSON.parse(fs.readFileSync(counts, 'utf8'))['toast-check'] === 100_000);
+}
+
+// 9. No check passes on a constant (#145): check(label, true) counts a pass for something nothing tried.
+{
+  const constant = /\bcheck\(\s*(['"`])(?:(?!\1)[^\\]|\\.)*\1\s*,\s*true\s*[,)]/;
+  check('the rule finds such a line', constant.test("  check('the bulk accept', " + 'true, x);') && constant.test('k.check(`a ${n} b`, ' + 'true)') && !constant.test("check('ok', r.ok === true)"));
+  const found: string[] = [];
+  for (const f of fs.readdirSync(path.join(ROOT, 'scripts')).filter((f) => /\.m?[jt]s$/.test(f)))
+    fs.readFileSync(path.join(ROOT, 'scripts', f), 'utf8')
+      .split('\n')
+      .forEach((line, i) => constant.test(line) && found.push(`scripts/${f}:${i + 1}`));
+  check('no check in scripts/ passes on a constant true: a check that cannot run here prints a SKIP line instead', !found.length, found);
 }
 
 fs.rmSync(dir, { recursive: true, force: true });

@@ -1139,29 +1139,30 @@ let approveTicket: any;
   check('four due at once make one phone message', batch.length === 1 && /^4 تذكيرات/.test(batch[0].text) && /Thing Four/.test(batch[0].text) && many.every((r) => N.getReminder(r.id)!.status === 'sent'), batch.map((x) => x.text));
   for (const r of many) await raw(ME, 'POST', `/api/resident/reminders/${r.id}/done`);
 
-  // The day, each morning: meetings and reminders in time order, what is owed, what waits.
-  const now = new Date();
-  const briefAt = localOf(new Date(now.getTime() - 10 * 60_000)).time;
-  const crossesMidnight = localOf(new Date(now.getTime() - 10 * 60_000)).date !== localOf(now).date || localOf(new Date(now.getTime() + 3 * 3_600_000)).date !== localOf(now).date;
-  if (!crossesMidnight) {
-    const owed = due('Reply to Sara', 120);
-    await RM.tick();
+  // The day, each morning: meetings and reminders in time order, what is owed, what waits. Worked through at
+  // noon today, given to the tick, not at the clock's time: close to midnight the day's items would fall on
+  // another day, and these checks used to be left out there without a word (#552).
+  {
+    const now = localToDate(`${localOf(new Date()).date}T12:00`)!;
+    const briefAt = localOf(new Date(now.getTime() - 10 * 60_000)).time;
+    const owed = N.insertReminder({ userId: ME, text: 'Reply to Sara', dueAt: new Date(now.getTime() - 120 * 60_000).toISOString(), source: 'manual' });
+    await RM.tick(now);
     const soon = N.insertReminder({ userId: ME, text: 'Pick up the keys', dueAt: new Date(now.getTime() + 2 * 3_600_000).toISOString(), source: 'manual' });
     const ev = N.insertNotice({ userId: ME, threadId: null, jobId: null, kind: 'event', title: 'Standup', detail: { start: new Date(now.getTime() + 3_600_000).toISOString(), end: new Date(now.getTime() + 5_400_000).toISOString(), minutes: 30 }, source: 'chat', status: 'added' });
     setSetting('resident.brief.u_noura', null);
     await prefs({ brief: { on: true, at: briefAt } });
     const h0 = heard.length;
-    await RM.tick();
+    await RM.tick(now);
     const b = heard.slice(h0).find((x) => x.kind === 'brief');
     const lines = String(b?.body || '').split('\n');
     // After the day come one line each for what the goals' watches checked (round 19), never another day item.
     check('the morning brief lists the day in order: meeting, reminder, then what is owed', b?.title === 'يومك' && /Standup$/.test(lines[0]) && /Pick up the keys$/.test(lines[1]) && /Reply to Sara$/.test(lines[2]) && !lines.slice(3).some((l) => /Standup|Pick up the keys|Reply to Sara/.test(l)) && b.push === true, b);
     const h1 = heard.length;
-    await RM.tick();
+    await RM.tick(now);
     check('once a day', !heard.slice(h1).some((x) => x.kind === 'brief'));
     setSetting('resident.brief.u_noura', null);
     await prefs({ brief: { on: true, at: localOf(new Date(now.getTime() - 4 * 3_600_000)).time } });
-    await RM.tick();
+    await RM.tick(now);
     check('not hours late', !heard.slice(h1).some((x) => x.kind === 'brief'));
     // The agent sees the same day, and can set a reminder itself.
     const agenda = await getTool('my_agenda')!.handler({}, { user: { id: ME } as any, jobId: null, threadId: null, touchClass: () => {}, cite: () => 0 } as any);
@@ -1169,7 +1170,7 @@ let approveTicket: any;
     for (const r of [owed, soon]) await raw(ME, 'POST', `/api/resident/reminders/${r.id}/done`);
     N.setNotice(ev.id, { status: 'undone' });
     await prefs({ brief: { on: false } });
-  } else console.log('SKIP  the morning brief checks (they would cross midnight)');
+  }
   const ctx = { user: { id: ME } as any, jobId: null, threadId: null, touchClass: () => {}, cite: () => 0 } as any;
   const set = await getTool('set_reminder')!.handler({ text: 'Send the report', due: `${day(1)}T11:00` }, ctx);
   const setBad = await getTool('set_reminder')!.handler({ text: 'Send the report', due: `${day(-1)}T11:00` }, ctx);
