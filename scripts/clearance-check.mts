@@ -516,8 +516,10 @@ const open = async (user: string, topics: string) => {
     const sse = [`data: ${JSON.stringify({ choices: [{ index: 0, delta: { content: `Text read by ${which}` } }] })}`, `data: ${JSON.stringify({ choices: [{ index: 0, delta: {}, finish_reason: 'stop' }] })}`, 'data: [DONE]', ''].join('\n\n');
     return new Response(sse, { headers: { 'content-type': 'text/event-stream' } });
   }) as typeof fetch;
+  // The stand-ins' made-up names are not ones Sullam can place inside the network, so the address is confirmed, as
+  // an administrator saving such a connection types it.
   const conn = async (name: string, baseUrl: string, residency: string, maxClass: string) =>
-    (await k.as(AISHA, 'POST', '/api/models/connections', { kind: 'openai-compatible', name, baseUrl, residency, maxClass, alias: { name, model: 'vision-1', purpose: 'vision' } })) as any;
+    (await k.as(AISHA, 'POST', '/api/models/connections', { kind: 'openai-compatible', name, baseUrl, residency, maxClass, confirmAddress: new URL(baseUrl).hostname, alias: { name, model: 'vision-1', purpose: 'vision' } })) as any;
   const cloud = await conn('Cloud vision', 'http://vision-cloud.check/v1', 'global-cloud', 'internal');
   const onbox = await conn('On-site vision', 'http://vision-onbox.check/v1', 'client-network', 'secret');
   await k.as(AISHA, 'PUT', '/api/library/reading', { ocr: 'model', ocrAlias: cloud.alias.id });
