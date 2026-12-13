@@ -236,6 +236,8 @@ export interface OutboxItem {
   queued_at: string;
   review_id: string | null;
   job_id: string | null;
+  /** The class the letter was queued at: the highest of its record's and its work's. */
+  data_class?: string;
   queuedByName: Bi;
 }
 export interface DeskMe {

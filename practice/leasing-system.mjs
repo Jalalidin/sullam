@@ -6,6 +6,7 @@
 //
 //   node practice/leasing-system.mjs            → http://localhost:4400
 //   LEASING_PORT, LEASING_API_KEY, SULLAM_URL   → port, the practice key, where Sullam runs
+//   LEASING_PORT=0                               → a free port, said on the first line it prints
 //
 // The API follows a common enterprise contract: every answer is wrapped as
 // { success, code, message, traceId, data }, a business refusal is HTTP 200 with success:false,
@@ -17,7 +18,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 
-const PORT = Number(process.env.LEASING_PORT || 4400);
+let PORT = process.env.LEASING_PORT === '0' ? 0 : Number(process.env.LEASING_PORT || 4400); // 0 asks the system for a free one
 const KEY = process.env.LEASING_API_KEY || 'practice-leasing-key';
 const SULLAM = (process.env.SULLAM_URL || 'http://localhost:4310').replace(/\/+$/, '');
 const HERE = path.dirname(fileURLToPath(import.meta.url));
@@ -473,6 +474,7 @@ const server = http.createServer(async (req, res) => {
   }
 });
 server.listen(PORT, '127.0.0.1', () => {
+  PORT = server.address().port;
   console.log(`${NAME} (practice system, sample data): http://localhost:${PORT}`);
   console.log(`  API description: http://localhost:${PORT}/api/openapi.json`);
   console.log(`  API key: ${process.env.LEASING_API_KEY ? 'the value of LEASING_API_KEY' : KEY}`);

@@ -41,6 +41,8 @@ interface Detail {
     run_id: string | null;
     job_id: string | null;
     byName: Bi;
+    /** The class the message was written at: the highest of the record's and its work's. */
+    data_class?: string;
     canEdit?: boolean;
     editable?: DraftField[];
     edited?: { by: string; byName: Bi; at: string; fields: string[] } | null;
@@ -455,6 +457,7 @@ function Message({ o, recordId, reload }: { o: Detail['outbox'][number]; recordI
         <div className="grow">
           <div className="row wrap" style={{ gap: 6 }}>
             <b className="small">{o.subject || t('Message', 'رسالة')}</b>
+            <Cls c={o.data_class} />
             <Badge tone={st.tone}>{t(st.en, st.ar)}</Badge>
           </div>
           <div className="tiny muted">

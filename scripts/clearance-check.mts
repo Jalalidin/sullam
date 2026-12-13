@@ -1023,7 +1023,67 @@ const open = async (user: string, topics: string) => {
     run(MADE_CLASS_BACKFILL);
     check('a file made earlier in Confidential work is raised to Confidential', A.getAttachment(old.id)!.classification === 'confidential' && A.getAttachment(old.id)!.meta?.inherited === 'confidential', A.getAttachment(old.id));
     check('one made in Internal work is left as it was', A.getAttachment(kept.id)!.classification === 'internal');
+
+    // Its Library copy, filed for everyone before the rule while the file still read Internal, takes the file's class
+    // too; a copy of a file made in Internal work, and one filed from the person's own upload, are left as they were.
+    const own = A.insertAttachment({ user_id: NOURA, kind: 'file', name: 'mine.md', ext: '.md', mime: 'text/markdown', size: 10, sha256: 'mine', path: null, url: null, final_url: null, title: null, doc_kind: 'md', chunks: [], meta: {}, classification: 'confidential', library_doc: null } as any);
+    const copy = (id: string, from: string) =>
+      run(
+        "INSERT INTO kb_documents (id, family, title, collection, kind, classification, acl_json, source, meta_json, created_by, created_at) VALUES (?, ?, ?, 'Guides', 'md', 'internal', '[\"all\"]', 'upload', ?, ?, ?)",
+        id, id, `Copy of ${from}`, JSON.stringify({ source: { attachment: from } }), NOURA, new Date().toISOString(),
+      );
+    copy('doc_copy_old', old.id);
+    copy('doc_copy_kept', kept.id);
+    copy('doc_copy_own', own.id);
+    const { LIBRARY_COPY_BACKFILL } = await import('../server/attachments/service.ts');
+    run(LIBRARY_COPY_BACKFILL);
+    (await import('../server/kb/store.ts')).invalidate();
+    const cls = (id: string) => all<any>('SELECT classification FROM kb_documents WHERE id = ?', id)[0]?.classification;
+    check('a Library copy filed earlier from that file is raised to Confidential', cls('doc_copy_old') === 'confidential', cls('doc_copy_old'));
+    const sara = await raw(SARA, 'GET', '/api/library/file/doc_copy_old');
+    check('… so someone cleared only to Internal no longer opens it', sara.status === 404, sara.status);
+    check('a copy of a file made in Internal work, and one of the person’s own file, are left as they were', cls('doc_copy_kept') === 'internal' && cls('doc_copy_own') === 'internal', [cls('doc_copy_kept'), cls('doc_copy_own')]);
   }
+}
+
+// ---- letters keep the class of what they were written from ---------------------------------------------------------
+// A letter about a Confidential record is Confidential wherever it waits: on the card that asks to send it, even when
+// the work asking had read nothing else above Internal, and in the outbox it is queued in. A record's own message
+// queued in its outbox keeps the record's class too, and a letter about an Internal record stays Internal.
+{
+  const { createRecord } = await import('../server/records.ts');
+  const Desk = await import('../server/desks/store.ts');
+  const { insertOutbox } = await import('../server/modules/store.ts');
+  const MARK = 'Heron Wharf Chandlery';
+  const conf = createRecord({ module: 'inquiries', entity: 'inquiry', data: { ref: 'INQ-CLS-0001', subject: `Permit for ${MARK}` }, classification: 'confidential' }, { by: NOURA, silent: true } as any);
+  const open = createRecord({ module: 'inquiries', entity: 'inquiry', data: { ref: 'INQ-CLS-0002', subject: 'Permit for a kiosk' }, classification: 'internal' }, { by: NOURA, silent: true } as any);
+  const rvConf = Desk.insertReview({ desk_id: 'licensing', task_id: 'new-licence-review', kind: 'reply', assignee: `user:${NOURA}`, letter_en: `Dear applicant of ${MARK}`, ref: 'INQ-CLS-0001', record_id: conf.id });
+  const rvOpen = Desk.insertReview({ desk_id: 'licensing', task_id: 'new-licence-review', kind: 'reply', assignee: `user:${NOURA}`, letter_en: 'Dear applicant', ref: 'INQ-CLS-0002', record_id: open.id });
+  const cards: any[] = [];
+  const keep = (_kind: string, x: any) => (cards.push(x), { decision: 'approve' });
+  k.script('letter1', [{ name: 'send_letter', arguments: { id: rvConf.id } }]);
+  const r1 = await k.chat(NOURA, '[K:letter1] Send the letter', keep as any);
+  const card = cards.find((x) => x.tool === 'send_letter');
+  check('a letter about a Confidential record asks to be sent on a card marked Confidential', !!card && card.data_class === 'confidential', { card: card && { tool: card.tool, data_class: card.data_class }, steps: r1.steps.map((x: any) => [x.tool, x.status]) });
+  const stored = all<any>('SELECT data_class FROM approvals WHERE id = ?', card?.id)[0];
+  check('… and the card keeps that class after it is decided', stored?.data_class === 'confidential', stored);
+  const queued = all<any>('SELECT * FROM desk_outbox WHERE review_id = ?', rvConf.id)[0];
+  check('the letter waits in the outbox as Confidential', queued?.data_class === 'confidential', queued && { data_class: queued.data_class });
+  const desk = (await raw(NOURA, 'GET', '/api/desks/licensing')).body;
+  const item = (desk?.outbox || []).find((o: any) => o.review_id === rvConf.id);
+  check('… and the desk page shows it so', item?.data_class === 'confidential', item && { data_class: item.data_class });
+
+  cards.length = 0;
+  k.script('letter2', [{ name: 'send_letter', arguments: { id: rvOpen.id } }]);
+  await k.chat(NOURA, '[K:letter2] Send the letter', keep as any);
+  const plainCard = cards.find((x) => x.tool === 'send_letter');
+  const plainOut = all<any>('SELECT data_class FROM desk_outbox WHERE review_id = ?', rvOpen.id)[0];
+  check('a letter about an Internal record from Internal work stays Internal on its card and in the outbox', plainCard?.data_class === 'internal' && plainOut?.data_class === 'internal', { card: plainCard?.data_class, out: plainOut });
+
+  const msg = insertOutbox({ record_id: conf.id, module: 'inquiries', tool: 'reply', kind: 'email', to_addr: 'owner@heron.example', subject: 'Your permit', body: `About ${MARK}`, body_ar: null, status: 'draft', by: NOURA, by_type: 'user', run_id: null, job_id: null } as any);
+  const rec = (await raw(NOURA, 'GET', `/api/records/${conf.id}`)).body;
+  const shown = (rec?.outbox || []).find((o: any) => o.id === msg.id);
+  check('a message in a Confidential record’s outbox is Confidential, and the record page shows it so', all<any>('SELECT data_class FROM record_outbox WHERE id = ?', msg.id)[0]?.data_class === 'confidential' && shown?.data_class === 'confidential', shown && { data_class: shown.data_class });
 }
 
 k.done('clearance-check');

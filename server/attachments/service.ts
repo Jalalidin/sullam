@@ -92,6 +92,23 @@ WHERE json_extract(meta_json, '$.made') = 1 AND EXISTS (
 `;
 registerMigration('310_made_file_class', MADE_CLASS_BACKFILL);
 
+// A Library copy filed from a made file before that rule kept the class the file had then, usually Internal, and was
+// often filed for everyone. Each such copy now takes its file's class when that is higher, so it is read only by
+// those cleared for it. Copies of the person's own files (not made by Sullam) are not touched. Runs once, on the
+// upgrade that brings the rule, when every copy there was filed before it.
+export const LIBRARY_COPY_BACKFILL = `
+UPDATE kb_documents SET
+  classification = (SELECT a.classification FROM attachments a WHERE a.id = json_extract(kb_documents.meta_json, '$.source.attachment')),
+  updated_at = strftime('%Y-%m-%dT%H:%M:%fZ', 'now')
+WHERE json_extract(meta_json, '$.source.attachment') IS NOT NULL AND EXISTS (
+  SELECT 1 FROM attachments a WHERE a.id = json_extract(kb_documents.meta_json, '$.source.attachment')
+    AND json_extract(a.meta_json, '$.made') = 1
+    AND (CASE a.classification WHEN 'secret' THEN 3 WHEN 'confidential' THEN 2 WHEN 'internal' THEN 1 ELSE 0 END)
+      > (CASE kb_documents.classification WHEN 'secret' THEN 3 WHEN 'confidential' THEN 2 WHEN 'internal' THEN 1 ELSE 0 END)
+);
+`;
+registerMigration('327_library_copy_class', LIBRARY_COPY_BACKFILL);
+
 function cleanName(name: string) {
   const base = path.basename(String(name || '').replace(/\\/g, '/')).replace(/[\u0000-\u001f\u007f]/g, '').trim();
   return (base || 'file').slice(0, 140);
