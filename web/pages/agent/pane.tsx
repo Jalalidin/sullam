@@ -8,7 +8,7 @@ import { api, onPhone, useApi, useEvents } from '../../lib/api.ts';
 import { useI18n } from '../../lib/i18n.tsx';
 import { Link } from '../../lib/router.tsx';
 import { useSession } from '../../lib/session.tsx';
-import { cx, Icon, RelTime, Seg, Switch, toast, toastError } from '../../ui/index.tsx';
+import { Cls, cx, Icon, RelTime, Seg, Switch, toast, toastError } from '../../ui/index.tsx';
 import { BrowserView } from '../../agent/BrowserView.tsx';
 import { agentEvent } from '../../shell/agentStatus.ts';
 import { AgentFace, agentName, agentsChanged, type AgentBrief } from '../../shell/Agents.tsx';
@@ -40,6 +40,8 @@ interface Entry {
   due_at: string | null;
   thread_id: string | null;
   created_at: string;
+  /** The class of the work that wrote it: only runs at that class or above read it. */
+  dataClass?: string;
 }
 
 /** Old links (/agent?tab=reminders) open the details on that part. */
@@ -266,6 +268,7 @@ function Journal({ a }: { a: AgentBrief }) {
       {waiting.map((e) => (
         <div key={e.id} className="agp-entry">
           <span className="tiny agp-entry-kind">{t(...KIND[e.kind])}</span>
+          <Cls c={e.dataClass} />
           <span className="small grow" dir="auto">
             {e.text}
           </span>
@@ -280,6 +283,7 @@ function Journal({ a }: { a: AgentBrief }) {
       {open.map((e) => (
         <div key={e.id} className="agp-entry">
           <span className="tiny agp-entry-kind">{t(...KIND[e.kind])}</span>
+          <Cls c={e.dataClass} />
           <span className="small grow" dir="auto">
             {e.text}
             {e.due_at && (
@@ -297,6 +301,7 @@ function Journal({ a }: { a: AgentBrief }) {
       {did.map((e) => (
         <div key={e.id} className="agp-entry">
           <span className="tiny agp-entry-kind">{t(...KIND.did)}</span>
+          <Cls c={e.dataClass} />
           <span className="small grow muted" dir="auto">
             {e.text}
           </span>

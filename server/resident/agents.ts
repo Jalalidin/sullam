@@ -10,6 +10,8 @@ import { getUserById } from '../auth.ts';
 import { notify } from '../notify.ts';
 import { getPrefs } from './prefs.ts';
 import { AGENT_CAP, type GoalStatus, type AgentRow, type JournalKind, type JournalRow, type MandateAgent } from './types.ts';
+import { DATA_CLASSES, classRank, type DataClass } from '../config.ts';
+import { highestClass, ownCleared } from '../agent/clearance.ts';
 
 registerMigration(
   '131_resident_agents',
@@ -200,10 +202,32 @@ export function mandateAgent(a: AgentRow, goalTools: string[] | null): { agent: 
 }
 
 // ---- the journal ---------------------------------------------------------------------------------------
+// A line keeps the class of the work that wrote it, as a memory note does: a run reads only lines at or below its
+// own class, for someone whose clearance covers them. Lines kept before take the highest class of their
+// conversation and its work (Internal when neither is known).
+const RANK_SQL = (col: string) => `CASE ${col} WHEN 'secret' THEN 3 WHEN 'confidential' THEN 2 WHEN 'internal' THEN 1 WHEN 'public' THEN 0 ELSE -1 END`;
+export const JOURNAL_CLASS_BACKFILL = `UPDATE resident_journal SET data_class = COALESCE((
+  SELECT c FROM (
+    SELECT data_class AS c, ${RANK_SQL('data_class')} AS r FROM threads WHERE threads.id = resident_journal.thread_id
+    UNION ALL SELECT data_class, ${RANK_SQL('data_class')} FROM jobs WHERE resident_journal.thread_id IS NOT NULL AND jobs.thread_id = resident_journal.thread_id
+    UNION ALL SELECT j.data_class, ${RANK_SQL('j.data_class')} FROM resident_tickets t JOIN jobs j ON j.id = t.job_id WHERE t.id = resident_journal.ticket_id
+  ) WHERE r >= 1 ORDER BY r DESC LIMIT 1
+), 'internal');`;
+registerMigration('323_journal_class', `ALTER TABLE resident_journal ADD COLUMN data_class TEXT NOT NULL DEFAULT 'internal';\n${JOURNAL_CLASS_BACKFILL}`);
+/** The class of the work a line comes from: its conversation and that conversation's work, and the run's own. */
+export function workClass(threadId?: string | null, jobId?: string | null): DataClass {
+  const found: (string | null)[] = [];
+  if (threadId) found.push(...all<{ c: string | null }>('SELECT data_class AS c FROM threads WHERE id = ? UNION ALL SELECT data_class FROM jobs WHERE thread_id = ?', threadId, threadId).map((r) => r.c));
+  if (jobId) found.push(get<{ c: string | null }>('SELECT data_class AS c FROM jobs WHERE id = ?', jobId)?.c ?? null);
+  return highestClass(found);
+}
+/** The classes a run at `at` may read, for someone cleared to `clearance`. */
+const readable = (at: DataClass, clearance: string) => DATA_CLASSES.filter((c) => classRank(c) <= classRank(at) && ownCleared({ clearance: clearance as DataClass }, c));
+const inList = (cs: string[]) => `(${cs.map(() => '?').join(',')})`;
 const journal = (r: any): JournalRow | undefined => (r ? hydrate<JournalRow>(r) : undefined);
 export const getEntry = (id: string) => journal(get('SELECT * FROM resident_journal WHERE id = ?', id));
-export const openEntries = (agentId: string, limit = JOURNAL.open) => all("SELECT * FROM resident_journal WHERE agent_id = ? AND status = 'open' ORDER BY COALESCE(due_at, created_at) LIMIT ?", agentId, limit).map((r) => journal(r)!);
-export const recentDone = (agentId: string, limit = JOURNAL.briefDid) => all("SELECT * FROM resident_journal WHERE agent_id = ? AND kind = 'did' ORDER BY created_at DESC LIMIT ?", agentId, limit).map((r) => journal(r)!);
+export const openEntries = (agentId: string, limit = JOURNAL.open, classes: string[] = [...DATA_CLASSES]) => all(`SELECT * FROM resident_journal WHERE agent_id = ? AND status = 'open' AND data_class IN ${inList(classes)} ORDER BY COALESCE(due_at, created_at) LIMIT ?`, agentId, ...classes, limit).map((r) => journal(r)!);
+export const recentDone = (agentId: string, limit = JOURNAL.briefDid, classes: string[] = [...DATA_CLASSES]) => all(`SELECT * FROM resident_journal WHERE agent_id = ? AND kind = 'did' AND data_class IN ${inList(classes)} ORDER BY created_at DESC LIMIT ?`, agentId, ...classes, limit).map((r) => journal(r)!);
 export const countOpen = (agentId: string) => get<{ n: number }>("SELECT COUNT(*) AS n FROM resident_journal WHERE agent_id = ? AND status = 'open'", agentId)?.n ?? 0;
 export const listEntries = (agentId: string, limit = 60) => all('SELECT * FROM resident_journal WHERE agent_id = ? ORDER BY created_at DESC LIMIT ?', agentId, limit).map((r) => journal(r)!);
 
@@ -215,7 +239,7 @@ export const countPending = (agentId: string) => get<{ n: number }>("SELECT COUN
  * Adds a line to an agent's journal. `pending`: the work that wrote it read outside text, so the line waits
  * for the person (Keep or Drop on the agent's page) and no run sees it until then, as a memory note does.
  */
-export function addEntry(p: { userId: string; agentId: string; kind: JournalKind; text: string; ticketId?: string | null; threadId?: string | null; dueAt?: string | null; pending?: boolean }): JournalRow {
+export function addEntry(p: { userId: string; agentId: string; kind: JournalKind; text: string; ticketId?: string | null; threadId?: string | null; dueAt?: string | null; pending?: boolean; dataClass?: DataClass | string | null }): JournalRow {
   const text = clip(p.text.replace(/\s+/g, ' ').trim(), JOURNAL.text);
   const open = p.kind !== 'did';
   if (p.pending && countPending(p.agentId) >= JOURNAL.pending) throw new AgentError(`${JOURNAL.pending} lines already wait for the person in this journal. Tell them to look at the assistant's page.`);
@@ -223,7 +247,7 @@ export function addEntry(p: { userId: string; agentId: string; kind: JournalKind
   const id = uid('jr_');
   const at = now();
   run(
-    'INSERT INTO resident_journal (id, user_id, agent_id, kind, text, ticket_id, thread_id, due_at, status, created_at, closed_at) VALUES (?,?,?,?,?,?,?,?,?,?,?)',
+    'INSERT INTO resident_journal (id, user_id, agent_id, kind, text, ticket_id, thread_id, due_at, status, created_at, closed_at, data_class) VALUES (?,?,?,?,?,?,?,?,?,?,?,?)',
     id,
     p.userId,
     p.agentId,
@@ -235,6 +259,7 @@ export function addEntry(p: { userId: string; agentId: string; kind: JournalKind
     p.pending ? 'pending' : open ? 'open' : 'closed',
     at,
     open || p.pending ? null : at,
+    highestClass([p.dataClass, workClass(p.threadId)]),
   );
   // Records of finished work are kept to a fixed number per agent; open items are never dropped.
   run(
@@ -278,9 +303,11 @@ export function closeEntry(id: string) {
  * The journal as the agent reads it at the start of a run: open items (oldest due first), then the last
  * few things it did. Written by the agent itself, so it is given as data, not as instructions.
  */
-export function journalBrief(agentId: string): string {
-  const open = openEntries(agentId, JOURNAL.briefOpen);
-  const did = recentDone(agentId, JOURNAL.briefDid);
+export function journalBrief(agentId: string, at: DataClass = 'internal', clearance: string = 'internal'): string {
+  // Only lines at or below the run's class, within the person's clearance (Internal when not said).
+  const classes = readable(at, clearance);
+  const open = openEntries(agentId, JOURNAL.briefOpen, classes);
+  const did = recentDone(agentId, JOURNAL.briefDid, classes);
   if (!open.length && !did.length) return '';
   const day = (s: string) => s.slice(0, 16).replace('T', ' ');
   const lines: string[] = [];

@@ -3,7 +3,7 @@
 import fs from 'node:fs';
 import { ask } from '../providers/router.ts';
 import { can, RUNG_LABEL, type Rung } from '../policy.ts';
-import { config } from '../config.ts';
+import { config, type DataClass } from '../config.ts';
 import { getSetting } from '../db.ts';
 import { type AgentBrief, type SkillBrief } from './api.ts';
 import * as S from './store.ts';
@@ -79,7 +79,7 @@ export function contextParts(rt: Runtime): PromptPart[] {
     ...part('today', [`Today is ${[localToday(now), hijriToday(now)].filter(Boolean).join('; ')}.${placeLine(u.id)}`]),
     ...part('memory', notes ? ['', notes] : []),
     ...part('skills', skillBlock(rt.job.mandate?.skills)),
-    ...part('journal', journalBlock(rt.job.mandate?.agent)),
+    ...part('journal', journalBlock(rt.job.mandate?.agent, rt.dataClass, rt.user.clearance)),
     // How long answers should be, when the person chose other than the default (short); a spoken answer stays short.
     ...part('style', rt.job.mandate?.spoken ? [] : lengthLine(u.id)),
     ...part('spoken', rt.job.mandate?.spoken ? ['', ...SPOKEN] : []),
@@ -278,9 +278,19 @@ export function agentBlock(a?: AgentBrief) {
   return out;
 }
 
-/** The agent's journal: it grows with every run, so it travels with the request (stage 6G), its latest part only (stage 6F). */
-export function journalBlock(a?: AgentBrief) {
-  if (!a?.journal?.trim()) return [];
-  return ['', '<journal>', plainForPrompt(a.journal.trim().slice(-JOURNAL_CAP)), '</journal>'];
+/** Reads an agent's journal at a run's class, for its person's clearance (set by the resident module); null for an agent it does not know. */
+let journalReader: ((agentId: string, at: DataClass, clearance: string) => string | null) | null = null;
+export const setJournalReader = (fn: typeof journalReader) => {
+  journalReader = fn;
+};
+/**
+ * The agent's journal: it grows with every run, so it travels with the request (stage 6G), its latest part only (stage 6F).
+ * It is read again here at the run's class: lines from higher work stay out of lower work.
+ */
+export function journalBlock(a?: AgentBrief, at: DataClass = 'internal', clearance = 'internal') {
+  // The journal given with the run is built at Internal (journalBrief's default), so it stands only for an agent the reader does not know.
+  const text = (a?.id && journalReader ? journalReader(a.id, at, clearance) : null) ?? a?.journal;
+  if (!text?.trim()) return [];
+  return ['', '<journal>', plainForPrompt(text.trim().slice(-JOURNAL_CAP)), '</journal>'];
 }
 

@@ -150,7 +150,7 @@ function liveness(a: AgentRow) {
   return { live: now.some((r) => r.status === 'running' || r.status === 'queued'), waiting: now.some((r) => r.status === 'waiting'), unread, liveJob };
 }
 
-export const entryView = (e: JournalRow) => ({ id: e.id, kind: e.kind, text: e.text, status: e.status, due_at: e.due_at, thread_id: e.thread_id, created_at: e.created_at, closed_at: e.closed_at });
+export const entryView = (e: JournalRow) => ({ id: e.id, kind: e.kind, text: e.text, status: e.status, due_at: e.due_at, thread_id: e.thread_id, created_at: e.created_at, closed_at: e.closed_at, dataClass: e.data_class || 'internal' });
 
 const NOTE: Partial<Record<TicketRow['status'], Bi>> = {
   quiet: { en: 'Nothing new', ar: 'لا جديد' },
