@@ -69,8 +69,11 @@ Code: `reading.ts` (settings and what is installed), `ocr.ts`, `transcribe.ts`, 
 - **When.** Files are read once, when they are added to the Library or attached to a chat, and the
   result is stored with the document (`meta.ocr`, `meta.speech`): engine, how it ran (`builtin` or
   `model`), pages read, confidence, low-confidence pages, pages not read, time taken.
-- **Scans.** A PDF page with almost no text of its own is rendered and recognised; pages that
-  have text are used as they are, so a mixed PDF only pays for its scanned pages. Photos of
+- **Scans.** A PDF page with almost no text of its own is rendered and recognised, and so is a
+  page where one image covers most of the page and only a line or two of real text sits on top
+  (a footer, a stamped reference number); that line is kept beside what was recognised, and the
+  page is listed in `meta.ocr.stamped`. Pages that have text are used as they are, so a mixed PDF
+  only pays for its scanned pages. Photos of
   documents and screenshots go through the same engine. Pages below 60% confidence are flagged. At most `maxPages` pages per document
   (default 30) are recognised; the rest are listed as not read.
 - **Recordings.** MP3, WAV, M4A, AAC, OGG, Opus, FLAC, WMA, AMR, MP4, MOV, WebM, MKV, AVI, WMV and

@@ -108,7 +108,7 @@ async function readParts(file: string, buf: Buffer, u: User) {
   let parts: A.Part[] = parsed.chunks
     .filter((c) => c.searchable !== false && c.text.trim())
     .map((c) => ({ label: c.label, heading: c.heading ?? null, section: c.section ?? null, page: c.page ?? null, text: c.text }));
-  if (!parts.length) throw new AttachError(noTextReason(parsed.kind));
+  if (!parts.length) throw new AttachError(noTextReason(parsed.kind, parsed.meta.ocr));
   const meta: Record<string, any> = slimMeta(parsed.meta);
   let used = 0;
   const kept: A.Part[] = [];
@@ -454,6 +454,7 @@ export function attachmentBrief(a: A.AttachmentRow) {
       duration: m.duration ?? null,
       machineRead: m.ocr?.engine || m.speech?.engine || null,
       truncated: !!m.truncated || !!m.speech?.truncated,
+      unread: unreadOf(m),
     },
     previewUrl: a.path || originalOf(a) ? `/api/attachments/${a.id}/file` : a.library_doc ? `/api/library/file/${a.library_doc}` : null,
     href: a.library_doc ? `#/library/doc/${a.library_doc}` : null,
@@ -532,6 +533,56 @@ export function citationFor(a: A.AttachmentRow, p: ReadPart): Citation {
   };
 }
 
+/** Page numbers the way a reader writes them: "7", "4, 5 and 9", "31–40". */
+export function pageList(ps: number[]) {
+  const s = [...new Set(ps)].sort((a, b) => a - b);
+  const out: string[] = [];
+  for (let i = 0; i < s.length; ) {
+    let j = i;
+    while (j + 1 < s.length && s[j + 1] === s[j] + 1) j++;
+    if (j - i >= 2) out.push(`${s[i]}–${s[j]}`);
+    else for (let n = i; n <= j; n++) out.push(String(s[n]));
+    i = j + 1;
+  }
+  return out.length > 1 ? `${out.slice(0, -1).join(', ')} and ${out[out.length - 1]}` : out.join('');
+}
+
+/**
+ * What text recognition did not manage, in the words the model reads with the attachment: pages over the
+ * page limit, pages that failed, pages that were hard to read, scans left unread because recognition is
+ * off, and a picture whose text could not be read. Empty when everything was read.
+ */
+export function ocrFacts(m: Record<string, any>): string {
+  const o = m?.ocr;
+  if (!o) return '';
+  if (typeof o.failed === 'string') return 'the text in this picture could not be read';
+  const pages = (ps: number[]) => `${ps.length === 1 ? 'page' : 'pages'} ${pageList(ps)}`;
+  const was = (ps: number[]) => (ps.length === 1 ? 'was' : 'were');
+  const bits: string[] = [];
+  const notRead: number[] = Array.isArray(o.notRead) ? o.notRead : [];
+  if (notRead.length) bits.push(o.off ? `${pages(notRead)} ${notRead.length === 1 ? 'is a scan and was' : 'are scans and were'} not read (text recognition is switched off)` : `${pages(notRead)} ${was(notRead)} not read (over the page limit)`);
+  const failed: number[] = Array.isArray(o.failed) ? o.failed.map((f: any) => f.page) : [];
+  if (failed.length) bits.push(`${pages(failed)} could not be read`);
+  const low: number[] = Array.isArray(o.lowConfidence) ? o.lowConfidence : [];
+  if (low.length) bits.push(`${pages(low)} ${was(low)} hard to read`);
+  return bits.join('; ');
+}
+
+/** The same facts as ocrFacts, for the attachment chip to word in the reader's language. Null when everything was read. */
+function unreadOf(m: Record<string, any>): { notRead: number[]; failed: number[]; hard: number[]; off: boolean; picture: boolean } | null {
+  const o = m?.ocr;
+  if (!o) return null;
+  const picture = typeof o.failed === 'string';
+  const out = {
+    notRead: Array.isArray(o.notRead) ? (o.notRead as number[]) : [],
+    failed: Array.isArray(o.failed) ? o.failed.map((f: any) => Number(f.page)) : [],
+    hard: Array.isArray(o.lowConfidence) ? (o.lowConfidence as number[]) : [],
+    off: !!o.off,
+    picture,
+  };
+  return picture || out.notRead.length || out.failed.length || out.hard.length ? out : null;
+}
+
 const KIND_WORD: Record<string, string> = { pdf: 'PDF', docx: 'Word document', odt: 'OpenDocument text', rtf: 'rich text', html: 'web page', eml: 'email', json: 'JSON', pptx: 'slide deck', csv: 'table', xlsx: 'spreadsheet', vtt: 'transcript', md: 'text', txt: 'text', image: 'image', audio: 'recording', video: 'video recording' };
 
 function describe(a: A.AttachmentRow) {
@@ -546,6 +597,9 @@ function describe(a: A.AttachmentRow) {
   if (m.duration) bits.push(`${Math.floor(m.duration / 60)}:${String(Math.round(m.duration % 60)).padStart(2, '0')} long`);
   // Tell the model which text a machine read, so it treats names and numbers in it with care.
   if (m.ocr?.engine) bits.push(`text read by ${m.ocr.engine}${m.ocr.confidence != null ? `, ${m.ocr.confidence}% sure` : ''}`);
+  // And which pages it did not read, so "not in the document" is never said of a page nobody read.
+  const unread = ocrFacts(m);
+  if (unread) bits.push(unread);
   if (m.speech?.engine) bits.push(`transcribed by ${m.speech.engine}${m.speech.truncated ? ', only the first part' : ''}`);
   if (a.final_url) bits.push(`from ${a.final_url}`);
   if (a.library_doc) bits.push('from the Library');
