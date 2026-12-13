@@ -5,6 +5,7 @@
 // its time; and only what needs the person reaches them.
 import type { MissionTerms, Parked } from '../agent/missions.ts';
 import type { Rung } from '../policy.ts';
+import type { DataClass } from '../config.ts';
 
 export interface Bi {
   en: string;
@@ -124,6 +125,8 @@ export interface Mandate {
   long?: { id: string; part: number };
   /** Handed over by another agent: the conversation its report goes back to, and who handed it. */
   from?: { threadId: string; agent: string };
+  /** The class of the work it was handed on from (a hand-over, a mission's chat): its work starts at least there. */
+  dataClass?: DataClass;
   /** What the conversation that handed it over had read from outside: the work starts marked with it. */
   outside?: string[];
 }
@@ -179,6 +182,8 @@ export interface MissionPart {
   level: 'act' | 'draft';
   /** The chat it started in: the closing report goes there too. */
   origin_thread: string | null;
+  /** How sensitive that chat was when the mission started: every part starts at least there. */
+  dataClass?: DataClass;
   parked: Parked[];
   sent: { day: string; n: number } | null;
 }

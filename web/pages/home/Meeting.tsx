@@ -14,7 +14,7 @@ import { Listener } from '../../voice/listen.ts';
 import { MicError, openMic, shareComputerSound, canShareComputerSound, type Mic } from '../../voice/capture.ts';
 import { micHelp } from '../../voice/mic-help.ts';
 import { openReadingSettings, unavailable } from '../../agent/dictation.tsx';
-import { clock, spokenRequest } from './meeting-words.ts';
+import { askFromLine, clock, type Heard } from './meeting-words.ts';
 import { chatOnlyBody } from '../../shell/workMode.ts';
 
 interface Line {
@@ -24,6 +24,7 @@ interface Line {
   lang: string | null;
   asked: boolean;
   edited: boolean;
+  heard?: Heard | null;
 }
 interface ActionItem {
   id: string;
@@ -190,7 +191,10 @@ function MeetingRoom({ id }: { id: string }) {
   const [tab, setTab] = useState<'meeting' | 'ask'>('meeting');
   const [title, setTitle] = useState<string | null>(null);
   const keepTitle = useRef(false);
-  const run = useRef<{ mic: Mic | null; listener: Listener; stopped: boolean; failedAt: number } | null>(null);
+  const run = useRef<{ mic: Mic | null; listener: Listener; stopped: boolean; failedAt: number; sound: boolean } | null>(null);
+  // Requests heard through this computer's sound: anyone on the call may have said them, so each waits for a tap.
+  const [waiting, setWaiting] = useState<{ id: string; request: string }[]>([]);
+  const drop = (lineId: string) => setWaiting((w) => w.filter((x) => x.id !== lineId));
   const startedAt = useRef(0);
   startedAt.current = m ? Date.parse(m.startedAt) : 0;
   const name = useRef('Sullam');
@@ -218,9 +222,10 @@ function MeetingRoom({ id }: { id: string }) {
     else if (ev.type === 'meeting.line') upsert(ev.data);
   });
 
-  const ask = async (prompt: string) => {
+  /** Asks in the meeting's conversation; `heard` when the request was spoken there rather than tapped or typed. */
+  const ask = async (prompt: string, heard?: 'mic' | 'call') => {
     try {
-      await api('chat', { body: { threadId: id, prompt, ...chatOnlyBody() } });
+      await api('chat', { body: { threadId: id, prompt, heard, ...chatOnlyBody() } });
       setTab('ask');
     } catch (e) {
       toastError(e);
@@ -228,11 +233,14 @@ function MeetingRoom({ id }: { id: string }) {
   };
 
   const addLine = async (text: string, lang: string | null, spoken: boolean) => {
-    const request = spoken ? spokenRequest(text, name.current) : null;
+    // The microphone hears the room; with this computer's sound shared it hears the call too, mixed in.
+    const heard: Heard = !spoken ? 'typed' : run.current?.sound ? 'call' : 'mic';
+    const asked = askFromLine(text, name.current, heard);
     try {
-      const r = await api<{ line: Line }>(`meetings/${id}/lines`, { body: { text, lang, at: startedAt.current ? Date.now() - startedAt.current : undefined, asked: !!request } });
+      const r = await api<{ line: Line }>(`meetings/${id}/lines`, { body: { text, lang, at: startedAt.current ? Date.now() - startedAt.current : undefined, asked: !!asked, heard } });
       upsert(r.line);
-      if (request) void ask(request);
+      if (asked?.tap) setWaiting((w) => [...w, { id: r.line.id, request: asked.request }]);
+      else if (asked) void ask(asked.request, 'mic');
     } catch (e) {
       toastError(e);
     }
@@ -254,7 +262,7 @@ function MeetingRoom({ id }: { id: string }) {
   const startHearing = async (sound: MediaStream | null) => {
     if (run.current) return;
     setHear('starting');
-    const r = { mic: null as Mic | null, stopped: false, failedAt: 0, listener: null as unknown as Listener };
+    const r = { mic: null as Mic | null, stopped: false, failedAt: 0, listener: null as unknown as Listener, sound: !!sound };
     run.current = r;
     const quit = (message: string, settings: boolean | { label: string; onClick: () => void } | null = false) => {
       sound?.getTracks().forEach((tr) => tr.stop());
@@ -608,6 +616,25 @@ function MeetingRoom({ id }: { id: string }) {
                   </li>
                 )}
               </ol>
+              {waiting.map((w) => (
+                <div key={w.id} className="mt-wait" role="group" aria-label={t('A request heard from the call', 'طلب سُمع من المكالمة')}>
+                  <Icon name="headphones" className="mt-wait-icon" />
+                  <div className="mt-wait-text">
+                    <b dir="auto">{w.request}</b>
+                    <small className="muted">
+                      {t('Heard through this computer’s sound, so anyone on the call may have said it. It runs only if you say so.', 'سُمع عبر صوت هذا الجهاز، فقد يكون قائله أي شخص في المكالمة. لا يُنفَّذ إلا إذا وافقت.')}
+                    </small>
+                  </div>
+                  <div className="mt-wait-do">
+                    <button className="btn sm primary" onClick={() => (drop(w.id), void ask(w.request, 'call'))}>
+                      {t('Run it', 'نفّذه')}
+                    </button>
+                    <button className="btn sm" onClick={() => drop(w.id)}>
+                      {t('Ignore', 'تجاهل')}
+                    </button>
+                  </div>
+                </div>
+              ))}
               {live && <AddLine onAdd={(text) => void addLine(text, null, false)} />}
             </section>
           </div>
@@ -815,6 +842,12 @@ function LineItem({ l, onSave }: { l: Line; onSave: (text: string) => void }) {
       <span className="mt-at">{clock(l.at)}</span>
       {edit === null ? (
         <button className="mt-text" dir="auto" onClick={() => setEdit(l.text)} title={t('Correct this line', 'صحّح هذا السطر')}>
+          {l.heard === 'call' && (
+            <span className="mt-call" title={t('Heard through this computer’s sound: anyone on the call', 'سُمع عبر صوت هذا الجهاز: أي شخص في المكالمة')}>
+              <Icon name="headphones" size={13} />
+              <span className="sr-only">{t('From the call:', 'من المكالمة:')}</span>
+            </span>
+          )}
           {l.asked && (
             <Badge tone="info" icon="sparkles" className="mt-asked">
               {t('Asked', 'سؤال')}

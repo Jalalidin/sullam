@@ -9,6 +9,7 @@ import { canSee } from '../policy.ts';
 import type { User } from '../policy.ts';
 import { classRank } from '../config.ts';
 import { startJob, type StartedJob } from '../agent/api.ts';
+import { listTools } from '../agent/tools.ts';
 import { cutText } from '../agent/text.ts';
 import { egressCheck } from '../integrations/egress.ts';
 import { addNoteAs, createRecordAs, entityFor, manifestFor, namer, personName, subtitleOf, updateRecordAs, validate, type Actor } from '../modules/registry.ts';
@@ -788,6 +789,9 @@ export async function executeStep(s: Step, ctx: StepCtx): Promise<StepOutcome> {
       // Summaries: with only the demo model connected, the list-based summary reads better than a model answer.
       if (s.output && listed && !s.write_to && !s.always && agentModelKind(ctx.owner, 'internal') !== 'model')
         return digestFallback({ en: 'Only the built-in demo model is connected, so the summary was built from the list. Connect a model for a written briefing.', ar: 'النموذج التجريبي المدمج هو المتصل فقط، لذا أُعدّ الملخص من القائمة مباشرة. اربط نموذجًا للحصول على إحاطة مكتوبة.' });
+      // What the request carries from outside: a record's fields (a person's question, what a connected system
+      // sent in), and what the conversation that set the step up had read. Named by the record's id, not its title.
+      const outside = [...(s.outside || []), ...(rec ? [`the record ${rec.id} (${ent?.label.en || rec.entity})`] : [])];
       let job: StartedJob;
       try {
         job = await startJob({
@@ -797,7 +801,14 @@ export async function executeStep(s: Step, ctx: StepCtx): Promise<StepOutcome> {
           deskId: ctx.def.desk_id,
           origin: 'routine',
           background: true,
-          mandate: { rung: 'suggest', maxMinutes: 10, note: `Workflow “${ctx.def.name.en}”: answer only; the workflow saves the result.` },
+          ...(outside.length ? { outside } : {}),
+          // Answer only: the reading tools and nothing else, unless the step says the work may change things.
+          mandate: {
+            rung: 'suggest',
+            maxMinutes: 10,
+            note: s.may_change ? `Workflow “${ctx.def.name.en}”: each change waits for approval.` : `Workflow “${ctx.def.name.en}”: answer only; the workflow saves the result.`,
+            ...(s.may_change ? {} : { tools: listTools((t) => t.risk === 'read').map((t) => t.name) }),
+          },
           // The run waits for this answer to save it; after a restart that run is gone, so the job stops too.
           ...(s.output || s.write_to ? { onRestart: 'stop' as const } : {}),
         });
