@@ -90,7 +90,7 @@ const found = (s: string) => /4821/.test(s) && /PAYMENT/i.test(s);
 }
 
 if (!tesseractInstalled()) {
-  k.check('text recognition is not installed: the image and scan checks are skipped (skipped test)', true);
+  k.skip('the image and scan checks', 'text recognition is not installed here');
   k.done('ocr-check');
 }
 saveReadingSettings({ ocr: 'builtin', ocrLangs: ['eng'] });

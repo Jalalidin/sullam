@@ -127,7 +127,10 @@ export function validate(items: Raw[], at: Date, recent: NoticeRow[]): Found[] {
   const out: Found[] = [];
   const horizon = at.getTime() + 400 * DAY;
   const future = (d: Date | null) => !!d && d.getTime() > at.getTime() - 5 * 60_000 && d.getTime() < horizon;
-  const dupe = (kind: NoticeKind, title: string, when: string) => [...recent, ...out.map((f) => ({ kind: f.kind, title: f.title, detail: f.detail }) as any)].some((n) => n.kind === kind && norm(n.title) === norm(title) && (kind === 'goal' || (n.detail?.start || n.detail?.due || '').slice(0, 10) === when.slice(0, 10)));
+  // The same day on the person's clock, not in UTC: west of Greenwich a meeting at 3pm and the same one
+  // moved to 4pm can fall on two UTC dates (#552).
+  const dayOf = (iso: string) => (Number.isFinite(Date.parse(iso)) ? localOf(iso).date : iso.slice(0, 10));
+  const dupe = (kind: NoticeKind, title: string, when: string) => [...recent, ...out.map((f) => ({ kind: f.kind, title: f.title, detail: f.detail }) as any)].some((n) => n.kind === kind && norm(n.title) === norm(title) && (kind === 'goal' || dayOf(n.detail?.start || n.detail?.due || '') === dayOf(when)));
   for (const it of items) {
     if (it?.kind === 'event') {
       const title = clip(it.title, 80);
