@@ -268,9 +268,8 @@ function Journal({ a }: { a: AgentBrief }) {
       {waiting.map((e) => (
         <div key={e.id} className="agp-entry">
           <span className="tiny agp-entry-kind">{t(...KIND[e.kind])}</span>
-          <Cls c={e.dataClass} />
           <span className="small grow" dir="auto">
-            {e.text}
+            <Cls c={e.dataClass} /> <bdi>{e.text}</bdi>
           </span>
           <button className="btn sm ghost" onClick={() => void act(e.id, 'keep')}>
             {t('Keep', 'احتفظ')}
@@ -283,9 +282,8 @@ function Journal({ a }: { a: AgentBrief }) {
       {open.map((e) => (
         <div key={e.id} className="agp-entry">
           <span className="tiny agp-entry-kind">{t(...KIND[e.kind])}</span>
-          <Cls c={e.dataClass} />
           <span className="small grow" dir="auto">
-            {e.text}
+            <Cls c={e.dataClass} /> <bdi>{e.text}</bdi>
             {e.due_at && (
               <span className="tiny muted">
                 {' · '}
@@ -301,9 +299,8 @@ function Journal({ a }: { a: AgentBrief }) {
       {did.map((e) => (
         <div key={e.id} className="agp-entry">
           <span className="tiny agp-entry-kind">{t(...KIND.did)}</span>
-          <Cls c={e.dataClass} />
           <span className="small grow muted" dir="auto">
-            {e.text}
+            <Cls c={e.dataClass} /> <bdi>{e.text}</bdi>
           </span>
           <RelTime at={e.created_at} className="tiny muted" />
         </div>
