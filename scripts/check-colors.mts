@@ -6,6 +6,7 @@
 import { readFileSync, readdirSync, statSync } from 'node:fs';
 import { join, relative } from 'node:path';
 import { fileURLToPath } from 'node:url';
+import ts from 'typescript';
 import { paletteCss } from './gen-palette.mts';
 import { faviconSvg, macIconSvg } from './gen-appicon.mts';
 import { AGENT_TONES, BRAND_PRESETS, DEFAULT_BRAND, ICON_TILE, ROLES, SPARK_GLOW, avatarColors, contrast, primitives, resolveRoles, type Theme } from '../web/lib/palette.ts';
@@ -70,20 +71,60 @@ for (const a of avatarColors()) check(contrast('#ffffff', a) >= 4.5, `avatar ${a
 for (const [id, x] of Object.entries(AGENT_TONES)) check(contrast(x.eye, x.fill) >= 3, `agent tone ${id}: its rungs only ${contrast(x.eye, x.fill).toFixed(2)}:1`);
 
 // 3. No colour literals outside the palette layers. Masks may use #000 (it is an alpha, not a colour).
+// Comments are left out: an issue number such as "(#791)" in a comment is not a colour (#983).
 const ALLOWED = new Set(['web/styles/palette.css', 'web/styles/tokens.css', 'web/lib/palette.ts']);
 const LITERAL = /#[0-9a-fA-F]{3,8}\b|\b(?:rgba?|hsla?)\(/g;
-const walk = (dir: string): string[] => readdirSync(dir).flatMap((f) => (statSync(join(dir, f)).isDirectory() ? walk(join(dir, f)) : [join(dir, f)]));
-for (const file of walk(join(root, 'web')).filter((f) => /\.(css|tsx|ts)$/.test(f))) {
-  const rel = relative(root, file);
-  if (ALLOWED.has(rel)) continue;
-  readFileSync(file, 'utf8')
+const blank = (text: string, ranges: [number, number][]) => {
+  const out = text.split('');
+  for (const [from, to] of ranges) for (let i = from; i < to; i++) if (out[i] !== '\n') out[i] = ' ';
+  return out.join('');
+};
+// The text with every comment turned to spaces, so line and column numbers stay. TypeScript's own
+// parser finds the comments in .ts and .tsx, so a "//" in a string, a template or a regex is not one.
+function withoutComments(text: string, file: string): string {
+  if (file.endsWith('.css')) return blank(text, [...text.matchAll(/\/\*[\s\S]*?(?:\*\/|$)/g)].map((m) => [m.index, m.index + m[0].length]));
+  const source = ts.createSourceFile(file, text, ts.ScriptTarget.Latest, false, file.endsWith('.tsx') ? ts.ScriptKind.TSX : ts.ScriptKind.TS);
+  const ranges = new Map<number, number>();
+  const visit = (node: ts.Node) => {
+    for (const r of ts.getLeadingCommentRanges(text, node.pos) || []) ranges.set(r.pos, r.end);
+    // A JSX child of {/* … */} holds nothing but its comment, and no token stands after it.
+    if (ts.isJsxExpression(node) && !node.expression) ranges.set(node.pos, node.end);
+    node.getChildren(source).forEach(visit);
+  };
+  visit(source);
+  for (const r of ts.getTrailingCommentRanges(text, source.endOfFileToken.pos) || []) ranges.set(r.pos, r.end);
+  return blank(text, [...ranges]);
+}
+function colourLiterals(text: string, file: string): { line: number; literal: string }[] {
+  const found: { line: number; literal: string }[] = [];
+  withoutComments(text, file)
     .split('\n')
     .forEach((line, i) => {
       for (const m of line.matchAll(LITERAL)) {
         if (/mask/.test(line) && /^#0{3}(0{3})?$/.test(m[0])) continue;
-        check(false, `${rel}:${i + 1}: colour literal ${m[0]} (use a role from palette.css)`);
+        found.push({ line: i + 1, literal: m[0] });
       }
     });
+  return found;
+}
+// The finder itself, on lines made up here: what a comment says is not counted, the same text in a rule is.
+const literals = (text: string, file: string) => colourLiterals(text, file).map((f) => `${f.line}:${f.literal}`).join(' ');
+const SAMPLES: [string, string, string][] = [
+  ['// fixes (#791)\nconst a = 1;', 'x.ts', ''],
+  ['/** The badge (#1234), see #983. */\nexport const a = 1; // was #fff', 'x.ts', ''],
+  ["const c = '#791'; // #983", 'x.ts', '1:#791'],
+  ["const u = 'https://example.org/#abc'; const r = /\\/\\//; const c = '#fff';", 'x.ts', '1:#abc 1:#fff'],
+  ['const t = `// not a comment ${1} #fafafa`;', 'x.ts', '1:#fafafa'],
+  ['<div>{/* #983 */}<b style={{ color: "#791" }} /></div>', 'x.tsx', '1:#791'],
+  ['/* the ring (#791)\n   spans two lines */\n.a { color: #791 }', 'x.css', '3:#791'],
+  ['.a { background: rgba(0, 0, 0, .2) } /* rgba( in a comment */', 'x.css', '1:rgba('],
+];
+for (const [text, file, want] of SAMPLES) check(literals(text, file) === want, `colour finder on ${JSON.stringify(text)} (${file}): found "${literals(text, file)}", expected "${want}"`);
+const walk = (dir: string): string[] => readdirSync(dir).flatMap((f) => (statSync(join(dir, f)).isDirectory() ? walk(join(dir, f)) : [join(dir, f)]));
+for (const file of walk(join(root, 'web')).filter((f) => /\.(css|tsx|ts)$/.test(f))) {
+  const rel = relative(root, file);
+  if (ALLOWED.has(rel)) continue;
+  for (const { line, literal } of colourLiterals(readFileSync(file, 'utf8'), rel)) check(false, `${rel}:${line}: colour literal ${literal} (use a role from palette.css)`);
   checks++;
 }
 
