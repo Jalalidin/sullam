@@ -25,7 +25,7 @@ const { all, get, getSetting, setSetting } = await import('../server/db.ts');
 const { config } = await import('../server/config.ts');
 const { getActiveUser, getUserById, isActive, newApiToken, otherActiveAdmins } = await import('../server/auth.ts');
 const { tokenAuth } = await import('../server/integrations/store.ts');
-const { blockedFor, failed, setPassword, signInWays } = await import('../server/signin.ts');
+const { loginRules, reserveTry, setPassword, signInWays } = await import('../server/signin.ts');
 const { DEFAULT_OIDC, getOidc, groupsNotSaid, matchUser } = await import('../server/admin/identity.ts');
 const { disablePerson, enablePerson } = await import('../server/admin/access.ts');
 const { notify } = await import('../server/notify.ts');
@@ -282,10 +282,16 @@ let provider: http.Server | null = null;
   check('enable switches her on (the email in any case)', enable.code === 0 && !!getActiveUser(SARA), enable);
   check('…written to the ledger as done at the server', lines('identity.user.enabled', SARA).at(-1)?.actor === 'system');
 
-  for (let i = 0; i < 12; i++) failed(emailOf(SARA));
-  check('too many wrong passwords make her wait', blockedFor(emailOf(SARA)) > 0);
+  // Wrong passwords counted as signing in counts them: for her account from two clients, and from anywhere.
+  const sara = emailOf(SARA).toLowerCase();
+  for (const from of ['local', '203.0.113.9']) for (let i = 0; i < 12; i++) {
+    const s = reserveTry(loginRules(sara, from));
+    if (!s.wait) s.done(false);
+  }
+  const saraWaits = () => Number(get<any>('SELECT MAX(until) AS u FROM signin_tries WHERE key = ? OR substr(key, 1, ?) = ?', `login:${sara}`, `login:${sara}|`.length, `login:${sara}|`)?.u || 0) > Date.now();
+  check('too many wrong passwords make her wait', saraWaits());
   const unlock = cli(['unlock', emailOf(SARA)]);
-  check('unlock ends the wait', unlock.code === 0 && blockedFor(emailOf(SARA)) === 0 && lines('identity.signin.unlocked', SARA).length === 1, unlock);
+  check('unlock ends the wait, from every client', unlock.code === 0 && !saraWaits() && lines('identity.signin.unlocked', SARA).length === 1, unlock);
 
   const made = cli(['create-admin', 'ops@wadialnoor.example', 'Ops', 'Person']);
   const ops = get<any>("SELECT * FROM users WHERE email = 'ops@wadialnoor.example'");

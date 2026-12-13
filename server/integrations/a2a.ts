@@ -9,7 +9,7 @@ import { APP_VERSION } from '../config.ts';
 import { RUNG_LABEL } from '../policy.ts';
 import { record } from '../ledger.ts';
 import { getPolicy, tokenAuth, type TokenAuth } from './store.ts';
-import { handOff, HandoffError, ownJob, packDesks, publicBase, tenantName, type JobView } from './common.ts';
+import { handOff, HandoffError, isFinal, ownJob, packDesks, publicBase, tenantName, type JobView } from './common.ts';
 
 export const A2A_VERSION = '1.0';
 const WAIT_MS = 25_000;
@@ -133,9 +133,19 @@ async function sendMessage(auth: TokenAuth, params: any, d: Dialect) {
   // A skill id of desk:<id> in metadata picks the desk; otherwise Sullam picks.
   const skill = String(params?.metadata?.skillId || message?.metadata?.skillId || '');
   const deskId = skill.startsWith('desk:') ? skill.slice(5) : null;
+  // A follow-up naming a task: only this token's own, and it never starts new work. A finished task is
+  // continued by a new message in its conversation; one still going is checked with GetTask.
+  if (message?.taskId != null) {
+    const t = ownJob(String(message.taskId), auth.user, auth.token.id);
+    if (!t) throw new A2aError(-32001, 'Task not found.');
+    const ctx = t.threadId || t.id;
+    if (message.contextId && String(message.contextId) !== ctx) throw new A2aError(-32602, `Task ${t.id} belongs to contextId "${ctx}", not "${String(message.contextId).slice(0, 80)}".`);
+    if (!isFinal(t.status)) throw new A2aError(-32004, `Task ${t.id} is still in progress in Sullam. Check it with GetTask, or open ${t.link}`);
+    throw new A2aError(-32004, `Task ${t.id} has finished and cannot take more input. Send a new message with contextId "${ctx}" and no taskId to carry on the conversation.`);
+  }
   let r;
   try {
-    r = await handOff({ user: auth.user, prompt: text, deskId, threadId: message?.contextId || null, origin: 'a2a', tokenName: auth.token.name, waitMs: immediate ? 0 : WAIT_MS });
+    r = await handOff({ user: auth.user, prompt: text, deskId, threadId: message?.contextId || null, origin: 'a2a', tokenName: auth.token.name, tokenId: auth.token.id, waitMs: immediate ? 0 : WAIT_MS });
   } catch (e) {
     if (e instanceof HandoffError) throw new A2aError(-32602, e.message);
     throw e;
@@ -149,7 +159,7 @@ async function sendMessage(auth: TokenAuth, params: any, d: Dialect) {
     summary: `Outside agent (token "${auth.token.name}") sent Sullam a task as ${auth.user.name}.`,
     data: { via: 'a2a', token: auth.token.name, tokenId: auth.token.id, deskId, dialect: d },
   });
-  const v = ownJob(r.jobId, auth.user);
+  const v = ownJob(r.jobId, auth.user, auth.token.id);
   if (!v) throw new A2aError(-32603, 'The job started but could not be read back.');
   const task = toTask(v, d);
   return d === 'v1' ? { task } : task;
@@ -191,14 +201,14 @@ export function a2aRoutes() {
           break;
         case 'GetTask':
         case 'tasks/get': {
-          const v = ownJob(taskId(params), auth.user);
+          const v = ownJob(taskId(params), auth.user, auth.token.id);
           if (!v) throw new A2aError(-32001, 'Task not found.');
           result = toTask(v, d);
           break;
         }
         case 'CancelTask':
         case 'tasks/cancel': {
-          const v = ownJob(taskId(params), auth.user);
+          const v = ownJob(taskId(params), auth.user, auth.token.id);
           if (!v) throw new A2aError(-32001, 'Task not found.');
           throw new A2aError(-32002, `Outside agents cannot stop Sullam jobs. A person can stop it in Sullam: ${v.link}`);
         }
