@@ -759,6 +759,37 @@ check('a review cannot run while memory is paused', /switched off/.test(await fa
   check('notes kept before take the highest class of their work and conversation, Internal when neither is known', JSON.stringify(got) === JSON.stringify({ a: 'confidential', b: 'secret', c: 'confidential', d: 'internal', e: 'internal', f: 'internal' }), got);
 }
 
+// 13. Forgetting takes the note's words out of the work that copied them (#489): the step that saved it, the
+// memory later work read, and Sullam's replies. The proof still shows a note was saved; the person's own message stays.
+{
+  const { all: rows } = await import('../server/db.ts');
+  const said = await ask(NOURA, 'Remember that Saltmarsh depot keys stay with the night porter.');
+  const note = ((await as(NOURA, 'GET', '/api/memory')).notes as any[]).find((n) => n.text.includes('Saltmarsh'));
+  check('(a note to forget is saved)', !!note, said.answer);
+  const recalled = await ask(NOURA, 'What do you remember about me?');
+  check('(and later work reads it)', recalled.answer.includes('Saltmarsh'), recalled.answer);
+  const words = String(note?.text || '').replace(/\.$/, '');
+  const inner = JSON.stringify(words).slice(1, -1);
+  const copies = () => ({
+    steps: rows<any>('SELECT COUNT(*) AS n FROM job_steps WHERE instr(title, ?) > 0 OR instr(detail, ?) > 0 OR instr(args_json, ?) > 0 OR instr(result_json, ?) > 0', words, words, inner, inner)[0].n,
+    events: rows<any>('SELECT COUNT(*) AS n FROM job_events WHERE instr(data_json, ?) > 0', inner)[0].n,
+    replies: rows<any>("SELECT COUNT(*) AS n FROM messages WHERE role = 'assistant' AND instr(content, ?) > 0", words)[0].n,
+    search: rows<any>("SELECT COUNT(*) AS n FROM messages_fts f JOIN messages m ON m.id = f.message_id WHERE m.role = 'assistant' AND messages_fts MATCH 'Saltmarsh'")[0].n,
+  });
+  const before = copies();
+  check('(the work holds copies of it before)', before.steps > 0 && before.events > 0 && before.replies > 0 && before.search > 0, before);
+  await as(NOURA, 'DELETE', `/api/memory/notes/${note.id}`);
+  const after = copies();
+  check('after forgetting, no step, logged event or reply of Sullam’s holds the note’s words, and a search of replies finds none', after.steps === 0 && after.events === 0 && after.replies === 0 && after.search === 0, after);
+  const steps = (await as(NOURA, 'GET', `/api/threads/${said.threadId}`)).messages as any[];
+  const job = rows<any>('SELECT id FROM jobs WHERE thread_id = ? ORDER BY created_at LIMIT 1', said.threadId)[0];
+  const titles = rows<any>("SELECT title FROM job_steps WHERE job_id = ? AND tool = 'remember'", job.id).map((r) => r.title);
+  check('the proof of work still shows that a note was saved, and that it was forgotten', titles.some((x) => /^Remember: \[a note since forgotten\]/.test(x)), titles);
+  const transcript = JSON.stringify(await as(NOURA, 'GET', `/api/jobs/${job.id}/transcript`));
+  check('… and its record of what the model was shown no longer has it', !transcript.includes(inner), transcript.slice(0, 300));
+  check('the person’s own message still reads as they wrote it', steps.some((m) => m.role === 'user' && m.content.includes('Saltmarsh depot keys stay with the night porter')));
+}
+
 // 14. The memory review reads and writes at the class of what it reads: only what the person's clearance covers,
 // asked at the highest class a model allowed for them may take, the rest left out and counted. A note it writes takes
 // the highest class of its sources, and its Ledger line carries the class it was asked at.
