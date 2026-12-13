@@ -115,8 +115,13 @@ const runAt = async (tag: string, cls: 'internal' | 'confidential' | 'secret', c
 const refusals = () => all<any>("SELECT summary, data_json FROM ledger WHERE action = 'tool.class_refused' ORDER BY seq");
 
 // ---- 1. Internal: as before ----------------------------------------------------------------------------
-const i1 = await runAt('int', 'internal', [{ name: NOTE, arguments: { note: 'Opening hours changed.' } }, { name: READ, arguments: { uri: 'docs://handbook' } }, { name: SEARCH, arguments: { q: 'Falcon Trading' } }]);
-check('in Internal work, the tool allowed always, the document reader and the system read run without a card', !i1.cards.length && mcpSeen.length === 2 && sysSeen.length === 1, { cards: i1.cards.map((c) => c.tool), mcpSeen, sysSeen });
+// Each in a conversation of its own: what one returns is outside text for the next (server/agent/addresses.ts).
+const i1 = [
+  await runAt('int1', 'internal', [{ name: NOTE, arguments: { note: 'Opening hours changed.' } }]),
+  await runAt('int2', 'internal', [{ name: READ, arguments: { uri: 'docs://handbook' } }]),
+  await runAt('int3', 'internal', [{ name: SEARCH, arguments: { q: 'Falcon Trading' } }]),
+];
+check('in Internal work, the tool allowed always, the document reader and the system read run without a card', i1.every((x) => !x.cards.length) && mcpSeen.length === 2 && sysSeen.length === 1, { cards: i1.map((x) => x.cards.map((c) => c.tool)), mcpSeen, sysSeen });
 
 // ---- 2. Secret: refused, nothing sent --------------------------------------------------------------------
 const m0 = mcpSeen.length;
@@ -157,6 +162,9 @@ check('in Confidential work, the tool allowed always asks now', !!card && mcpSee
 check('…and the card names the class and what the server is cleared for, in both languages', /This conversation is Confidential/.test(card?.reason || '') && /cleared for Confidential/.test(card?.reason || '') && /[؀-ۿ]/.test(card?.reason_ar || ''), card && [card.reason, card.reason_ar]);
 const c3 = await runAt('conf3', 'confidential', [{ name: NOTE, arguments: { note: 'Approved note.' } }, { name: NOTE, arguments: { note: 'Second note.' } }], 'approve');
 check('approved, it is sent; the next call asks again', c3.cards.filter((c) => c.tool === NOTE).length === 2 && mcpSeen.slice(m1).length === 2, { cards: c3.cards.length, sent: mcpSeen.slice(m1) });
+const c5 = await runAt('conf5', 'confidential', [{ name: READ, arguments: { uri: 'docs://handbook' } }, { name: NOTE, arguments: { note: 'Opening hours.' } }], 'approve');
+const both = c5.cards.find((c) => c.tool === NOTE);
+check('after outside text, the card names the class and what was read, in both languages', /read outside text/.test(both?.reason || '') && /This conversation is Confidential/.test(both?.reason || '') && /من الخارج/.test(both?.reason_ar || '') && /«سري»/.test(both?.reason_ar || ''), both && [both.reason, both.reason_ar]);
 const s2 = await runAt('sec2', 'secret', [{ name: NOTE, arguments: { note: 'Project Falcon.' } }]);
 check('Secret work is still refused', s2.step(NOTE)?.status === 'denied', s2.step(NOTE));
 

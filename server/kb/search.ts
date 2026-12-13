@@ -1,6 +1,7 @@
 // Hybrid search: keyword (SQLite FTS5, BM25) + meaning (vector cosine), merged with Reciprocal
 // Rank Fusion. Access (canSee), validity on a date, collection and desk filters are applied
-// before ranking, so nothing a person may not see can influence what they get.
+// before ranking, and the word weights of the meaning score and of coverage are worked out over
+// the documents the person may see. The keyword score itself is FTS5's, over the whole index.
 import fs from 'node:fs';
 import path from 'node:path';
 import { all, run, getSetting } from '../db.ts';
@@ -143,20 +144,53 @@ function vectors(model: string): Map<number, Float32Array> {
   return m;
 }
 
-let idfCache: { df: Map<string, number>; n: number } | null = null;
-function idf(): (t: string) => number {
+// How rare each word is, for the built-in embedding and for coverage. Worked out over the documents the person
+// may see only: a document they may not see must not move their numbers (whether a passage "answers", how a
+// question weighs its words), or the numbers would tell which words restricted documents hold. The counts are
+// kept for the whole Library and for each document, and the person's are the whole less the documents they may
+// not see (usually few).
+type Counts = { df: Map<string, number>; n: number };
+let idfCache: (Counts & { byDoc: Map<string, Counts> }) | null = null;
+function corpus() {
   if (!idfCache) {
-    const df = new Map<string, number>();
-    let n = 0;
+    const all: Counts = { df: new Map(), n: 0 };
+    const byDoc = new Map<string, Counts>();
     for (const c of chunks().values()) {
       if (!c.searchable) continue;
-      n++;
-      for (const t of new Set(terms(`${c.heading || ''} ${c.text}`))) df.set(t, (df.get(t) || 0) + 1);
+      let d = byDoc.get(c.doc_id);
+      if (!d) byDoc.set(c.doc_id, (d = { df: new Map(), n: 0 }));
+      all.n++;
+      d.n++;
+      for (const t of new Set(terms(`${c.heading || ''} ${c.text}`))) {
+        all.df.set(t, (all.df.get(t) || 0) + 1);
+        d.df.set(t, (d.df.get(t) || 0) + 1);
+      }
     }
-    idfCache = { df, n };
+    idfCache = { ...all, byDoc };
   }
-  const { df, n } = idfCache;
-  return (t) => Math.log(1 + (n + 1) / ((df.get(t) || 0) + 0.5));
+  return idfCache;
+}
+export function idf(user: User): (t: string) => number {
+  const c = corpus();
+  const seen: Counts[] = [];
+  const hidden: Counts[] = [];
+  for (const [id, counts] of c.byDoc) {
+    const d = docs().get(id);
+    (d && userMaySee(user, d) ? seen : hidden).push(counts);
+  }
+  // Add up whichever side is shorter.
+  const fromSeen = seen.length < hidden.length;
+  const sum = (list: Counts[], t?: string) => list.reduce((a, x) => a + (t === undefined ? x.n : x.df.get(t) || 0), 0);
+  const n = fromSeen ? sum(seen) : c.n - sum(hidden);
+  const memo = new Map<string, number>();
+  return (t) => {
+    let w = memo.get(t);
+    if (w === undefined) {
+      const df = fromSeen ? sum(seen, t) : (c.df.get(t) || 0) - sum(hidden, t);
+      memo.set(t, (w = Math.log(1 + (n + 1) / (df + 0.5))));
+    }
+    return w;
+  };
 }
 
 // ---- search ------------------------------------------------------------------------------
@@ -281,7 +315,15 @@ export async function search(user: User, q: string, o: SearchOpts = {}): Promise
     const fts = (expr: string | null) => {
       if (!expr) return [];
       try {
-        return all<any>('SELECT rowid AS n, bm25(kb_fts, 0.6, 1.8, 1.0) AS s FROM kb_fts WHERE kb_fts MATCH ? ORDER BY s LIMIT 400', expr);
+        // The 400 best are counted among the passages the person may see: others take no places.
+        const out: any[] = [];
+        for (const r of all<any>('SELECT rowid AS n, bm25(kb_fts, 0.6, 1.8, 1.0) AS s FROM kb_fts WHERE kb_fts MATCH ? ORDER BY s', expr)) {
+          const c = cs.get(r.n);
+          if (!c || !c.searchable || !allowed.has(c.doc_id)) continue;
+          out.push(r);
+          if (out.length >= 400) break;
+        }
+        return out;
       } catch {
         return [];
       }
@@ -310,11 +352,12 @@ export async function search(user: User, q: string, o: SearchOpts = {}): Promise
   if (mode !== 'keyword') {
     let qv: Float32Array;
     if (builtIn) {
-      qv = hashEmbed(q, idf());
-      const mix = (words: string[], w: number) => {
+      const w = idf(user);
+      qv = hashEmbed(q, w);
+      const mix = (words: string[], weight: number) => {
         if (!words.length) return;
-        const v = hashEmbed(words.join(' '), idf());
-        for (let i = 0; i < qv.length; i++) qv[i] += w * v[i];
+        const v = hashEmbed(words.join(' '), w);
+        for (let i = 0; i < qv.length; i++) qv[i] += weight * v[i];
         words.forEach((x) => used.add(x));
       };
       mix(rel.same, 0.5);
@@ -379,7 +422,7 @@ export async function search(user: User, q: string, o: SearchOpts = {}): Promise
     if (out.length >= k) break;
   }
   out.forEach((h, i) => (h.rank = i + 1));
-  measureCoverage(q, out);
+  measureCoverage(q, out, idf(user));
   return { hits: out, asOf, mode, model, took: Math.round(performance.now() - t0), considered: allowed.size, related: [...used].slice(0, 12) };
 }
 
@@ -401,8 +444,7 @@ function namedFamilies(q: string) {
  * first), so the agent uses this absolute measure to tell "found it" from "nothing relevant".
  * Related words count half.
  */
-function measureCoverage(q: string, hits: Hit[]) {
-  const w = idf();
+function measureCoverage(q: string, hits: Hit[], w: (t: string) => number) {
   const qTerms = [...new Set(terms(q))];
   if (!qTerms.length) return;
   const total = qTerms.reduce((a, t) => a + w(t), 0);

@@ -127,6 +127,14 @@ export interface ToolDef {
    */
   address?: (args: any) => string | null;
   /**
+   * What this call sends to an outside party that the model chose (a live connected system's query values),
+   * the party's name, and the start of the tool names whose earlier steps went to that same party. After
+   * outside text, a value that party was not sent or shown before in this conversation waits for the person,
+   * as an address does (server/agent/addresses.ts): it could carry what was read there. Null when nothing
+   * leaves Sullam (a simulated system).
+   */
+  sends?: (args: any) => { values: string[]; to: { en: string; ar: string }; tools: string } | null;
+  /**
    * The most sensitive class the party this call reaches may receive (an outside MCP server, a live
    * connected system, a mail account Sullam writes to), and its name. Work more sensitive than that is
    * refused before anything is sent; work above Internal and within it asks every time, whatever was

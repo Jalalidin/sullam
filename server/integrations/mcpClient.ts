@@ -396,6 +396,8 @@ function registerDocTools(server: McpServer) {
     moduleId: `mcp:${server.id}`,
     // The address goes to the server, so what it is cleared for holds here too.
     ceiling: () => clearedFor(server),
+    // The address goes to the server: after outside text, one it did not list and the person did not type waits.
+    address: (args) => String(args?.uri || '').trim().slice(0, 1000) || null,
     preview: (args) => `Read ${String(args?.uri || 'a document').slice(0, 120)} in ${server.name}.`,
     handler: async (args, ctx) => {
       const uri = String(args?.uri || '').trim().slice(0, 1000);

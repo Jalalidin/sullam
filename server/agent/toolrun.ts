@@ -14,7 +14,7 @@ import { getUserById } from '../auth.ts';
 import * as S from './store.ts';
 import { changedWords, withEdits, type Draft, type DraftEdits } from '../drafts.ts';
 import { allowedInPlaceOnly, asksFirst, isAlwaysAllowed, orgRule } from './always.ts';
-import { knownAddress, noteAddresses } from './addresses.ts';
+import { knownAddress, noteAddresses, shownTo } from './addresses.ts';
 import { PERSON_ONLY, reachesOutside, refusedText, rungNow, underCheck } from './rules.ts';
 import { countSent, missionOf, parkFor, parkedText, sentToday, siteAllowed, stepKind, termsLines } from './missions.ts';
 import { allowedBefore, checkTripped, secondCheck } from './reviewer.ts';
@@ -537,21 +537,35 @@ export async function runTool(rt: Runtime, call: ToolCall, callId: string | null
     }
   }
   // An address Sullam built itself, in a conversation that read outside text, waits for the person (stage 13):
-  // it could carry what was read to someone else. A site they allowed always still opens.
-  if (t.address && d.decision === 'allow') {
-    const url = t.address(args);
-    if (url && !knownAddress(rt.job.thread_id, rt.job.id, url)) {
-      const from = outsideSources(rt.job.thread_id, rt.job.id);
-      if (from.length && !(mine && rt.job.origin !== 'routine' && isAlwaysAllowed(rt.job.user_id, t.name, place))) {
-        d = { decision: 'approve' as const, reason: `This address came from neither you nor a search or page Sullam read, and this conversation read outside text (${from.slice(0, 3).join(', ')}).` };
-        if (checked) via = 'check';
-      }
+  // it could carry what was read to someone else. A site they allowed always still opens. The same goes for a
+  // value a live connected system was not sent or shown before (ToolDef.sends): it reaches that system.
+  if ((t.address || t.sends) && d.decision === 'allow') {
+    const url = t.address?.(args) || null;
+    const sends = url ? null : t.sends?.(args) || null;
+    const fresh = url ? (knownAddress(rt.job.thread_id, rt.job.id, url) ? null : url) : sends?.values.find((v) => !shownTo(rt.job.thread_id, rt.job.id, sends.tools, v));
+    const from = fresh ? outsideSources(rt.job.thread_id, rt.job.id) : [];
+    if (fresh && from.length && !(mine && rt.job.origin !== 'routine' && isAlwaysAllowed(rt.job.user_id, t.name, place))) {
+      const read = from.slice(0, 3).join(', ');
+      const v = String(fresh).slice(0, 80);
+      own = sends
+        ? {
+            en: `This sends “${v}” to ${sends.to.en}, which was neither sent it nor showed it before here, and this conversation read outside text (${read}).`,
+            ar: `يرسل هذا «${v}» إلى ${sends.to.ar}، ولم يُرسَل إليه ولم يظهر منه هنا من قبل، وقد قرأت هذه المحادثة نصًا من الخارج (${read}).`,
+          }
+        : {
+            en: `This address came from neither you nor a search or page Sullam read, and this conversation read outside text (${read}).`,
+            ar: `لم يأتِ هذا العنوان منك ولا من بحث أو صفحة قرأها سُلّم، وقد قرأت هذه المحادثة نصًا من الخارج (${read}).`,
+          };
+      d = { decision: 'approve' as const, reason: own.en };
+      if (checked) via = 'check';
     }
   }
   // Sensitive work going to a party cleared for it: the person says yes each time (the class rule above).
+  // A reason the step already had (an address from nowhere, the tool's own) stays on the card after it.
   if (classAsk && d.decision !== 'deny') {
-    own = classAsk;
-    d = { decision: 'approve' as const, reason: classAsk.en };
+    const had = d.decision === 'approve' && own && own.en === d.reason ? own : null;
+    own = had ? { en: `${classAsk.en} ${had.en}`, ar: `${classAsk.ar} ${had.ar}` } : classAsk;
+    d = { decision: 'approve' as const, reason: own.en };
     via = 'person';
   }
   // A mission's terms say which kinds of outside step the second check may allow, and how many sends a day.
@@ -625,10 +639,10 @@ export async function runTool(rt: Runtime, call: ToolCall, callId: string | null
     }
     // Asked after outside text with no permission set aside: the card still says what was read, so the person
     // weighs the step knowing where the request may have come from.
-    if (!voided && tainted && !(own && own.en === d.reason) && !/read outside text/.test(d.reason))
+    if (!voided && tainted && !(own && own.en === d.reason && !classAsk) && !/read outside text/.test(d.reason))
       voided = {
         en: `This conversation read outside text (${sourcesText(outsideFrom)}), so this step waits for your OK. ${d.reason}`,
-        ar: `قرأت هذه المحادثة نصًا من الخارج (${sourcesText(outsideFrom)})، لذا تنتظر هذه الخطوة موافقتك.`,
+        ar: `قرأت هذه المحادثة نصًا من الخارج (${sourcesText(outsideFrom)})، لذا تنتظر هذه الخطوة موافقتك.${classAsk && own ? ` ${own.ar}` : ''}`,
       };
     if (voided) d = { ...d, reason: voided.en };
     // A tool that decides per call (ToolDef.asks) is asked each time: "similar actions" does not cover a second agent.

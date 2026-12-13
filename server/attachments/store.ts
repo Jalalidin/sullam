@@ -93,6 +93,11 @@ export function linkAttachment(id: string, threadId: string, messageId: string) 
 export function attachToThread(id: string, threadId: string) {
   run('UPDATE attachments SET thread_id = COALESCE(thread_id, ?), used_at = ? WHERE id = ?', threadId, now(), id);
 }
+/** What was read from it again (at a higher class), replacing what was read before. */
+export function setParts(id: string, docKind: string, chunks: Part[], meta: Record<string, any>) {
+  run('UPDATE attachments SET doc_kind = ?, chunks_json = ?, meta_json = ? WHERE id = ?', docKind, J(chunks), J(meta), id);
+  return getAttachment(id)!;
+}
 export function setClassification(id: string, c: string) {
   run('UPDATE attachments SET classification = ? WHERE id = ?', c, id);
   return getAttachment(id)!;
