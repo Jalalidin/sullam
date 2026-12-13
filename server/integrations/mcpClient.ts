@@ -327,6 +327,9 @@ async function callRemote(serverId: string, toolName: string, args: any, ctx?: T
   return { content: `${server.name} keeps closing the session.`, isError: true };
 }
 
+/** The most sensitive class a server may receive, as saved now (Internal unless an administrator raised it). */
+const clearedFor = (server: McpServer) => ({ max: getServer(server.id)?.maxClass ?? 'internal', to: { en: server.name, ar: server.name } });
+
 function registerServerTools(server: McpServer) {
   unregisterTools((t) => t.moduleId === `mcp:${server.id}`);
   if (!server.enabled) return;
@@ -346,6 +349,8 @@ function registerServerTools(server: McpServer) {
       remember: true,
       // That permission is for this server's tool, whatever name it has here (server/agent/always.ts).
       grant: grantFor(server, rt.name),
+      // What the server is cleared for, read when the call is made: an administrator may change it.
+      ceiling: () => clearedFor(server),
       preview: () => (local ? `Use ${label} with ${server.name}.` : `Use ${label} on ${server.name}${risk === 'read' ? '' : ' (outside Sullam)'}.`),
       handler: (args, ctx) => callRemote(server.id, rt.name, args, ctx),
     });
@@ -389,6 +394,8 @@ function registerDocTools(server: McpServer) {
     risk: 'read',
     source: 'mcp',
     moduleId: `mcp:${server.id}`,
+    // The address goes to the server, so what it is cleared for holds here too.
+    ceiling: () => clearedFor(server),
     preview: (args) => `Read ${String(args?.uri || 'a document').slice(0, 120)} in ${server.name}.`,
     handler: async (args, ctx) => {
       const uri = String(args?.uri || '').trim().slice(0, 1000);

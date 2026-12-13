@@ -8,7 +8,8 @@ import { useI18n } from '../../lib/i18n.tsx';
 import { Badge, Empty, ErrorNote, Field, Icon, Loading, RelTime, Spinner, Switch, cx, toastError } from '../../ui/index.tsx';
 import { Modal, confirmDialog, toast } from '../../ui/overlays.tsx';
 import { Link } from '../../lib/router.tsx';
-import { CardHead, Callout, CodeLine, Head, SecretInput, useLive, type Bi2 } from './shared.tsx';
+import { CLASS_TEXT, CardHead, Callout, CodeLine, Head, SecretInput, useLive, type Bi2 } from './shared.tsx';
+import type { DataClass } from '../../lib/types.ts';
 
 type Risk = 'read' | 'write' | 'external';
 interface Op {
@@ -39,6 +40,8 @@ interface System {
   kind: string;
   icon: string;
   mode: 'simulate' | 'live';
+  /** The most sensitive material a live call may send. */
+  maxClass?: DataClass;
   host: string | null;
   egress: { ok: boolean; reason?: string } | null;
   secret: { name: string | null; set: boolean; typed?: boolean } | null;
@@ -305,6 +308,16 @@ function SystemCard({ s, reload }: { s: System; reload: () => void }) {
     }
     reload();
   };
+  // What a live call may send: work or a record above it stays in Sullam; above Internal, Sullam asks every time.
+  const clear = async (to: DataClass) => {
+    try {
+      await api(`connectors/${s.id}/ceiling`, { method: 'PUT', body: { maxClass: to } });
+      toast(t(`${tx(s.name)} is cleared for ${CLASS_TEXT[to].label.en} material`, `${tx(s.name)} مسموح له الآن بمواد «${CLASS_TEXT[to].label.ar}»`), { tone: 'ok' });
+    } catch (e) {
+      toastError(e);
+    }
+    reload();
+  };
   return (
     <section className="card">
       <div className="card-body col">
@@ -348,6 +361,17 @@ function SystemCard({ s, reload }: { s: System; reload: () => void }) {
               {s.secret.name && <span className="mono tiny" dir="ltr"> {s.secret.name}</span>}
             </span>
           )}
+          <label className="row gap-4" title={t('The most sensitive material a live call may send. Work or a record above it is refused before anything is sent; above Internal, Sullam asks every time.', 'أكثر المواد حساسية التي يجوز أن يرسلها استدعاء فعلي. يُرفض العمل أو السجل الأعلى منها قبل إرسال أي شيء، وفوق «داخلي» يسأل سُلّم في كل مرة.')}>
+            <Icon name="shield" size={13} />
+            <span className="nowrap">{t('Cleared for', 'مسموح له بـ')}</span>
+            <select className="select admin-select" value={s.maxClass || 'internal'} onChange={(e) => clear(e.target.value as DataClass)} aria-label={t('Cleared for', 'مسموح له بـ')}>
+              {(['public', 'internal', 'confidential'] as DataClass[]).map((c) => (
+                <option key={c} value={c}>
+                  {tx(CLASS_TEXT[c].label)}
+                </option>
+              ))}
+            </select>
+          </label>
           <span>
             <Icon name="activity" size={13} />
             {t(`${num(s.counts.calls)} calls in 30 days`, `${num(s.counts.calls)} استدعاء خلال 30 يومًا`)}

@@ -3,7 +3,7 @@
 import { registerTool, unregisterTools } from '../agent/tools.ts';
 import { entityFor } from '../modules/registry.ts';
 import { callOperation, ConnectorError } from './engine.ts';
-import { listConnectors } from './store.ts';
+import { getConnector, listConnectors } from './store.ts';
 
 export const toolName = (c: string, o: string) => `system_${c}_${o}`;
 
@@ -29,6 +29,11 @@ export function registerConnectorTools() {
         },
         risk: op.risk,
         source: 'system',
+        // A live call reaches the system: what it is cleared for holds (a simulated one sends nothing).
+        ceiling: () => {
+          const now = getConnector(def.id);
+          return now?.mode === 'live' ? { max: now.maxClass, to: { en: now.name.en, ar: now.name.ar || now.name.en } } : null;
+        },
         preview: (args) => {
           const given = op.params.filter((p) => args?.[p.id] != null && args[p.id] !== '').map((p) => `${p.id.replace(/_/g, ' ')}: ${typeof args[p.id] === 'object' ? JSON.stringify(args[p.id]) : args[p.id]}`);
           return `Call ${def.name.en} to ${op.name.en.toLowerCase()}${args?.record ? ` for ${args.record}` : ''}${def.mode === 'simulate' ? ' (simulated)' : ''}${given.length && def.source === 'user' ? ` (${given.join(', ').slice(0, 240)})` : ''}.`;

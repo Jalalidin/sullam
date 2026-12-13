@@ -2,7 +2,7 @@
 // API-token lookup for the root-mounted endpoints (/mcp, /a2a), which do not run loadUser.
 import crypto from 'node:crypto';
 import { registerMigration, all, get, run, now, uid, J, P } from '../db.ts';
-import { classRank, seal, unseal, type DataClass } from '../config.ts';
+import { classRank, DATA_CLASSES, seal, unseal, type DataClass } from '../config.ts';
 import { getActiveUser } from '../auth.ts';
 import { getKv, setKv } from '../admin/store.ts';
 import type { Risk, Rung, User } from '../policy.ts';
@@ -29,6 +29,10 @@ ALTER TABLE mcp_servers ADD COLUMN args_json TEXT;
 ALTER TABLE mcp_servers ADD COLUMN env_sealed TEXT;
 `,
 );
+
+// The most sensitive class a server may receive (an argument, a document address). Internal unless an
+// administrator raises it; work above it is refused before anything is sent (server/agent/toolrun.ts).
+registerMigration('318_mcp_server_max_class', `ALTER TABLE mcp_servers ADD COLUMN max_class TEXT DEFAULT 'internal';`);
 
 // ---- exposure policy ---------------------------------------------------------
 
@@ -136,6 +140,8 @@ export interface McpServer {
   status: McpServerStatus | null;
   tools: RemoteTool[];
   riskDefault: Risk;
+  /** The most sensitive class this server may receive; work above it is refused before anything is sent. */
+  maxClass: DataClass;
   createdBy: string | null;
   createdAt: string;
   updatedAt: string;
@@ -156,6 +162,7 @@ function toServer(r: any): McpServer {
     status: P(r.status_json, null),
     tools: P(r.tools_json, []) || [],
     riskDefault: (r.risk_default || 'external') as Risk,
+    maxClass: DATA_CLASSES.includes(r.max_class) ? r.max_class : 'internal',
     createdBy: r.created_by,
     createdAt: r.created_at,
     updatedAt: r.updated_at,
@@ -210,6 +217,7 @@ export function saveServer(s: {
   env?: Record<string, string> | null;
   headers?: Record<string, string>;
   riskDefault?: Risk;
+  maxClass?: DataClass;
   token?: string | null;
   createdBy?: string;
 }) {
@@ -223,7 +231,7 @@ export function saveServer(s: {
   const t = now();
   if (prev) {
     run(
-      'UPDATE mcp_servers SET name=?, url=?, transport=?, command=?, args_json=?, env_sealed=?, headers_json=?, risk_default=?, token_sealed=?, updated_at=? WHERE id=?',
+      'UPDATE mcp_servers SET name=?, url=?, transport=?, command=?, args_json=?, env_sealed=?, headers_json=?, risk_default=?, max_class=?, token_sealed=?, updated_at=? WHERE id=?',
       s.name,
       s.url,
       transport,
@@ -232,13 +240,14 @@ export function saveServer(s: {
       envSealed,
       J(s.headers ?? P(prev.headers_json, {})),
       s.riskDefault || prev.risk_default,
+      s.maxClass || prev.max_class || 'internal',
       sealed,
       t,
       id,
     );
   } else {
     run(
-      'INSERT INTO mcp_servers (id, name, url, transport, command, args_json, env_sealed, token_sealed, headers_json, enabled, status_json, tools_json, risk_default, created_by, created_at, updated_at) VALUES (?,?,?,?,?,?,?,?,?,0,NULL,?,?,?,?,?)',
+      'INSERT INTO mcp_servers (id, name, url, transport, command, args_json, env_sealed, token_sealed, headers_json, enabled, status_json, tools_json, risk_default, max_class, created_by, created_at, updated_at) VALUES (?,?,?,?,?,?,?,?,?,0,NULL,?,?,?,?,?,?)',
       id,
       s.name,
       s.url,
@@ -250,6 +259,7 @@ export function saveServer(s: {
       J(s.headers || {}),
       J([]),
       s.riskDefault || (transport === 'stdio' ? 'write' : 'external'),
+      s.maxClass || 'internal',
       s.createdBy || null,
       t,
       t,

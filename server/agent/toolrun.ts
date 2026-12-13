@@ -4,7 +4,8 @@ import { markOutside, outsideOf, outsideSources, outsideStamp } from './outside.
 import { ask } from '../providers/router.ts';
 import type { ToolCall, ToolSpec } from '../providers/types.ts';
 import { listTools, getTool, type ToolDef, type ToolContext, type Citation, type ToolResult, type Place } from './tools.ts';
-import { decide, can, type Rung } from '../policy.ts';
+import { decide, can, CLASS_NAMES, type Rung } from '../policy.ts';
+import { highestClass } from './clearance.ts';
 import { classRank, config, type DataClass } from '../config.ts';
 import { publish } from '../events.ts';
 import { notify } from '../notify.ts';
@@ -478,6 +479,29 @@ export async function runTool(rt: Runtime, call: ToolCall, callId: string | null
     editStep(rt, st.id, { status: 'denied', detail: why });
     return { content: `Not allowed: ${why}`, isError: true };
   }
+  // What the party a call reaches is cleared for (ToolDef.ceiling: an outside MCP server, a live connected
+  // system). Work more sensitive than that stays in Sullam: refused before anything is sent, and the Ledger
+  // says so. Above Internal and within it, the person is asked every time; nothing they allowed before covers it.
+  const ceil = t.ceiling?.() || null;
+  const here = ceil ? highestClass([rt.dataClass, rt.job.thread_id ? S.threadClass(rt.job.thread_id) : null]) : 'internal';
+  if (ceil && classRank(here) > classRank(ceil.max)) {
+    const c = CLASS_NAMES[here];
+    const m = CLASS_NAMES[ceil.max];
+    const why = {
+      en: `This conversation holds ${c.en} material, and ${ceil.to.en} is cleared only for ${m.en} or lower, so nothing was sent to it.`,
+      ar: `تحتوي هذه المحادثة على مواد «${c.ar}»، و${ceil.to.ar} مسموح له بمواد «${m.ar}» أو أقل فقط، لذا لم يُرسل إليه شيء.`,
+    };
+    editStep(rt, st.id, { status: 'denied', detail: why.en, result: { summary: why, data: { class: here, ceiling: ceil.max } } });
+    ledger({ actor: rt.job.user_id, actorType: 'agent', action: 'tool.class_refused', subject: t.name, jobId: rt.job.id, summary: `Sullam for ${rt.user.name} did not use ${t.title.en}: ${why.en}`, data: { tool: t.name, class: here, ceiling: ceil.max } });
+    return { content: `Not allowed: ${why.en} Do not try it another way. Tell the person: they can start a new chat without that material, or an administrator can clear ${ceil.to.en} for ${c.en} material.`, isError: true };
+  }
+  const classAsk =
+    ceil && classRank(here) > classRank('internal')
+      ? {
+          en: `This conversation is ${CLASS_NAMES[here].en}. ${ceil.to.en} is cleared for ${CLASS_NAMES[ceil.max].en}, so Sullam asks every time.`,
+          ar: `هذه المحادثة «${CLASS_NAMES[here].ar}». ${ceil.to.ar} مسموح له بمواد «${CLASS_NAMES[ceil.max].ar}»، لذا يسألك سُلّم في كل مرة.`,
+        }
+      : null;
   const mine = approverFor(rt, t) === `user:${rt.job.user_id}`;
   // The level this step is judged at, and whether the second check stands in for the person (rules.ts).
   // After three refusals running, this work is back at Draft: the person is asked, nothing runs unlooked-at.
@@ -524,6 +548,12 @@ export async function runTool(rt: Runtime, call: ToolCall, callId: string | null
       }
     }
   }
+  // Sensitive work going to a party cleared for it: the person says yes each time (the class rule above).
+  if (classAsk && d.decision !== 'deny') {
+    own = classAsk;
+    d = { decision: 'approve' as const, reason: classAsk.en };
+    via = 'person';
+  }
   // A mission's terms say which kinds of outside step the second check may allow, and how many sends a day.
   // Only the browser's acting tools set riskyKind themselves (their fix drops whatever the call said).
   const outKind = mission ? stepKind(args, reachesOutside(t), !!t.fix && t.name.startsWith('browser_')) : null;
@@ -568,7 +598,7 @@ export async function runTool(rt: Runtime, call: ToolCall, callId: string | null
     // "Always allow" counts only where the person who chose it is the one who would be asked, and never
     // against an organisation rule that asks every time.
     // A workflow's run is never covered by its owner's standing permissions: the owner did not ask for this step.
-    const allowedAlways = !orgAsks && rt.job.origin !== 'routine' && (!!t.remember || !!place) && mine && isAlwaysAllowed(rt.job.user_id, t.name, place);
+    const allowedAlways = !orgAsks && !classAsk && rt.job.origin !== 'routine' && (!!t.remember || !!place) && mine && isAlwaysAllowed(rt.job.user_id, t.name, place);
     // Outside text stops every standing permission: the person's own "Always allow", a row "Free" on this Mac
     // turns on, and one for a place. The one exception is a tool that claims it (ToolDef.afterOutside), and
     // then only where the permission is for the very place this call touches.
@@ -583,7 +613,7 @@ export async function runTool(rt: Runtime, call: ToolCall, callId: string | null
       };
     // "Similar actions" covers a step only while the work has read nothing from outside since it was approved.
     const stamp = outsideStamp(rt.job.id);
-    const similarOn = rt.autoApprove.has(t.name) && !t.asks && !orgAsks;
+    const similarOn = rt.autoApprove.has(t.name) && !t.asks && !orgAsks && !classAsk;
     const since = similarAt.get(rt)?.get(t.name);
     const similar = similarOn && (since === undefined ? !tainted : since === stamp);
     if (similarOn && !similar) {

@@ -3,6 +3,7 @@
 // or live. Live calls go through the egress check and read their secret from the environment.
 // See docs/PACK_FORMAT.md ("Connected systems").
 import type { Bi } from '../modules/manifest.ts';
+import { DATA_CLASSES, type DataClass } from '../config.ts';
 
 export const CONNECTOR_KINDS = ['rest', 'soap', 'file', 'portal', 'other'] as const;
 export const OP_RISKS = ['read', 'write', 'external'] as const;
@@ -69,6 +70,11 @@ export interface ConnectorDef {
   kind: (typeof CONNECTOR_KINDS)[number];
   icon: string;
   mode: 'simulate' | 'live';
+  /**
+   * The most sensitive class a live call may send (max_class in a pack, or what an administrator set):
+   * Internal unless raised. Work or a record above it is refused before anything is sent.
+   */
+  maxClass: DataClass;
   baseUrl?: string;
   /** sealedFor: the address (scheme, host and port) a typed key belongs to; the key is sent nowhere else. */
   auth: { type: (typeof AUTH_TYPES)[number]; secret?: string; sealed?: string; sealedFor?: string; user?: string; header?: string };
@@ -201,6 +207,8 @@ export function normalizeConnector(raw: any): ConnectorDef {
     kind: CONNECTOR_KINDS.includes(raw.kind) ? raw.kind : 'rest',
     icon: String(raw.icon || 'plug'),
     mode,
+    // Secret material never leaves Sullam through an integration: Confidential at most.
+    maxClass: DATA_CLASSES.includes(raw.max_class) && raw.max_class !== 'secret' ? raw.max_class : raw.max_class === 'secret' ? 'confidential' : 'internal',
     ...(raw.base_url ? { baseUrl: String(raw.base_url).replace(/\/+$/, '') } : {}),
     auth: { type: AUTH_TYPES.includes(at.type) ? at.type : 'none', ...(at.secret ? { secret: String(at.secret) } : {}), ...(at.sealed ? { sealed: String(at.sealed) } : {}), ...(at.sealed && at.sealed_for ? { sealedFor: String(at.sealed_for) } : {}), ...(at.user ? { user: String(at.user) } : {}), ...(at.header ? { header: String(at.header) } : {}) },
     ...(strMap(raw.headers) ? { headers: strMap(raw.headers) } : {}),

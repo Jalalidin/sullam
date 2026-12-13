@@ -62,6 +62,14 @@ export function principals(user: User): string[] {
 }
 
 /** True if the user may see an item with this classification and ACL. */
+/** A data class by name in both languages, for cards and refusals that say how sensitive something is. */
+export const CLASS_NAMES: Record<DataClass, { en: string; ar: string }> = {
+  public: { en: 'Public', ar: 'عام' },
+  internal: { en: 'Internal', ar: 'داخلي' },
+  confidential: { en: 'Confidential', ar: 'سري' },
+  secret: { en: 'Secret', ar: 'سري للغاية' },
+};
+
 export function canSee(user: User, classification: DataClass | string, acl: string[] | null | undefined): boolean {
   if (classRank(classification as DataClass) > classRank(user.clearance)) return false;
   if (!acl || acl.length === 0) return true;

@@ -52,6 +52,8 @@ interface ServerView {
   /** Outside servers that may ask to be signed in to (OAuth). */
   signIn: { signedIn: boolean; by: string | null; at: string | null; needed: boolean } | null;
   riskDefault: string;
+  /** The most sensitive material Sullam may send it. */
+  maxClass?: DataClass;
   hasToken: boolean;
   tokenHint: string;
   headerNames: string[];
@@ -285,6 +287,9 @@ export function Integrations() {
                       {tx(riskText[s.riskDefault].label)}
                     </Badge>
                   )}
+                  <Badge title={t('The most sensitive material Sullam may send it', 'أكثر المواد حساسية التي يجوز لسُلّم إرسالها إليه')}>
+                    {t('Cleared for', 'مسموح له بـ')} {tx(CLASS_TEXT[s.maxClass || 'internal'].label)}
+                  </Badge>
                   {s.envNames.length > 0 && (
                     <span className="tiny muted mono" dir="ltr" title={t('Saved variables (values hidden)', 'متغيّرات محفوظة (القيم مخفية)')}>
                       <Icon name="key-round" size={11} /> {s.envNames.join(', ')}
@@ -614,6 +619,7 @@ function ServerForm({ existing, preset, local, onSaved }: { existing?: ServerVie
   const [token, setToken] = useState('');
   const [risk, setRisk] = useState(existing?.riskDefault || (kind === 'stdio' ? 'write' : 'external'));
   const [riskTouched, setRiskTouched] = useState(!!existing);
+  const [maxClass, setMaxClass] = useState<DataClass>(existing?.maxClass || 'internal');
   const [headers, setHeaders] = useState<Row[]>([]);
   const [egress, setEgress] = useState<Egress | null>(null);
   const [saving, setSaving] = useState(false);
@@ -706,7 +712,7 @@ function ServerForm({ existing, preset, local, onSaved }: { existing?: ServerVie
     setSaving(true);
     setErr('');
     try {
-      const body = bodyOf({ kind, name: name.trim(), command: command.trim(), env: objOf(env), url: url.trim(), token: token.trim(), headers: objOf(headers), risk });
+      const body = { ...bodyOf({ kind, name: name.trim(), command: command.trim(), env: objOf(env), url: url.trim(), token: token.trim(), headers: objOf(headers), risk }), maxClass };
       if (existing && stdio && !command.trim()) delete body.command;
       const r = existing ? await api<{ server: ServerView; grantsTakenFrom?: number }>(`integrations/servers/${existing.id}`, { method: 'PUT', body }) : await api<{ server: ServerView; grantsTakenFrom?: number }>('integrations/servers', { body });
       // A higher risk took back the "Always allow" people had given its tools: say how many will be asked again.
@@ -859,6 +865,16 @@ function ServerForm({ existing, preset, local, onSaved }: { existing?: ServerVie
             {stdio
               ? t('A tool the connector marks as only reading is used without asking. Anything else asks first; on the approval card you can choose Always allow.', 'الأداة التي يصفها الموصِل بأنها للقراءة فقط تُستخدم دون سؤال، وما عداها يسألك أولًا، ويمكنك في بطاقة الموافقة اختيار «السماح دائمًا».')
               : t('Anything above Reads waits for approval at the usual rungs. A server inside your network may mark a tool read-only.', 'كل ما فوق "قراءة" ينتظر الموافقة في الدرجات المعتادة. ويمكن لخادم داخل شبكتكم أن يصف أداة بأنها للقراءة فقط.')}
+          </span>
+        </div>
+        <div className="field span2">
+          <span className="label">{t('Cleared for', 'مسموح له بـ')}</span>
+          <ClassPicker value={maxClass} onChange={setMaxClass} ceiling="confidential" ceilingWhy={t('Secret material never leaves Sullam through an integration.', 'المواد السرية للغاية لا تغادر سُلّم عبر أي تكامل.')} />
+          <span className="hint">
+            {t(
+              'The most sensitive material Sullam may send it. In more sensitive work its tools are refused before anything is sent; above Internal, Sullam asks every time.',
+              'أكثر المواد حساسية التي يجوز لسُلّم إرسالها إليه. في العمل الأكثر حساسية تُرفض أدواته قبل إرسال أي شيء، وفوق «داخلي» يسأل سُلّم في كل مرة.',
+            )}
           </span>
         </div>
         {!stdio && (

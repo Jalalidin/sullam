@@ -444,6 +444,13 @@ whole path (connect, ask, act with approval, schedule, embed, disconnect) agains
 - **MCP server and client.** Sullam can call tools on outside MCP servers and, in the desktop app
   (or with `SULLAM_MCP_LOCAL=1` or `mcp.local: true`), on connectors that run on the same computer. It also exposes its
   own tools to other agents (Bearer token).
+  - Each connector, and each live connected system, is **cleared for** a data class: Internal unless an
+    administrator chooses Public or Confidential (Settings → Integrations, Settings → Connected
+    systems). Secret material never leaves through an integration. In work above that class its tools,
+    its document reader and the system's operations are refused before anything is sent, and the
+    Ledger keeps the refusal. In Confidential work with a connector cleared for Confidential, Sullam
+    asks every time, names the class on the card, and offers no "Always allow". A live call for a
+    record above what the system is cleared for is held, whoever or whatever asks for it.
 - **A2A server.** Sullam publishes an agent card so other agent systems can hand it work. That work
   runs as a job for the token's owner, and is never passed on to another outside agent. It belongs to
   the token that sent it: a `contextId` is accepted only for a conversation that token started (any

@@ -125,6 +125,13 @@ export interface ToolDef {
    * person nor a tool's answer waits for them (server/agent/addresses.ts), unless they allowed that site always.
    */
   address?: (args: any) => string | null;
+  /**
+   * The most sensitive class the party this call reaches may receive (an outside MCP server, a live
+   * connected system), and its name. Work more sensitive than that is refused before anything is sent;
+   * work above Internal and within it asks every time, whatever was allowed before (server/agent/toolrun.ts).
+   * Null when nothing leaves Sullam.
+   */
+  ceiling?: () => { max: DataClass; to: { en: string; ar: string } } | null;
   moduleId?: string;
   /**
    * Whether this workspace has what the tool works on. A tool that answers false is left out of every

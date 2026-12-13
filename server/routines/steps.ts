@@ -933,7 +933,7 @@ export async function executeStep(s: Step, ctx: StepCtx): Promise<StepOutcome> {
         // An operation without its own record (a GL journal) is still logged on the record the workflow runs on.
         res = await callOperation(ctx.actor, def.id, op.id, { record: rec?.id ?? null, ...(input ? { input } : {}) });
       } catch (e) {
-        throw new StepError(`${name('en')}: ${(e as Error).message}`, `${name('ar')}: تعذر الاستدعاء.`);
+        throw new StepError(`${name('en')}: ${(e as Error).message}`, `${name('ar')}: ${(e as { ar?: string }).ar || 'تعذر الاستدعاء.'}`);
       }
       if (!res.ok) throw new StepError(`${name('en')} failed: ${res.error}`, `فشل ${name('ar')}: ${res.error}`);
       const saved = res.saved.length ? { en: `; saved ${res.saved.join(', ')}`, ar: `؛ حُفظ ${res.saved.join('، ')}` } : { en: '', ar: '' };
