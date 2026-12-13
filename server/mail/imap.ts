@@ -218,6 +218,29 @@ export function imapSearch(a: MailAccount, opts: { query?: string; from?: string
   });
 }
 
+// ---- threads --------------------------------------------------------------------------------------------
+const MSG_ID = /<[^<>\s]+>/g;
+/**
+ * The thread a message belongs to: the ids in its References header, oldest first, or its In-Reply-To where
+ * the sender's mail program wrote no References. Read from the message's own headers (never its body), and
+ * only well-formed ids are kept, each once: this text comes from outside and goes into a header of the reply.
+ */
+export function threadOf(source: Buffer): string[] {
+  const raw = source.subarray(0, 256 * 1024).toString('latin1');
+  const end = raw.search(/\r?\n\r?\n/);
+  const head = (end < 0 ? raw : raw.slice(0, end)).replace(/\r?\n[ \t]+/g, ' ');
+  const header = (name: string) => new RegExp(`^${name}:(.*)$`, 'im').exec(head)?.[1] || '';
+  const refs = header('References').match(MSG_ID) || [];
+  return [...new Set(refs.length ? refs : header('In-Reply-To').match(MSG_ID) || [])];
+}
+/** The most ids a reply's References carries: a longer thread keeps its first and its latest. */
+const MAX_REFS = 40;
+/** References for a reply: the thread so far, then the message answered, so mail programs keep the conversation in one piece. */
+export function referencesFor(thread: string | undefined, answered: string): string {
+  const ids = [...new Set((thread?.match(MSG_ID) || []).filter((id) => id !== answered)), answered];
+  return (ids.length > MAX_REFS ? [ids[0], ...ids.slice(-(MAX_REFS - 1))] : ids).join(' ');
+}
+
 export function imapRead(ref: string, owner: string): Promise<Message & { messageId?: string; references?: string }> {
   const r = parseImapRef(ref, owner);
   return session(r.account, async (c) => {
@@ -228,7 +251,7 @@ export function imapRead(ref: string, owner: string): Promise<Message & { messag
       const mail = extractEml(Buffer.from(m.source));
       const list = (s: string | null) => (s || '').split(/,\s*/).map((x) => x.trim()).filter(Boolean);
       const h = headerOf(r.account, r.box, m);
-      return { ...h, to: list(mail.to), cc: list(mail.cc), text: mail.body, attachments: mail.attachments, messageId: m.envelope?.messageId, references: m.envelope?.inReplyTo };
+      return { ...h, to: list(mail.to), cc: list(mail.cc), text: mail.body, attachments: mail.attachments, messageId: m.envelope?.messageId, references: threadOf(Buffer.from(m.source)).join(' ') || m.envelope?.inReplyTo };
     } finally {
       lock.release();
     }
@@ -238,7 +261,7 @@ export function imapRead(ref: string, owner: string): Promise<Message & { messag
 /** The message as raw text, built once: sent through SMTP and, where the server does not file it, kept in Sent. */
 async function rawOf(a: MailAccount, m: Outgoing & { inReplyTo?: string; references?: string }): Promise<Buffer> {
   const t = nodemailer.createTransport({ streamTransport: true, buffer: true, newline: 'windows' });
-  const info: any = await t.sendMail({ from: a.name !== a.address ? `${a.name} <${a.address}>` : a.address, to: m.to, cc: m.cc, bcc: m.bcc, subject: m.subject, text: m.body, ...(m.inReplyTo ? { inReplyTo: m.inReplyTo, references: m.references ? `${m.references} ${m.inReplyTo}` : m.inReplyTo } : {}) });
+  const info: any = await t.sendMail({ from: a.name !== a.address ? `${a.name} <${a.address}>` : a.address, to: m.to, cc: m.cc, bcc: m.bcc, subject: m.subject, text: m.body, ...(m.inReplyTo ? { inReplyTo: m.inReplyTo, references: referencesFor(m.references, m.inReplyTo) } : {}) });
   return info.message as Buffer;
 }
 

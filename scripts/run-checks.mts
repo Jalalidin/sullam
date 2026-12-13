@@ -4,8 +4,12 @@
 // scratch folder that is removed when the run ends, so nothing piles up in the system's temporary folder.
 // Each check has a time limit (10 minutes unless it sets its own): one that runs past it is stopped with
 // everything it started, and counted as failed with the end of what it wrote, so a hang names itself.
-// Usage: node --import tsx scripts/run-checks.mts [--full] [--jobs N] [--only name,name] [--tz Zone] [--verbose] [--keep]
+// Usage: node --import tsx scripts/run-checks.mts [--full] [--jobs N] [--only name,name] [--tz Zone] [--verbose] [--keep] [--log file] [--mac] [--list]
 //   --tz Europe/London   runs the picked checks on that time zone's clock (the steps that name a zone keep theirs)
+//   --log run.log        writes everything each check printed into that file, while the screen keeps to the summary
+//                        (CI keeps the file when a run fails)
+//   --mac                only the checks that need macOS (CI's Mac job: a new one is picked up by its mark)
+//   --list               names the checks the run would start, one a line, and starts none
 //   SULLAM_CHECK_TIMEOUT_MIN=N  gives every check N minutes instead, its own limit included (0: no limit)
 //   npm run test:core   the core checks
 //   npm test            the core checks, plus the ladder and any organisation's own pack in packs/ (git-ignored)
@@ -121,6 +125,7 @@ const STEPS: Step[] = [
   { name: 'check-pack', args: ['scripts/check-pack.mjs'] },
   { name: 'lint-pack', args: tsx('scripts/lint-pack.mts', 'packs/demo-municipal', 'packs/starter') },
   check('check-private', { env: {} }),
+  check('no-keys-check', { env: {} }),
   check('check-colors', { env: {} }),
   check('check-wording', { env: {} }),
   check('check-style', { env: {} }),
@@ -145,6 +150,10 @@ const full = argv.includes('--full');
 const verbose = argv.includes('--verbose');
 // --keep leaves the scratch folder in place, to look at what a failing check left behind.
 const keep = argv.includes('--keep');
+// --log file: each check's whole output goes into the file as the check ends, so a failing run can be read in full
+// afterwards without --verbose filling the screen. The file is started empty.
+const logFile = opt('--log');
+if (logFile) fs.writeFileSync(logFile, '');
 const scratch = fs.mkdtempSync(path.join(os.tmpdir(), 'sullam-run-'));
 // Each check runs in its own process group (run-step.mts), out of reach of Ctrl-C, so the runner stops any
 // still running, before their scratch folder goes.
@@ -170,7 +179,9 @@ if (tz !== undefined && !knownZone(tz)) {
   process.exit(2);
 }
 const jobs = Math.max(1, Number(opt('--jobs')) || Math.min(6, Math.max(2, os.cpus().length - 2)));
-const picked = STEPS.filter((s) => (only ? only.includes(s.name) : full || !s.full));
+// --mac: the checks marked as needing macOS, and no other.
+const macOnly = argv.includes('--mac');
+const picked = STEPS.filter((s) => (only ? only.includes(s.name) : macOnly ? !!s.mac : full || !s.full));
 if (only && picked.length !== only.length) {
   const known = new Set(STEPS.map((s) => s.name));
   console.error(`Unknown check: ${only.filter((n) => !known.has(n)).join(', ')}`);
@@ -179,6 +190,10 @@ if (only && picked.length !== only.length) {
 const onMac = process.platform === 'darwin';
 const notHere = picked.filter((s) => s.mac && !onMac);
 const steps = picked.filter((s) => !notHere.includes(s));
+if (argv.includes('--list')) {
+  for (const s of steps) console.log(s.name);
+  process.exit(0);
+}
 const limitEnv = process.env.SULLAM_CHECK_TIMEOUT_MIN?.trim();
 const limitAll = limitEnv && Number.isFinite(Number(limitEnv)) && Number(limitEnv) >= 0 ? Number(limitEnv) : undefined;
 if (limitEnv && limitAll === undefined) {
@@ -210,6 +225,7 @@ async function run(step: Step): Promise<Result> {
   const r = await runChild(step.args, { cwd: ROOT, env, limitMs: limit });
   const lines = r.out.split('\n');
   if (verbose) process.stdout.write(r.out);
+  if (logFile) fs.appendFileSync(logFile, `\n===== ${step.name}: ${r.timedOut ? `stopped at its limit of ${limit / 1000} s` : `exit ${r.code}`}, ${(r.ms / 1000).toFixed(1)} s =====\n${r.out}${r.out.endsWith('\n') ? '' : '\n'}`);
   return {
     step,
     code: r.code,
