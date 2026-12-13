@@ -190,8 +190,10 @@ rail). It is small on purpose: one sentence per note, read at the start of every
   conversation reads ("We close the books on the 25th"). Personal notes are never visible to
   anyone else.
 - **Limits.** Passwords, keys and card numbers are refused. The Ledger records that a note was
-  saved, changed or removed, never what it says. Memory can be paused; paused memory is neither
-  read nor written. With a connected model the review is written by that model and every proposed
+  saved, changed or removed, never what it says. Notes, briefs, an agent's name, instructions and
+  journal, and a desk's rules reach the model as plain text: anything in them that reads as a tag or
+  as a role ("system:") is written so it cannot start or end a part of Sullam's instructions. Memory
+  can be paused; paused memory is neither read nor written. With a connected model the review is written by that model and every proposed
   note must quote the conversation; offline, a built-in reviewer does the same job by comparison.
 
 Memory is separate from **lessons**: a lesson changes how a desk decides and needs testing and two
