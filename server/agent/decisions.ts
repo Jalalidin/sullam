@@ -59,7 +59,8 @@ export function decideApproval(user: User, id: string, decision: 'approve' | 're
   const tool = getTool(ap.tool);
   // No standing grant from a conversation that read outside text (stage 13): a page could have asked for it.
   const own = decision === 'approve' && ap.assignee === `user:${user.id}` && rt.job.user_id === user.id && !(MAC_ACTING.has(ap.tool) && outsideInThread(rt.job.thread_id, rt.job.id));
-  if (always === true && own && tool?.remember && !isAlwaysAllowed(user.id, ap.tool)) {
+  // Sending outside always asks, so nothing is kept for it, whatever the answer asked for.
+  if (always === true && own && tool?.remember && rungOf(ap.tool) !== 'send_outside' && !isAlwaysAllowed(user.id, ap.tool)) {
     setAlwaysAllowed(user.id, alwaysKey(ap.tool), true);
     ledger({ actor: user.id, actorType: 'user', action: 'tool.always', subject: ap.tool, jobId: ap.job_id, summary: `${user.name} allowed Sullam to ${tool.title.en.toLowerCase() || ap.tool} without asking`, data: { tool: ap.tool, on: true } });
   }

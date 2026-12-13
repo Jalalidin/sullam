@@ -363,7 +363,7 @@ and how to grow this into a vector database.
   keys), lists its tools with a risk level, asks before any tool that is not marked as only reading,
   and stops it after 10 minutes unused. **Always allow** lasts only while what it was given for holds:
   when an administrator raises a connector's risk, or lowers your roles or clearance, Sullam takes it
-  back and asks again, and a tool that sends outside asks every time.
+  back and asks again, and a tool that sends outside asks every time, so its card does not offer it.
 - **Long conversations and old chats.** A long conversation is summarised as it grows, so early
   facts stay known without resending everything. ⌘K finds a conversation by the words in it, and
   Sullam can search your earlier chats itself and link to them.

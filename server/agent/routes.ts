@@ -64,8 +64,9 @@ function offerPlace(u: any, a: { status: string; assignee: string; tool: string;
 }
 
 function offerAlways(userId: string, a: { status: string; assignee: string; tool: string; job_id?: string }) {
-  if (a.status !== 'pending' || a.assignee !== `user:${userId}` || !getTool(a.tool)?.remember || isAlwaysAllowed(userId, a.tool) || readOutsideText(a)) return false;
+  // Sending outside always asks (always.ts), so a standing yes for it would keep nothing: it is not offered.
   const row = rungOf(a.tool);
+  if (a.status !== 'pending' || a.assignee !== `user:${userId}` || row === 'send_outside' || !getTool(a.tool)?.remember || isAlwaysAllowed(userId, a.tool) || readOutsideText(a)) return false;
   const kind = row === 'change_files' ? ['write_file', 'move_file', 'save_file'] : [a.tool];
   return S.countApproved(userId, kind) >= 3;
 }

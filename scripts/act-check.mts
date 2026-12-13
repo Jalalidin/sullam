@@ -416,6 +416,15 @@ const send = (to: string) => ({ name: 'act_send', arguments: { to } });
   check('a fresh yes is not looked at again', (ran.act_reply || []).includes('moved-2'));
   await work([{ name: 'act_reply', arguments: { to: 'same-3' } }], 'Please do this for me.', {}, aged);
   check('an old yes where nothing changed runs', (ran.act_reply || []).includes('same-3'));
+
+  // "Always allow" is never offered or kept for a step that sends outside: each send is its own yes.
+  probe('act_post', 'Post to a channel', { risk: 'external', remember: true });
+  const { isAlwaysAllowed } = await import('../server/agent/always.ts');
+  const cards: any[] = [];
+  const keep = (_kind: string, ap: any) => (cards.push(ap), { decision: 'approve', always: true });
+  for (const to of ['post-1', 'post-2', 'post-3', 'post-4']) await work([{ name: 'act_post', arguments: { to } }], 'Please do this for me.', {}, keep);
+  check('a sending tool that offers “Always allow” elsewhere does not offer it, even after three approvals', cards.length === 4 && cards.every((c) => c.remember === false), cards.map((c) => c.remember));
+  check('…an answer that asks for it anyway keeps nothing: every send asked, and nothing is recorded', (ran.act_post || []).length === 4 && !isAlwaysAllowed(ME, 'act_post') && !(listLedger({ action: 'tool.always', limit: 500 }) as any[]).some((r) => r.subject === 'act_post'), { ran: ran.act_post });
   await setLevel('act');
 }
 
