@@ -27,6 +27,7 @@ import { addThreadContext } from '../agent/api.ts';
 import { createThread, getThread, raiseThreadClass, threadClass, touchThread } from '../agent/store.ts';
 import { className, cleared } from '../agent/clearance.ts';
 import { RouteError } from '../providers/router.ts';
+import { RESIDENCY_INFO } from '../providers/catalog.ts';
 import { markThreadOutside } from '../agent/outside.ts';
 import { cutText } from '../agent/text.ts';
 import * as M from './store.ts';
@@ -132,6 +133,8 @@ function chosenClass(u: { clearance: DataClass }, v: unknown): DataClass | { sta
 }
 /** Words for the activity record: the class, and the name only of a meeting that is no more than Internal. */
 const named = (title: string, c: DataClass) => (classRank(c) > classRank('internal') ? `a ${className(c)} meeting` : `the meeting: ${title}`);
+/** Where a model runs, in words ("On this server", "Inside your network", …). */
+const where = (residency: string) => (RESIDENCY_INFO as Record<string, { label: { en: string } }>)[residency]?.label.en || residency.replace(/-/g, ' ');
 
 // ---- what every answer in a meeting's conversation reads ------------------------------------------
 addThreadContext((threadId, userId) => {
@@ -220,18 +223,29 @@ export async function writeNotes(id: string) {
       r = await ask({ purpose: 'chat', dataClass, userId: m.user_id, system: NOTES_SYSTEM, prompt, maxTokens: 1800, use: { source: 'you', what: 'meeting' } });
     } catch (e) {
       if (!(e instanceof RouteError)) throw e;
+      // Where the models passed over run, never which words were held back.
+      const refused = e.refused;
       record({
         actor: 'system',
         actorType: 'system',
         action: 'meeting.notes.refused',
         subject: id,
-        summary: `No model approved for ${className(dataClass)} data is set up, so the notes of ${named(m.title, dataClass)} were not written`,
-        data: { dataClass },
+        summary: `No model approved for ${className(dataClass)} data is set up, so the notes of ${named(m.title, dataClass)} were not written${refused.length ? ` (passed over: ${refused.map(where).join(', ')})` : ''}`,
+        data: { dataClass, refused },
       });
       throw new Error(`No model is approved for ${className(dataClass)} meetings, so the transcript was not sent. Write the notes yourself, or ask an administrator to connect a model that runs on this computer or in the country.`);
     }
     const notes = parseNotes(r.text || '');
     if (!notes) throw new Error('The model did not return notes. Try again, or write them yourself.');
+    const residency = r.decision.connection.residency;
+    record({
+      actor: 'system',
+      actorType: 'system',
+      action: 'meeting.notes.written',
+      subject: id,
+      summary: `The notes of ${named(m.title, dataClass)} were written by a model that runs ${where(residency).toLowerCase()}`,
+      data: { dataClass, model: r.decision.alias.name, residency },
+    });
     changed(M.updateMeeting(id, { ...notes, wrap: null, wrap_error: null, notes_lines: lines.length, notes_edited: false })!);
   } catch (e) {
     const msg = (e as Error)?.message || String(e);
