@@ -258,7 +258,11 @@ and how to grow this into a vector database.
   that everyone was told they are being transcribed, Sullam listens to the microphone, and to this
   computer's sound if you share it for an online call, and writes the transcript as people speak.
   Ask about the meeting while it runs by typing beside the transcript, with one-click questions
-  (summary so far, decisions, action items, start a document), or by saying "Sullam, …". When it
+  (summary so far, decisions, action items, start a document), or by saying "Sullam, …". A request
+  heard while this computer's sound is shared could be anyone on the call, so it waits on screen
+  until you press **Run it**; those lines carry a headphones mark. What is said in a meeting is not
+  only yours, so its conversation counts as having read outside text: "Always allow" is not offered
+  there, and a request said aloud is not counted as your own words. When it
   ends Sullam writes a summary, decisions and action items with who and when. Everything is
   editable, a line of the transcript included, and the meeting stays a conversation you can keep
   asking in. Only the words are kept, never the sound. Computer sound uses the system's sharing
@@ -361,7 +365,9 @@ filling the box.
   fetches have size and time limits.
 - **Privacy.** Only the person who added an attachment can open it. Each attachment carries a
   classification (people cannot mark above their own clearance), and a confidential attachment
-  moves the whole job to the models allowed for confidential data. Adding, reclassifying and
+  moves the whole job to the models allowed for confidential data. The conversation keeps that
+  class: its next messages, work handed from it to another assistant and a mission started from
+  it all start there, and its reports coming back keep it there. Adding, reclassifying and
   filing attachments are written to the ledger, and the proof pack lists what was attached.
 - **Keeping it.** **Add to the Library** files an attachment as a document, for the person only or
   for everyone, in the file's own language.

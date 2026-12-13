@@ -86,6 +86,16 @@ export function markOutside(job: { id: string; thread_id?: string | null; parent
 /** Whether this work was started with outside text in its own request (handed in, handed over, a watch, a workflow's record). */
 export const requestFromOutside = (jobId: string) => !!get('SELECT 1 AS x FROM outside_marks WHERE job_id = ? AND request = 1 LIMIT 1', jobId);
 
+/**
+ * Records outside text a conversation holds without any one piece of work having read it: a meeting's transcript
+ * (server/meetings), which every answer there reads, and which people other than the person may have spoken.
+ * It is kept under the conversation, so it goes when the conversation does.
+ */
+export function markThreadOutside(threadId: string, source: string) {
+  const src = source.replace(/\s+/g, ' ').trim().slice(0, 120) || 'outside text';
+  run('INSERT INTO outside_marks (job_id, thread_id, source, at) VALUES (?, ?, ?, ?) ON CONFLICT(job_id, source) DO NOTHING', `thread:${threadId}`, threadId, src, new Date().toISOString());
+}
+
 /** Steps from before the stored mark: the same test as before, from the tools' names and kinds. */
 const legacy = (tool: string) => {
   if (OUTSIDE_TOOLS.has(tool)) return true;
