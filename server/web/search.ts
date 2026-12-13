@@ -28,9 +28,11 @@ export interface WebSettings {
   /** auto (and key, its old name): the fastest first. model: models that can search first, the key last. */
   engine: 'auto' | 'key' | 'model';
   key?: { provider: KeyProvider; sealed?: string | null; baseUrl?: string | null } | null;
+  /** Search words only from what people type: a search the model wrote waits for the person (server/web/tools.ts). */
+  typedOnly?: boolean;
 }
 
-const DEFAULTS: WebSettings = { enabled: true, engine: 'auto', key: null };
+const DEFAULTS: WebSettings = { enabled: true, engine: 'auto', key: null, typedOnly: false };
 export const webSettings = (): WebSettings => ({ ...DEFAULTS, ...getSetting<Partial<WebSettings>>('web_search', {}) });
 export const saveWebSettings = (s: WebSettings) => setSetting('web_search', s);
 
@@ -254,6 +256,7 @@ export function webStatus(u: User) {
   return {
     enabled: s.enabled,
     engine: s.engine,
+    typedOnly: !!s.typedOnly,
     engines: order.map((e) => ({ id: e.id, kind: e.kind, label: e.label })),
     key: s.key ? { provider: s.key.provider, hint: s.key.sealed ? mask(unseal(s.key.sealed)) : '', baseUrl: s.key.baseUrl || null } : null,
     providers: Object.entries(KEY_PROVIDERS).map(([id, p]) => ({ id, label: { en: p.en, ar: p.ar }, needsKey: p.needsKey, needsUrl: p.needsUrl })),
