@@ -87,13 +87,74 @@ export const newPasswordFirst: MiddlewareHandler<AppEnv> = async (c, next) => {
   );
 };
 
-/** Plain-language reason a password is not acceptable, or null when it is fine. */
-export function passwordProblem(pw: any, u?: { email?: string; name?: string }): string | null {
-  if (typeof pw !== 'string' || pw.length < 10) return 'Use at least 10 characters.';
-  if (pw.length > 200) return 'Use 200 characters or fewer.';
-  if (/^(.)\1+$/.test(pw) || /^(0123456789|1234567890|password.*|qwertyuiop)$/i.test(pw)) return 'That password is too easy to guess.';
-  const low = pw.toLowerCase();
-  if (u?.email && low === u.email.toLowerCase()) return 'Your password cannot be your email.';
+// ---- what a password may be (#451) -------------------------------------------------------------------------
+// No rules about kinds of characters (NIST SP 800-63B): a password is refused when what a guess tries first makes up
+// nearly all of it. Those are words people pick most, runs along the keyboard or the alphabet, a character or a chunk
+// said again, years, and the person's and the organisation's own names. Whatever is left must be at least
+// LEFT_AT_LEAST characters. A long list of breached passwords is not shipped with Sullam.
+const COMMON = [
+  'password', 'passw0rd', 'p@ssw0rd', 'p@ssword', 'qwerty', 'azerty', 'admin', 'administrator', 'welcome', 'letmein', 'iloveyou',
+  'monkey', 'dragon', 'football', 'baseball', 'soccer', 'sunshine', 'princess', 'superman', 'batman', 'starwars', 'whatever',
+  'shadow', 'master', 'trustno1', 'changeme', 'secret', 'default', 'login', 'guest', 'hello', 'freedom', 'summer', 'winter',
+  'spring', 'autumn', 'test', 'user', 'office', 'company', 'sullam', 'كلمةالمرور', 'كلمة المرور',
+];
+const ROWS = ['1234567890', 'qwertyuiop', 'asdfghjkl', 'zxcvbnm', 'abcdefghijklmnopqrstuvwxyz', '1qaz2wsx3edc4rfv5tgb', 'qazwsxedcrfvtgbyhnujmikolp'];
+const RUNS = ROWS.flatMap((r) => [r, [...r].reverse().join('')]);
+const LEFT_AT_LEAST = 4;
+const lower = (s: string) => s.normalize('NFKC').toLowerCase();
+
+/** What is left of a password once the given words, and what a guess tries first, are taken out. */
+function leftOf(pw: string, words: string[]): string {
+  let s = lower(pw);
+  for (const w of [...new Set(words.map(lower))].filter((w) => w.trim().length > 3).sort((a, b) => b.length - a.length)) s = s.split(w).join(' ');
+  // A run of three or more along a keyboard row or the alphabet, either way.
+  let out = '';
+  for (let i = 0; i < s.length; ) {
+    let run = 0;
+    for (const r of RUNS) {
+      const at = r.indexOf(s[i]);
+      if (at < 0) continue;
+      let n = 0;
+      while (i + n < s.length && r[at + n] === s[i + n]) n++;
+      run = Math.max(run, n);
+    }
+    if (run >= 3) {
+      out += ' ';
+      i += run;
+    } else out += s[i++];
+  }
+  return out
+    .replace(/(19|20)\d\d/g, ' ')
+    .replace(/(.)\1{2,}/g, ' ')
+    .replace(/(.{2,}?)\1+/g, '$1')
+    .replace(/\s+/g, '');
+}
+
+/** The person's and the organisation's own words: their name, their email and its parts, the organisation's name. */
+function ownWords(u?: { email?: string; name?: string; name_ar?: string }, org: string[] = []): string[] {
+  const brand = getSetting<{ orgName?: string; orgName_ar?: string }>('branding', {}) || {};
+  const names = [u?.name, u?.name_ar, ...org, brand.orgName, brand.orgName_ar].filter((x): x is string => !!x);
+  const email = lower(u?.email || '');
+  const [local = '', domain = ''] = email.split('@');
+  return [...names, ...names.flatMap((n) => n.split(/[\s\p{P}]+/u)), names.map((n) => n.replace(/\s+/g, '')).join(' '), email, local, ...local.split(/[._+-]+/), domain.split('.')[0] || ''];
+}
+
+/** Plain-language reason a password is not acceptable, in English and Arabic, or null when it is fine. */
+export function passwordProblem(pw: any, u?: { email?: string; name?: string; name_ar?: string }, org: string[] = []): { en: string; ar: string } | null {
+  if (typeof pw !== 'string' || pw.length < 10) return { en: 'Use at least 10 characters.', ar: 'استخدموا 10 أحرف على الأقل.' };
+  if (pw.length > 200) return { en: 'Use 200 characters or fewer.', ar: 'استخدموا 200 حرف أو أقل.' };
+  const email = lower(u?.email || '');
+  if (email && lower(pw).includes(email)) return { en: 'Your password cannot contain your email.', ar: 'لا يمكن أن تتضمن كلمة المرور بريدكم الإلكتروني.' };
+  if (leftOf(pw, COMMON).length < LEFT_AT_LEAST)
+    return {
+      en: 'That password is too easy to guess: it is mostly common words, keyboard runs, repeats or a year. A few unrelated words make a good one.',
+      ar: 'كلمة المرور هذه سهلة التخمين: معظمها كلمات شائعة أو تسلسل من لوحة المفاتيح أو تكرار أو سنة. بضع كلمات لا رابط بينها تصنع كلمة مرور جيدة.',
+    };
+  if (leftOf(pw, [...COMMON, ...ownWords(u, org)]).length < LEFT_AT_LEAST)
+    return {
+      en: "That password is mostly your name, your email or the organisation's name, which are tried first. Choose one without them.",
+      ar: 'كلمة المرور هذه معظمها اسمكم أو بريدكم أو اسم المؤسسة، وهي أول ما يُجرَّب. اختاروا كلمة مرور لا تتضمنها.',
+    };
   return null;
 }
 
@@ -417,7 +478,7 @@ export function registerSignIn(api: Hono<AppEnv>) {
       if (b.current === b.next) return c.json({ error: 'Choose a password you have not used here.' }, 400);
     }
     const bad = passwordProblem(b.next, u);
-    if (bad) return c.json({ error: bad }, 400);
+    if (bad) return c.json({ error: bad.en, error_ar: bad.ar }, 400);
     await setPassword(u.id, b.next, u.id);
     // Everywhere else this person is signed in is signed out, and what rides on those sessions ends with them.
     endSessions(u.id, c.get('session') || '');
@@ -480,8 +541,8 @@ export function registerSignIn(api: Hono<AppEnv>) {
     if (email ? !EMAIL.test(email) : !emailOptional) return c.json({ error: 'Enter a valid email.' }, 400);
     if (!org) return c.json({ error: 'Enter the name of your organisation.' }, 400);
     if (password || !config.desktop) {
-      const bad = passwordProblem(password, { email });
-      if (bad) return c.json({ error: bad }, 400);
+      const bad = passwordProblem(password, { email, name }, [org, org_ar]);
+      if (bad) return c.json({ error: bad.en, error_ar: bad.ar }, 400);
     }
     const hash = password ? await hashPassword(password) : null;
     let user: User;
