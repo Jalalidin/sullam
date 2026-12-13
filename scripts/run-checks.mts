@@ -120,6 +120,7 @@ const STEPS: Step[] = [
   check('origin-check'),
   check('sso-check'),
   check('route-access-check'),
+  check('policy-check'),
   check('people-check'),
   check('setup-check'),
   check('identity-check'),
