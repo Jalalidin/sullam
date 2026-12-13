@@ -258,7 +258,11 @@ and how to grow this into a vector database.
   that everyone was told they are being transcribed, Sullam listens to the microphone, and to this
   computer's sound if you share it for an online call, and writes the transcript as people speak.
   Ask about the meeting while it runs by typing beside the transcript, with one-click questions
-  (summary so far, decisions, action items, start a document), or by saying "Sullam, …". When it
+  (summary so far, decisions, action items, start a document), or by saying "Sullam, …". A request
+  heard while this computer's sound is shared could be anyone on the call, so it waits on screen
+  until you press **Run it**; those lines carry a headphones mark. What is said in a meeting is not
+  only yours, so its conversation counts as having read outside text: "Always allow" is not offered
+  there, and a request said aloud is not counted as your own words. When it
   ends Sullam writes a summary, decisions and action items with who and when. Everything is
   editable, a line of the transcript included, and the meeting stays a conversation you can keep
   asking in. Only the words are kept, never the sound. Computer sound uses the system's sharing

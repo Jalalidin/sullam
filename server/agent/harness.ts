@@ -1806,8 +1806,8 @@ export async function startChatJob(input: StartJobInput): Promise<StartedJob> {
   // Not the person's own words: a routine, one of their agents, another program, a desk task, or Sullam carrying on alone.
   const from = sentFor(input);
   const meta =
-    skills?.length || input.mandate?.effort || input.mandate?.spoken || input.secondOpinion || earlierVersion || from
-      ? { ...(skills?.length ? { skills } : {}), ...(input.mandate?.effort ? { effort: input.mandate.effort } : {}), ...(input.mandate?.spoken ? { voice: true } : {}), ...(input.secondOpinion ? { secondOpinion: input.secondOpinion } : {}), ...(earlierVersion ? { edited: { earlier: earlierVersion } } : {}), ...(from ? { from } : {}) }
+    skills?.length || input.mandate?.effort || input.mandate?.spoken || input.mandate?.heard || input.secondOpinion || earlierVersion || from
+      ? { ...(skills?.length ? { skills } : {}), ...(input.mandate?.effort ? { effort: input.mandate.effort } : {}), ...(input.mandate?.spoken ? { voice: true } : {}), ...(input.mandate?.heard ? { heard: input.mandate.heard } : {}), ...(input.secondOpinion ? { secondOpinion: input.secondOpinion } : {}), ...(earlierVersion ? { edited: { earlier: earlierVersion } } : {}), ...(from ? { from } : {}) }
       : null;
   const um = S.addMessage({ threadId: thread.id, role: 'user', content: input.display?.trim() || input.prompt, jobId: job.id, attachments: attached.map((a) => ({ ...attachmentBrief(a), sent: true, threadId: thread.id })), meta });
   linkToMessage(attached, thread.id, um.id);

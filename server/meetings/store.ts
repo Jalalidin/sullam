@@ -21,6 +21,11 @@ CREATE INDEX meeting_lines_meeting ON meeting_lines(meeting_id, seq);
 `,
 );
 
+// Where a line was heard: the microphone in the room, this computer's sound (an online call: anyone on it), or
+// typed by the person. Lines from before this was kept have none.
+registerMigration('312_meeting_line_heard', `ALTER TABLE meeting_lines ADD COLUMN heard TEXT`);
+export type Heard = 'mic' | 'call' | 'typed';
+
 export type MeetingStatus = 'live' | 'ended';
 /** Writing the notes: null when nothing is running, 'writing' while the model works. */
 export type WrapState = null | 'writing';
@@ -62,6 +67,7 @@ export interface LineRow {
   lang: string | null;
   asked: number;
   edited: number;
+  heard: Heard | null;
   created_at: string;
 }
 
@@ -116,10 +122,10 @@ export function updateMeeting(id: string, patch: Partial<{ title: string; status
 export const listLines = (meetingId: string) => all<LineRow>('SELECT * FROM meeting_lines WHERE meeting_id = ? ORDER BY seq', meetingId);
 export const getLine = (id: string) => get<LineRow>('SELECT * FROM meeting_lines WHERE id = ?', id);
 
-export function addLine(l: { meetingId: string; text: string; lang: string | null; atMs: number; asked: boolean }): LineRow {
+export function addLine(l: { meetingId: string; text: string; lang: string | null; atMs: number; asked: boolean; heard: Heard }): LineRow {
   const seq = (get<{ n: number }>('SELECT MAX(seq) AS n FROM meeting_lines WHERE meeting_id = ?', l.meetingId)?.n ?? 0) + 1;
   const id = uid('ml_');
-  run('INSERT INTO meeting_lines (id, meeting_id, seq, at_ms, text, lang, asked, created_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?)', id, l.meetingId, seq, Math.max(0, Math.round(l.atMs)), l.text, l.lang, l.asked ? 1 : 0, now());
+  run('INSERT INTO meeting_lines (id, meeting_id, seq, at_ms, text, lang, asked, heard, created_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)', id, l.meetingId, seq, Math.max(0, Math.round(l.atMs)), l.text, l.lang, l.asked ? 1 : 0, l.heard, now());
   run('UPDATE meetings SET updated_at = ? WHERE id = ?', now(), l.meetingId);
   return getLine(id)!;
 }
