@@ -6,6 +6,7 @@ import { openJob } from '../../shell/panel.ts';
 import { cx, Cls, Icon, Avatar, Badge, Empty, Loading, LoadError, PageHead, Spinner, Mark, CopyButton, toast } from '../../ui/index.tsx';
 import { useSession } from '../../lib/session.tsx';
 import { actionLabel } from '../../lib/ledger-labels.ts';
+import { showHidden } from '../../../server/invisible.ts';
 
 interface Entry {
   seq: number;
@@ -304,7 +305,7 @@ export function LedgerPage({ route }: { route: Route }) {
                       </span>
                       <span className="ledger-main">
                         <span className="ledger-summary" dir="auto">
-                          {e.summary}
+                          {showHidden(e.summary)}
                           {e.withheld && (
                             <>
                               {' '}
@@ -314,7 +315,7 @@ export function LedgerPage({ route }: { route: Route }) {
                           {e.job_title && (
                             <>
                               {' · '}
-                              <bdi className="ledger-job">{e.job_title}</bdi>
+                              <bdi className="ledger-job">{showHidden(e.job_title)}</bdi>
                             </>
                           )}
                         </span>

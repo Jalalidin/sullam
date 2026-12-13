@@ -2,7 +2,7 @@
 // sensitive data they may see). Changes are ledgered and the person is told.
 import { errorText } from '../../lib/errors.ts';
 import { useMemo, useState } from 'react';
-import { api, useApi } from '../../lib/api.ts';
+import { api, ApiError, useApi } from '../../lib/api.ts';
 import { useI18n } from '../../lib/i18n.tsx';
 import { useSession } from '../../lib/session.tsx';
 import type { DataClass } from '../../lib/types.ts';
@@ -475,7 +475,32 @@ function AddPerson({ view, onSaved }: { view: UsersView; onSaved: () => void }) 
     setSaving(true);
     setErr('');
     try {
-      await api('admin/users', { body: { name: name.trim(), email: email.trim(), title: title.trim(), roles, clearance, password, locale: lang } });
+      const body = { name: name.trim(), email: email.trim(), title: title.trim(), roles, clearance, password, locale: lang };
+      try {
+        await api('admin/users', { body });
+      } catch (e) {
+        // Someone here already has this name: say who, and add another only when the administrator says so.
+        const same = e instanceof ApiError && e.status === 409 ? (e.data as any)?.sameName : null;
+        if (!Array.isArray(same)) throw e;
+        const ok = await confirmDialog({
+          title: t(`Someone here is already called ${name.trim()}`, `يوجد هنا من اسمه ${name.trim()}`),
+          body: (
+            <div className="col gap-8">
+              <p>{t('Add a new person with this name only if they are someone else. Lists and the activity record will show the two names alike.', 'أضيفوا شخصًا جديدًا بهذا الاسم فقط إن كان شخصًا آخر. ستظهر القوائم وسجل النشاط الاسمين متشابهين.')}</p>
+              <ul className="tiny">
+                {same.map((p: any, i: number) => (
+                  <li key={i}>
+                    <bdi>{lang === 'ar' && p.name_ar ? p.name_ar : p.name}</bdi> · <bdi dir="ltr">{p.email || t('no email', 'بلا بريد')}</bdi>
+                  </li>
+                ))}
+              </ul>
+            </div>
+          ),
+          confirm: t('Add as a different person', 'إضافته شخصًا آخر'),
+        });
+        if (!ok) return;
+        await api('admin/users', { body: { ...body, sameNameOk: true } });
+      }
       toast(t(`${name.trim()} was added. Give them the temporary password; they choose their own at first sign-in.`, `أُضيف ${name.trim()}. سلّموه كلمة المرور المؤقتة، وسيختار كلمته عند أول دخول.`), { tone: 'ok' });
       onSaved();
       closeSheet();

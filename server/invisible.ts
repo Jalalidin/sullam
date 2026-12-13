@@ -62,6 +62,45 @@ export function nameProblem(name: string): { char: string; at: number } | null {
   return null;
 }
 
+/**
+ * An email address as it is kept and compared: every letter in its plain form (a full-width letter or one
+ * written as a letter and a separate accent becomes the ordinary letter), trimmed, in lower case.
+ */
+export const plainEmail = (s: unknown) => (typeof s === 'string' ? s.normalize('NFKC').trim().toLowerCase() : '');
+
+const LATIN = /\p{Script=Latin}/u;
+const LOOKS_LATIN = /[\p{Script=Cyrillic}\p{Script=Greek}]/u;
+/**
+ * Why a person's name or email address may not be kept as written, or null: a character nobody sees, a line
+ * break, or (in an address) Latin letters mixed with Cyrillic or Greek ones that look the same within one part
+ * of it (мария@example.org is ordinary; nоura, with a Cyrillic о, is not).
+ */
+export function personProblem(value: unknown, kind: 'name' | 'email'): { en: string; ar: string } | null {
+  if (typeof value !== 'string' || !value) return null;
+  const what = kind === 'email' ? { en: 'The email', ar: 'البريد' } : { en: 'The name', ar: 'الاسم' };
+  const hidden = nameProblem(value);
+  if (hidden)
+    return {
+      en: `${what.en} ${showName(value)} holds a character nobody sees (${hidden.char}). Type it again without it.`,
+      ar: `${what.ar} ${showName(value)} فيه حرف لا يُرى (${hidden.char}). اكتبوه من جديد من دونه.`,
+    };
+  if (/[\r\n\u0085\u2028\u2029]/.test(value)) return { en: `${what.en} must be one line.`, ar: `${what.ar} يجب أن يكون سطرًا واحدًا.` };
+  if (kind === 'email' && value.split(/[@.+]/).some((part) => LATIN.test(part) && LOOKS_LATIN.test(part)))
+    return {
+      en: `The email ${value} mixes Latin letters with Cyrillic or Greek ones that look the same. Type it again in one alphabet.`,
+      ar: `البريد ${value} يخلط حروفًا لاتينية بحروف كيريلية أو يونانية تشبهها. اكتبوه من جديد بأبجدية واحدة.`,
+    };
+  return null;
+}
+
+/** A person's name as two names are compared: what can be seen of it, in plain letters, without stretching (ـ), extra spaces or case. */
+export const nameKey = (s: unknown) =>
+  stripHidden(String(s ?? '').normalize('NFKC'))
+    .text.replace(/\u0640/g, '')
+    .replace(/\s+/g, ' ')
+    .trim()
+    .toLowerCase();
+
 /** How much of a link's text the quick-ask box takes (desktop sullam://ask). */
 export const LINK_TEXT_MAX = 1000;
 

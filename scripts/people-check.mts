@@ -693,9 +693,10 @@ const has = (u: { id: string }) => ({
   const grant = await as(sec.id, 'PATCH', `/api/admin/users/${officer.id}`, { roles: ['officer', 'section_head'] });
   check('granting a role to someone else still works', grant.status === 200 && rolesOf(officer.id).includes('section_head'), grant.status);
   check('…and every other administrator and security administrator hears of it, not the one who did it', told('u_aisha', `%changed Rawda Example's access%`) === before + 1 && told(top.id, `%changed Rawda Example's access%`) === 1 && told(sec.id, `%changed Rawda Example's access%`) === 0, { aisha: told('u_aisha', '%Rawda%'), top: told(top.id, '%Rawda%'), sec: told(sec.id, '%Rawda%') });
-  const add = await as(sec.id, 'POST', '/api/admin/users', { name: 'Mahra Example', email: `${uid('m')}@example.org`, roles: ['director'], clearance: 'internal', password: 'copper kettle river lantern 2026' });
+  // A name nobody here has: a second person of one name asks first (identity-check).
+  const add = await as(sec.id, 'POST', '/api/admin/users', { name: 'Wadha Example', email: `${uid('m')}@example.org`, roles: ['director'], clearance: 'internal', password: 'copper kettle river lantern 2026' });
   if (add.body?.user?.id) made.push(add.body.user.id);
-  check('a person added is told to the others too', add.status === 200 && told('u_aisha', '%added Mahra Example%') === 1 && told(sec.id, '%added Mahra Example%') === 0, { add: add.status, aisha: told('u_aisha', '%Mahra%') });
+  check('a person added is told to the others too', add.status === 200 && told('u_aisha', '%added Wadha Example%') === 1 && told(sec.id, '%added Wadha Example%') === 0, { add: add.status, aisha: told('u_aisha', '%Wadha%') });
 
   for (const id of made) {
     run("UPDATE users SET source = 'removed', roles_json = '[]' WHERE id = ?", id);
