@@ -13,7 +13,9 @@
 //    removePerson is "leave" for good: the password goes too and the row is marked removed, with the lowest
 //    clearance and no roles. The single sign-on link stays on the row on purpose: that identity then finds
 //    a removed person and is refused, instead of being let in again as someone new.
-import { run } from '../db.ts';
+//    disablePerson is "leave" until someone switches them on again (#414): roles, clearance, password and the
+//    single sign-on link all stay, and nothing lets them in meanwhile (isActive in server/auth.ts).
+import { now, run } from '../db.ts';
 import { DATA_CLASSES, type DataClass } from '../config.ts';
 import { endSessions, mayActOn } from '../auth.ts';
 import type { User } from '../policy.ts';
@@ -151,4 +153,39 @@ export function removePerson(target: Pick<User, 'id' | 'name'>, by: Pick<User, '
   });
   publish(`user:${target.id}`, 'me.changed', { removed: true });
   return ended;
+}
+
+/** Who switched someone off or on: a person, or someone at the server's command line (server/admin/cli.ts). */
+export type ActedBy = { id: string; name: string; system?: boolean };
+const actor = (by: ActedBy) => ({ actor: by.system ? 'system' : by.id, actorType: (by.system ? 'system' : 'user') as 'system' | 'user' });
+
+/**
+ * Switches a person off (#414): a leaver whose account the identity provider keeps, someone away, a mistake to
+ * look into. Everything "leave" ends is ended now; the row keeps its roles, clearance, password and single sign-on
+ * link, so switching them on again needs nothing re-entered. Writes one line to the record.
+ */
+export function disablePerson(target: Pick<User, 'id' | 'name'>, by: ActedBy): AccessEnded {
+  run('UPDATE users SET disabled_at = ?, disabled_by = ? WHERE id = ?', now(), by.system ? 'system' : by.id, target.id);
+  const ended = endAccess(target.id, { reach: 'leave' });
+  const what = endedWords(ended);
+  record({
+    ...actor(by),
+    action: 'identity.user.disabled',
+    subject: target.id,
+    summary: `${by.name} switched ${target.name} off. They cannot sign in, and no token, phone or workflow of theirs acts.${what ? ` Ended: ${what}.` : ''}`,
+    data: { ended: { ...ended, workflows: ended.workflows.map((w) => w.id) } },
+  });
+  publish(`user:${target.id}`, 'me.changed', { disabled: true });
+  return ended;
+}
+
+/** Switches a person on again. What was ended stays ended: they sign in afresh, and turn their workflows and goals back on. */
+export function enablePerson(target: Pick<User, 'id' | 'name'>, by: ActedBy) {
+  run('UPDATE users SET disabled_at = NULL, disabled_by = NULL WHERE id = ?', target.id);
+  record({
+    ...actor(by),
+    action: 'identity.user.enabled',
+    subject: target.id,
+    summary: `${by.name} switched ${target.name} on again. They can sign in; workflows and goals that were paused stay paused until turned back on.`,
+  });
 }

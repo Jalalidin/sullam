@@ -3,7 +3,7 @@
 import crypto from 'node:crypto';
 import { registerMigration, all, get, run, now, uid, J, P } from '../db.ts';
 import { classRank, seal, unseal, type DataClass } from '../config.ts';
-import { getUserById } from '../auth.ts';
+import { getActiveUser } from '../auth.ts';
 import { getKv, setKv } from '../admin/store.ts';
 import type { Risk, Rung, User } from '../policy.ts';
 
@@ -74,7 +74,8 @@ export function tokenAuth(header: string | undefined | null, scope: string | str
   const scopes = P<string[]>(row.scopes_json, []);
   const want = Array.isArray(scope) ? scope : [scope];
   if (!scopes.includes('*') && !want.some((s) => scopes.includes(s))) return null;
-  const user = getUserById(row.user_id);
+  // A removed or switched-off person's token lets nothing in (#414), even one kept for the record.
+  const user = getActiveUser(row.user_id);
   if (!user) return null;
   run('UPDATE api_tokens SET last_used = ? WHERE id = ?', now(), row.id);
   return { user, token: { id: row.id, name: row.name, scopes } };

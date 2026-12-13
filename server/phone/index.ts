@@ -8,7 +8,7 @@ import crypto from 'node:crypto';
 import { Hono, type Context } from 'hono';
 import { deleteCookie, getCookie, setCookie } from 'hono/cookie';
 import type { Feature } from '../feature.ts';
-import { createSession, getUserById, requireUser, type AppEnv } from '../auth.ts';
+import { createSession, getActiveUser, getUserById, requireUser, type AppEnv } from '../auth.ts';
 import { all, get, getSetting, now, registerMigration, run, uid } from '../db.ts';
 import { publish } from '../events.ts';
 import { record } from '../ledger.ts';
@@ -182,7 +182,7 @@ router.post('/pair', async (c) => {
   }
   pairing = null; // single use
   clearTries(TRIES_KEY);
-  const user = getUserById(p.userId);
+  const user = getActiveUser(p.userId);
   if (!user) return c.json(REFUSED, 403);
   const id = uid('ph_');
   const secret = crypto.randomBytes(32).toString('base64url');
@@ -228,7 +228,7 @@ router.post('/session', (c) => {
     record({ actor: 'system', actorType: 'system', action: 'phone.refused', subject: d.id, summary: `“${d.name}” was refused: it arrived from another Tailscale account.` });
     return refuse();
   }
-  const user = getUserById(d.user_id);
+  const user = getActiveUser(d.user_id);
   if (!user) return refuse();
   run('DELETE FROM sessions WHERE device_id = ? AND expires_at < ?', d.id, now());
   run('UPDATE phone_devices SET last_seen = ? WHERE id = ?', now(), d.id);

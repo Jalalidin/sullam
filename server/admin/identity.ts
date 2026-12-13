@@ -9,8 +9,9 @@ import { Hono, type Context } from 'hono';
 import { getCookie, setCookie, deleteCookie } from 'hono/cookie';
 import { createRemoteJWKSet, customFetch, jwtVerify } from 'jose';
 import { config, DATA_CLASSES, classRank, type DataClass } from '../config.ts';
-import { all, get, run, now, J, P, setSetting } from '../db.ts';
-import { createSession, getUserById, requirePerm, upsertUser, type AppEnv } from '../auth.ts';
+import { get, run, now, J, P, getSetting, setSetting } from '../db.ts';
+import { createSession, getUserById, isActive, otherActiveAdmins, requirePerm, upsertUser, type AppEnv } from '../auth.ts';
+import { notify } from '../notify.ts';
 import { ROLE_INFO } from '../policy.ts';
 import { record } from '../ledger.ts';
 import { publish } from '../events.ts';
@@ -152,6 +153,19 @@ export function groupsFrom(claims: any, path: string): string[] {
   return [];
 }
 
+/**
+ * Whether the token said which groups the person is in (#340). Microsoft Entra leaves the claim out for someone
+ * in more than 200 groups and marks the token instead (an "overage": _claim_names, hasgroups); a token without the
+ * claim at all says nothing either. "Not said" is not "in no group": nobody is lowered for it.
+ */
+export function groupsNotSaid(claims: any, path: string): false | 'overage' | 'missing' {
+  const v = claimPath(claims, path || 'groups');
+  if (v !== undefined && v !== null) return false;
+  const names = claims?._claim_names;
+  if ((names && typeof names === 'object' && (names.groups || names[path])) || claims?.hasgroups === true || claims?.hasgroups === 'true') return 'overage';
+  return 'missing';
+}
+
 const matches = (rule: string, group: string) => {
   const r = rule.trim().toLowerCase();
   const g = group.toLowerCase();
@@ -222,6 +236,12 @@ function adminView() {
   };
 }
 
+/** Said when single sign-on closes password sign-in: the way back in when the provider stops answering. */
+const RECOVERY = {
+  en: 'Password sign-in is now closed. If the identity provider stops answering, run "npm run admin -- disable-sso" on the server to open it again.',
+  ar: 'أُغلق الدخول بكلمة المرور. إن توقّف مزوّد الهوية عن الاستجابة، شغّلوا الأمر "npm run admin -- disable-sso" على الخادم لفتحه من جديد.',
+};
+
 export function identityAdminRoutes() {
   const r = new Hono<AppEnv>();
   r.use('*', requirePerm('identity'));
@@ -235,6 +255,13 @@ export function identityAdminRoutes() {
       const next = readConfig(body, prev);
       const secret = body.clearSecret ? null : str(body.clientSecret, 4000) || undefined;
       if (next.enabled && next.authMethod !== 'none' && !secret && (secret === null || !getKvSecret(KEY))) throw new BadRequest('Add the client secret, or choose "Public client (PKCE only)".');
+      // Turning single sign-on on, or pointing it at another provider, first reads that provider (#415): a
+      // mistyped or unreachable issuer would otherwise be saved and, with SULLAM_AUTH_MODE=oidc, lock everyone out.
+      if (next.enabled && (!prev.enabled || next.issuer !== prev.issuer)) {
+        const d = await discover(next.issuer, true);
+        if (!d.ok) throw new BadRequest(`Single sign-on stays off: Sullam could not read the identity provider at ${next.issuer}. ${d.error || ''}`.trim());
+        next.discovery = d;
+      }
       setKv(KEY, next, secret);
       publishSsoPublic(next);
       const u = c.get('user');
@@ -248,7 +275,9 @@ export function identityAdminRoutes() {
         data: { enabled: next.enabled, issuer: next.issuer, clientId: next.clientId, rules: next.rules.length, autoCreate: next.autoCreate },
       });
       publish('global', 'sso.changed', { enabled: ssoReady(next) });
-      return c.json(adminView());
+      // With password sign-in closed while single sign-on is on, say how to get back in if the provider fails.
+      const closesPasswords = ssoReady(next) && !prev.enabled && config.auth.mode === 'oidc';
+      return c.json({ ...adminView(), ...(closesPasswords ? { recovery: RECOVERY } : {}) });
     } catch (e) {
       return c.json({ error: plainError(e, undefined, 'sign-in settings') }, e instanceof BadRequest ? 400 : 500);
     }
@@ -422,10 +451,14 @@ export function matchUser(cfg: OidcConfig, iss: string, sub: string, claims: any
   const groups = groupsFrom(claims, cfg.groupsClaim);
   const mapped = mapGroups(cfg, groups);
   const locale = typeof claims.locale === 'string' && claims.locale.toLowerCase().startsWith('ar') ? 'ar' : undefined;
+  // Groups matter only when rules map them; then a token that does not say them changes nobody's access (#340).
+  const notSaid = cfg.rules.length ? groupsNotSaid(claims, cfg.groupsClaim) : false;
 
   let row = get<any>('SELECT * FROM users WHERE external_id = ?', ext);
+  refuseInactive(row);
   if (!row && emailOk) {
     row = get<any>('SELECT * FROM users WHERE lower(email) = ?', email);
+    refuseInactive(row);
     if (row?.external_id && row.external_id !== ext)
       throw new SignInRefused('This email is already linked to a different sign-in account. Ask the platform admin.', 'هذا البريد مرتبط بحساب دخول آخر. تواصلوا مع مسؤول المنصة.');
     if (row) {
@@ -441,9 +474,10 @@ export function matchUser(cfg: OidcConfig, iss: string, sub: string, claims: any
       const args: any[] = [displayName(claims), now()];
       if (email) sets.push('email = ?'), args.push(email);
       let lessAccess = false;
-      if (cfg.syncRoles) {
+      if (notSaid && cfg.syncRoles) groupsNotRead(row, notSaid, cfg, 'kept');
+      else if (cfg.syncRoles) {
         sets.push('roles_json = ?', 'groups_json = ?', 'clearance = ?');
-        const keepAdmin = P<string[]>(row.roles_json, []).includes('admin') && !mapped.roles.includes('admin') && lastAdmin(row.id);
+        const keepAdmin = P<string[]>(row.roles_json, []).includes('admin') && !mapped.roles.includes('admin') && !otherActiveAdmins(row.id);
         const roles = keepAdmin ? [...mapped.roles, 'admin'] : mapped.roles;
         args.push(J(roles), J(groups), mapped.clearance);
         lessAccess = narrowed({ roles: P<string[]>(row.roles_json, []), clearance: row.clearance }, { roles, clearance: mapped.clearance });
@@ -459,11 +493,40 @@ export function matchUser(cfg: OidcConfig, iss: string, sub: string, claims: any
   if (!cfg.autoCreate) throw new SignInRefused(`There is no Sullam account for ${email || 'this person'} yet. Ask the platform admin to add you.`, 'لا يوجد حساب في سُلّم لهذا المستخدم بعد. اطلبوا من مسؤول المنصة إضافتكم.');
   const u = upsertUser({ name: displayName(claims), email: email || undefined, roles: mapped.roles, groups, clearance: mapped.clearance, locale, source: 'oidc', external_id: ext });
   record({ actor: 'system', actorType: 'system', action: 'identity.user.created', subject: u.id, summary: `${u.name} joined through single sign-on as ${mapped.roles.join(', ')} (clearance ${mapped.clearance}).`, data: { groups: groups.slice(0, 50), matched: mapped.matched } });
+  if (notSaid) groupsNotRead(u, notSaid, cfg, 'defaults');
   return u;
 }
 
-function lastAdmin(userId: string) {
-  return !all<any>("SELECT id FROM users WHERE id != ? AND roles_json LIKE '%\"admin\"%'", userId).length;
+/** A removed or switched-off person is refused, and the try is written down (#414). */
+function refuseInactive(row: any) {
+  if (!row || isActive(row)) return;
+  const removed = row.source === 'removed';
+  record({ actor: 'system', actorType: 'system', action: 'session.refused', subject: row.id, summary: `${row.name} tried to sign in with single sign-on, but ${removed ? 'was removed from Sullam' : 'is switched off'}.`, data: { via: 'oidc', removed } });
+  throw removed
+    ? new SignInRefused('This account was removed from Sullam. Ask the platform admin if that is a mistake.', 'أُزيل هذا الحساب من سُلّم. تواصلوا مع مسؤول المنصة إن كان ذلك خطأ.')
+    : new SignInRefused('This account is switched off in Sullam. Ask the platform admin.', 'هذا الحساب موقوف في سُلّم. تواصلوا مع مسؤول المنصة.');
+}
+
+/**
+ * The sign-in did not say which groups the person is in (#340). Nobody is lowered for it: a person Sullam knows
+ * keeps what they had, a new one gets the defaults. It is written down each time, and administrators hear of it
+ * once a day per person, with what to change at the provider.
+ */
+function groupsNotRead(person: { id: string; name: string }, why: 'overage' | 'missing', cfg: OidcConfig, outcome: 'kept' | 'defaults') {
+  const claim = cfg.groupsClaim || 'groups';
+  const cause = why === 'overage' ? 'the provider left them out because the person is in too many groups (Microsoft Entra does this above 200)' : `the sign-in carried no "${claim}" claim`;
+  const result = outcome === 'kept' ? 'Their roles and clearance were kept as they were.' : `They were given the default roles (${cfg.defaultRoles.join(', ') || 'staff'}) and clearance (${cfg.defaultClearance}).`;
+  record({ actor: 'system', actorType: 'system', action: 'identity.sso.groups_unread', subject: person.id, summary: `${person.name} signed in with single sign-on, but their groups could not be read: ${cause}. ${result}`, data: { why, claim, outcome } });
+  const key = `sso.groups_unread.${person.id}`;
+  const day = now().slice(0, 10);
+  if (getSetting(key, '') === day) return;
+  setSetting(key, day);
+  notify('role:admin', {
+    kind: 'info',
+    title: `${person.name}'s groups could not be read at sign-in`,
+    body: `${result} ${why === 'overage' ? 'For people in many groups, have the provider send app roles, or only the groups assigned to Sullam, and set the groups claim to match.' : `Check that the provider sends "${claim}" in the ID token or from userinfo.`}`,
+    href: '#/settings/identity',
+  });
 }
 
 /** Called by the admin feature on seed/reset so sso_public matches the stored config. */

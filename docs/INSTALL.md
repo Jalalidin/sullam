@@ -140,7 +140,10 @@ Passwords are stored as salted scrypt hashes, and repeated wrong tries are slowe
 - `auto` (the default): email and password, plus single sign-on when configured. The sample-person
   chooser appears only for a demonstration pack opened on this computer or in the desktop app.
 - `password`: email and password only
-- `oidc`: the organisation's single sign-on only
+- `oidc`: the organisation's single sign-on only, once it is on. Until single sign-on is turned on in
+  **Admin → Sign-in**, and whenever it is turned off again, accounts with a password can still sign in,
+  so a new install is not locked out. If the provider stops answering, run
+  `npm run admin -- disable-sso` on the server (see [Getting back in](OPERATIONS.md#getting-back-in))
 - `demo`: sample-person chooser with no password. For showing the product, never for real data.
 - `both`: single sign-on plus the sample-person chooser
 
@@ -148,7 +151,18 @@ First run on a server that other computers can reach asks for a setup code. It i
 server log at start, or set it yourself with `SULLAM_SETUP_CODE`.
 
 Any OpenID Connect provider works: Entra ID, Okta, Keycloak, or a UAE PASS gateway. Add it in
-**Admin → Sign-in**. Group claims map to Sullam roles.
+**Admin → Sign-in**. Sullam reads the provider before it saves, and does not turn single sign-on on
+if the provider does not answer. Group claims map to Sullam roles.
+
+When a sign-in does not say which groups the person is in, nobody is lowered for it: a person Sullam
+knows keeps their roles and clearance, a new person gets the defaults, and administrators get a notice
+once a day per person. Microsoft Entra leaves the groups out for anyone in more than 200 groups. For a
+large organisation, send app roles instead (and set the groups claim to `roles`), or send only the
+groups assigned to the Sullam app.
+
+When someone leaves, block or remove them in the identity provider, and in **Admin → People** switch
+them off (it can be undone) or remove them. Either way they are signed out everywhere, their API
+tokens and phones stop working, and single sign-on refuses them.
 
 ## Install with Docker
 

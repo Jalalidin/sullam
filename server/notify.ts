@@ -83,14 +83,16 @@ export const refsOf = (id: string): Record<string, any> => {
 /** Resolves 'u_x', 'user:u_x', 'role:r', 'group:g' or 'all' to user ids. */
 export function resolveTargets(target: string | string[]): string[] {
   const list = Array.isArray(target) ? target : [target];
-  const users = all<any>('SELECT id, roles_json, groups_json FROM users').map(hydrate);
+  // Nobody removed or switched off is told anything: they cannot read it, and a role they kept is not a reason.
+  const users = all<any>("SELECT id, roles_json, groups_json FROM users WHERE source IS NOT 'removed' AND disabled_at IS NULL").map(hydrate);
+  const here = new Set(users.map((u) => u.id));
   const out = new Set<string>();
   for (const t of list) {
     if (!t) continue;
     if (t === 'all') users.forEach((u) => out.add(u.id));
     else if (t.startsWith('role:')) users.filter((u) => (u.roles || []).includes(t.slice(5))).forEach((u) => out.add(u.id));
     else if (t.startsWith('group:')) users.filter((u) => (u.groups || []).includes(t.slice(6))).forEach((u) => out.add(u.id));
-    else out.add(t.replace(/^user:/, ''));
+    else if (here.has(t.replace(/^user:/, ''))) out.add(t.replace(/^user:/, ''));
   }
   return [...out];
 }
