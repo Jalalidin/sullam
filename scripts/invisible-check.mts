@@ -2,7 +2,9 @@
 // shown as visible marks to a person who is about to decide, and refused in names and addresses, while
 // Arabic, Persian and Indic text keeps the joiners and direction marks it is written with.
 // Usage: node --import tsx scripts/invisible-check.mts
+import { domainToASCII } from 'node:url';
 import { fromLink, hiddenCount, LINK_TEXT_MAX, nameKey, nameProblem, personProblem, plainEmail, showHidden, showName, stripHidden } from '../server/invisible.ts';
+import { addressNote, lookAlike, siteLabel } from '../server/lookalike.ts';
 
 let failures = 0;
 function check(label: string, ok: boolean, extra?: any) {
@@ -66,6 +68,24 @@ check('an address is kept in its plain form', plainEmail(' ＮOURA@Example.org '
 check('names that look the same compare the same', nameKey('Aisha  Al Ketbi') === nameKey('aisha al ketbi') && nameKey('نـورة الشامسي') === nameKey('نورة الشامسي') && nameKey(`Aisha Al${cp(0x200b)} Ketbi`) === nameKey('Aisha Al Ketbi'), [nameKey('نـورة الشامسي')]);
 check('a name with a hidden character, or on two lines, is refused; Arabic and Persian names with their joiners are not', !!personProblem(`Omar ${cp(0x202e)}x`, 'name') && !!personProblem('Omar\nKhalid', 'name') && !personProblem('نورة الشامسي', 'name') && !personProblem(`مهر${cp(0x200c)}ناز`, 'name'), personProblem(`مهر${cp(0x200c)}ناز`, 'name'));
 check('an address mixing alphabets is refused; one in a single other alphabet is not', !!personProblem('n\u043eura@example.org', 'email') && !personProblem('\u043c\u0430\u0440\u0438\u044f@example.org', 'email') && !personProblem('noura@example.org', 'email'));
+
+// Addresses that read as another (#302): Latin, Arabic, Cyrillic, Greek and punycode.
+{
+  const plainOnes = ['noura@example.org', 'https://www.example.org/fees?a=1', 'example.org', 'مريم@مثال.امارات', 'https://وزارة.امارات/الرسوم', `https://${domainToASCII('وزارة.امارات')}/`, 'мария@example.org', 'https://пример.рф/', 'info@شركة123.com'];
+  check('Latin alone, Arabic alone (written or in punycode) and Cyrillic alone under a Cyrillic ending are ordinary', plainOnes.every((v) => !lookAlike(v) && !addressNote(v)), plainOnes.filter((v) => lookAlike(v)));
+  const cyr = 'mariam@exаmple.ae'; // a Cyrillic а
+  const n = addressNote(cyr);
+  check('a Cyrillic letter inside a Latin domain is named, with the plain form, in both languages', !!n && /а is Cyrillic, not Latin/.test(n.en) && n.en.includes(`mariam@${domainToASCII('exаmple.ae')}`) && /xn--/.test(n.en) && /حروف غير مألوفة/.test(n.ar) && /كيريلي/.test(n.ar) && n.ar.includes(domainToASCII('exаmple.ae')), n);
+  check('so is one in the name before the @, which has no plain form', /о is Cyrillic/.test(addressNote('nоura@example.org')?.en || '') && !/plain letters/.test(addressNote('nоura@example.org')?.en || ''), addressNote('nоura@example.org'));
+  check('a Greek letter among Latin ones', /ο is Greek/.test(addressNote('https://gοogle.com/')?.en || ''), addressNote('https://gοogle.com/'));
+  // (A web address like this cannot be opened at all: its name breaks the rule for mixing directions.)
+  check('an Arabic digit among Latin letters', /١ is Arabic/.test(addressNote('billing@paypa١.com')?.en || ''), addressNote('billing@paypa١.com'));
+  const whole = 'https://аррӏе.com/login'; // all Cyrillic, under .com
+  check('a name written wholly in Cyrillic letters that look Latin, under .com, is named', lookAlike(whole)?.whole === 'аррӏе' && /only look Latin/.test(addressNote(whole)?.en || ''), lookAlike(whole));
+  const puny = `https://${domainToASCII('аррӏе.com')}/login`;
+  check('the same name written in punycode is judged as it reads, and the note says how it reads', /xn--/.test(puny) && /It reads as аррӏе\.com/.test(addressNote(puny)?.en || '') && /ويُقرأ аррӏе\.com/.test(addressNote(puny)?.ar || ''), addressNote(puny));
+  check('the label a person allows a site by names the plain host and the warning; an Arabic one reads in Arabic', siteLabel(domainToASCII('exаmple.ae')).en === `on ${domainToASCII('exаmple.ae')} (unusual letters)` && /حروف غير مألوفة/.test(siteLabel(domainToASCII('exаmple.ae')).ar) && siteLabel(domainToASCII('وزارة.امارات')).en === 'on وزارة.امارات' && siteLabel('example.org').en === 'on example.org', [siteLabel(domainToASCII('exаmple.ae')), siteLabel(domainToASCII('وزارة.امارات'))]);
+}
 
 console.log(failures ? `\n${failures} check(s) failed.` : '\nAll invisible-character checks passed.');
 process.exit(failures ? 1 : 0);

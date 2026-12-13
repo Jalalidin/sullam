@@ -10,6 +10,7 @@ import { AttachError, addLink, citationFor, partsOf, pickParts } from '../attach
 import { LinkError } from '../attachments/fetchLink.ts';
 import { talksToAssistant } from '../markers.ts';
 import { knownAddress } from '../agent/addresses.ts';
+import { addressNote, siteLabel } from '../lookalike.ts';
 import { outsideSources } from '../agent/outside.ts';
 import { attachToThread, threadAttachments } from '../attachments/store.ts';
 import { webSearch, webSettings, WebSearchError } from './search.ts';
@@ -167,7 +168,7 @@ export function registerWebTools() {
     resource: (a) => {
       try {
         const host = new URL(String(a?.url || '')).hostname.toLowerCase().replace(/^www\./, '');
-        return host ? { kind: 'site', value: host, scope: host, label: { en: `on ${host}`, ar: `على ${host}` } } : null;
+        return host ? { kind: 'site', value: host, scope: host, label: siteLabel(host) } : null;
       } catch {
         return null;
       }
@@ -177,7 +178,10 @@ export function registerWebTools() {
     source: 'core',
     available: () => webSettings().enabled,
     guard: (_args, ctx) => confidentialHere(ctx),
-    preview: (a) => `Read ${String(a?.url || 'a web page').slice(0, 200)}`,
+    preview: (a) => {
+      const note = addressNote(a?.url);
+      return `Read ${String(a?.url || 'a web page').slice(0, 200)}${note ? `. ${note.en}` : ''}`;
+    },
     handler: async (args, ctx) => {
       const url = String(args?.url || '').trim();
       if (!url) return fail('Give url: the address of the page.', 'No address given', 'لم يُعطَ عنوان');

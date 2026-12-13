@@ -10,6 +10,7 @@ import { blockedText, macFor } from '../mac/access.ts';
 import { change, compose, headers, mailRunning, parseRef, plainText, readMessage, reply, type Change, type Header, type Message } from './apple.ts';
 import { mailMark, sensitiveSettings, subjectMark } from '../sensitive.ts';
 import { nameProblem, showName } from '../invisible.ts';
+import { addressNote } from '../lookalike.ts';
 import { imapChange, imapDraft, imapHeaders, imapRead, imapSearch, imapSend, listAccounts, parseImapRef, type MailAccount } from './imap.ts';
 import { mailAddress } from '../agent/addresses.ts';
 
@@ -79,13 +80,26 @@ function markList(list: Header[], box: string | undefined, ctx: any) {
   if (folder) ctx.touchClass(folder.cls, { en: folder.en, ar: folder.ar, found: [`mail_mark:${folder.by}`], where: 'mail' });
 }
 
+/** What to tell a person about recipients whose address reads as another (#302): one note for each, or null. */
+function recipientsNote(...vs: unknown[]): { en: string; ar: string } | null {
+  const notes = vs.flatMap(parts).map(addressNote).filter((n): n is { en: string; ar: string } => !!n);
+  return notes.length ? { en: notes.map((n) => n.en).join(' '), ar: notes.map((n) => n.ar).join(' ') } : null;
+}
+/** The approval text, with what reads as another said in full (it is what Telegram sends as well). */
+const withRecipients = (text: string, a: any) => {
+  const n = recipientsNote(a?.to, a?.cc, a?.bcc);
+  return n ? `${text}. ${n.en}` : text;
+};
+
 function sendDraft(a: any): Draft | null {
   const to = addresses(a?.to);
   if (!to?.length) return null;
   const cc = addresses(a?.cc || []) || [];
   const bcc = addresses(a?.bcc || []) || [];
+  const toNote = recipientsNote(to, cc, bcc);
   return {
     to: `${to.join(', ')}${cc.length ? ` · cc ${cc.join(', ')}` : ''}${bcc.length ? ` · bcc ${bcc.join(', ')}` : ''}`,
+    ...(toNote ? { toNote } : {}),
     subject: a?.reply_to ? null : String(a?.subject || '').slice(0, 300),
     body: String(a?.body || '').slice(0, 20_000),
     editable: a?.reply_to ? ['body'] : ['subject', 'body'],
@@ -181,7 +195,7 @@ export function registerMailTools() {
         }
         return acct ? { max: 'internal', to: { en: `the mail account ${acct.address}`, ar: `حساب البريد ${acct.address}` }, change: 'they can write the message themselves' } : null;
       },
-      preview: (a) => (a?.reply_to ? 'Open a reply in Mail for you to send' : `Open a message to ${clip(String(a?.to || ''), 60)} in Mail for you to send`),
+      preview: (a) => withRecipients(a?.reply_to ? 'Open a reply in Mail for you to send' : `Open a message to ${clip(String(a?.to || ''), 60)} in Mail for you to send`, a),
       gate,
       run: async (a, ctx) => {
         if (a.reply_to && isImap(a.reply_to)) {
@@ -223,7 +237,7 @@ export function registerMailTools() {
         if (a?.reply_to && !isImap(a.reply_to)) parseRef(String(a.reply_to));
         return null;
       },
-      preview: (a) => `${a?.reply_to ? 'Send a reply' : 'Send an email'} to ${clip(String(a?.to || ''), 80)}`,
+      preview: (a) => withRecipients(`${a?.reply_to ? 'Send a reply' : 'Send an email'} to ${clip(String(a?.to || ''), 80)}`, a),
       draft: (a) => sendDraft(a),
       // A reply approved more than ten minutes ago is looked at again first (round 19): if the sender wrote
       // again since the card was shown, the reply may no longer fit, so it is not sent.

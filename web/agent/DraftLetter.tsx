@@ -10,6 +10,8 @@ type Bi = { en: string; ar: string };
 export type DraftField = 'subject' | 'subject_ar' | 'body' | 'body_ar';
 export interface DraftShape {
   to: string | null;
+  /** A recipient whose address reads as another, said in both languages. */
+  toNote?: { en: string; ar: string } | null;
   subject?: string | null;
   subject_ar?: string | null;
   body: string;
@@ -95,6 +97,12 @@ export function DraftLetter({ draft, edit, edited, status, lines = 3, className 
         )}
         {status}
       </div>
+      {draft.toNote && (
+        <p className="dl-warn" role="note">
+          <Icon name="triangle-alert" size={12} />
+          <span dir="auto">{tx(draft.toNote)}</span>
+        </p>
+      )}
 
       {editing && edit ? (
         <div className="dl-form" lang={ar ? 'ar' : 'en'}>
