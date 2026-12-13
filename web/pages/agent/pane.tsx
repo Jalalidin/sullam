@@ -8,7 +8,7 @@ import { api, onPhone, useApi, useEvents } from '../../lib/api.ts';
 import { useI18n } from '../../lib/i18n.tsx';
 import { Link } from '../../lib/router.tsx';
 import { useSession } from '../../lib/session.tsx';
-import { cx, Icon, RelTime, Seg, Switch, toast, toastError } from '../../ui/index.tsx';
+import { Cls, cx, Icon, RelTime, Seg, Switch, toast, toastError } from '../../ui/index.tsx';
 import { BrowserView } from '../../agent/BrowserView.tsx';
 import { agentEvent } from '../../shell/agentStatus.ts';
 import { AgentFace, agentName, agentsChanged, type AgentBrief } from '../../shell/Agents.tsx';
@@ -40,6 +40,8 @@ interface Entry {
   due_at: string | null;
   thread_id: string | null;
   created_at: string;
+  /** The class of the work that wrote it: only runs at that class or above read it. */
+  dataClass?: string;
 }
 
 /** Old links (/agent?tab=reminders) open the details on that part. */
@@ -267,7 +269,7 @@ function Journal({ a }: { a: AgentBrief }) {
         <div key={e.id} className="agp-entry">
           <span className="tiny agp-entry-kind">{t(...KIND[e.kind])}</span>
           <span className="small grow" dir="auto">
-            {e.text}
+            <Cls c={e.dataClass} /> <bdi>{e.text}</bdi>
           </span>
           <button className="btn sm ghost" onClick={() => void act(e.id, 'keep')}>
             {t('Keep', 'احتفظ')}
@@ -281,7 +283,7 @@ function Journal({ a }: { a: AgentBrief }) {
         <div key={e.id} className="agp-entry">
           <span className="tiny agp-entry-kind">{t(...KIND[e.kind])}</span>
           <span className="small grow" dir="auto">
-            {e.text}
+            <Cls c={e.dataClass} /> <bdi>{e.text}</bdi>
             {e.due_at && (
               <span className="tiny muted">
                 {' · '}
@@ -298,7 +300,7 @@ function Journal({ a }: { a: AgentBrief }) {
         <div key={e.id} className="agp-entry">
           <span className="tiny agp-entry-kind">{t(...KIND.did)}</span>
           <span className="small grow muted" dir="auto">
-            {e.text}
+            <Cls c={e.dataClass} /> <bdi>{e.text}</bdi>
           </span>
           <RelTime at={e.created_at} className="tiny muted" />
         </div>

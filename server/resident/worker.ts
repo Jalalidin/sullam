@@ -7,7 +7,7 @@ import { notify } from '../notify.ts';
 import { record } from '../ledger.ts';
 import { now } from '../db.ts';
 import * as R from './store.ts';
-import { addEntry, getAgent, journalBrief } from './agents.ts';
+import { addEntry, getAgent, journalBrief, workClass } from './agents.ts';
 import type { TicketRow } from './types.ts';
 import { getLong, longPartMinutes, partBrief, setLong } from './long-store.ts';
 import { getUserById } from '../auth.ts';
@@ -109,7 +109,7 @@ function journalDid(t: TicketRow, text: string) {
   const first = (text.split('\n').find((l) => l.trim()) || '').replace(/^\s*(#{1,6}|[-*+>]|\d+[.)])\s+/, '').replace(/\*\*/g, '').trim();
   const what = t.status === 'done' ? first || 'done' : `did not finish (${t.note?.en || t.status})`;
   try {
-    addEntry({ userId: t.user_id, agentId, kind: 'did', text: `${t.title}: ${what}`, ticketId: t.id, threadId: t.thread_id });
+    addEntry({ userId: t.user_id, agentId, kind: 'did', text: `${t.title}: ${what}`, ticketId: t.id, threadId: t.thread_id, dataClass: workClass(t.thread_id, t.job_id) });
   } catch (e) {
     console.warn('[agent] journal', (e as Error).message);
   }

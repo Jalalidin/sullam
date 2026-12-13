@@ -76,6 +76,8 @@ export interface JournalRow {
   due_at: string | null;
   /** pending: written after the work read outside text; the person keeps or drops it (its runs do not see it). */
   status: 'open' | 'closed' | 'pending';
+  /** The class of the work that wrote it: only runs at that class or above, for someone cleared to it, read it. */
+  data_class: string;
   created_at: string;
   closed_at: string | null;
 }
