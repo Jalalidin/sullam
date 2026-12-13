@@ -6,6 +6,7 @@
 // At "Act and report" (server/agent/rules.ts) a plain step on a page runs without asking; what would send,
 // upload or grant goes to the second check; paying, signing in and deleting stay the person's own.
 // Just before any step on a numbered thing, the page is looked at again: what is clicked is what was read.
+import { addressNote, siteLabel } from '../lookalike.ts';
 import { createHash } from 'node:crypto';
 import fs from 'node:fs';
 import { ENTER, alsoDoes, builtOf, kindOfWhy, riskyAr, riskyWhy, type RiskyKind } from '../agent/words.ts';
@@ -58,7 +59,7 @@ const pageMark = (ctx: Pick<ToolContext, 'user' | 'jobId'>) => {
   const items = s.snap.items.map((i) => `${i.ref}:${i.kind}:${i.label}:${i.value ?? ''}:${i.checked ?? ''}`).join('|');
   return createHash('sha1').update(`${s.snap.url}\n${s.offset}\n${s.snap.text}\n${items}`).digest('base64').slice(0, 16);
 };
-const sitePlace = (host: string): Place | null => (host ? { kind: 'site', value: host, scope: host, label: { en: `on ${host}`, ar: `على ${host}` } } : null);
+const sitePlace = (host: string): Place | null => (host ? { kind: 'site', value: host, scope: host, label: siteLabel(host) } : null);
 
 function confidential(ctx: ToolContext): string | null {
   return classRank(jobDataClass(ctx)) >= classRank('confidential')
@@ -335,7 +336,10 @@ export function registerBrowserTools() {
         return null;
       }
     },
-    preview: (args) => `Open ${String(args?.url || '').slice(0, 120)} in Sullam’s browser`,
+    preview: (args) => {
+      const note = addressNote(args?.url);
+      return `Open ${String(args?.url || '').slice(0, 120)} in Sullam’s browser${note ? `. ${note.en}` : ''}`;
+    },
     handler: async (args, ctx) => {
       let url: URL;
       try {

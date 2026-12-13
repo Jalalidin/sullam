@@ -765,7 +765,18 @@ export async function parseFile(file: string, buf: Buffer, input: Pick<IngestInp
   if (kind === 'rtf') return { kind, chunks: parseTxt(extractRtf(buf)), meta: {} };
   if (kind === 'html') {
     const page = htmlToMarkdown(decodeHtml(buf));
-    return { kind, chunks: parseMarkdown(page.markdown, lang || page.lang), meta: { pageTitle: page.title, description: page.description, pageLang: page.lang } };
+    // The text says what a visitor does not see was left out (#375), so whoever reads it, a model or a person, knows.
+    const ar = (lang || page.lang) === 'ar';
+    const note = page.allHidden
+      ? ar
+        ? '> كل نص هذه الصفحة مخفي عن زائرها. وهو هنا كما هو، فاقرأه بحذر.\n\n'
+        : "> All of this page's text is hidden from its visitors. It is here as it is: read it with care.\n\n"
+      : page.hidden
+        ? ar
+          ? `> ترك سُلّم ${page.hidden} من أجزاء هذه الصفحة لا يراها زائرها.\n\n`
+          : `> Sullam left out ${page.hidden} ${page.hidden === 1 ? 'part' : 'parts'} of this page that a visitor does not see.\n\n`
+        : '';
+    return { kind, chunks: parseMarkdown(note + page.markdown, lang || page.lang), meta: { pageTitle: page.title, description: page.description, pageLang: page.lang } };
   }
   if (kind === 'eml') {
     const m = extractEml(buf);

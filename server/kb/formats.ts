@@ -560,11 +560,87 @@ export function extractRtf(buf: Buffer): string {
 
 // ---- HTML -----------------------------------------------------------------------------------
 
+// ---- What a visitor does not see ------------------------------------------------------------------------
+// A page can hold text no visitor sees but a model would read: a block hidden by an attribute or its style,
+// moved off screen, or at size or opacity zero (#375). Such elements are left out, and counted.
+const VOID_TAGS = new Set(['area', 'base', 'br', 'col', 'embed', 'hr', 'img', 'input', 'link', 'meta', 'source', 'track', 'wbr']);
+const OPTIONAL_END = new Set(['p', 'li', 'dt', 'dd', 'tr', 'td', 'th', 'option', 'thead', 'tbody', 'tfoot']);
+const HOLDERS = 'ul|ol|menu|dl|table|tbody|thead|tfoot|tr|td|th|li|dd|select|div|section|article|aside|main|nav|header|footer|form|body';
+const BLOCKS = 'address|article|aside|blockquote|details|div|dl|fieldset|figcaption|figure|footer|form|h[1-6]|header|hr|main|menu|nav|ol|pre|section|table|ul';
+const ZERO = '0(?:\\.0+)?(?:px|em|rem|pt|%)?(?:;|!|$)';
+const HIDING_STYLE = new RegExp(
+  [`display:none`, `visibility:(?:hidden|collapse)`, `font-size:${ZERO}`, `opacity:${ZERO}`, `(?:left|top|right|text-indent|margin-left|margin-top):-\\d{3,}`, `clip:rect\\(0(?:px)?,?0`, `clip-path:inset\\(50%`, `transform:scale\\(0\\)`].join('|'),
+);
+/** Whether an opening tag hides what it holds from a visitor. */
+export function hidesContent(tag: string): boolean {
+  if (/\shidden(?=[\s/>=]|$)/i.test(tag)) return true;
+  if (/\saria-hidden\s*=\s*["']?true/i.test(tag)) return true;
+  const style = (attr(tag, 'style') || '').toLowerCase().replace(/\s+/g, '');
+  if (!style) return false;
+  if (HIDING_STYLE.test(style)) return true;
+  return /(?:^|;)(?:width|height):0(?:px)?(?:;|$)/.test(style) && /overflow:hidden/.test(style);
+}
+/** The page without the elements a visitor does not see, and how many of those that held words were left out. */
+export function dropHidden(html: string): { html: string; dropped: number } {
+  const open = /<([a-zA-Z][\w-]*)\b[^>]*>/g;
+  let out = '';
+  let at = 0;
+  let dropped = 0;
+  for (;;) {
+    open.lastIndex = at;
+    const m = open.exec(html);
+    if (!m) break;
+    const tag = m[0];
+    const end = m.index + tag.length;
+    if (!hidesContent(tag)) {
+      out += html.slice(at, end);
+      at = end;
+      continue;
+    }
+    out += html.slice(at, m.index);
+    const name = m[1].toLowerCase();
+    if (VOID_TAGS.has(name) || tag.endsWith('/>')) {
+      at = end;
+      continue;
+    }
+    const from = m.index;
+    at = html.length;
+    if (OPTIONAL_END.has(name)) {
+      // Its end tag may be left out: it ends at its own end tag, at the next of its kind, where what holds it
+      // ends, and a paragraph at the next block, as a browser closes it.
+      const re = new RegExp(`</${name}\\s*>|<${name}\\b|</(?:${HOLDERS})\\b${name === 'p' ? `|<(?:${BLOCKS})\\b` : ''}`, 'gi');
+      re.lastIndex = end;
+      const t = re.exec(html);
+      if (t) at = t[0][1] === '/' && t[0].slice(2).replace(/\\s*>$/, '').toLowerCase() === name ? t.index + t[0].length : t.index;
+    } else {
+      // To its own end tag, counting elements of the same name opened inside it; with none, to the end, as a browser does.
+      const re = new RegExp(`<(/?)${name}\\b[^>]*>`, 'gi');
+      re.lastIndex = end;
+      let depth = 1;
+      for (let t = re.exec(html); t; t = re.exec(html)) {
+        if (t[0].endsWith('/>')) continue;
+        depth += t[1] ? -1 : 1;
+        if (!depth) {
+          at = t.index + t[0].length;
+          break;
+        }
+      }
+    }
+    // Counted when it held words: an icon or an empty box hidden from a screen reader is not worth a mention.
+    if (/[\p{L}\p{N}]/u.test(html.slice(from, at).replace(/<[^>]*>/g, ''))) dropped++;
+  }
+  return { html: out + html.slice(at), dropped };
+}
+
 export interface Page {
   title: string | null;
   description: string | null;
   lang: string | null;
   markdown: string;
+  /** Elements a visitor does not see that were left out (#375). */
+  hidden: number;
+  /** Nothing was left to see: the text is the hidden text, kept as it is so the page is not read as empty. */
+  allHidden: boolean;
 }
 
 const tidy = (s: string) =>
@@ -588,6 +664,15 @@ export function htmlToMarkdown(html: string): Page {
   const description = decodeEntities(metaContent(/name=["']description["']/i) || metaContent(/property=["']og:description["']/i) || '').trim() || null;
   const lang = (h.match(/<html\b[^>]*>/i)?.[0] && attr(h.match(/<html\b[^>]*>/i)![0], 'lang')) || null;
   h = h.replace(/<(script|style|noscript|template|svg|canvas|iframe|object|head|select|button)\b[\s\S]*?<\/\1>/gi, ' ');
+  const seen = dropHidden(h);
+  let text = pageText(seen.html);
+  const allHidden = !!seen.dropped && !text.replace(/[#*\-|\s]/g, '');
+  if (allHidden) text = pageText(h);
+  return { title, description, lang: lang ? lang.slice(0, 2).toLowerCase() : null, markdown: text, hidden: allHidden ? 0 : seen.dropped, allHidden };
+}
+
+/** A page's body as markdown: its main content when it says where that is, without navigation and forms. */
+function pageText(h: string): string {
   // Prefer the page's main content when it says where that is.
   const main = h.match(/<main\b[^>]*>([\s\S]*?)<\/main>/i)?.[1];
   const articles = [...h.matchAll(/<article\b[^>]*>([\s\S]*?)<\/article>/gi)].map((m) => m[1]).sort((a, b) => b.length - a.length);
@@ -604,13 +689,12 @@ export function htmlToMarkdown(html: string): Page {
     .replace(/<(strong|b)\b[^>]*>([\s\S]*?)<\/\1>/gi, '**$2**')
     .replace(/<img\b[^>]*>/gi, (m) => (attr(m, 'alt') ? ` [image: ${attr(m, 'alt')}] ` : ' '))
     .replace(/<[^>]+>/g, '');
-  const text = tidy(decodeEntities(md))
+  return tidy(decodeEntities(md))
     .split('\n')
     .map((l) => l.replace(/^\s*\|\s*/, '').replace(/\s*\|\s*$/, ''))
     .join('\n')
     .replace(/\*\*\s*\*\*/g, '')
     .replace(/\n{3,}/g, '\n\n');
-  return { title, description, lang: lang ? lang.slice(0, 2).toLowerCase() : null, markdown: text };
 }
 
 // ---- Email (.eml) ---------------------------------------------------------------------------

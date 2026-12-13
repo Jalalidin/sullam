@@ -12,6 +12,8 @@ export interface Draft {
   body_ar?: string | null;
   /** What a person may change before approving. */
   editable: DraftField[];
+  /** A recipient whose address reads as another, said in both languages (#302). */
+  toNote?: { en: string; ar: string } | null;
 }
 export type DraftEdits = Partial<Record<DraftField, string>>;
 
