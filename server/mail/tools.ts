@@ -9,6 +9,7 @@ import { HEAD, day, mk } from '../mac/tools.ts';
 import { blockedText, macFor } from '../mac/access.ts';
 import { change, compose, headers, mailRunning, parseRef, plainText, readMessage, reply, type Change, type Header, type Message } from './apple.ts';
 import { mailMark, sensitiveSettings, subjectMark } from '../sensitive.ts';
+import { nameProblem, showName } from '../invisible.ts';
 import { imapChange, imapDraft, imapHeaders, imapRead, imapSearch, imapSend, listAccounts, parseImapRef, type MailAccount } from './imap.ts';
 import { mailAddress } from '../agent/addresses.ts';
 
@@ -44,13 +45,23 @@ function sender(userId: string, account?: string): MailAccount | null {
 
 const clip = (s: string, n: number) => (s.length > n ? `${cutText(s, n - 1)}…` : s);
 const EMAIL = /^[^\s@,<>"]+@[^\s@,<>"]+\.[^\s@,<>"]+$/;
-/** "Name <a@b.c>, d@e.f" → ["a@b.c", "d@e.f"]; null when one of them is not an address. */
-function addresses(v: unknown): string[] | null {
-  const parts = (Array.isArray(v) ? v : String(v ?? '').split(/[,;]/))
+const parts = (v: unknown) =>
+  (Array.isArray(v) ? v : String(v ?? '').split(/[,;]/))
     .map((x) => String(x).trim())
     .filter(Boolean)
     .map((x) => x.match(/<([^>]+)>/)?.[1] || x);
-  return parts.every((x) => EMAIL.test(x)) ? parts.slice(0, 30) : null;
+/** "Name <a@b.c>, d@e.f" → ["a@b.c", "d@e.f"]; null when one of them is not an address, or holds a character nobody sees. */
+function addresses(v: unknown): string[] | null {
+  const list = parts(v);
+  return list.every((x) => EMAIL.test(x) && !nameProblem(x)) ? list.slice(0, 30) : null;
+}
+/** Why an address given for to, cc or bcc may not be used as written, or null: one holds a character nobody sees. */
+function hiddenInAddresses(...vs: unknown[]): string | null {
+  for (const x of vs.flatMap(parts)) {
+    const p = nameProblem(x);
+    if (p) return `The address ${showName(x)} holds a character nobody sees (${p.char}), so it is not used. Give the address without it.`;
+  }
+  return null;
 }
 // Who a message came from: the address itself, never one written in the display name (addresses.ts).
 const addrOf = mailAddress;
@@ -203,6 +214,8 @@ export function registerMailTools() {
       risk: 'external',
       alwaysApprove: true,
       guard: (a) => {
+        const hidden = hiddenInAddresses(a?.to, a?.cc, a?.bcc);
+        if (hidden) return hidden;
         if (!addresses(a?.to)?.length) return 'Give the recipients as email addresses in to.';
         if ((a?.cc && !addresses(a.cc)) || (a?.bcc && !addresses(a.bcc))) return 'Every address in cc and bcc must be an email address.';
         if (!String(a?.body || '').trim()) return 'The message needs text.';

@@ -27,6 +27,7 @@ import { defaultAgent, journalBrief, listAgents } from './agents.ts';
 import { CLASS_AR, className } from '../agent/clearance.ts';
 import type { DataClass } from '../config.ts';
 import { chatApps, chatCeiling, fixedLine, outside, workClass, workMayGo, type Outside } from './outside.ts';
+import { showHidden } from '../invisible.ts';
 
 const API = () => (process.env.SULLAM_TELEGRAM_API || 'https://api.telegram.org').replace(/\/+$/, '');
 const POLL_SECONDS = () => Math.max(0, Number(process.env.SULLAM_TELEGRAM_POLL_SECONDS ?? 25));
@@ -319,9 +320,9 @@ export function phoneMessage(n: NoticeRow): { text: string; buttons?: Button[][]
       const undo = ap.undo === 'no' ? ` · ${T(u, 'Cannot be undone', 'لا يمكن التراجع عنه')}` : '';
       const why = ap.why || {};
       const context = [why.now ? `${T(u, 'Why now', 'لماذا الآن')}: ${T(u, why.now.en, why.now.ar)}` : '', why.read?.length ? `${T(u, 'After reading', 'بعد قراءة')}: ${why.read.slice(0, 4).join(', ')}` : ''].filter(Boolean).join('\n');
-      const reason = ap.reason_ar ? T(u, ap.reason, ap.reason_ar) : ap.reason;
+      const reason = showHidden(ap.reason_ar ? T(u, ap.reason, ap.reason_ar) : ap.reason || '');
       return {
-        text: `${T(u, 'Needs your OK', 'يحتاج موافقتك')}\n\n${ap.preview}${undo}${runs.text ? `\n\n${runs.text}` : ''}${reason ? `\n\n${reason}` : ''}${context ? `\n\n${context}` : ''}${theirs ? `\n\n${T(u, 'This last step is yours: open Sullam on your Mac to do it yourself.', 'هذه الخطوة الأخيرة لك: افتح سُلّم على جهاز Mac لتفعلها بنفسك.')}` : macOnly ? `\n\n${T(u, 'To say yes, open Sullam on your Mac.', 'للموافقة، افتح سُلّم على جهاز Mac.')}` : !runs.whole ? `\n\n${T(u, 'It is too long to read here: open Sullam to read all of it and say yes.', 'إنه أطول من أن يُقرأ هنا: افتح سُلّم لتقرأه كله وتوافق.')}` : ''}${waits(u, ap.lapses_at)}`,
+        text: `${T(u, 'Needs your OK', 'يحتاج موافقتك')}\n\n${showHidden(ap.preview)}${undo}${runs.text ? `\n\n${runs.text}` : ''}${reason ? `\n\n${reason}` : ''}${context ? `\n\n${context}` : ''}${theirs ? `\n\n${T(u, 'This last step is yours: open Sullam on your Mac to do it yourself.', 'هذه الخطوة الأخيرة لك: افتح سُلّم على جهاز Mac لتفعلها بنفسك.')}` : macOnly ? `\n\n${T(u, 'To say yes, open Sullam on your Mac.', 'للموافقة، افتح سُلّم على جهاز Mac.')}` : !runs.whole ? `\n\n${T(u, 'It is too long to read here: open Sullam to read all of it and say yes.', 'إنه أطول من أن يُقرأ هنا: افتح سُلّم لتقرأه كله وتوافق.')}` : ''}${waits(u, ap.lapses_at)}`,
         buttons: [[...(noYes ? [] : [{ text: T(u, 'Approve', 'موافقة'), data: `ap:${ap.id}:y` }]), { text: T(u, 'Decline', 'رفض'), data: `ap:${ap.id}:n` }]],
       };
     }
