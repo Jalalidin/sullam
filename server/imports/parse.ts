@@ -18,9 +18,16 @@ export interface ParsedLine {
 /** A file that cannot be read, said in English (the message) and in Arabic, numbers and column names as in the file. */
 export class ImportFileError extends Error {
   ar: string;
-  constructor(en: string, ar: string) {
+  /** One line per cell when there are several (issue 790), in English and in Arabic. */
+  details?: string[];
+  detailsAr?: string[];
+  constructor(en: string, ar: string, details?: { en: string; ar: string }[]) {
     super(en);
     this.ar = ar;
+    if (details?.length) {
+      this.details = details.map((d) => d.en);
+      this.detailsAr = details.map((d) => d.ar);
+    }
   }
 }
 
@@ -253,6 +260,8 @@ export function parseNumber(s: string, decimal: Decimal = '.'): number | null | 
   return 'error' in r ? undefined : r.value;
 }
 
+const MAX_BAD = 20;
+
 /** All lines of the file, read and sorted. Throws ImportFileError with a message people can act on. */
 export async function parseFile(
   def: ImportDef,
@@ -282,6 +291,8 @@ export async function parseFile(
   if (missing.length === Object.keys(def.columns).length)
     throw new ImportFileError(`None of the expected columns were found (${missing.join(', ')}).`, `لم يُعثر على أي من الأعمدة المتوقعة (${missing.join('، ')}).`);
   const lines: ParsedLine[] = [];
+  // Every date or number that cannot be read, so one upload names them all (issue 790).
+  const bad: { en: string; ar: string }[] = [];
   let skipped = 0;
   for (let r = h + 1; r < rows.length; r++) {
     if (lines.length >= MAX_LINES)
@@ -326,16 +337,19 @@ export async function parseFile(
                         `السطر ${n}: «${cell}» في العمود ${col} غير واضح. يقرأ هذا الاستيراد «${decimal}» فاصلةً عشرية و«${group}» بين الآلاف.`,
                       ]
                   : [`Row ${n}: “${cell}” in ${col} is not a number.`, `السطر ${n}: «${cell}» في العمود ${col} ليس رقمًا.`];
-          throw new ImportFileError(en, ar);
+          bad.push({ en, ar });
+          continue;
         }
         data[field] = num.value;
       } else if (c.type === 'date' || c.type === 'datetime') {
         const d = parseDate(cell, c.date_format || def.dateFormat, c.type === 'datetime');
-        if (cell && !d)
-          throw new ImportFileError(
-            `Row ${n}: “${cell}” in ${headers[i]} is not a date in the form ${c.date_format || def.dateFormat}.`,
-            `السطر ${n}: «${cell}» في العمود ${headers[i]} ليس تاريخًا بالصيغة ${c.date_format || def.dateFormat}.`,
-          );
+        if (cell && !d) {
+          bad.push({
+            en: `Row ${n}: “${cell}” in ${headers[i]} is not a date in the form ${c.date_format || def.dateFormat}.`,
+            ar: `السطر ${n}: «${cell}» في العمود ${headers[i]} ليس تاريخًا بالصيغة ${c.date_format || def.dateFormat}.`,
+          });
+          continue;
+        }
         data[field] = d;
       } else {
         data[field] = cell || null;
@@ -360,5 +374,12 @@ export async function parseFile(
     lines.push({ n, raw, data, type });
     unreadable.push(...lost);
   }
+  if (bad.length === 1) throw new ImportFileError(bad[0].en, bad[0].ar);
+  if (bad.length)
+    throw new ImportFileError(
+      `${bad.length} cells cannot be read${bad.length > MAX_BAD ? `; the first ${MAX_BAD} are below` : ''}. Correct them and choose the file again.`,
+      `في الملف خلايا لا تُقرأ (${bad.length})${bad.length > MAX_BAD ? `، وأولها ${MAX_BAD} أدناه` : ''}. صحّحها ثم اختر الملف مرة أخرى.`,
+      bad.slice(0, MAX_BAD),
+    );
   return { lines, skipped, headers, encoding, unreadable };
 }

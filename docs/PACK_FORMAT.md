@@ -336,9 +336,17 @@ other letters and the client can change it without touching the list.
 - Placeholders are the same as in letters: every field of the record (`{{total}}`), the linked
   record's title for a link, `{{date}}`, `{{officer_name}}`, plus `{{org_name}}` and `{{org_name_ar}}`.
   Use a formula field (`compute: customer.trn`) to bring in a value from a linked record.
+- `{{approver_name}}` and `{{approver_title}}` are the person who signed the record off in a workflow's
+  approval step (the last to sign, when there were several) and the job title on their own profile, in
+  the letter's language. Until every sign-off on the record is given, the whole line that holds them
+  reads "Approved by: awaiting approval" / "اعتمده: بانتظار الاعتماد". `{{section_head_name}}` is an
+  older name for `{{approver_name}}`. The same holds in workflow letters.
+- A placeholder the record cannot fill, or a sign-off not given yet, is named above the sheet in the
+  reader's language. Printing it then asks for a reason, which the ledger keeps with the copy.
 - Every print is written to the ledger as `document.issued`, with the copy number, so a second print
-  reads "Copy 2" and the history shows who printed what and when.
-- The pack checker (`node scripts/lint-pack.mts`) checks that the template exists in both languages and that `when` names real fields.
+  reads "Copy 2" and the history shows who printed what and when, and who had signed the record off.
+- The pack checker (`node scripts/lint-pack.mts`) checks that the template exists in both languages, that `when` names real fields,
+  and that every placeholder in the letter text is a field of the list, one of the values above, or one of its tables.
 
 ### Dashboards
 
@@ -850,7 +858,11 @@ run_workflows: false                  # optional; true when the lines are new wo
   the file too, and the message names it. A workbook (.xlsx) keeps numbers as numbers, so `decimal` only
   applies to CSV files. A cell with only a currency or brackets in it is empty.
 - A date that does not exist (31/02) or has more than a date and a time of day in it refuses the file.
-  A date column may carry AM/PM, or ص/م, after the time.
+  A date column may carry AM/PM, or ص/م, after the time. Every such date or number is named at once, the
+  first 20 with their rows, so one upload shows all that needs correcting.
+- The preview runs the checks the import runs: a line it would refuse (a value outside its list, an email
+  that is not one, a required field left empty) is marked "Will be refused" with why, and nothing can be
+  imported until the file is corrected.
 - A CSV file may be UTF-8 (with or without a byte-order mark), UTF-16 with its mark (Excel's "Unicode
   text"), or Windows-1256, which Excel on an Arabic Windows writes for "CSV (comma delimited)". The preview
   says when a file was not read as UTF-8. A text cell whose letters were lost before it reached Sullam (the
