@@ -171,8 +171,20 @@ export function settleNotices(kind: string, key: string, value: string) {
   for (const r of rows) publish(`user:${r.user_id}`, 'notification.read', { id: r.id });
 }
 
+/** Told when the person opens one notification (not "Mark all read"): review.ts counts it as opened. */
+type ReadHook = (userId: string, id: string) => void;
+const readHooks: ReadHook[] = [];
+export const onRead = (fn: ReadHook) => void readHooks.push(fn);
+
 export function markRead(userId: string, id?: string) {
   if (id) run('UPDATE notifications SET read_at = ? WHERE id = ? AND user_id = ?', now(), id, userId);
   else run('UPDATE notifications SET read_at = ? WHERE user_id = ? AND read_at IS NULL', now(), userId);
   publish(`user:${userId}`, 'notification.read', { id: id || null });
+  if (id)
+    for (const fn of readHooks)
+      try {
+        fn(userId, id);
+      } catch (e) {
+        console.warn('[notify] read', (e as Error).message);
+      }
 }

@@ -31,6 +31,8 @@ import { termsLines } from '../agent/missions.ts';
 import { all as dbAll, run } from '../db.ts';
 import { ALWAYS_AFTER, backgroundOptions, getPrefs, setPrefs, type Prefs } from './prefs.ts';
 import { addRule, getRule, listRules, readRule, RuleError, setRule, type RuleRow } from './attention-rules.ts';
+import * as E from './events.ts';
+import { markOutcome } from './review.ts';
 import { sortingMode } from './sort.ts';
 import { concernsFor, noticeConcerns, setUpkeepPrefs, storageView, trimSteps } from './upkeep.ts';
 import { can } from '../policy.ts';
@@ -532,9 +534,94 @@ residentRouter.patch('/prefs', async (c) => {
     if (!HHMM.test(v.at)) return c.json({ error: 'The brief needs a time like 07:30.' }, 400);
     p.brief = { on: !!v.on, at: v.at };
   }
+  if (b.review !== undefined) {
+    const v = { ...getPrefs(u.id).review, ...(b.review || {}) };
+    if (!Number.isInteger(v.day) || v.day < 0 || v.day > 6) return c.json({ error: 'The review’s day is 0 (Sunday) to 6 (Saturday).' }, 400);
+    if (!HHMM.test(v.at)) return c.json({ error: 'The review needs a time like 16:00.' }, 400);
+    p.review = { on: !!v.on, day: v.day, at: v.at };
+  }
   const prefs = setPrefs(u.id, p);
   record({ actor: u.id, actorType: 'user', action: 'agent.prefs.changed', summary: 'Changed what the agent notices and how it reminds', data: { fields: Object.keys(p) } });
   return c.json({ prefs, target: targetFor(u.id), targets: targets(u.id), background: backgroundOptions(u.id), alwaysAfter: ALWAYS_AFTER });
+});
+
+// ---- Useful / Not useful on a thing told (round 19, review.ts) ---------------------------------------------
+// The id is the notification's (what reached the person), not a noticed item's.
+residentRouter.post('/outcome/:id', async (c) => {
+  const u = c.get('user');
+  const b = (await c.req.json().catch(() => ({}))) as any;
+  if (b?.outcome !== 'useful' && b?.outcome !== 'not_useful') return c.json({ error: 'Say useful or not_useful.' }, 400);
+  const row = dbAll<{ id: string }>('SELECT id FROM notifications WHERE id = ? AND user_id = ?', c.req.param('id'), u.id)[0];
+  if (!row) return c.json({ error: 'No such notification.' }, 404);
+  const n = markOutcome(u.id, row.id, b.outcome);
+  return c.json({ ok: true, items: n, outcome: b.outcome });
+});
+
+// ---- what Sullam told the person, and what it kept (round 19, web/pages/agent/history.tsx) -----------------
+// The decision log with its reasons, and each thing told with the reach rule's reason, newest first.
+type HistoryKind = 'look' | 'sort' | 'route' | 'reach' | 'brief' | 'follow' | 'rule' | 'review' | 'outcome' | 'told';
+interface HistoryLine {
+  id: string;
+  at: string;
+  kind: HistoryKind;
+  decision: string;
+  reason: string | null;
+  what: string | null;
+  goal: string | null;
+}
+const KEPT_REACH = new Set(['quiet', 'cap', 'read', 'unwanted', 'gone']);
+residentRouter.get('/decisions', (c) => {
+  const u = c.get('user');
+  const filter = String(c.req.query('filter') || 'all');
+  const limit = Math.max(1, Math.min(200, Number(c.req.query('limit')) || 40));
+  const take = limit + 1;
+  const goalTitle = new Map<string, string | null>();
+  const titleOf = (id?: string | null) => {
+    if (!id) return null;
+    if (!goalTitle.has(id)) goalTitle.set(id, R.getGoal(id)?.title ?? null);
+    return goalTitle.get(id)!;
+  };
+  const clipTo = (s: unknown, n = 120) => {
+    const x = String(s ?? '').replace(/\s+/g, ' ').trim();
+    return x ? (x.length > n ? `${x.slice(0, n - 1)}…` : x) : null;
+  };
+  const lines: HistoryLine[] = [];
+  {
+    for (const d of E.decisions(u.id, { limit: take * 3 })) {
+      const ev = d.kind === 'sort' || d.kind === 'follow' ? E.getEvent(d.subject || '') : undefined;
+      const line: HistoryLine = {
+        id: d.id,
+        at: d.at,
+        kind: d.kind,
+        decision: d.decision,
+        reason: d.reason,
+        what: d.kind === 'sort' || d.kind === 'follow' ? clipTo(ev?.text) : d.kind === 'look' ? clipTo(d.data?.label) : d.kind === 'rule' ? clipTo(getRule(d.subject || '')?.text) : null,
+        goal: d.kind === 'look' ? titleOf(d.subject) : d.kind === 'sort' ? titleOf(d.data?.goal || ev?.goal_id) : d.kind === 'follow' ? titleOf(ev?.goal_id) : null,
+      };
+      const keep =
+        filter === 'all' ||
+        (filter === 'looks' && d.kind === 'look') ||
+        (filter === 'told' && ((d.kind === 'brief' && d.decision === 'sent') || d.kind === 'follow')) ||
+        (filter === 'kept' && ((d.kind === 'sort' && /(^| )(later|nothing)$/.test(d.decision)) || (d.kind === 'sort' && d.decision.startsWith('would be ')) || d.kind === 'reach' || (d.kind === 'brief' && d.decision === 'bell')));
+      if (keep) lines.push(line);
+    }
+  }
+  if (filter === 'all' || filter === 'told' || filter === 'kept') {
+    const rows = dbAll<any>(
+      "SELECT id, created_at, title, push_state, push_reason FROM notifications WHERE user_id = ? AND kind IN ('agent.report','agent.followup') ORDER BY created_at DESC LIMIT ?",
+      u.id,
+      take * 2,
+    );
+    for (const r of rows) {
+      const reason = String(r.push_reason || (r.push_state === 'sent' ? 'within' : r.push_state || 'unwanted'));
+      const kept = KEPT_REACH.has(reason) || r.push_state === 'dropped' || r.push_state === 'held';
+      if (filter === 'told' && kept) continue;
+      if (filter === 'kept' && !kept) continue;
+      lines.push({ id: r.id, at: r.created_at, kind: 'told', decision: reason, reason: null, what: clipTo(r.title), goal: null });
+    }
+  }
+  lines.sort((a, b) => (a.at < b.at ? 1 : a.at > b.at ? -1 : 0));
+  return c.json({ lines: lines.slice(0, limit), more: lines.length > limit });
 });
 
 // ---- the person's rules for what reaches them (round 19) ------------------------------------------------

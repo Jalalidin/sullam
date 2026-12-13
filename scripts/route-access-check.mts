@@ -167,6 +167,8 @@ a.notice = insertNotice({ userId: A, threadId: a.thread, jobId: a.job, kind: 'ev
 a.reminder = insertReminder({ userId: A, text: `Remember ${MARK}`, dueAt: new Date(Date.now() + 86_400_000).toISOString(), source: 'manual' } as any).id;
 // A rule of A's for what reaches them (round 19), in A's words.
 a.rule = (await import('../server/resident/attention-rules.ts')).addRule({ userId: A, text: `Tell me about ${MARK}`, effect: 'loud' }).id;
+// Something Sullam told A, for Useful / Not useful (round 19).
+a.told = (await import('../server/notify.ts')).notify(`user:${A}`, { kind: 'agent.report', title: `Told ${MARK}`, push: false, data: { events: 1 } })[0].id;
 a.long = insertLong({ userId: A, agentId: null, title: `Long ${MARK}`, brief: MARK, hours: 2 }).id;
 setLong(a.long, { status: 'asking', asked_at: now() });
 // A command A's work keeps running (stage 17). It runs in macOS's own box, so only a Mac has a real one;
@@ -283,6 +285,7 @@ const PROBES: Probe[] = [
   { path: '/api/resident/notices/:id', what: 'something A was told about', ids: { id: a.notice }, body: () => ({ title: 'Taken' }) },
   { path: '/api/resident/reminders/:id', what: "A's reminder", ids: { id: a.reminder }, body: () => ({ text: 'Taken', choice: 'hour' }) },
   { path: '/api/resident/rules/:id', what: "A's rule for what reaches them", ids: { id: a.rule }, body: () => ({ text: 'Taken', status: 'off' }) },
+  { path: '/api/resident/outcome/:id', what: 'something Sullam told A', ids: { id: a.told }, body: () => ({ outcome: 'not_useful' }) },
   { path: '/api/resident/long/:id', what: "A's long work", ids: { id: a.long } },
   // Records: one only A may open, its file and its draft letter, on a desk B is not on.
   {

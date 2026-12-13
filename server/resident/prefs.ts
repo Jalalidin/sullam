@@ -35,6 +35,9 @@ export interface Prefs {
   /** Sorting what a watch finds before work starts (sort.ts): on, shadow (logged as "would be", delivery
    *  unchanged) or off. Unset: shadow for people who had watches before round 19, on for everyone else. */
   sorting?: 'on' | 'shadow' | 'off';
+  /** Once a week, in Updates (review.ts): what was told and how useful, what was set aside, what was asked,
+   *  and the rules Sullam offers. day: 0 Sunday to 6 Saturday, on this Mac's clock. */
+  review: { on: boolean; day: number; at: string };
 }
 
 export const DEFAULTS: Prefs = {
@@ -51,6 +54,7 @@ export const DEFAULTS: Prefs = {
   brief: { on: true, at: '07:30' },
   maxAgents: 8,
   makeAgents: 'ask',
+  review: { on: true, day: 5, at: '16:00' },
 };
 /** How many times the person adds one kind before Sullam offers to stop asking. */
 export const ALWAYS_AFTER = 3;
@@ -58,7 +62,7 @@ export const ALWAYS_AFTER = 3;
 const key = (userId: string) => `resident.prefs.${userId}`;
 export function getPrefs(userId: string): Prefs {
   const p = getSetting<Partial<Prefs>>(key(userId), {});
-  return { ...DEFAULTS, ...p, always: { ...(p.always || {}) }, approvals: { ...(p.approvals || {}) }, quiet: { ...DEFAULTS.quiet, ...(p.quiet || {}) }, brief: { ...DEFAULTS.brief, ...(p.brief || {}) } };
+  return { ...DEFAULTS, ...p, always: { ...(p.always || {}) }, approvals: { ...(p.approvals || {}) }, quiet: { ...DEFAULTS.quiet, ...(p.quiet || {}) }, brief: { ...DEFAULTS.brief, ...(p.brief || {}) }, review: { ...DEFAULTS.review, ...(p.review || {}) } };
 }
 export function setPrefs(userId: string, patch: Partial<Prefs>): Prefs {
   const next = { ...getPrefs(userId), ...patch };

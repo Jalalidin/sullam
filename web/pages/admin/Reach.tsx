@@ -9,14 +9,24 @@ import { useSession } from '../../lib/session.tsx';
 import { pushState, sendTest, turnOff, turnOn, type PushState } from '../../lib/push.ts';
 import { Icon, Loading, LoadError, Seg, Spinner, Switch, toast, toastError } from '../../ui/index.tsx';
 import { Head } from './shared.tsx';
+import { History } from '../agent/history.tsx';
 
 interface ReachState {
-  prefs: { quiet: { on: boolean; from: string; to: string }; dailyCap: number; lapseHours: number; hideDetails: boolean };
+  prefs: { quiet: { on: boolean; from: string; to: string }; dailyCap: number; lapseHours: number; hideDetails: boolean; review?: { on: boolean; day: number; at: string } };
   today: { sent: number; cap: number; held: number; quietNow: boolean };
   channels: { mac: boolean; telegram: { bot: string; paired: boolean; forward: boolean } | null; phones?: number };
 }
 
 const LAPSE = [4, 12, 24, 0];
+const DAYS: [string, string][] = [
+  ['Sunday', 'الأحد'],
+  ['Monday', 'الاثنين'],
+  ['Tuesday', 'الثلاثاء'],
+  ['Wednesday', 'الأربعاء'],
+  ['Thursday', 'الخميس'],
+  ['Friday', 'الجمعة'],
+  ['Saturday', 'السبت'],
+];
 
 export function Reach() {
   const { t, num } = useI18n();
@@ -105,9 +115,35 @@ export function Reach() {
             </div>
             <Switch on={p.hideDetails} onChange={(v) => void save({ hideDetails: v })} label={t('Hide details on the lock screen', 'إخفاء التفاصيل على شاشة القفل')} />
           </div>
+          {p.review && (
+            <>
+              <div className="set-row">
+                <div className="set-txt">
+                  <b>{t('Weekly review', 'المراجعة الأسبوعية')}</b>
+                  <span>{t('Once a week, in Updates: what Sullam told you and how much was useful, what it set aside, what it asked your OK for, and any rule it offers. Nothing changes until you tap Apply.', 'مرة في الأسبوع، في التنبيهات: ما أبلغك به سُلّم وكم كان مفيدًا، وما تركه جانبًا، وما طلب موافقتك عليه، وأي قاعدة يقترحها. لا يتغير شيء حتى تضغط «طبّق».')}</span>
+                </div>
+                <Switch on={p.review.on} onChange={(v) => void save({ review: { ...p.review, on: v } })} label={t('Weekly review', 'المراجعة الأسبوعية')} />
+              </div>
+              {p.review.on && (
+                <div className="set-row reach-times">
+                  <Icon name="calendar-check" size={15} className="muted" />
+                  <select className="select" value={p.review.day} onChange={(e) => void save({ review: { ...p.review, day: Number(e.target.value) } })} aria-label={t('Day', 'اليوم')}>
+                    {DAYS.map(([en, ar], i) => (
+                      <option key={en} value={i}>
+                        {t(en, ar)}
+                      </option>
+                    ))}
+                  </select>
+                  <input className="input" type="time" value={p.review.at} onChange={(e) => e.target.value && void save({ review: { ...p.review, at: e.target.value } })} aria-label={t('Time', 'الوقت')} dir="ltr" />
+                </div>
+              )}
+            </>
+          )}
         </section>
 
         <Rules />
+
+        <History />
 
         <section className="card set-card">
           <ThisPhone phones={d.channels.phones || 0} onChange={() => void q.reload(true)} />

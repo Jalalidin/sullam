@@ -28,6 +28,7 @@ import { outsideInThread } from '../resident/tools.ts';
 import { alike, getPrefs, insertNote, listNotes, looksSecret, tidy, wasForgotten } from '../memory/store.ts';
 import { holdsSecret } from './package.ts';
 import { LIMITS, SLUG, getSkill, insertSkill, listSkills, personalCount, slugTaken, updateSkill, type Bi, type Skill } from './store.ts';
+import { changedWords } from '../drafts.ts';
 
 registerMigration(
   '149_skill_proposals',
@@ -265,7 +266,15 @@ function corrections(job: A.JobRow, rated?: string) {
   for (const s of steps) if (s.verb === 'check' && /not met/.test(s.title)) out.push(`The finish check sent the work back: ${s.detail || s.title}`);
   for (const ap of A.listApprovals('job_id = ?', job.id)) {
     if (ap.status === 'rejected') out.push(`The person declined: ${ap.preview}${ap.note ? ` (they said: ${ap.note})` : ''}`);
-    else if (ap.edited) out.push(`The person edited before approving: ${ap.preview}`);
+    else if (ap.edited) {
+      // What Sullam wrote and what the person sent instead (round 19): the reviewer can learn their style from it.
+      const fields = Object.keys(ap.edited);
+      const was = (f: string) => String((ap.draft as Record<string, unknown> | null | undefined)?.[f] ?? '').replace(/\s+/g, ' ').slice(0, 300);
+      const pairs = fields
+        .filter((f) => f === 'subject' || f === 'body')
+        .map((f) => `Sullam wrote ${f === 'body' ? 'the text' : 'the subject'} as “${was(f)}”; they sent “${String((ap.edited as Record<string, string>)[f] ?? '').replace(/\s+/g, ' ').slice(0, 300)}”.`);
+      out.push(`The person edited ${changedWords(fields)} before approving: ${ap.preview}.${pairs.length ? ` ${pairs.join(' ')}` : ''}`);
+    }
   }
   if (rated !== undefined) out.push(`The person gave the answer a thumbs down${rated ? `: ${rated}` : ''}.`);
   return { steps, notes: out };

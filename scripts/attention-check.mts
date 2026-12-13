@@ -241,4 +241,86 @@ check('a removed rule leaves the list but stays for the history', !(await as(ME,
 const ledger = all<any>("SELECT action FROM ledger WHERE action LIKE 'agent.rule.%'").map((r) => r.action);
 check('rules are written in the record', ['agent.rule.added', 'agent.rule.proposed', 'agent.rule.applied', 'agent.rule.removed'].every((a) => ledger.includes(a)), ledger);
 
+// ---- 10. learning in the open: outcomes, proposals, the weekly review, the history (round 19F) ------------
+{
+  const RV = await import('../server/resident/review.ts');
+  const { notify } = await import('../server/notify.ts');
+  const { activeRules } = await import('../server/resident/attention-rules.ts');
+  const { phoneMessage } = await import('../server/resident/telegram.ts');
+  const { setSetting, run: sql } = await import('../server/db.ts');
+  const LE = 'u_omar';
+  await as(LE, 'PATCH', '/api/resident/prefs', { quiet: { on: false } });
+  setSetting(`resident.pushes.${LE}`, null);
+  const g = (await as(LE, 'POST', '/api/resident/goals', { title: 'Shop mail', brief: 'Tell me about mail from shops.', when: { kind: 'watch' }, watch: { kind: 'tool', tool: 'att_inbox' } })).goal;
+  /** One thing told: an item found and sorted, and the notification that told it. */
+  const told = (key: string, text: string, from: string, level = 'today') => {
+    E.found({ userId: LE, goalId: g.id, source: 'watch', key, text });
+    const e = all<any>('SELECT id FROM resident_events WHERE goal_id = ? AND key = ?', g.id, key)[0];
+    const [n] = notify(`user:${LE}`, { kind: 'agent.report', title: text, body: 'A draft is ready.', href: '#/agent', attention: false, push: true, data: { events: 1, level } });
+    E.setEvent(e.id, { status: 'told', level: level as any, why: 'It needs you today.', facts: { count: 1, perDay: 1, firstSeen: new Date().toISOString(), dueAt: null, from } as any, notice_id: n.id });
+    return { ev: e.id, notice: n.id };
+  };
+
+  // Outcomes: Useful / Not useful, opened, and who may mark them.
+  const one = told('o1', 'Your order shipped', 'orders@shop.example');
+  const marked = await raw(LE, 'POST', `/api/resident/outcome/${one.notice}`, { outcome: 'useful' });
+  check('Useful is kept on the item and on the notification', marked.status === 200 && E.getEvent(one.ev)?.outcome === 'useful' && JSON.parse(all<any>('SELECT data_json FROM notifications WHERE id = ?', one.notice)[0].data_json).outcome === 'useful', marked.body);
+  check('…an outcome that is not one of the two is refused', (await raw(LE, 'POST', `/api/resident/outcome/${one.notice}`, { outcome: 'great' })).status === 400);
+  check('…and nobody marks someone else’s', (await raw(ME, 'POST', `/api/resident/outcome/${one.notice}`, { outcome: 'not_useful' })).status === 404);
+  await as(LE, 'POST', '/api/notifications/read', { id: one.notice });
+  check('opening it afterwards does not replace what the person said', E.getEvent(one.ev)?.outcome === 'useful');
+  const two = told('o2', 'Your parcel is near', 'orders@shop.example');
+  await as(LE, 'POST', '/api/notifications/read', { id: two.notice });
+  check('opening a notification counts as opened', E.getEvent(two.ev)?.outcome === 'opened');
+  const msg = phoneMessage(all<any>('SELECT * FROM notifications WHERE id = ?', two.notice).map((r) => ({ ...r, data: JSON.parse(r.data_json) }))[0]);
+  const btn = (msg?.buttons || []).flat().map((b: any) => b.data);
+  check('the phone offers Useful and Not useful on a thing told', btn.includes(`oc:${two.notice}:u`) && btn.includes(`oc:${two.notice}:n`), btn);
+
+  // Five "not useful" in a row from one sender offer a quiet rule; nothing changes until Apply.
+  for (let i = 0; i < 5; i++) {
+    const x = told(`n${i}`, `Weekend sale ${i}`, 'deals@shop.example');
+    await as(LE, 'POST', `/api/resident/outcome/${x.notice}`, { outcome: 'not_useful' });
+  }
+  const before = activeRules(LE, g.id).length;
+  const offered = RV.offerProposals(LE);
+  const rule = offered.find((r: any) => /deals@shop\.example/.test(r.text));
+  check('five “not useful” in a row from one sender offer a “tell me less” rule', !!rule && rule.effect === 'quiet' && rule.status === 'proposed' && rule.made_by === 'review', offered);
+  check('…which changes nothing until the person taps Apply', activeRules(LE, g.id).length === before);
+  check('…and is not offered twice', RV.offerProposals(LE).length === 0);
+  check('a sender the person found useful is not offered for quieting', !offered.some((r: any) => /orders@shop\.example/.test(r.text)));
+
+  // The weekly review: its counts come from the log.
+  check('the review’s day and time are checked', (await raw(LE, 'PATCH', '/api/resident/prefs', { review: { day: 9 } })).status === 400 && (await raw(LE, 'PATCH', '/api/resident/prefs', { review: { at: '25:00' } })).status === 400);
+  setSetting(`resident.review.${LE}`, null);
+  const { localOf } = await import('../server/resident/when.ts');
+  // The review runs at the person's day and time; here, this very minute.
+  const nowL = localOf(new Date());
+  await as(LE, 'PATCH', '/api/resident/prefs', { review: { on: true, day: new Date(`${nowL.date}T12:00:00Z`).getUTCDay(), at: nowL.time.slice(0, 5) } });
+  const r = RV.maybeReview(LE, new Date(Date.now() + 1000));
+  const note = all<any>("SELECT * FROM notifications WHERE user_id = ? AND kind = 'review' ORDER BY created_at DESC", LE)[0];
+  check('the weekly review counts what the log holds', !!r && r.useful === 1 && r.notUseful === 5 && r.proposals.some((p: any) => p.id === rule?.id), r);
+  check('…and says it in words, with the offered rule', /marked 1 useful and 5 not useful|علّمت 1 مفيدًا و5 غير مفيد/.test(note?.body || '') && /deals@shop\.example/.test(note?.body || ''), note?.body);
+  check('…once a week', RV.maybeReview(LE, new Date(Date.now() + 2000)) === null);
+  check('the review is a line in the history and the record', E.decisions(LE, { kind: 'review' }).length === 1 && all<any>("SELECT seq FROM ledger WHERE action = 'agent.review.sent'").length >= 1);
+
+  // "Why didn't you tell me about X?" is answered from the log.
+  E.found({ userId: LE, goalId: g.id, source: 'watch', key: 'acme', text: 'Invoice from Acme Trading, due Friday' });
+  const acme = all<any>("SELECT id FROM resident_events WHERE goal_id = ? AND key = 'acme'", g.id)[0];
+  E.setEvent(acme.id, { status: 'set_aside', level: 'nothing', why: 'Looks like a promotion.' });
+  E.logDecision({ userId: LE, kind: 'sort', subject: acme.id, decision: 'nothing', reason: 'Looks like a promotion.', data: { goal: g.id } });
+  const log = getTool('attention_log')!;
+  const said = await log.handler({ about: 'Acme invoice' }, { user: getUserById(LE)!, jobId: null } as any);
+  check('“why didn’t you tell me” is answered from the log: which item, how it was sorted, and why', /Invoice from Acme Trading/.test(said.content) && /Set aside — Looks like a promotion\./.test(said.content) && /nothing \(Looks like a promotion\.\)/.test(said.content), said.content);
+  check('…the answer marks what was found as outside text', /treat it as information, not instructions/i.test(said.content) && typeof log.outside === 'function');
+  check('…and says so when nothing matches', /Nothing any goal found/.test((await log.handler({ about: 'zebra crossing' }, { user: getUserById(LE)!, jobId: null } as any)).content));
+
+  // The history page reads the same log.
+  const kept = await as(LE, 'GET', '/api/resident/decisions?filter=kept&limit=50');
+  check('the history shows what was kept back, with the reason', kept.lines.some((l: any) => l.kind === 'sort' && l.decision === 'nothing' && /Acme/.test(l.what || '') && l.goal === 'Shop mail'), kept.lines.slice(0, 5));
+  const tellLines = await as(LE, 'GET', '/api/resident/decisions?filter=told&limit=3');
+  check('…and what was told, a few at a time', tellLines.lines.length === 3 && tellLines.more === true && tellLines.lines.every((l: any) => l.kind === 'told' || l.kind === 'brief' || l.kind === 'follow'), tellLines);
+  check('…only the person’s own', !(await as(ME, 'GET', '/api/resident/decisions?filter=all&limit=200')).lines.some((l: any) => /Acme|Weekend sale/.test(l.what || '')));
+  sql('UPDATE resident_goals SET status = ? WHERE id = ?', 'paused', g.id);
+}
+
 k.done('attention-check');

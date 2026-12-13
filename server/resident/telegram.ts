@@ -191,6 +191,17 @@ export function whatRuns(ap: A.ApprovalRow): { text: string; whole: boolean } {
   return { text: `${full.slice(0, 1200).trimEnd()}…`, whole: false };
 }
 
+/** Useful / Not useful under a thing a watch found and Sullam told (round 19, review.ts answers them). */
+const outcomeButtons = (n: NoticeRow): Button[][] | undefined =>
+  n.data?.events && !n.data?.outcome && !n.id.startsWith('push_')
+    ? [
+        [
+          { text: T(n.user_id, 'Useful', 'مفيد'), data: `oc:${n.id}:u` },
+          { text: T(n.user_id, 'Not useful', 'غير مفيد'), data: `oc:${n.id}:n` },
+        ],
+      ]
+    : undefined;
+
 /** What a notification says on the phone, with its buttons. Null when it no longer needs saying. */
 export function phoneMessage(n: NoticeRow): { text: string; buttons?: Button[][] } | null {
   const u = n.user_id;
@@ -266,8 +277,10 @@ export function phoneMessage(n: NoticeRow): { text: string; buttons?: Button[][]
     case 'agent.report': {
       // The phone gets the report in full; the bell keeps its first lines.
       const full = (typeof n.data?.text === 'string' && n.data.text) || (n.data?.ticketId && R.getTicket(n.data.ticketId)?.report) || n.body || '';
-      return { text: `${n.title}${full ? `\n\n${full}` : ''}` };
+      return { text: `${n.title}${full ? `\n\n${full}` : ''}`, buttons: outcomeButtons(n) };
     }
+    case 'agent.followup':
+      return { text: plain, buttons: outcomeButtons(n) };
     default:
       return { text: plain };
   }

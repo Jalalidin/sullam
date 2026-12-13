@@ -18,6 +18,7 @@ import { addDays, dayBounds, localOf, localToDate } from './when.ts';
 import { getEvent, logDecision, type EventRow } from './events.ts';
 import * as R from './store.ts';
 import { dayOf } from '../usage/store.ts';
+import { maybeReview } from './review.ts';
 
 export { inQuiet, pushesToday, takePush } from './reach.ts';
 
@@ -339,6 +340,12 @@ export function tick(at = new Date()): Promise<void> {
         maybeFollow(u.id, at);
       } catch (e) {
         console.warn('[agent] follow-up', (e as Error).message);
+      }
+      // Once a week at the person's day and time: the review, and the rules it offers (review.ts).
+      try {
+        maybeReview(u.id, at);
+      } catch (e) {
+        console.warn('[agent] review', (e as Error).message);
       }
     }
   })().finally(() => {
