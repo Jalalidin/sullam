@@ -10,7 +10,7 @@ import type { Rung } from '../policy.ts';
 import { classRank, type DataClass } from '../config.ts';
 import { highestClass } from '../agent/clearance.ts';
 import * as R from './store.ts';
-import { agentFor, mandateAgent } from './agents.ts';
+import { agentFor, mandateAgent, narrowTools } from './agents.ts';
 import { work } from './worker.ts';
 import { describeWhen } from './when.ts';
 import { getLong, longPartMinutes } from './long-store.ts';
@@ -61,6 +61,8 @@ export interface Submit {
   dataClass?: DataClass;
   /** What the conversation that handed it over had read from outside. */
   outside?: string[];
+  /** The tools the work that handed it over may use, where it has a list: this work gets none outside them. */
+  within?: string[] | null;
 }
 export type Submitted = { ticket: TicketRow } | { skipped: Bi };
 
@@ -91,7 +93,9 @@ function mandateFor(s: Submit): Mandate {
   // holds it to the person's level as it is when each step runs (server/agent/rules.ts).
   const lw = s.long ? getLong(s.long.id) : undefined;
   const rung: Rung = lw?.mission?.level === 'act' ? 'act' : !asked(s.source) && getInitiative().mode === 'suggest' ? 'suggest' : 'draft';
-  const { agent, tools } = mandateAgent(agentFor(s.userId, s.agentId ?? g?.agent_id), g?.tools ?? null);
+  const { agent, tools: own } = mandateAgent(agentFor(s.userId, s.agentId ?? g?.agent_id), g?.tools ?? null);
+  // Handed over by an assistant whose tools are limited: never wider than its own (#226).
+  const tools = narrowTools(own, s.within);
   return {
     v: 1,
     goal: (g?.brief || s.brief || '').trim(),

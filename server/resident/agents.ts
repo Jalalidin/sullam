@@ -147,6 +147,16 @@ export function archiveAgent(id: string) {
 }
 
 /** What a ticket freezes about its agent. Tools: the goal's list narrowed by the agent's, never widened. */
+/**
+ * Tools no wider than `within` (#226): the tools the work that handed this over may use, where it has a list.
+ * Null tools are every tool, so they become `within`; nothing left is update_plan alone, as in mandateAgent.
+ */
+export function narrowTools(tools: string[] | null, within: string[] | null | undefined): string[] | null {
+  if (!within?.length) return tools;
+  const out = (tools ?? within).filter((t) => within.includes(t));
+  return out.length ? out : ['update_plan'];
+}
+
 export function mandateAgent(a: AgentRow, goalTools: string[] | null): { agent: MandateAgent; tools: string[] | null } {
   const tools = a.tools?.length && goalTools?.length ? goalTools.filter((t) => a.tools!.includes(t)) : goalTools?.length ? goalTools : a.tools?.length ? a.tools : null;
   return { agent: { id: a.id, name: a.name, instructions: a.instructions, aliasId: a.alias_id, tools: a.tools }, tools: tools && !tools.length ? ['update_plan'] : tools };
