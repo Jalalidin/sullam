@@ -3,8 +3,8 @@
 // is versioned in record_history and announced on the event bus so routines and desks can react.
 import { registerMigration, all, get, run, now, uid, J, P } from './db.ts';
 import { publish } from './events.ts';
-import { canSee, type User } from './policy.ts';
-import type { DataClass } from './config.ts';
+import { canSee, principals, type User } from './policy.ts';
+import { classRank, DATA_CLASSES, type DataClass } from './config.ts';
 
 registerMigration(
   '020_records',
@@ -107,9 +107,33 @@ export interface RecordQuery {
   order?: 'updated' | 'created' | 'title';
 }
 
+/**
+ * The records a person may see, as SQL: canSee's rule (the class within their clearance, then an access list that
+ * names them, one of their groups or roles, or is empty). Applied before LIMIT and in counts, so a page is full,
+ * "more" is right and a count is what the reader may see (issue 23). canSee still runs on every row read.
+ */
+function visibleSql(user: User): { sql: string; params: any[] } {
+  const cls = "COALESCE(NULLIF(classification, ''), 'internal')"; // canSee reads a missing class as internal…
+  const allowed = DATA_CLASSES.filter((c) => classRank(c) <= classRank(user.clearance));
+  const mine = principals(user);
+  return {
+    sql:
+      `(${cls} IN (${allowed.map(() => '?').join(',')}) OR ${cls} NOT IN (${DATA_CLASSES.map(() => '?').join(',')}))` + // …and one it does not know as public
+      // CASE, so a list that is not JSON is never handed to json_each (P reads it as no list, which canSee lets by).
+      ` AND (CASE WHEN acl_json IS NULL OR NOT json_valid(acl_json) THEN 1 WHEN json_type(acl_json) <> 'array' OR json_array_length(acl_json) = 0 THEN 1` +
+      ` ELSE EXISTS (SELECT 1 FROM json_each(records.acl_json) WHERE json_each.value IN (${mine.map(() => '?').join(',')})) END)`,
+    params: [...allowed, ...DATA_CLASSES, ...mine],
+  };
+}
+
 export function listRecords(user: User | null, query: RecordQuery): RecordRow[] {
   const where = ['module = ?', 'entity = ?'];
   const params: any[] = [query.module, query.entity];
+  if (user) {
+    const v = visibleSql(user);
+    where.push(v.sql);
+    params.push(...v.params);
+  }
   if (query.status?.length) {
     where.push(`status IN (${query.status.map(() => '?').join(',')})`);
     params.push(...query.status);
@@ -122,17 +146,24 @@ export function listRecords(user: User | null, query: RecordQuery): RecordRow[] 
     where.push(`json_extract(data_json, ?) = ?`);
     params.push(`$.${k}`, typeof v === 'boolean' ? (v ? 1 : 0) : v);
   }
-  const order = query.order === 'title' ? 'title ASC' : query.order === 'created' ? 'created_at DESC' : 'updated_at DESC';
+  // The id breaks ties, so a record is on exactly one page however many share a title or a time.
+  const order = query.order === 'title' ? 'title ASC, id ASC' : query.order === 'created' ? 'created_at DESC, id DESC' : 'updated_at DESC, id DESC';
   const rows = all(`SELECT * FROM records WHERE ${where.join(' AND ')} ORDER BY ${order} LIMIT ? OFFSET ?`, ...params, query.limit ?? 500, query.offset ?? 0).map(toRecord);
   return user ? rows.filter((r) => canSee(user, r.classification, r.acl)) : rows;
 }
 
-export function countRecords(module: string, entity: string, status?: string[]) {
+/** How many records a list holds; with a reader, only those they may see. */
+export function countRecords(module: string, entity: string, status?: string[], user?: User | null) {
   const params: any[] = [module, entity];
   let sql = 'SELECT COUNT(*) AS n FROM records WHERE module = ? AND entity = ?';
   if (status?.length) {
     sql += ` AND status IN (${status.map(() => '?').join(',')})`;
     params.push(...status);
+  }
+  if (user) {
+    const v = visibleSql(user);
+    sql += ` AND ${v.sql}`;
+    params.push(...v.params);
   }
   return (get<any>(sql, ...params)?.n as number) || 0;
 }

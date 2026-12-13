@@ -2,7 +2,7 @@
 // (candidates) and what it looked at but kept quiet about, with the reason. Checks never write.
 import crypto from 'node:crypto';
 import { fillText } from '../fill.ts';
-import { listRecords, recordHistory, getRecord, type RecordRow } from '../records.ts';
+import { countRecords, listRecords, recordHistory, getRecord, type RecordRow } from '../records.ts';
 import { entityFor, namer, personName } from '../modules/registry.ts';
 import { formatValue, getField, pick, type EntityDef } from '../modules/manifest.ts';
 import { listOutbox } from '../modules/store.ts';
@@ -43,11 +43,27 @@ function matches(rec: RecordRow, match: Record<string, any> = {}) {
   return true;
 }
 
+// A check reads its whole list, a page at a time; past this many records (SULLAM_CHECK_MAX_RECORDS) it stops and
+// its run says it was cut short, with how many it read of how many (issue 394).
+const PAGE = 2000;
+const maxRecords = () => Number(process.env.SULLAM_CHECK_MAX_RECORDS) || 100_000;
+let cutShort: { read: number; of: number } | null = null;
+
 function rows(def: CheckDef, match: Record<string, any> = def.params.match || {}) {
   const { module, entity } = entityOf(def);
   if (!module || !entity) return [];
   const status = Array.isArray(match.status) ? match.status : match.status ? [match.status] : null;
-  return listRecords(null, { module, entity, status, order: 'title', limit: 5000 }).filter((r) => matches(r, match));
+  const max = maxRecords();
+  const out: RecordRow[] = [];
+  for (let offset = 0; offset < max; offset += PAGE) {
+    const want = Math.min(PAGE, max - offset);
+    const page = listRecords(null, { module, entity, status, order: 'title', limit: want, offset });
+    out.push(...page.filter((r) => matches(r, match)));
+    if (page.length < want) return out;
+  }
+  const of = countRecords(module, entity, status || undefined);
+  if (of > max) cutShort = { read: Math.max(cutShort?.read || 0, max), of: Math.max(cutShort?.of || 0, of) };
+  return out;
 }
 
 const refOf = (r: RecordRow) => String(r.data.ref || r.title);
@@ -562,5 +578,7 @@ export const EVALUATORS: Record<Kind, Evaluate> = { deadline, sla, missing_field
 export function evaluate(def: CheckDef, today = dubaiDate()): CheckResult {
   const fn = EVALUATORS[def.kind];
   if (!fn) throw new Error(`Unknown kind of check: ${def.kind}`);
-  return fn(def, today);
+  cutShort = null;
+  const result = fn(def, today);
+  return cutShort ? { ...result, cut: cutShort } : result;
 }
