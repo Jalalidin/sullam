@@ -455,6 +455,13 @@ same permission, data-class and approval checks.
 
 - Roles and clearances decide what each person sees. The agent never sees more than the person it
   works for.
+- Each piece of work has a data class, and only models approved for it are used. Sullam raises it
+  by itself when it sees personal data: an Emirates ID, Saudi ID or iqama, passport, IBAN or card
+  number (each only with its check digit right), a list of many people's contacts in what you send,
+  or mail its sender marked confidential («سري»). It looks in what you type and attach and in what
+  every tool brings back, before the next model reads it. With no model approved for the new class,
+  the work stops and says why, and nothing is sent. A pack can tune this (`docs/PACK_FORMAT.md`, What
+  raises the data class).
 - Risky actions, such as sending, paying or deleting, always stop for an approval card. The
   approver sees a preview and the evidence first.
 - API keys and client secrets are encrypted at rest. The browser only ever sees the last four

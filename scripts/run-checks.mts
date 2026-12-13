@@ -100,6 +100,7 @@ const STEPS: Step[] = [
   check('setup-check'),
   check('identity-check'),
   check('clearance-check'),
+  check('sensitive-check'),
   check('push-check'),
   check('web-check'),
   check('address-check', { env: {} }),
