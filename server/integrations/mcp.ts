@@ -5,6 +5,7 @@
 import { Hono, type Context } from 'hono';
 import type { AppEnv } from '../auth.ts';
 import { classRank, APP_VERSION, type DataClass } from '../config.ts';
+import { findInOtherText, sensitiveSettings } from '../sensitive.ts';
 import { decide, RUNG_LABEL, type Decision, type Risk, type User } from '../policy.ts';
 import { getTool, listTools, type Citation, type ToolDef, type ToolResult } from '../agent/tools.ts';
 import { record } from '../ledger.ts';
@@ -197,8 +198,8 @@ async function callTool(auth: TokenAuth, name: string, args: any, policy: Exposu
     if (emergencyOn()) return textResult('Emergency stop is on in Sullam. No new agent work can start.', true);
     const wait = Math.min(50, Math.max(0, Number.isFinite(Number(args.wait_seconds)) ? Number(args.wait_seconds) : 20));
     try {
-      const r = await handOff({ user, prompt: String(args.prompt ?? ''), title: typeof args.title === 'string' ? args.title : undefined, deskId: args.desk || null, origin: 'mcp', tokenName: auth.token.name, waitMs: wait * 1000 });
-      const v = ownJob(r.jobId, user);
+      const r = await handOff({ user, prompt: String(args.prompt ?? ''), title: typeof args.title === 'string' ? args.title : undefined, deskId: args.desk || null, origin: 'mcp', tokenName: auth.token.name, tokenId: auth.token.id, waitMs: wait * 1000 });
+      const v = ownJob(r.jobId, user, auth.token.id);
       audit(auth, name, 'allow', `${agentOf(auth)} handed a task to Sullam as ${user.name}.`, { jobId: r.jobId });
       if (!v) return textResult(`Started job ${r.jobId}. Open in Sullam: ${r.link}`, false, { jobId: r.jobId, threadId: r.threadId, status: r.status, link: r.link });
       return textResult(jobText(v), v.status === 'failed', jobData(v));
@@ -209,7 +210,7 @@ async function callTool(auth: TokenAuth, name: string, args: any, policy: Exposu
   }
 
   if (name === 'job_status') {
-    const v = ownJob(String(args.job_id ?? ''), user);
+    const v = ownJob(String(args.job_id ?? ''), user, auth.token.id);
     if (!v) return textResult(`No job "${args.job_id ?? ''}" that you started.`, true);
     return textResult(jobText(v), v.status === 'failed', jobData(v));
   }
@@ -267,6 +268,9 @@ async function callTool(auth: TokenAuth, name: string, args: any, policy: Exposu
     res = { content: `The tool failed: ${(e as Error).message}`, isError: true };
   }
 
+  // Personal data in the result (an ID number in an email) makes it the class it would raise a conversation to (issue 73).
+  const sens = sensitiveSettings();
+  if (res.content && classRank(touched) < classRank(sens.raiseTo) && findInOtherText(res.content, sens).length) touched = sens.raiseTo;
   const ceiling = classRank(policy.maxClass) < classRank(user.clearance) ? policy.maxClass : user.clearance;
   if (classRank(touched) > classRank(ceiling)) {
     audit(auth, name, 'withheld', `${agentOf(auth)} used ${t.title.en}; the result (${touched}) stayed in Sullam.`, { dataClass: touched });
