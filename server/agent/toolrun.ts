@@ -644,10 +644,17 @@ export async function runTool(rt: Runtime, call: ToolCall, callId: string | null
   const found = reachesOutside(t) && !helper ? sensitive(outText) : [];
   const limits = mine && !helper ? offLimitsOf(rt.job.user_id) : [];
   const offHit = limits.length ? offLimitsHit(limits, `${preview}\n${place ? `${place.label.en} ${place.value}` : ''}\n${outText}`) : null;
-  const heldForPerson = found.length > 0 || !!offHit;
+  // A tool's own rule for a step that is always the person's (ToolDef.holds): a file other programs run by themselves.
+  let heldHere: { en: string; ar: string } | null = null;
+  try {
+    heldHere = !helper && t.holds ? t.holds(args, ctx) : null;
+  } catch {
+    heldHere = null;
+  }
+  const heldForPerson = found.length > 0 || !!offHit || !!heldHere;
   if (heldForPerson) {
-    const en = found.length ? `This would send ${outWords(found)} outside, so it is yours to look at first.` : `This touches something you said is off limits: “${offHit}”.`;
-    const arText = found.length ? `سيُرسل هذا ${outWords(found, 'ar')} إلى الخارج، لذا تراه أنت أولًا.` : `يمسّ هذا شيئًا قلت إنه خارج الحدود: «${offHit}».`;
+    const en = found.length ? `This would send ${outWords(found)} outside, so it is yours to look at first.` : offHit ? `This touches something you said is off limits: “${offHit}”.` : heldHere!.en;
+    const arText = found.length ? `سيُرسل هذا ${outWords(found, 'ar')} إلى الخارج، لذا تراه أنت أولًا.` : offHit ? `يمسّ هذا شيئًا قلت إنه خارج الحدود: «${offHit}».` : heldHere!.ar;
     d = { decision: 'approve' as const, reason: en };
     own = { en, ar: arText };
     via = 'person';
