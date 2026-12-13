@@ -27,7 +27,7 @@ delete process.env.SULLAM_AUTH_MODE;
 const { boot } = await import('../server/boot.ts');
 const app = await boot({ quiet: true });
 const { get, run } = await import('../server/db.ts');
-const { newApiToken, writeAllowed } = await import('../server/auth.ts');
+const { newApiToken, writeAllowed, sessionKey } = await import('../server/auth.ts');
 const { setKv } = await import('../server/admin/store.ts');
 
 let failures = 0;
@@ -151,7 +151,7 @@ const NEW = (email: string) => ({ name: 'New Person', email, password: 'Copper-K
 // ---- sessions from before the prefix ------------------------------------------------------------------
 {
   const old = crypto.randomBytes(24).toString('base64url');
-  run('INSERT INTO sessions (id, user_id, created_at, expires_at, via) VALUES (?,?,?,?,?)', old, ADMIN, '2026-01-01T00:00:00.000Z', new Date(Date.now() + 3600_000).toISOString(), 'password');
+  run('INSERT INTO sessions (id, user_id, created_at, expires_at, via) VALUES (?,?,?,?,?)', sessionKey(old), ADMIN, '2026-01-01T00:00:00.000Z', new Date(Date.now() + 3600_000).toISOString(), 'password');
   const jar: Jar = { sullam_session: old };
   const me = await page(jar, 'GET', '/api/me');
   check('a session from before the prefix still works under the old name', me.body?.user?.id === ADMIN, me.body);
@@ -161,10 +161,10 @@ const NEW = (email: string) => ({ name: 'New Person', email, password: 'Copper-K
   const planted = await page({ sullam_session: admin['__Host-sullam_session'] }, 'GET', '/api/me');
   check('a session made since is not accepted under the old name (a neighbouring site could set that one)', planted.status === 200 && planted.body?.user === null, planted.body);
   const old2 = crypto.randomBytes(24).toString('base64url');
-  run('INSERT INTO sessions (id, user_id, created_at, expires_at, via) VALUES (?,?,?,?,?)', old2, ADMIN, '2026-01-01T00:00:00.000Z', new Date(Date.now() + 3600_000).toISOString(), 'password');
+  run('INSERT INTO sessions (id, user_id, created_at, expires_at, via) VALUES (?,?,?,?,?)', sessionKey(old2), ADMIN, '2026-01-01T00:00:00.000Z', new Date(Date.now() + 3600_000).toISOString(), 'password');
   const leaving: Jar = { sullam_session: old2 };
   const out = await page(leaving, 'POST', '/api/auth/logout', {});
-  check('signing out on the request that still carries the old name ends that session too', out.status === 200 && !get('SELECT 1 FROM sessions WHERE id = ?', old2) && !leaving['__Host-sullam_session'] && !leaving.sullam_session, { status: out.status, jar: Object.keys(leaving) });
+  check('signing out on the request that still carries the old name ends that session too', out.status === 200 && !get('SELECT 1 FROM sessions WHERE id = ?', sessionKey(old2)) && !leaving['__Host-sullam_session'] && !leaving.sullam_session, { status: out.status, jar: Object.keys(leaving) });
 }
 
 // ---- single sign-on ---------------------------------------------------------------------------------
@@ -235,7 +235,7 @@ const NEW = (email: string) => ({ name: 'New Person', email, password: 'Copper-K
   const person = (id: string, name: string) => {
     run("INSERT INTO users (id, email, name, roles_json, groups_json, clearance, locale, source, created_at, last_seen) VALUES (?, ?, ?, '[]', '[]', 'internal', 'en', 'local', ?, ?)", id, `${id}@sullam.example.org`, name, daysAgo(30), daysAgo(3));
     const sid = `sess-${id}`;
-    run('INSERT INTO sessions (id, user_id, created_at, expires_at, via) VALUES (?, ?, ?, ?, ?)', sid, id, daysAgo(3), new Date(Date.now() + 4 * 86_400_000).toISOString(), 'local');
+    run('INSERT INTO sessions (id, user_id, created_at, expires_at, via) VALUES (?, ?, ?, ?, ?)', sessionKey(sid), id, daysAgo(3), new Date(Date.now() + 4 * 86_400_000).toISOString(), 'local');
     return { '__Host-sullam_session': sid } as Jar;
   };
   const activeToday = () => get<any>("SELECT COUNT(*) AS n FROM users WHERE last_seen > ?", daysAgo(1)).n as number;

@@ -230,9 +230,12 @@ export function Integrations() {
       s.transport === 'stdio'
         ? t('Its tools are removed from Sullam and its saved variables are deleted. The program itself stays on this computer.', 'تُزال أدواته من سُلّم وتُحذف متغيّراته المحفوظة. ويبقى البرنامج نفسه على هذا الجهاز.')
         : t('Its tools are removed from the agent and its token is deleted.', 'تُزال أدواته من الوكيل ويُحذف رمزه.');
-    if (!(await confirmDialog({ title: t(`Remove ${s.name}?`, `إزالة ${s.name}؟`), body, confirm: t('Remove', 'إزالة'), danger: true }))) return;
+    const grants = t(' What people chose to “Always allow” on its tools goes with it.', ' ويُسحب معه ما اختار الناس «السماح دائمًا» به على أدواته.');
+    if (!(await confirmDialog({ title: t(`Remove ${s.name}?`, `إزالة ${s.name}؟`), body: body + grants, confirm: t('Remove', 'إزالة'), danger: true }))) return;
     try {
-      await api(`integrations/servers/${s.id}`, { method: 'DELETE' });
+      const r = await api<{ grantsTakenFrom?: number }>(`integrations/servers/${s.id}`, { method: 'DELETE' });
+      const taken = r?.grantsTakenFrom || 0;
+      if (taken) toast(t(`${enN(taken, 'person', 'people')} had “Always allow” on its tools. That is taken back.`, `سُحب «السماح دائمًا» على أدواته ممن منحوه (العدد: ${num(taken)}).`));
       reload();
     } catch (e) {
       toastError(e);
@@ -728,7 +731,7 @@ function ServerForm({ existing, preset, local, onSaved }: { existing?: ServerVie
       const body = { ...bodyOf({ kind, name: name.trim(), command: command.trim(), env: objOf(env), url: url.trim(), token: token.trim(), headers: objOf(headers), risk }), maxClass };
       if (existing && stdio && !command.trim()) delete body.command;
       const r = existing ? await api<{ server: ServerView; grantsTakenFrom?: number }>(`integrations/servers/${existing.id}`, { method: 'PUT', body }) : await api<{ server: ServerView; grantsTakenFrom?: number }>('integrations/servers', { body });
-      // A higher risk took back the "Always allow" people had given its tools: say how many will be asked again.
+      // A higher risk, or a new address, took back the "Always allow" people had given its tools: say how many will be asked again.
       const taken = r.grantsTakenFrom || 0;
       if (taken) toast(t(`${enN(taken, 'person', 'people')} had “Always allow” on its tools. Sullam will ask them again.`, `سُحب «السماح دائمًا» على أدواته ممن منحوه (العدد: ${num(taken)})، وسيسألهم سُلّم من جديد.`), { ms: 8000 });
       if (andConnect) {

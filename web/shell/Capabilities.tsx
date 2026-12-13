@@ -65,7 +65,7 @@ function Capabilities() {
       )}
     </li>
   );
-  // A row the organisation's "never" rule switched off says so, with the rule's note, and offers no switch (#791).
+  // A row the organisation's "never" rule switched off says so, with the rule's note, and offers no switch.
   const ruled = (k: keyof Caps['can'], on: boolean, icon: string, what: string, detail: string | null, to: string, more?: { action?: ReactNode; note?: ReactNode }) => {
     const o = d.orgOff?.[k];
     if (!o) return row(on, icon, what, detail, to, more);
