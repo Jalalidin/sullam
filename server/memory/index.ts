@@ -48,7 +48,7 @@ function registerMemoryTools() {
       },
       required: ['text'],
     },
-    risk: 'read',
+    risk: 'own',
     source: 'core',
     preview: (a) => `Remember: ${tidy(a?.text).slice(0, 80)}`,
     handler: async (args, ctx) => {
@@ -129,7 +129,7 @@ function registerMemoryTools() {
     title: { en: 'Forget', ar: 'نسيان' },
     description: 'Remove a note from memory when the person asks you to forget something. Give the note id from recall_memory, or the subject to forget. It is removed for good and will not be learned again.',
     parameters: { type: 'object', properties: { id: { type: 'string' }, about: { type: 'string', description: 'What to forget, in a few words.' } } },
-    risk: 'read',
+    risk: 'own',
     source: 'core',
     preview: (a) => `Forget: ${String(a?.about || a?.id || '').slice(0, 80)}`,
     handler: async (args, ctx) => {

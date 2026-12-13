@@ -9,10 +9,20 @@ import { notify } from '../notify.ts';
 import { record as ledger } from '../ledger.ts';
 import * as S from './store.ts';
 import { DraftError, changedWords, cleanEdits, type DraftEdits } from '../drafts.ts';
-import { MAC_ACTING, alwaysKey, isAlwaysAllowed, placeKey, rungOf, setAlwaysAllowed } from './always.ts';
+import { alwaysKey, isAlwaysAllowed, placeKey, rungOf, setAlwaysAllowed } from './always.ts';
 import { lapseClock, deskCtx, StopError, type Runtime, live, jobBrief } from './runtime.ts';
 
 // ---- decisions from people ------------------------------------------------------------------------
+/**
+ * Whether a standing permission may be given from this work. Never from a conversation that read outside
+ * text (stage 13): a page, a message or an outside agent's request could be what asked for it. The one
+ * exception is the place a tool names for itself (ToolDef.afterOutside), and never the tool everywhere.
+ */
+export function mayGrant(job: { id: string; thread_id?: string | null }, toolName: string, kind: 'tool' | 'place') {
+  if (!outsideInThread(job.thread_id, job.id)) return true;
+  return kind === 'place' && getTool(toolName)?.afterOutside === 'place';
+}
+
 export function mayDecide(user: User, ap: S.ApprovalRow) {
   return principals(user).includes(ap.assignee) || ap.assignee === user.id || can(user, 'admin');
 }
@@ -54,14 +64,14 @@ export function decideApproval(user: User, id: string, decision: 'approve' | 're
   });
   // "Always allow": only for a tool that offers it, and only by the person whose own work it is.
   const tool = getTool(ap.tool);
-  // No standing grant from a conversation that read outside text (stage 13): a page could have asked for it.
-  const own = decision === 'approve' && ap.assignee === `user:${user.id}` && rt.job.user_id === user.id && !(MAC_ACTING.has(ap.tool) && outsideInThread(rt.job.thread_id, rt.job.id));
-  if (always === true && own && tool?.remember && !isAlwaysAllowed(user.id, ap.tool)) {
+  // No standing grant from a conversation that read outside text (mayGrant above).
+  const own = decision === 'approve' && ap.assignee === `user:${user.id}` && rt.job.user_id === user.id;
+  if (always === true && own && mayGrant(rt.job, ap.tool, 'tool') && tool?.remember && !isAlwaysAllowed(user.id, ap.tool)) {
     setAlwaysAllowed(user.id, alwaysKey(ap.tool), true);
     ledger({ actor: user.id, actorType: 'user', action: 'tool.always', subject: ap.tool, jobId: ap.job_id, summary: `${user.name} allowed Sullam to ${tool.title.en.toLowerCase() || ap.tool} without asking`, data: { tool: ap.tool, on: true } });
   }
   // "Always allow" in one place: that folder, or that site, only. Sending outside always asks.
-  const place = always === 'place' && own ? placeOf(ap.tool, ap.args, user) : null;
+  const place = always === 'place' && own && mayGrant(rt.job, ap.tool, 'place') ? placeOf(ap.tool, ap.args, user) : null;
   if (place && rungOf(ap.tool) !== 'send_outside' && !isAlwaysAllowed(user.id, ap.tool, place)) {
     setAlwaysAllowed(user.id, placeKey(alwaysKey(ap.tool), place), true);
     ledger({ actor: user.id, actorType: 'user', action: 'tool.always', subject: ap.tool, jobId: ap.job_id, summary: `${user.name} allowed Sullam to ${tool?.title.en.toLowerCase() || ap.tool} without asking ${place.label.en}`, data: { tool: ap.tool, on: true, place: { kind: place.kind, scope: place.scope } } });
