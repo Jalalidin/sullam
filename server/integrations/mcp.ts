@@ -197,8 +197,8 @@ async function callTool(auth: TokenAuth, name: string, args: any, policy: Exposu
     if (emergencyOn()) return textResult('Emergency stop is on in Sullam. No new agent work can start.', true);
     const wait = Math.min(50, Math.max(0, Number.isFinite(Number(args.wait_seconds)) ? Number(args.wait_seconds) : 20));
     try {
-      const r = await handOff({ user, prompt: String(args.prompt ?? ''), title: typeof args.title === 'string' ? args.title : undefined, deskId: args.desk || null, origin: 'mcp', tokenName: auth.token.name, waitMs: wait * 1000 });
-      const v = ownJob(r.jobId, user);
+      const r = await handOff({ user, prompt: String(args.prompt ?? ''), title: typeof args.title === 'string' ? args.title : undefined, deskId: args.desk || null, origin: 'mcp', tokenName: auth.token.name, tokenId: auth.token.id, waitMs: wait * 1000 });
+      const v = ownJob(r.jobId, user, auth.token.id);
       audit(auth, name, 'allow', `${agentOf(auth)} handed a task to Sullam as ${user.name}.`, { jobId: r.jobId });
       if (!v) return textResult(`Started job ${r.jobId}. Open in Sullam: ${r.link}`, false, { jobId: r.jobId, threadId: r.threadId, status: r.status, link: r.link });
       return textResult(jobText(v), v.status === 'failed', jobData(v));
@@ -209,7 +209,7 @@ async function callTool(auth: TokenAuth, name: string, args: any, policy: Exposu
   }
 
   if (name === 'job_status') {
-    const v = ownJob(String(args.job_id ?? ''), user);
+    const v = ownJob(String(args.job_id ?? ''), user, auth.token.id);
     if (!v) return textResult(`No job "${args.job_id ?? ''}" that you started.`, true);
     return textResult(jobText(v), v.status === 'failed', jobData(v));
   }
