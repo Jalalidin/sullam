@@ -4,16 +4,16 @@
 import { Hono } from 'hono';
 import type { Feature } from '../feature.ts';
 import { requireUser, type AppEnv } from '../auth.ts';
-import { all } from '../db.ts';
+import { all, getSetting } from '../db.ts';
 import { record as ledger } from '../ledger.ts';
 import { getRecordFor, type RecordRow } from '../records.ts';
 import type { User } from '../policy.ts';
-import { entityFor, registerRecordExtra } from '../modules/registry.ts';
+import { entityFor, personName, registerRecordExtra } from '../modules/registry.ts';
 import { formatValue, getField, type DocumentDef, type EntityDef } from '../modules/manifest.ts';
 import { orgName } from '../modules/contact.ts';
 import { normalizeConditions } from '../routines/define.ts';
 import { evaluate, LETTER_VALUES, templateLetter } from '../routines/steps.ts';
-import { getTemplate } from '../routines/templates.ts';
+import { getTemplate, longDate } from '../routines/templates.ts';
 import type { Bi } from '../routines/types.ts';
 
 /** Documents this record can print now: those whose conditions hold. */
@@ -27,6 +27,13 @@ function issues(recId: string, docId: string) {
     .map((r) => ({ at: r.at, by: r.actor, data: JSON.parse(r.data_json || '{}') }))
     .filter((r) => r.data.doc === docId);
 }
+
+/** Each print with when it was made and who made it, named in both languages, for the copy line on a reprint (issue 740). */
+const printed = (list: ReturnType<typeof issues>) =>
+  list.map((x) => ({ ...x, on: { en: longDate(new Date(x.at), 'en'), ar: longDate(new Date(x.at), 'ar') }, by_name: { en: personName(x.by, 'en') || x.by, ar: personName(x.by, 'ar') || personName(x.by, 'en') || x.by } }));
+
+/** Which side of a bilingual sheet the Arabic is on: the organisation's choice, not the screen's (issue 742). */
+const arabicSide = (): 'right' | 'left' => (getSetting<Record<string, any>>('branding', {})?.letterArabicSide === 'left' ? 'left' : 'right');
 
 function numberOf(rec: RecordRow, ent: EntityDef | undefined, d: DocumentDef) {
   const f = d.number && ent ? getField(ent, d.number) : undefined;
@@ -68,7 +75,10 @@ export function unknownPlaceholders(ent: EntityDef, text: string) {
 function filled(user: User, rec: RecordRow, d: DocumentDef) {
   const ent = entityFor(rec.module, rec.entity);
   const tpl = getTemplate(d.template);
-  const letter = tpl ? templateLetter(d.template, rec, user) : null;
+  // The document is dated when its original was printed, so every copy says the same; until then, today, as a draft.
+  const original = issues(rec.id, d.id)[0];
+  const at = original ? new Date(original.at) : new Date();
+  const letter = tpl ? templateLetter(d.template, rec, user, at) : null;
   if (!tpl || !letter) return null;
   const org = { en: orgName('en'), ar: orgName('ar') };
   const put = (t: string) => t.replace(/\{\{\s*org_name\s*\}\}/g, org.en).replace(/\{\{\s*org_name_ar\s*\}\}/g, org.ar);
@@ -81,6 +91,8 @@ function filled(user: User, rec: RecordRow, d: DocumentDef) {
     title: d.title,
     layout: d.layout,
     number: numberOf(rec, ent, d),
+    date: { at: at.toISOString(), en: longDate(at, 'en'), ar: longDate(at, 'ar'), draft: !original },
+    arabicSide: arabicSide(),
     org,
     en,
     ar,
@@ -101,7 +113,7 @@ router.get('/:record/:doc', (c) => {
   if (!d) return c.json({ error: 'This document is not available for this record yet.', error_ar: 'هذا المستند غير متاح لهذا السجل بعد.' }, 404);
   const doc = filled(user, rec, d);
   if (!doc) return c.json({ error: `The template “${d.template}” is not in the library.`, error_ar: `النموذج «${d.template}» غير موجود في المكتبة.` }, 422);
-  return c.json({ document: doc, issued: issues(rec.id, d.id) });
+  return c.json({ document: doc, issued: printed(issues(rec.id, d.id)) });
 });
 
 router.post('/:record/:doc/issue', async (c) => {

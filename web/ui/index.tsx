@@ -282,9 +282,9 @@ export function Tabs({ tabs, value, onChange, className }: { tabs: TabDef[]; val
   );
 }
 
-export function Seg<T extends string>({ options, value, onChange, className }: { options: { id: T; label: ReactNode; icon?: string }[]; value: T; onChange: (v: T) => void; className?: string }) {
+export function Seg<T extends string>({ options, value, onChange, className, label }: { options: { id: T; label: ReactNode; icon?: string }[]; value: T; onChange: (v: T) => void; className?: string; label?: string }) {
   return (
-    <div className={cx('seg', className)} role="radiogroup" onKeyDown={tabArrows(options.map((o) => o.id), value, onChange)}>
+    <div className={cx('seg', className)} role="radiogroup" aria-label={label} onKeyDown={tabArrows(options.map((o) => o.id), value, onChange)}>
       {options.map((o, i) => (
         <button key={o.id} role="radio" aria-checked={o.id === value} tabIndex={o.id === value || (i === 0 && !options.some((x) => x.id === value)) ? 0 : -1} className={cx(o.id === value && 'on')} onClick={() => onChange(o.id)} type="button">
           {o.icon && <Icon name={o.icon} />}
