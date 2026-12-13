@@ -15,6 +15,8 @@ import path from 'node:path';
 import { getUserById, listUsers } from '../auth.ts';
 import { config } from '../config.ts';
 import { all, db, get, getSetting, run, setSetting } from '../db.ts';
+import { trimAttention } from './events.ts';
+import { maskSecrets } from '../secrets.ts';
 import { record } from '../ledger.ts';
 import { notify, settleNotices } from '../notify.ts';
 import { can } from '../policy.ts';
@@ -217,16 +219,8 @@ export interface Concern {
   since?: string;
 }
 /** Keys and tokens that an error message may carry never reach the page or a notification. */
-export const maskSecrets = (s: string) =>
-  s
-    .replace(/\bpk_[A-Za-z0-9_\-]+/g, 'pk_***')
-    .replace(/\b(sk|xai|rk)-[A-Za-z0-9_\-]{8,}/g, '$1-***')
-    .replace(/\bAIza[0-9A-Za-z_\-]{20,}/g, 'AIza***')
-    .replace(/\b(gh[pousr]_|xox[abprs]-|glpat-)[A-Za-z0-9_\-]{8,}/g, '$1***')
-    .replace(/\b\d{5,}:[A-Za-z0-9_\-]{30,}\b/g, '***')
-    .replace(/\b(Bearer|Basic)\s+[A-Za-z0-9._~+/=\-]{8,}/gi, '$1 ***')
-    .replace(/\b(api[_-]?key|access[_-]?token|token|secret|password|key)=([^&\s"']+)/gi, '$1=***')
-    .replace(/\b([a-z][a-z0-9+.-]*:\/\/)[^\s/?#@"'<>]+@/gi, '$1');
+// Masking moved to server/secrets.ts so connectors and outside servers use it too; still exported here.
+export { maskSecrets };
 const clip = (s: unknown, n = 200) =>
   maskSecrets(String(s ?? ''))
     .replace(/\s+/g, ' ')
@@ -347,6 +341,7 @@ export function upkeepTick(at = new Date()) {
     setSetting(TRIMMED_AT, at.toISOString());
     try {
       trimSteps(at);
+      trimAttention(at);
     } catch (e) {
       console.warn('[agent] trim', (e as Error).message);
     }

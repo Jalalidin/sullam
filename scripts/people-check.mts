@@ -12,7 +12,7 @@ const k = await bootKit();
 const { check, raw, login } = k;
 const { all, get, run, uid, now, getSetting, setSetting } = await import('../server/db.ts');
 const { seal } = await import('../server/config.ts');
-const { mayActOn, getActiveUser, getUserById, isActive, endSessions, onSessionsEnded, clientAddress, newApiToken, upsertUser } = await import('../server/auth.ts');
+const { mayActOn, getActiveUser, getUserById, isActive, endSessions, onSessionsEnded, clientAddress, newApiToken, upsertUser, sessionKey } = await import('../server/auth.ts');
 const { refuseActOn, endAccess, endedWords, removePerson } = await import('../server/admin/access.ts');
 const { reserveTry, clearTries, clearLoginTries } = (await import('../server/signin.ts')) as any as typeof import('../server/signin.ts');
 const Rt = await import('../server/routines/store.ts');
@@ -166,6 +166,70 @@ const count = (sql: string, ...p: any[]) => Number(get<any>(sql, ...p)?.n || 0);
   check('clearTries forgets one count; clearLoginTries an account\'s from everywhere, and no other\'s', JSON.stringify(left) === JSON.stringify(['login:t@example.orgx|local']), left);
   run("DELETE FROM signin_tries WHERE key LIKE 'login:t@%'");
   run("DELETE FROM signin_tries WHERE key LIKE 't:%'");
+}
+
+// ---- an administrator's edit acts on people as they are when it arrives, not when it began ---------------
+{
+  const A = (await import('../server/auth.ts')) as any;
+  /** A session of its own for someone who is not a sample person. */
+  const sessionFor = (id: string) => {
+    const sid = uid('s_');
+    run('INSERT INTO sessions (id, user_id, created_at, expires_at, via) VALUES (?,?,?,?,?)', sessionKey(sid), id, now(), new Date(Date.now() + 3600_000).toISOString(), 'password');
+    return `sullam_session=${sid}`;
+  };
+  /** A request whose body arrives only when `send` is called, as over a slow connection. */
+  const slow = async (cookie: string, method: string, path: string, body: any) => {
+    let push: (() => void) | null = null;
+    const bytes = new TextEncoder().encode(JSON.stringify(body));
+    const stream = new ReadableStream<Uint8Array>({ start: (ctl) => void (push = () => (ctl.enqueue(bytes), ctl.close())) });
+    // Its length is said up front, as a browser says it, so nothing reads the body before the route does.
+    const answer = Promise.resolve(k.app.fetch(new Request('http://x' + path, { method, headers: { cookie, 'content-type': 'application/json', 'content-length': String(bytes.length) }, body: stream, duplex: 'half' } as any))).then(async (r) => ({ status: r.status, body: (await r.json().catch(() => null)) as any }));
+    await new Promise((ok) => setTimeout(ok, 30)); // its headers are read and it waits for the body
+    const hung = new Promise<{ status: string; body: null }>((ok) => setTimeout(() => ok({ status: 'still waiting', body: null }), 3000));
+    return { send: () => (push?.(), Promise.race([answer, hung])), answer: () => Promise.race([answer, hung]) };
+  };
+  const made: string[] = [];
+  const admin = (name: string) => upsertUser({ name, email: `${uid('a')}@example.org`, roles: ['admin'], groups: [], clearance: 'secret', source: 'local' });
+  const officer = (name: string) => upsertUser({ name, email: `${uid('o')}@example.org`, roles: ['officer'], groups: [], clearance: 'confidential', source: 'local' });
+  const keep = <T extends { id: string }>(u: T) => (made.push(u.id), u);
+  const rolesOf = (id: string) => getUserById(id)!.roles.slice().sort();
+
+  // A role taken away while another administrator's edit of the same person is on its way does not come back.
+  const t = keep(officer('Lubna Example'));
+  const b = keep(admin('Majid Example'));
+  await raw('u_aisha', 'PATCH', `/api/admin/users/${t.id}`, { roles: ['officer', 'admin'] });
+  const edit = await slow(sessionFor(b.id), 'PATCH', `/api/admin/users/${t.id}`, { clearance: 'secret' });
+  const demoted = await raw('u_aisha', 'PATCH', `/api/admin/users/${t.id}`, { roles: ['officer'] });
+  const late = await edit.send();
+  const line = all<any>("SELECT summary, data_json FROM ledger WHERE action = 'identity.user.updated' AND subject = ? AND actor = ? ORDER BY seq DESC LIMIT 1", t.id, b.id)[0];
+  check('an edit that arrives after a role was taken away does not give the role back', demoted.status === 200 && late.status === 200 && JSON.stringify(rolesOf(t.id)) === '["officer"]' && getUserById(t.id)!.clearance === 'secret', { late: late.status, roles: rolesOf(t.id) });
+  check('…and its record line starts from the person as they were when it arrived', !!line && !/roles/.test(line.summary) && JSON.stringify(JSON.parse(line.data_json).before.roles) === '["officer"]', line);
+
+  // An administrator removed while their edit is on its way: it does not complete with their old rights.
+  const c2 = keep(admin('Nadia Example'));
+  const k2 = keep(officer('Omar Example'));
+  const grant = await slow(sessionFor(c2.id), 'PATCH', `/api/admin/users/${k2.id}`, { roles: ['officer', 'admin'] });
+  const removed = await raw('u_aisha', 'DELETE', `/api/admin/users/${c2.id}`);
+  const after = await grant.send();
+  check('an administrator removed while their edit was on its way: it is refused (401), in English and Arabic', removed.status === 200 && after.status === 401 && !!after.body?.error_ar && !rolesOf(k2.id).includes('admin'), { removed: removed.status, after, roles: rolesOf(k2.id) });
+
+  // An administrator who loses the role while setting someone's password: nothing is set.
+  const c3 = keep(admin('Qasim Example'));
+  const p3 = keep(officer('Rana Example'));
+  const reset = await slow(sessionFor(c3.id), 'POST', `/api/admin/users/${p3.id}/password`, { password: 'Slow-Harbour-Lantern-61' });
+  await raw('u_aisha', 'PATCH', `/api/admin/users/${c3.id}`, { roles: ['officer'] });
+  const resetAfter = await reset.send();
+  check('an administrator demoted while setting a password: refused, and no password is set', resetAfter.status === 401 && !get<any>('SELECT 1 AS x FROM user_secrets WHERE user_id = ?', p3.id), resetAfter);
+
+  // A body that never arrives is not waited for.
+  A.setBodyWaitForTests?.(200);
+  const stuck = await slow(sessionFor(keep(admin('Salim Example')).id), 'PATCH', `/api/admin/users/${keep(officer('Tahani Example')).id}`, { clearance: 'secret' });
+  const gaveUp = await stuck.answer();
+  A.setBodyWaitForTests?.(10_000);
+  check('an edit whose body never arrives is given up on (408)', gaveUp.status === 408, gaveUp);
+  // The people made here leave again, so the sections after this one find the demonstration as it was.
+  for (const id of made) run("UPDATE users SET source = 'removed', email = NULL, roles_json = '[]', clearance = 'public' WHERE id = ?", id);
+  run(`DELETE FROM sessions WHERE user_id IN (${made.map(() => '?').join(',')})`, ...made);
 }
 
 // ---- password sign-in: counted before the check, per client, per account and across accounts -------------
@@ -589,6 +653,203 @@ const has = (u: { id: string }) => ({
   await login('u_noura');
   const me = await raw('u_noura', 'GET', '/api/me');
   check('someone else is still signed in', me.status === 200 && me.body?.user?.id === 'u_noura', me.status);
+}
+
+// ---- nobody raises their own access, and the others hear of every change ----------------------------------
+{
+  const sessionFor = (id: string) => {
+    const sid = uid('s_');
+    run('INSERT INTO sessions (id, user_id, created_at, expires_at, via) VALUES (?,?,?,?,?)', sessionKey(sid), id, now(), new Date(Date.now() + 3600_000).toISOString(), 'password');
+    return `sullam_session=${sid}`;
+  };
+  const as = async (id: string, method: string, path: string, body?: any) => {
+    const r = await k.app.fetch(new Request('http://x' + path, { method, headers: { cookie: sessionFor(id), 'content-type': 'application/json' }, body: body === undefined ? undefined : JSON.stringify(body) }));
+    return { status: r.status, body: (await r.json().catch(() => null)) as any };
+  };
+  const made: string[] = [];
+  const person = (name: string, roles: string[], clearance: string) => {
+    const u = upsertUser({ name, email: `${uid('p')}@example.org`, roles, groups: [], clearance: clearance as any, source: 'local' });
+    made.push(u.id);
+    return u;
+  };
+  const rolesOf = (id: string) => getUserById(id)!.roles.slice().sort();
+  const told = (id: string, like: string) => all<any>('SELECT title FROM notifications WHERE user_id = ? AND title LIKE ?', id, like).length;
+
+  const sec = person('Shamma Example', ['security_admin'], 'confidential');
+  const self = await as(sec.id, 'PATCH', `/api/admin/users/${sec.id}`, { roles: ['security_admin', 'director', 'desk_owner'] });
+  check('a security administrator cannot give themselves approval roles: 403, in English and Arabic', self.status === 403 && !!self.body?.error_ar && JSON.stringify(rolesOf(sec.id)) === '["security_admin"]', { self, roles: rolesOf(sec.id) });
+  const swap = await as(sec.id, 'PATCH', `/api/admin/users/${sec.id}`, { roles: ['director'] });
+  check('…nor swap their role for one', swap.status === 403 && JSON.stringify(rolesOf(sec.id)) === '["security_admin"]', swap.status);
+
+  const top = person('Yousef Example', ['admin', 'auditor'], 'secret');
+  const more = await as(top.id, 'PATCH', `/api/admin/users/${top.id}`, { roles: ['admin', 'auditor', 'director'] });
+  check('a platform admin cannot add a role to themselves either', more.status === 403 && !rolesOf(top.id).includes('director'), more.status);
+  const less = await as(top.id, 'PATCH', `/api/admin/users/${top.id}`, { roles: ['admin'] });
+  const lower = await as(top.id, 'PATCH', `/api/admin/users/${top.id}`, { clearance: 'confidential' });
+  check('…and can still lower their own roles and clearance', less.status === 200 && JSON.stringify(rolesOf(top.id)) === '["admin"]' && lower.status === 200 && getUserById(top.id)!.clearance === 'confidential', { less: less.status, lower: lower.status });
+
+  const officer = person('Rawda Example', ['officer'], 'internal');
+  const before = told('u_aisha', `%changed Rawda Example's access%`);
+  const grant = await as(sec.id, 'PATCH', `/api/admin/users/${officer.id}`, { roles: ['officer', 'section_head'] });
+  check('granting a role to someone else still works', grant.status === 200 && rolesOf(officer.id).includes('section_head'), grant.status);
+  check('…and every other administrator and security administrator hears of it, not the one who did it', told('u_aisha', `%changed Rawda Example's access%`) === before + 1 && told(top.id, `%changed Rawda Example's access%`) === 1 && told(sec.id, `%changed Rawda Example's access%`) === 0, { aisha: told('u_aisha', '%Rawda%'), top: told(top.id, '%Rawda%'), sec: told(sec.id, '%Rawda%') });
+  const add = await as(sec.id, 'POST', '/api/admin/users', { name: 'Mahra Example', email: `${uid('m')}@example.org`, roles: ['director'], clearance: 'internal', password: 'copper kettle river lantern 2026' });
+  if (add.body?.user?.id) made.push(add.body.user.id);
+  check('a person added is told to the others too', add.status === 200 && told('u_aisha', '%added Mahra Example%') === 1 && told(sec.id, '%added Mahra Example%') === 0, { add: add.status, aisha: told('u_aisha', '%Mahra%') });
+
+  for (const id of made) {
+    run("UPDATE users SET source = 'removed', roles_json = '[]' WHERE id = ?", id);
+    run('DELETE FROM sessions WHERE user_id = ?', id);
+  }
+}
+
+// ---- live streams: entries reach only the people they are about, and one person holds at most 20 -----------
+{
+  const { record } = await import('../server/ledger.ts');
+  const signIn = async (id: string) => {
+    const r = await k.app.fetch(new Request('http://x/api/auth/demo', { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ userId: id }) }));
+    return (r.headers.get('set-cookie') || '').split(';')[0];
+  };
+  const listen = async (cookie: string) => {
+    const ctl = new AbortController();
+    const res = await k.app.fetch(new Request('http://x/api/events', { headers: { cookie }, signal: ctl.signal }));
+    const reader = res.body!.getReader();
+    let said = '';
+    let over = false;
+    let reading: Promise<ReadableStreamReadResult<Uint8Array>> | null = null;
+    const read = async (until: (s: string) => boolean, ms: number) => {
+      for (const end = Date.now() + ms; !until(said) && !over && Date.now() < end; ) {
+        reading ||= reader.read();
+        const r = await Promise.race([reading, new Promise<null>((ok) => setTimeout(() => ok(null), 50))]);
+        if (!r) continue;
+        reading = null;
+        if (r.done) over = true;
+        else said += new TextDecoder().decode(r.value);
+      }
+    };
+    await read((s) => /event: ready/.test(s), 3000);
+    return {
+      hears: async (word: string) => (await read((s) => s.includes(word), 1000), said.includes(word)),
+      closes: async () => (await read(() => false, 600), over),
+      stop: () => (ctl.abort(), reader.cancel().catch(() => {})),
+    };
+  };
+
+  const noura = await listen(await signIn('u_noura'));
+  record({ actor: 'u_khalid', actorType: 'user', action: 'check.someone_else', summary: 'Someone else did something.' });
+  check('someone who does not read the whole record hears nothing of a new entry about someone else', !(await noura.hears('check.someone_else')));
+  record({ actor: 'u_noura', actorType: 'user', action: 'check.her_own', summary: 'She did something.' });
+  check('…and hears that one about them was added', await noura.hears('check.her_own'));
+  noura.stop();
+
+  const cookie = await signIn('u_noura');
+  const open: Awaited<ReturnType<typeof listen>>[] = [];
+  for (let i = 0; i < 21; i++) open.push(await listen(cookie));
+  const oldest = await open[0].closes();
+  const next = await open[1].closes();
+  const newest = await open[20].closes();
+  check('a 21st live stream for one person closes their oldest, and the rest stay open', oldest && !next && !newest, { oldest, next, newest });
+  for (const l of open) l.stop();
+}
+
+// ---- sessions are kept by a hash of the cookie, as tokens are ------------------------------------------------
+{
+  const signIn = async (id: string) => {
+    const r = await k.app.fetch(new Request('http://x/api/auth/demo', { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ userId: id }) }));
+    return (r.headers.get('set-cookie') || '').split(';')[0].split('=')[1] || '';
+  };
+  const meWith = async (value: string) => {
+    const r = await k.app.fetch(new Request('http://x/api/me', { headers: { cookie: `sullam_session=${value}` } }));
+    return ((await r.json().catch(() => null)) as any)?.user?.id ?? null;
+  };
+  const value = await signIn('u_sara');
+  const rows = all<{ id: string }>('SELECT id FROM sessions WHERE user_id = ?', 'u_sara').map((r) => r.id);
+  check('a new session is kept by the hash of its cookie, and the cookie itself is nowhere in the database', !!value && rows.includes(sessionKey(value)) && !rows.includes(value) && !get('SELECT 1 FROM sessions WHERE id = ?', value), { rows: rows.length });
+  check('…the cookie works', (await meWith(value)) === 'u_sara');
+  check('…and what the database holds does not work as a cookie', (await meWith(sessionKey(value))) === null);
+
+  // A session from before the change: the migration hashes it where it stands, so its cookie goes on working.
+  const before = uid('s_');
+  run('INSERT INTO sessions (id, user_id, created_at, expires_at, via) VALUES (?,?,?,?,?)', before, 'u_sara', now(), new Date(Date.now() + 3600_000).toISOString(), 'password');
+  const ran = !!get("SELECT 1 FROM _migrations WHERE id = '319_sessions_hashed'");
+  run('UPDATE sessions SET id = sullam_session_key(id) WHERE id = ?', before);
+  check('sessions made before the change are hashed where they stand, and their cookies keep working', ran && !get('SELECT 1 FROM sessions WHERE id = ?', before) && (await meWith(before)) === 'u_sara');
+
+  const out = await k.app.fetch(new Request('http://x/api/auth/logout', { method: 'POST', headers: { cookie: `sullam_session=${value}`, 'content-type': 'application/json', origin: 'http://x' }, body: '{}' }));
+  check('signing out removes the session it was made on', out.status === 200 && !get('SELECT 1 FROM sessions WHERE id = ?', sessionKey(value)) && (await meWith(value)) === null, { status: out.status });
+  run('DELETE FROM sessions WHERE id = ?', sessionKey(before));
+}
+
+// ---- tokens with an end, and temporary ones left behind (#202) -----------------------------------------------
+{
+  const { tokenAuth } = await import('../server/integrations/store.ts');
+  const { pruneSessions } = await import('../server/auth.ts');
+  const whoBy = async (token: string) => {
+    const r = await k.app.fetch(new Request('http://x/api/me', { headers: { authorization: `Bearer ${token}` } }));
+    return ((await r.json().catch(() => null)) as any)?.user?.id ?? null;
+  };
+  const short = newApiToken('u_sara', 'Temporary: a check (job)', ['api', 'mcp'], { expiresInMs: 400 });
+  check('a token with an end works until then, on the REST API and MCP', (await whoBy(short.token)) === 'u_sara' && !!tokenAuth(`Bearer ${short.token}`, 'mcp'));
+  await new Promise((ok) => setTimeout(ok, 500));
+  check('…and after its end lets nothing in', (await whoBy(short.token)) === null && !tokenAuth(`Bearer ${short.token}`, 'mcp'));
+
+  const running = newApiToken('u_sara', 'Temporary: work running now', ['mcp']);
+  const program = newApiToken('u_sara', 'A program', ['mcp']);
+  const left = uid('tok_');
+  run('INSERT INTO api_tokens (id, name, token_hash, user_id, scopes_json, created_at) VALUES (?,?,?,?,?,?)', left, 'Temporary: work from before a stop', uid('h'), 'u_sara', '["mcp"]', '2026-01-01T00:00:00.000Z');
+  pruneSessions();
+  const has = (id: string) => !!get('SELECT 1 FROM api_tokens WHERE id = ?', id);
+  check('the clean-up removes tokens past their end and temporary ones made before this start, and keeps the rest', !has(short.id) && !has(left) && has(running.id) && has(program.id), { short: has(short.id), left: has(left), running: has(running.id), program: has(program.id) });
+  run('DELETE FROM api_tokens WHERE id IN (?, ?)', running.id, program.id);
+}
+
+// ---- a sign-in that arrived over https gets a Secure cookie (#199) ---------------------------------------------
+{
+  const cookieOf = async (url: string, headers: Record<string, string> = {}) => {
+    const r = await k.app.fetch(new Request(url, { method: 'POST', headers: { 'content-type': 'application/json', ...headers }, body: JSON.stringify({ userId: 'u_sara' }) }));
+    return r.headers.get('set-cookie') || '';
+  };
+  const direct = await cookieOf('https://sullam.example.test/api/auth/demo');
+  const proxied = await cookieOf('http://127.0.0.1/api/auth/demo', { 'x-forwarded-proto': 'https' });
+  const plain = await cookieOf('http://127.0.0.1/api/auth/demo');
+  check('a sign-in over https, straight or through a proxy that says so, gets a Secure cookie; one over plain http does not', /;\s*Secure/i.test(direct) && /;\s*Secure/i.test(proxied) && /sullam_session=/.test(plain) && !/;\s*Secure/i.test(plain), { direct, proxied, plain });
+}
+
+// ---- a person sees and ends the tokens that act as them (#202) -------------------------------------------------
+{
+  const { tokenAuth } = await import('../server/integrations/store.ts');
+  const fresh = async (id: string) => {
+    const r = await k.app.fetch(new Request('http://x/api/auth/demo', { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ userId: id }) }));
+    return (r.headers.get('set-cookie') || '').split(';')[0];
+  };
+  const call = async (cookie: string, method: string, p: string, body?: any, headers: Record<string, string> = {}) => {
+    const r = await k.app.fetch(new Request('http://x' + p, { method, headers: { 'content-type': 'application/json', ...(cookie ? { cookie } : {}), ...headers }, body: body === undefined ? undefined : JSON.stringify(body) }));
+    return { status: r.status, body: (await r.json().catch(() => null)) as any };
+  };
+  const aisha = await fresh('u_aisha');
+  const sara = await fresh('u_sara');
+  const toldSara = () => count("SELECT COUNT(*) AS n FROM notifications WHERE user_id = ? AND href = '#/settings/general'", 'u_sara');
+  const before = toldSara();
+  const made = await call(aisha, 'POST', '/api/integrations/tokens', { name: 'Spreadsheet at the front desk', userId: 'u_sara', scopes: ['mcp'] });
+  check('an administrator making a token that acts as someone else tells that person', made.status === 200 && toldSara() === before + 1, made);
+
+  const someoneElse = newApiToken('u_aisha', 'An editor', ['mcp']);
+  const program = newApiToken('u_sara', 'A program with REST access', ['api']);
+  const list = await call(sara, 'GET', '/api/me/tokens');
+  const ids: string[] = (list.body?.tokens || []).map((x: any) => x.id);
+  check("a person sees the tokens that act as them, and nobody else's", list.status === 200 && ids.includes(made.body?.id) && ids.includes(program.id) && !ids.includes(someoneElse.id), list.body);
+  const theirs = await call(sara, 'DELETE', `/api/me/tokens/${someoneElse.id}`);
+  check("…cannot end someone else's", theirs.status === 404 && !!get('SELECT 1 FROM api_tokens WHERE id = ?', someoneElse.id), theirs);
+  const byToken = await call('', 'GET', '/api/me/tokens', undefined, { authorization: `Bearer ${program.token}` });
+  const endByToken = await call('', 'DELETE', `/api/me/tokens/${made.body?.id}`, undefined, { authorization: `Bearer ${program.token}` });
+  check('…and a program with a token can neither read the list nor end one', byToken.status === 403 && endByToken.status === 403 && !!get('SELECT 1 FROM api_tokens WHERE id = ?', made.body?.id), { byToken, endByToken });
+  const ended = await call(sara, 'DELETE', `/api/me/tokens/${made.body?.id}`);
+  check(
+    'ending their own token: it then lets nothing in, and the record says so',
+    ended.status === 200 && !get('SELECT 1 FROM api_tokens WHERE id = ?', made.body?.id) && !tokenAuth(`Bearer ${made.body?.token}`, 'mcp') && count("SELECT COUNT(*) AS n FROM ledger WHERE action = 'integrations.token.revoked' AND subject = ?", made.body?.id) === 1,
+    ended,
+  );
+  run('DELETE FROM api_tokens WHERE id IN (?, ?)', someoneElse.id, program.id);
 }
 
 k.done('people-check');

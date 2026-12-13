@@ -270,6 +270,9 @@ for (const cls of ['confidential', 'secret'] as Cls[]) {
   const open = await until(() => sent.slice(before).find((s) => /open-words-71/.test(s.text || '')), 'the Internal answer').catch(() => null);
   check('an Internal answer reaches Telegram in full', !!open);
   const thread = phoneThreadId(ME)!;
+  // A person goes on in their own conversation only at classes their clearance covers, so for a Secret
+  // answer they are cleared to Secret (and back afterwards).
+  run("UPDATE users SET clearance = 'secret' WHERE id = ?", ME);
   A.raiseThreadClass(thread, 'secret');
   const before2 = sent.length;
   const editsBefore = edits.length;
@@ -280,6 +283,7 @@ for (const cls of ['confidential', 'secret'] as Cls[]) {
   check('a Secret answer reaches Telegram only as where it is; the words stay in the conversation', !!kept && !/KESTREL/.test(all2), all2);
   const job = get<{ final_text: string }>("SELECT final_text FROM jobs WHERE thread_id = ? ORDER BY created_at DESC LIMIT 1", thread);
   check('and the conversation in Sullam has the answer', /KESTREL-secret-answer/.test(job?.final_text || ''), job);
+  run("UPDATE users SET clearance = 'confidential' WHERE id = ?", ME);
 }
 
 // 7. Each send is written down with its class, and whether its words went or stayed; never the words.

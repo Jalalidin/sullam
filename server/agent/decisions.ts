@@ -2,7 +2,7 @@
 // clock that lets an unanswered request lapse.
 import { outsideInThread } from './outside.ts';
 import { getTool, type Place } from './tools.ts';
-import { can, principals, type User } from '../policy.ts';
+import { STOP_HOLDS, can, emergencyOn, principals, type User } from '../policy.ts';
 import { config } from '../config.ts';
 import { publish } from '../events.ts';
 import { notify } from '../notify.ts';
@@ -23,15 +23,28 @@ export function mayGrant(job: { id: string; thread_id?: string | null }, toolNam
   return kind === 'place' && getTool(toolName)?.afterOutside === 'place';
 }
 
-export function mayDecide(user: User, ap: S.ApprovalRow) {
-  return principals(user).includes(ap.assignee) || ap.assignee === user.id || can(user, 'admin');
+/**
+ * Whether this person is the one a card is assigned to: themselves, or a role or desk they are in. Only they
+ * answer it (#246). Being an administrator is not enough: what runs in someone's work, with their access, is
+ * approved by them or by whoever the work assigned. An administrator can still stop the work (stopJob).
+ */
+export function isAssignee(user: User, ap: Pick<S.ApprovalRow, 'assignee'>) {
+  return principals(user).includes(ap.assignee) || ap.assignee === user.id;
+}
+export const mayDecide = (user: User, ap: S.ApprovalRow) => isAssignee(user, ap);
+
+/** A card as someone it is not assigned to sees it in a list: that it waits, for whom and in which work, never what it would do. */
+export function waitingOnly<T extends S.ApprovalRow>(ap: T): T {
+  return { ...ap, args: null, preview: '', reason: '', reason_ar: null, draft: null, edited: null, note: null };
 }
 
 export function decideApproval(user: User, id: string, decision: 'approve' | 'reject' | 'takeover', note?: string, applySimilar = false, rawEdits?: unknown, always: boolean | 'place' = false) {
   const ap = S.getApproval(id);
   if (!ap) return { error: 'No such approval', status: 404 as const };
   if (ap.status !== 'pending') return { error: `This was already ${ap.status}.`, status: 409 as const };
-  if (!mayDecide(user, ap)) return { error: 'This approval is assigned to someone else.', status: 403 as const };
+  if (!mayDecide(user, ap)) return { error: 'This approval is assigned to someone else. Only they can answer it.', ar: 'هذه الموافقة مسندة إلى شخص آخر، ولا يجيب عنها غيره.', status: 403 as const };
+  // A card that was waiting when the emergency stop went on is held with everything else until it is released.
+  if (decision === 'approve' && emergencyOn()) return { error: STOP_HOLDS.en, ar: STOP_HOLDS.ar, status: 409 as const };
   // Edits only count on an approval, only on a letter the card showed, and only on the fields it let the person change.
   let edits: DraftEdits = {};
   if (decision === 'approve' && rawEdits != null && (typeof rawEdits !== 'object' || Object.keys(rawEdits as object).length)) {
@@ -49,6 +62,9 @@ export function decideApproval(user: User, id: string, decision: 'approve' | 're
     const row = S.decideApprovalRow(id, 'expired', null, 'The job is no longer running.');
     return { approval: row };
   }
+  // A step only the person may do (paying): an OK does not let Sullam do it (round 19).
+  const theirs = getTool(ap.tool)?.personDoes?.(ap.args) || null;
+  if (decision === 'approve' && theirs) return { error: `${theirs} Choose “I'll do it myself”, or decline.`, status: 409 as const };
   // "I'll do it myself" (stage 9A): only the person whose work it is, on a step that can be handed over now.
   if (decision === 'takeover' && (rt.job.user_id !== user.id || !getTool(ap.tool)?.takeOver?.can(ap.job_id))) return { error: 'This step cannot be handed to you here.', status: 400 as const };
   const row = S.decideApprovalRow(id, decision === 'approve' ? 'approved' : decision === 'takeover' ? 'taken' : 'rejected', user.id, note, applySimilar, edits);
@@ -66,7 +82,8 @@ export function decideApproval(user: User, id: string, decision: 'approve' | 're
   const tool = getTool(ap.tool);
   // No standing grant from a conversation that read outside text (mayGrant above).
   const own = decision === 'approve' && ap.assignee === `user:${user.id}` && rt.job.user_id === user.id;
-  if (always === true && own && mayGrant(rt.job, ap.tool, 'tool') && tool?.remember && !isAlwaysAllowed(user.id, ap.tool)) {
+  // Sending outside always asks, so nothing is kept for it, whatever the answer asked for.
+  if (always === true && own && mayGrant(rt.job, ap.tool, 'tool') && tool?.remember && rungOf(ap.tool) !== 'send_outside' && !isAlwaysAllowed(user.id, ap.tool)) {
     setAlwaysAllowed(user.id, alwaysKey(ap.tool), true);
     ledger({ actor: user.id, actorType: 'user', action: 'tool.always', subject: ap.tool, jobId: ap.job_id, summary: `${user.name} allowed Sullam to ${tool.title.en.toLowerCase() || ap.tool} without asking`, data: { tool: ap.tool, on: true } });
   }
@@ -99,11 +116,10 @@ export function answerQuestion(user: User, id: string, answer: string, applySimi
   if (!q) return { error: 'No such question', status: 404 as const };
   if (q.status !== 'pending' && q.status !== 'assumed') return { error: `This was already ${q.status}.`, status: 409 as const };
   const job = S.getJob(q.job_id);
-  if (!job || (job.user_id !== user.id && !can(user, 'admin'))) return { error: 'Only the person who started this work can answer.', status: 403 as const };
+  if (!job || job.user_id !== user.id) return { error: 'Only the person who started this work can answer.', ar: 'لا يجيب إلا من بدأ هذا العمل.', status: 403 as const };
   // Sullam went on with the recommended answer (harness.ts: askPerson); the person answers after all.
   // Their answer is kept, and whoever called tells the work when it differs (routes.ts).
   if (q.status === 'assumed') {
-    if (job.user_id !== user.id) return { error: 'Only the person who started this work can answer.', status: 403 as const };
     const row = S.answerQuestionRow(id, 'answered', answer, user.id);
     publish(`job:${q.job_id}`, 'question.answered', row);
     if (job.thread_id) publish(`thread:${job.thread_id}`, 'question.answered', row);

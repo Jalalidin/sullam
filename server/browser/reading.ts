@@ -21,6 +21,17 @@ export interface Item {
   frame?: string;
   /** That frame's site, when it is another site than the page's. */
   host?: string;
+  /**
+   * A control that sends a form, read from the page itself rather than its words: the form's method, the
+   * fields that say what sending it does (a card, a password, a one-time code, a file chosen to send), and the
+   * site it goes to when that is another one.
+   */
+  submits?: Submits;
+}
+export interface Submits {
+  method: 'get' | 'post' | 'dialog';
+  fields: ('card' | 'password' | 'code' | 'file')[];
+  to?: string;
 }
 
 export interface Snapshot {
@@ -116,6 +127,27 @@ export const readingJs = (start = 0, max = MAX_ITEMS, deep = false) => `(() => {
     if (tag === 'select') {
       it.options = Array.from(el.options).slice(0, 12).map((o) => clean(o.text).slice(0, 50));
       it.value = clean(el.options[el.selectedIndex] && el.options[el.selectedIndex].text);
+    }
+    // What pressing it sends, from the form itself: its method, the fields in it that pay, sign in, confirm or
+    // upload, and where it goes. Its words are judged separately.
+    const form = el.form || null;
+    if (form && ((tag === 'button' && (!type || type === 'submit')) || (tag === 'input' && (type === 'submit' || type === 'image')))) {
+      const fields = new Set();
+      for (const f of Array.from(form.elements)) {
+        const ft = (f.getAttribute('type') || '').toLowerCase();
+        const fa = (f.getAttribute('autocomplete') || '').toLowerCase();
+        const fl = [f.getAttribute('name'), f.id, f.getAttribute('placeholder'), f.getAttribute('aria-label'), f.labels && f.labels[0] && f.labels[0].innerText].join(' ');
+        if (/^cc-/.test(fa) || /card.?(number|no)|cc.?num|(^|[^a-z])(cvv|cvc|csc)([^a-z]|$)|expir/i.test(fl)) fields.add('card');
+        else if (ft === 'password' || /current-password|new-password/.test(fa)) fields.add('password');
+        else if (/one-time-code/.test(fa) || /(^|[^a-z])otp([^a-z]|$)|one.?time|verification.?code/i.test(fl)) fields.add('code');
+        if (ft === 'file' && f.files && f.files.length) fields.add('file');
+      }
+      const m = String(el.getAttribute('formmethod') || form.getAttribute('method') || 'get').toLowerCase();
+      it.submits = { method: m === 'post' ? 'post' : m === 'dialog' ? 'dialog' : 'get', fields: Array.from(fields) };
+      try {
+        const to = new URL(el.getAttribute('formaction') || form.getAttribute('action') || location.href, location.href);
+        if (to.host !== location.host) it.submits.to = to.host;
+      } catch (e) {}
     }
     items.push(it);
   }

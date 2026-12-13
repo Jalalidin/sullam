@@ -4,7 +4,7 @@ import type { Context, MiddlewareHandler } from 'hono';
 import { getCookie, setCookie, deleteCookie } from 'hono/cookie';
 import crypto from 'node:crypto';
 import { config, isLoopbackName, DATA_CLASSES, type DataClass } from './config.ts';
-import { all, get, run, now, uid, hydrate, J, getSetting, setSetting, registerMigration } from './db.ts';
+import { db, all, get, run, now, uid, hydrate, J, getSetting, setSetting, registerMigration } from './db.ts';
 import { can, type User } from './policy.ts';
 
 // door: how the request reached the desktop app's server (see server/phone/door.ts); unset on a team server.
@@ -52,6 +52,25 @@ export function getUserById(id: string): User | undefined {
 // administrator switched off (#414): they keep their roles and can be switched on again. Anything that lets a
 // person in, or acts for them, asks for the active person instead: a new way in cannot then forget to.
 registerMigration('236_user_disabled', 'ALTER TABLE users ADD COLUMN disabled_at TEXT; ALTER TABLE users ADD COLUMN disabled_by TEXT;');
+// A token may have an end: after it, it lets nothing in, and it is removed (#202). Tokens made before have none.
+registerMigration('320_api_token_expiry', 'ALTER TABLE api_tokens ADD COLUMN expires_at TEXT;');
+/** Whether a token row may still be used: it has no end, or its end has not come. */
+export const tokenLive = (t: { expires_at?: string | null }) => !t.expires_at || t.expires_at > now();
+/** When this server started: a temporary token made before it belongs to work that cannot still be running. */
+const STARTED_AT = now();
+
+/**
+ * What the database keeps of a session: a hash of the cookie's value, as for API tokens. The database, or a backup
+ * of it, holds nothing that works as a cookie. Everything on the server (the request's session, a live stream's,
+ * single sign-on's link) uses this key; only the cookie carries the value itself.
+ */
+export const sessionKey = (raw: string) => crypto.createHash('sha256').update(raw).digest('hex');
+// Sessions made before were hashed where they stand, so nobody is signed out by the change.
+db.function('sullam_session_key', { deterministic: true }, (raw) => sessionKey(String(raw)));
+registerMigration(
+  '319_sessions_hashed',
+  'UPDATE sessions SET id = sullam_session_key(id);',
+);
 
 /** False for a person who was removed or is switched off. */
 export const isActive = (row: { source?: string | null; disabled_at?: string | null } | null | undefined) => !!row && row.source !== 'removed' && !row.disabled_at;
@@ -127,6 +146,9 @@ export function upsertUser(u: Partial<User> & { id?: string; email?: string; nam
 
 // Said once per run: a Secure cookie set on a page that reached Sullam over plain http, from another computer.
 let warnedSecureOverHttp = false;
+/** Whether this request reached Sullam over https: straight, or through a proxy that says so in x-forwarded-proto. */
+const overHttps = (c: Context) => new URL(c.req.url).protocol === 'https:' || (c.req.header('x-forwarded-proto') || '').split(',')[0].trim().toLowerCase() === 'https';
+
 function warnSecureOverHttp(c: Context) {
   if (warnedSecureOverHttp) return;
   const url = new URL(c.req.url);
@@ -144,12 +166,13 @@ function warnSecureOverHttp(c: Context) {
 export function createSession(c: Context, userId: string, via = 'demo', deviceId?: string) {
   // Every way in checks first and says why in its own words; this is the last guard, for a way in that forgot.
   if (!getActiveUser(userId)) throw new Error('This account cannot sign in.');
-  const id = crypto.randomBytes(24).toString('base64url');
+  const raw = crypto.randomBytes(24).toString('base64url');
+  const id = sessionKey(raw);
   const phone = c.get('door') === 'phone';
   const seconds = phone ? PHONE_SESSION_HOURS * 3600 : 7 * 24 * 3600;
   if (HTTPS) hostSince();
   run('INSERT INTO sessions (id, user_id, created_at, expires_at, via, device_id) VALUES (?,?,?,?,?,?)', id, userId, now(), new Date(Date.now() + seconds * 1000).toISOString(), via, deviceId ?? null);
-  putSessionCookie(c, id, seconds, phone);
+  putSessionCookie(c, raw, seconds, phone);
   markSeen(userId);
   return id;
 }
@@ -158,8 +181,10 @@ function putSessionCookie(c: Context, id: string, seconds: number, phone: boolea
   // Secure whenever the page is served over https (the session cookie never travels in clear): always
   // on the phone door, and on an installation whose public address is https. The phone's is Strict as
   // well: its pages are public and every call is to this same site, so nothing is lost.
-  const secure = phone || HTTPS;
-  if (secure && !phone) warnSecureOverHttp(c);
+  // A request that arrived over https gets a Secure cookie too, whatever the public address says (#199). A proxy
+  // that claims https for a plain http browser only keeps that browser's own cookie from coming back.
+  const secure = phone || HTTPS || overHttps(c);
+  if (HTTPS && !phone) warnSecureOverHttp(c);
   setCookie(c, COOKIE, id, { httpOnly: true, sameSite: phone ? 'Strict' : 'Lax', path: '/', maxAge: seconds, secure });
 }
 
@@ -199,16 +224,67 @@ export function stillFor(sessionId: string | undefined, opened: Pick<User, 'id' 
   return !!u && u.clearance === opened.clearance && same(u.roles, opened.roles);
 }
 
-/** Removes expired sessions; run at start and every few hours so the table does not grow forever. */
+/** The person acting signed out, or lost access, while their request was arriving: answered 401. */
+export class ActorChanged extends Error {
+  readonly ar = 'تغيّرت صلاحياتكم أثناء وصول هذا الطلب. سجّلوا الدخول من جديد وتحقّقوا قبل أن تحاولوا مرة أخرى.';
+  constructor() {
+    super('Your access changed while this request was arriving. Sign in again and check before you try again.');
+  }
+}
+/** The body of a request took too long to arrive: answered 408. */
+export class BodyTooSlow extends Error {
+  readonly ar = 'استغرق وصول الطلب وقتًا طويلًا. حاولوا مرة أخرى.';
+  constructor() {
+    super('The request took too long to arrive. Try again.');
+  }
+}
+let bodyWaitMs = 10_000;
+/** For checks: how long freshBody waits for a body. */
+export const setBodyWaitForTests = (ms: number) => void (bodyWaitMs = ms);
+
+/** Throws ActorChanged when the person acting no longer has the session, roles and clearance the request began with. */
+export function mustStillAct(c: Context<AppEnv>) {
+  const me = c.get('user');
+  if (me && !stillFor(c.get('session'), me)) throw new ActorChanged();
+}
+
+/**
+ * A request's JSON body (an empty object when there is none), for a route that changes who may do what. A body
+ * can take long to arrive, so it is given at most ten seconds, and then the person acting is asked about again:
+ * a request that began before they were signed out, removed or given other roles or clearance does not then
+ * complete with what they had.
+ */
+export async function freshBody(c: Context<AppEnv>): Promise<any> {
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  const late = new Promise<never>((_, no) => (timer = setTimeout(() => no(new BodyTooSlow()), bodyWaitMs)));
+  try {
+    const body = await Promise.race([c.req.json().catch(() => ({})), late]);
+    mustStillAct(c);
+    return body;
+  } finally {
+    clearTimeout(timer);
+  }
+}
+/** The answer's status for the errors above. */
+export const actStatus = (e: unknown): 401 | 408 | null => (e instanceof ActorChanged ? 401 : e instanceof BodyTooSlow ? 408 : null);
+
+/**
+ * Removes expired sessions; run at start and every few hours so the table does not grow forever. Tokens past their
+ * end go too, and temporary ones (made for one piece of work, deleted when it ends) that were made before this
+ * server started: a stop or a crash in between left them behind.
+ */
 export function pruneSessions() {
+  run('DELETE FROM api_tokens WHERE expires_at IS NOT NULL AND expires_at <= ?', now());
+  run("DELETE FROM api_tokens WHERE name LIKE 'Temporary:%' AND created_at < ?", STARTED_AT);
   return run('DELETE FROM sessions WHERE expires_at < ?', now()).changes;
 }
 
 export function destroySession(c: Context) {
   // loadUser has read the session, under the old name too when it carried that over on this request.
-  const id = c.get('session') ?? getCookie(c, COOKIE);
+  const raw = getCookie(c, COOKIE);
+  const id = c.get('session') ?? (raw ? sessionKey(raw) : undefined);
   if (id) run('DELETE FROM sessions WHERE id = ?', id);
-  deleteCookie(c, COOKIE, { path: '/', secure: HTTPS });
+  deleteCookie(c, COOKIE, { path: '/', secure: HTTPS || overHttps(c) });
   if (COOKIE !== OLD_COOKIE) deleteCookie(c, OLD_COOKIE, { path: '/' });
 }
 
@@ -236,7 +312,7 @@ function userFromToken(header?: string | null): User | undefined {
   const token = header.slice(7).trim();
   const hash = crypto.createHash('sha256').update(token).digest('hex');
   const t = get<any>('SELECT * FROM api_tokens WHERE token_hash = ?', hash);
-  if (!t) return undefined;
+  if (!t || !tokenLive(t)) return undefined;
   // Only tokens granted the api (or *) scope may call the REST API; /mcp and /a2a check their own scopes.
   const scopes: string[] = JSON.parse(t.scopes_json || '[]');
   if (!scopes.includes('api') && !scopes.includes('*')) return undefined;
@@ -266,7 +342,7 @@ export const loadUser: MiddlewareHandler<AppEnv> = async (c, next) => {
   const door = c.get('door');
   let user: User | undefined;
   if (sid) {
-    const s = get<any>('SELECT * FROM sessions WHERE id = ?', sid);
+    const s = get<any>('SELECT * FROM sessions WHERE id = ?', sessionKey(sid));
     // A session stays on the door it was made at: a phone's is useless on this computer and the
     // other way round. Revoking a phone deletes its sessions, so the next request is already refused.
     const fits = door === 'phone' ? !!s?.device_id : door === 'local' ? !s?.device_id : true;
@@ -277,7 +353,7 @@ export const loadUser: MiddlewareHandler<AppEnv> = async (c, next) => {
         deleteCookie(c, OLD_COOKIE, { path: '/' });
       }
       user = getActiveUser(s.user_id);
-      c.set('session', sid);
+      c.set('session', s.id);
       if (s.device_id) c.set('device', s.device_id);
       if (user && !NOT_USE.has(c.req.path)) markSeen(user.id);
     }
@@ -299,7 +375,8 @@ const SAFE = /^(GET|HEAD|OPTIONS)$/;
 const STARTS_SESSION = /^\/api\/(auth\/(login|demo)|setup(\/sample)?)$/;
 // Bodies a page on another site can send without asking the browser first. Sullam's own pages send
 // JSON, files (multipart) or recordings (octet-stream), never these. The third such body, multipart, is
-// not refused: uploads need it, from Sullam's pages and from programs holding the cookie. So this rule adds
+// not refused here: uploads need it, from Sullam's pages and from programs holding the cookie (server/app.ts
+// takes it only on the routes that take files, and refuses it on every other one). So this rule adds
 // something only for a request that says nothing of where it came from (no Sec-Fetch-Site, no Origin);
 // every other request from another site is already refused by where it came from.
 const PLAIN_BODY = new Set(['text/plain', 'application/x-www-form-urlencoded']);
@@ -385,10 +462,11 @@ export function requirePerm(permission: string): MiddlewareHandler<AppEnv> {
   };
 }
 
-export function newApiToken(userId: string, name: string, scopes: string[] = ['mcp']) {
+export function newApiToken(userId: string, name: string, scopes: string[] = ['mcp'], o: { expiresInMs?: number } = {}) {
   const token = 'sk_sullam_' + crypto.randomBytes(24).toString('base64url');
   const hash = crypto.createHash('sha256').update(token).digest('hex');
   const id = uid('tok_');
-  run('INSERT INTO api_tokens (id, name, token_hash, user_id, scopes_json, created_at) VALUES (?,?,?,?,?,?)', id, name, hash, userId, J(scopes), now());
+  const expires = o.expiresInMs ? new Date(Date.now() + o.expiresInMs).toISOString() : null;
+  run('INSERT INTO api_tokens (id, name, token_hash, user_id, scopes_json, created_at, expires_at) VALUES (?,?,?,?,?,?,?)', id, name, hash, userId, J(scopes), now(), expires);
   return { id, token };
 }

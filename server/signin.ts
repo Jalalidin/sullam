@@ -6,10 +6,10 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { promisify } from 'node:util';
 import YAML from 'yaml';
-import type { Context, Hono } from 'hono';
+import type { Context, Hono, MiddlewareHandler } from 'hono';
 import { config, isLoopbackName, rootDir, DATA_CLASSES } from './config.ts';
 import { resetAll } from './lifecycle.ts';
-import { get, run, now, tx, registerMigration, getSetting, setSetting } from './db.ts';
+import { all, get, run, now, tx, registerMigration, getSetting, setSetting } from './db.ts';
 import { clientOf, createSession, endSessions, getActiveUser, getUserById, isActive, listPeople, upsertUser, requireUser, type AppEnv } from './auth.ts';
 import { record } from './ledger.ts';
 import { isService, type User } from './policy.ts';
@@ -22,7 +22,14 @@ registerMigration(
 );
 
 const scrypt = promisify(crypto.scrypt) as (pw: string, salt: Buffer, len: number, opts: crypto.ScryptOptions) => Promise<Buffer>;
-const COST = { N: 32768, r: 8, p: 1, maxmem: 96 * 1024 * 1024 };
+// OWASP's floor for scrypt is N=2^17, r=8, p=1, or a trade-off of equal strength such as N=2^15, r=8, p=3 (#198).
+// The second is used: each try holds the same 32 MiB as before, for three times the work, so tries sent together to the
+// sign-in page cannot take more memory than they did. A hash made with less work is made again at the next right password.
+const COST = { N: 32768, r: 8, p: 3, maxmem: 96 * 1024 * 1024 };
+const weaker = (stored: string) => {
+  const [, n, r, p] = stored.split('$').map(Number);
+  return !(n * r * p >= COST.N * COST.r * COST.p);
+};
 const LOOPBACK = ['127.0.0.1', 'localhost', '::1'].includes(config.server.host);
 
 // ---- whether only this computer can reach Sullam ----------------------------------------------
@@ -63,18 +70,101 @@ async function checkPassword(pw: string, stored: string | undefined) {
 export const hasPassword = (userId: string) => !!get('SELECT 1 FROM user_secrets WHERE user_id = ?', userId);
 export const mustChangePassword = (userId: string) => !!get<any>('SELECT must_change FROM user_secrets WHERE user_id = ?', userId)?.must_change;
 
-/** Plain-language reason a password is not acceptable, or null when it is fine. */
-export function passwordProblem(pw: any, u?: { email?: string; name?: string }): string | null {
-  if (typeof pw !== 'string' || pw.length < 10) return 'Use at least 10 characters.';
-  if (pw.length > 200) return 'Use 200 characters or fewer.';
-  if (/^(.)\1+$/.test(pw) || /^(0123456789|1234567890|password.*|qwertyuiop)$/i.test(pw)) return 'That password is too easy to guess.';
-  const low = pw.toLowerCase();
-  if (u?.email && low === u.email.toLowerCase()) return 'Your password cannot be your email.';
+// A temporary password (one an administrator set, or the command line printed) is for choosing a new one. Until
+// then, a session made with it may read who it is, choose the new password and sign out; nothing else (#197).
+// A program's token is not made with that password, so it is not held here.
+const BEFORE_NEW_PASSWORD = new Set(['GET /api/me', 'POST /api/me/password', 'POST /api/auth/logout']);
+export const newPasswordFirst: MiddlewareHandler<AppEnv> = async (c, next) => {
+  const u = c.get('user');
+  if (!u || !c.get('session') || BEFORE_NEW_PASSWORD.has(`${c.req.method} ${c.req.path}`) || !mustChangePassword(u.id)) return next();
+  return c.json(
+    {
+      error: 'Choose a new password first. You signed in with a temporary one.',
+      error_ar: 'اختاروا كلمة مرور جديدة أولًا، فقد دخلتم بكلمة مرور مؤقتة.',
+      mustChangePassword: true,
+    },
+    403,
+  );
+};
+
+// ---- what a password may be (#451) -------------------------------------------------------------------------
+// No rules about kinds of characters (NIST SP 800-63B): a password is refused when what a guess tries first makes up
+// nearly all of it. Those are words people pick most, runs along the keyboard or the alphabet, a character or a chunk
+// said again, years, and the person's and the organisation's own names. Whatever is left must be at least
+// LEFT_AT_LEAST characters. A long list of breached passwords is not shipped with Sullam.
+const COMMON = [
+  'password', 'passw0rd', 'p@ssw0rd', 'p@ssword', 'qwerty', 'azerty', 'admin', 'administrator', 'welcome', 'letmein', 'iloveyou',
+  'monkey', 'dragon', 'football', 'baseball', 'soccer', 'sunshine', 'princess', 'superman', 'batman', 'starwars', 'whatever',
+  'shadow', 'master', 'trustno1', 'changeme', 'secret', 'default', 'login', 'guest', 'hello', 'freedom', 'summer', 'winter',
+  'spring', 'autumn', 'test', 'user', 'office', 'company', 'sullam', 'كلمةالمرور', 'كلمة المرور',
+];
+const ROWS = ['1234567890', 'qwertyuiop', 'asdfghjkl', 'zxcvbnm', 'abcdefghijklmnopqrstuvwxyz', '1qaz2wsx3edc4rfv5tgb', 'qazwsxedcrfvtgbyhnujmikolp'];
+const RUNS = ROWS.flatMap((r) => [r, [...r].reverse().join('')]);
+const LEFT_AT_LEAST = 4;
+const lower = (s: string) => s.normalize('NFKC').toLowerCase();
+
+/** What is left of a password once the given words, and what a guess tries first, are taken out. */
+function leftOf(pw: string, words: string[]): string {
+  let s = lower(pw);
+  for (const w of [...new Set(words.map(lower))].filter((w) => w.trim().length > 3).sort((a, b) => b.length - a.length)) s = s.split(w).join(' ');
+  // A run of three or more along a keyboard row or the alphabet, either way.
+  let out = '';
+  for (let i = 0; i < s.length; ) {
+    let run = 0;
+    for (const r of RUNS) {
+      const at = r.indexOf(s[i]);
+      if (at < 0) continue;
+      let n = 0;
+      while (i + n < s.length && r[at + n] === s[i + n]) n++;
+      run = Math.max(run, n);
+    }
+    if (run >= 3) {
+      out += ' ';
+      i += run;
+    } else out += s[i++];
+  }
+  return out
+    .replace(/(19|20)\d\d/g, ' ')
+    .replace(/(.)\1{2,}/g, ' ')
+    .replace(/(.{2,}?)\1+/g, '$1')
+    .replace(/\s+/g, '');
+}
+
+/** The person's and the organisation's own words: their name, their email and its parts, the organisation's name. */
+function ownWords(u?: { email?: string; name?: string; name_ar?: string }, org: string[] = []): string[] {
+  const brand = getSetting<{ orgName?: string; orgName_ar?: string }>('branding', {}) || {};
+  const names = [u?.name, u?.name_ar, ...org, brand.orgName, brand.orgName_ar].filter((x): x is string => !!x);
+  const email = lower(u?.email || '');
+  const [local = '', domain = ''] = email.split('@');
+  return [...names, ...names.flatMap((n) => n.split(/[\s\p{P}]+/u)), names.map((n) => n.replace(/\s+/g, '')).join(' '), email, local, ...local.split(/[._+-]+/), domain.split('.')[0] || ''];
+}
+
+/** Plain-language reason a password is not acceptable, in English and Arabic, or null when it is fine. */
+export function passwordProblem(pw: any, u?: { email?: string; name?: string; name_ar?: string }, org: string[] = []): { en: string; ar: string } | null {
+  if (typeof pw !== 'string' || pw.length < 10) return { en: 'Use at least 10 characters.', ar: 'استخدموا 10 أحرف على الأقل.' };
+  if (pw.length > 200) return { en: 'Use 200 characters or fewer.', ar: 'استخدموا 200 حرف أو أقل.' };
+  const email = lower(u?.email || '');
+  if (email && lower(pw).includes(email)) return { en: 'Your password cannot contain your email.', ar: 'لا يمكن أن تتضمن كلمة المرور بريدكم الإلكتروني.' };
+  if (leftOf(pw, COMMON).length < LEFT_AT_LEAST)
+    return {
+      en: 'That password is too easy to guess: it is mostly common words, keyboard runs, repeats or a year. A few unrelated words make a good one.',
+      ar: 'كلمة المرور هذه سهلة التخمين: معظمها كلمات شائعة أو تسلسل من لوحة المفاتيح أو تكرار أو سنة. بضع كلمات لا رابط بينها تصنع كلمة مرور جيدة.',
+    };
+  if (leftOf(pw, [...COMMON, ...ownWords(u, org)]).length < LEFT_AT_LEAST)
+    return {
+      en: "That password is mostly your name, your email or the organisation's name, which are tried first. Choose one without them.",
+      ar: 'كلمة المرور هذه معظمها اسمكم أو بريدكم أو اسم المؤسسة، وهي أول ما يُجرَّب. اختاروا كلمة مرور لا تتضمنها.',
+    };
   return null;
 }
 
-export async function setPassword(userId: string, pw: string, by: string, mustChange = false) {
+/**
+ * Sets a person's password. Hashing takes a moment; `before`, when given, is asked right before the write and
+ * may throw, so a check made before the wait is made again after it and nothing is written when it fails.
+ */
+export async function setPassword(userId: string, pw: string, by: string, mustChange = false, before?: () => void) {
   const hash = await hashPassword(pw);
+  before?.();
   run(
     'INSERT INTO user_secrets (user_id, password_hash, set_at, set_by, must_change) VALUES (?,?,?,?,?) ON CONFLICT(user_id) DO UPDATE SET password_hash = excluded.password_hash, set_at = excluded.set_at, set_by = excluded.set_by, must_change = excluded.must_change',
     userId,
@@ -322,12 +412,12 @@ const EMAIL = /^[^\s@]+@[^\s@]+\.[^\s@]+$/;
 export function signInInfo(u?: User) {
   const w = signInWays();
   return {
-    signIn: { personas: w.personas || (config.desktop && openAccounts().length > 0), password: w.password },
+    signIn: { personas: w.personas || (config.desktop && openAccounts().length > 0), password: w.password, sso: !!getSetting<{ enabled?: boolean }>('sso_public', {})?.enabled },
     demo: w.demo,
     desktop: config.desktop,
     setupNeeded: !u && setupNeeded(),
     setupCode: !u && setupNeeded() && setupCodeRequired(),
-    ...(u ? { hasPassword: hasPassword(u.id), mustChangePassword: mustChangePassword(u.id) } : {}),
+    ...(u ? { hasPassword: hasPassword(u.id), mustChangePassword: mustChangePassword(u.id), ssoLinked: !!get<any>('SELECT external_id FROM users WHERE id = ?', u.id)?.external_id } : {}),
   };
 }
 
@@ -365,6 +455,9 @@ export function registerSignIn(api: Hono<AppEnv>) {
     slot.done(true);
     // Said only after the right password, so it tells nobody else whether the account exists (#414).
     if (!getActiveUser(u.id)) return c.json({ error: 'This account is switched off. Ask your administrator.', error_ar: 'هذا الحساب موقوف. تواصلوا مع المسؤول.' }, 403);
+    // Made with less work than today's: made again now, while the password is at hand. Nothing else about it changes
+    // (when it was set, whether it must be changed), and a password changed meanwhile is left alone.
+    if (weaker(row.password_hash)) run('UPDATE user_secrets SET password_hash = ? WHERE user_id = ? AND password_hash = ?', await hashPassword(password), u.id, row.password_hash);
     createSession(c, u.id, 'password');
     record({ actor: u.id, actorType: 'user', action: 'session.started', subject: u.id, summary: `${u.name} signed in.` });
     return c.json({ user: u, mustChangePassword: mustChangePassword(u.id) });
@@ -385,12 +478,36 @@ export function registerSignIn(api: Hono<AppEnv>) {
       if (b.current === b.next) return c.json({ error: 'Choose a password you have not used here.' }, 400);
     }
     const bad = passwordProblem(b.next, u);
-    if (bad) return c.json({ error: bad }, 400);
+    if (bad) return c.json({ error: bad.en, error_ar: bad.ar }, 400);
     await setPassword(u.id, b.next, u.id);
     // Everywhere else this person is signed in is signed out, and what rides on those sessions ends with them.
     endSessions(u.id, c.get('session') || '');
     record({ actor: u.id, actorType: 'user', action: 'identity.password.changed', subject: u.id, summary: `${u.name} ${had ? 'changed' : 'set'} their password.` });
     return c.json({ ok: true });
+  });
+
+  // The tokens that act as this person: they see each one and may end it (#202). Only from Sullam itself, not
+  // with a token: one program has no need to read or end another's.
+  const ownTokens = (userId: string) =>
+    all<any>('SELECT id, name, scopes_json, created_at, last_used, expires_at FROM api_tokens WHERE user_id = ? AND (expires_at IS NULL OR expires_at > ?) ORDER BY created_at DESC', userId, now()).map((t) => ({
+      id: t.id,
+      name: t.name,
+      scopes: JSON.parse(t.scopes_json || '[]') as string[],
+      createdAt: t.created_at,
+      lastUsed: t.last_used || null,
+      expiresAt: t.expires_at || null,
+    }));
+  const inSullam = (c: Context<AppEnv>) => (c.get('session') ? null : c.json({ error: 'Open this in Sullam itself.', error_ar: 'افتحوا هذا في سُلّم نفسه.' }, 403));
+  api.get('/me/tokens', requireUser, (c) => inSullam(c) || c.json({ tokens: ownTokens(c.get('user').id) }));
+  api.delete('/me/tokens/:id', requireUser, (c) => {
+    const refused = inSullam(c);
+    if (refused) return refused;
+    const u = c.get('user');
+    const t = get<any>('SELECT id, name FROM api_tokens WHERE id = ? AND user_id = ?', c.req.param('id'), u.id);
+    if (!t) return c.json({ error: 'You have no such token.', error_ar: 'لا يوجد رمز كهذا باسمكم.' }, 404);
+    run('DELETE FROM api_tokens WHERE id = ?', t.id);
+    record({ actor: u.id, actorType: 'user', action: 'integrations.token.revoked', subject: t.id, summary: `${u.name} ended the API token "${t.name}" that acted as them.` });
+    return c.json({ ok: true, tokens: ownTokens(u.id) });
   });
 
   api.get('/setup', async (c) =>
@@ -424,8 +541,8 @@ export function registerSignIn(api: Hono<AppEnv>) {
     if (email ? !EMAIL.test(email) : !emailOptional) return c.json({ error: 'Enter a valid email.' }, 400);
     if (!org) return c.json({ error: 'Enter the name of your organisation.' }, 400);
     if (password || !config.desktop) {
-      const bad = passwordProblem(password, { email });
-      if (bad) return c.json({ error: bad }, 400);
+      const bad = passwordProblem(password, { email, name }, [org, org_ar]);
+      if (bad) return c.json({ error: bad.en, error_ar: bad.ar }, 400);
     }
     const hash = password ? await hashPassword(password) : null;
     let user: User;

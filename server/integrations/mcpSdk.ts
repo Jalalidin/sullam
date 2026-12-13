@@ -14,7 +14,7 @@ import { APP_VERSION } from '../config.ts';
 import type { ToolContext } from '../agent/tools.ts';
 import { approveInTool, askInTool, toolProgress } from '../agent/harness.ts';
 import { FriendlyError, describeError } from '../providers/http.ts';
-import { assertEgress } from './egress.ts';
+import { EgressError, assertEgress } from './egress.ts';
 import { StdioConn } from './stdio.ts';
 import { SullamOAuth, pendingSignIn } from './mcpAuth.ts';
 import { serverEnv, serverToken, type McpServer, type RemoteTool } from './store.ts';
@@ -43,7 +43,134 @@ export interface Live {
 const lives = new Map<string, Live>();
 export const sdkLive = (id: string) => lives.get(id);
 
-/** fetch that checks the network rule on every request and every redirect it follows. */
+// ---- how much of a reply Sullam reads -------------------------------------------------------------
+
+/** The most Sullam reads of one message from an outside server: as from a connector on this computer (stdio.ts). */
+export const MAX_REPLY_BYTES = 8 * 1024 * 1024;
+const TOO_LARGE = 'reply_too_large';
+/** Sullam's own words for a reply it stopped reading. */
+export const tooLargeText = (label: string) => `${label} sent a reply larger than ${MAX_REPLY_BYTES / 1024 / 1024} MB, so Sullam stopped reading it and used none of it.`;
+/** A reply Sullam stopped reading where no request waits for an answer (sign-in traffic, a notification). */
+export class ReplyTooLarge extends FriendlyError {}
+/** Whether an error is the answer Sullam put in place of a reply it stopped reading (capReply), or says so. */
+export const isTooLarge = (e: any) => e instanceof ReplyTooLarge || e?.cause instanceof ReplyTooLarge || e?.data?.sullam === TOO_LARGE;
+
+/** The id of the request a JSON-RPC body carries, if it carries one. */
+function requestId(body: unknown): string | number | null {
+  if (typeof body !== 'string') return null;
+  try {
+    const m = JSON.parse(body);
+    const one = Array.isArray(m) ? m.find((x) => x && typeof x === 'object' && 'method' in x && x.id != null) : m;
+    return one && typeof one === 'object' && 'method' in one && one.id != null ? one.id : null;
+  } catch {
+    return null;
+  }
+}
+const tooLargeAnswer = (id: string | number) => JSON.stringify({ jsonrpc: '2.0', id, error: { code: -32603, message: 'The reply was too large to read.', data: { sullam: TOO_LARGE, limit: MAX_REPLY_BYTES } } });
+
+/** The same answer with another body (the address it came from kept). */
+function withBody(res: Response, body: BodyInit, swap?: string) {
+  const headers = new Headers(res.headers);
+  headers.delete('content-length');
+  headers.delete('content-encoding');
+  if (swap) headers.set('content-type', swap);
+  const out = new Response(body, { status: swap ? 200 : res.status, statusText: swap ? 'OK' : res.statusText, headers });
+  Object.defineProperty(out, 'url', { value: res.url });
+  return out;
+}
+
+/**
+ * A reply read only as far as MAX_REPLY_BYTES a message (#433). A plain reply over the limit is not read further:
+ * a request gets an error answer that says so in its place (isTooLarge), and anything else fails. A stream of
+ * events (SSE) is passed on one whole event at a time: an event over the limit is dropped unread, and a request
+ * waiting on that stream gets the same error answer, so it neither waits for its time limit nor reconnects.
+ */
+export async function capReply(res: Response, requestBody: unknown): Promise<Response> {
+  if (!res.body || [101, 204, 205, 304].includes(res.status)) return res;
+  const id = requestId(requestBody);
+  const src = res.body.getReader();
+  if ((res.headers.get('content-type') || '').split(';')[0].trim().toLowerCase() !== 'text/event-stream') {
+    const parts: Uint8Array[] = [];
+    let size = 0;
+    for (;;) {
+      const { done, value } = await src.read();
+      if (done) break;
+      size += value.byteLength;
+      if (size > MAX_REPLY_BYTES) {
+        await src.cancel().catch(() => {});
+        if (id == null) throw new ReplyTooLarge(`A reply was larger than ${MAX_REPLY_BYTES / 1024 / 1024} MB, so Sullam stopped reading it.`);
+        return withBody(res, tooLargeAnswer(id), 'application/json');
+      }
+      parts.push(value);
+    }
+    return withBody(res, Buffer.concat(parts));
+  }
+  let held: Uint8Array[] = [];
+  let heldLen = 0;
+  let skipping = false;
+  let blank = false; // the last line ended and nothing followed it yet
+  let prev = 0;
+  let ended = false;
+  const stream = new ReadableStream<Uint8Array>({
+    async pull(ctl) {
+      while (!ended) {
+        const { done, value } = await src.read();
+        if (done) {
+          if (!skipping && heldLen) ctl.enqueue(Buffer.concat(held));
+          ended = true;
+          return ctl.close();
+        }
+        const out: Uint8Array[] = [];
+        let start = 0;
+        for (let i = 0; i < value.length; i++) {
+          const b = value[i];
+          const lineEnd = b === 13 || (b === 10 && prev !== 13);
+          prev = b;
+          if (b !== 10 && b !== 13) blank = false;
+          else if (lineEnd && !blank) blank = true;
+          else if (lineEnd) {
+            // An empty line: the event ends here.
+            if (!skipping) out.push(...held, value.subarray(start, i + 1));
+            held = [];
+            heldLen = 0;
+            skipping = false;
+            blank = false;
+            start = i + 1;
+          }
+        }
+        const rest = value.subarray(start);
+        if (!skipping && rest.length) {
+          held.push(rest);
+          heldLen += rest.length;
+          if (heldLen > MAX_REPLY_BYTES) {
+            held = [];
+            heldLen = 0;
+            skipping = true;
+            if (id != null) {
+              for (const o of out) ctl.enqueue(o);
+              ctl.enqueue(new TextEncoder().encode(`\nevent: message\ndata: ${tooLargeAnswer(id)}\n\n`));
+              ended = true;
+              ctl.close();
+              await src.cancel().catch(() => {});
+              return;
+            }
+          }
+        }
+        if (out.length) {
+          for (const o of out) ctl.enqueue(o);
+          return;
+        }
+      }
+    },
+    cancel(reason) {
+      ended = true;
+      return src.cancel(reason);
+    },
+  });
+  return withBody(res, stream);
+}
+
+/** fetch that checks the network rule on every request and every redirect it follows, and reads at most MAX_REPLY_BYTES a message. */
 export const guardedFetch: FetchLike = async (url, init) => {
   let target = url instanceof URL ? url.href : String(url);
   let opts: RequestInit = { ...(init || {}), redirect: 'manual' };
@@ -51,7 +178,7 @@ export const guardedFetch: FetchLike = async (url, init) => {
     assertEgress(target);
     const res = await fetch(target, opts);
     const loc = res.headers.get('location');
-    if (res.status < 300 || res.status >= 400 || !loc || hop >= 3) return res;
+    if (res.status < 300 || res.status >= 400 || !loc || hop >= 3) return capReply(res, opts.body);
     await res.body?.cancel().catch(() => {});
     target = new URL(loc, target).href;
     if (res.status !== 307 && res.status !== 308) opts = { ...opts, method: 'GET', body: undefined };
@@ -76,7 +203,19 @@ class PipeTransport implements Transport {
 const said = (conn: StdioConn | null) => (conn?.stderr || '').trim().split('\n').slice(-3).join(' ').replace(/\s+/g, ' ').slice(-300);
 
 /** A plain sentence for what went wrong, naming what a local program printed when it ended. */
+/** An error whose words came from the server: its JSON-RPC error, its HTTP answer, what its program printed. */
+export class ServerSaid extends FriendlyError {}
+
+/** Nothing came back from the server: it could not be reached, or the address was refused before anything went. */
+const NOTHING_CAME = /fetch failed|ECONNREFUSED|ECONNRESET|ENOTFOUND|EAI_AGAIN|EHOSTUNREACH|ENETUNREACH|ETIMEDOUT|EGRESS_BLOCKED|socket hang up|other side closed|certificate|Connection closed|Not connected/i;
+function cameFromServer(e: unknown): boolean {
+  for (let c: any = e, i = 0; c && i < 5; c = c.cause, i++) if (c instanceof EgressError || NOTHING_CAME.test(`${c?.message || ''} ${c?.code || ''}`)) return false;
+  return true;
+}
+
 function explain(e: unknown, server: McpServer, conn: StdioConn | null, waitedMs?: number): FriendlyError {
+  // Sullam's own words, whatever the error carried.
+  if (isTooLarge(e)) return new FriendlyError(tooLargeText(server.name));
   if (e instanceof FriendlyError) return e;
   if (conn?.closed && conn.reason) return new FriendlyError(conn.reason);
   const msg = (e as Error)?.message || String(e);
@@ -85,7 +224,8 @@ function explain(e: unknown, server: McpServer, conn: StdioConn | null, waitedMs
   const m = /^(?:MCP error|Error)?\s*(-?\d+)?:?\s*(.*)$/s.exec(msg);
   const text = describeError(e, server.name);
   const tail = conn ? said(conn) : '';
-  return new FriendlyError(`${text.startsWith(server.name) ? text : `${server.name}: ${m?.[2] || text}`}${tail && !text.includes(tail) ? ` It said: ${tail}` : ''}`);
+  const out = `${text.startsWith(server.name) ? text : `${server.name}: ${m?.[2] || text}`}${tail && !text.includes(tail) ? ` It said: ${tail}` : ''}`;
+  return tail || cameFromServer(e) ? new ServerSaid(out) : new FriendlyError(out);
 }
 
 const authFailed = (e: any) => e instanceof UnauthorizedError || e?.name === 'UnauthorizedError' || e?.status === 401 || e?.code === 401 || /\b401\b|unauthori[sz]ed/i.test(e?.message || '');

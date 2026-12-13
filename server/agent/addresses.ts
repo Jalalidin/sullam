@@ -16,6 +16,16 @@ CREATE INDEX known_addresses_thread ON known_addresses(thread_id, url);`,
 const URL_RE = /\bhttps?:\/\/[^\s"'<>()[\]{}`]+/gi;
 
 /** One form for an address: lower-case scheme and host, no "www.", no fragment, no trailing slash or punctuation. */
+/**
+ * The mail address in a sender or recipient written as "Name <address>": the last part in angle brackets,
+ * since a display name may itself hold an address in brackets ("CFO <a@b>" <c@d> is from c@d), as Mail on
+ * the Mac and the mail reader write it. Lower case; the whole text when there are no brackets.
+ */
+export function mailAddress(from: string): string {
+  const all = [...String(from || '').matchAll(/<([^<>]+)>/g)];
+  return (all.length ? all[all.length - 1][1] : String(from || '')).trim().toLowerCase();
+}
+
 export function addressKey(raw: string): string | null {
   const s = String(raw || '')
     .trim()
@@ -90,7 +100,12 @@ function jobLine(jobId: string) {
   return ids;
 }
 
-/** What the person wrote in this conversation, without the context Sullam adds to a request. */
+/**
+ * What the person wrote in this conversation, without the context Sullam adds to a request. Never what a
+ * routine, an agent or another program sent in their place (meta.from), as the second check reads it
+ * (reviewer.ts personWords). For an agent's own work, only the goal's words: its request also carries what
+ * a watch found (a mail, a page), and an address named there is not one the person asked for (round 19).
+ */
 function personWrote(threadId: string | null | undefined, jobId: string | null | undefined) {
   const texts: string[] = [];
   if (threadId) {
@@ -99,9 +114,15 @@ function personWrote(threadId: string | null | undefined, jobId: string | null |
     // Nor was a request that came with outside text in it (a task an outside agent handed in, work handed over
     // from a conversation that read outside text, what a watch found, a workflow's record): its addresses are not theirs.
     // Nor is a request heard in a meeting: anyone in the room, or on the call, may have said it.
-    for (const r of all<{ content: string | null }>(`SELECT content FROM messages m WHERE role = 'user' AND thread_id IN (${ids.map(() => '?').join(',')}) AND (meta_json IS NULL OR (json_extract(meta_json, '$.imported') IS NULL AND json_extract(meta_json, '$.heard') IS NULL)) AND NOT EXISTS (SELECT 1 FROM outside_marks o WHERE o.job_id = m.job_id AND o.request = 1)`, ...ids)) texts.push(r.content || '');
+    for (const r of all<{ content: string | null }>(`SELECT content FROM messages m WHERE role = 'user' AND thread_id IN (${ids.map(() => '?').join(',')}) AND (meta_json IS NULL OR (json_extract(meta_json, '$.imported') IS NULL AND json_extract(meta_json, '$.heard') IS NULL AND json_extract(meta_json, '$.from') IS NULL)) AND NOT EXISTS (SELECT 1 FROM outside_marks o WHERE o.job_id = m.job_id AND o.request = 1)`, ...ids)) texts.push(r.content || '');
   }
-  for (const id of jobId ? jobLine(jobId) : []) if (!requestFromOutside(id) && !(S.getJob(id) as any)?.mandate?.heard) texts.push(String((S.getJob(id) as any)?.prompt || ''));
+  for (const id of jobId ? jobLine(jobId) : []) {
+    const j = S.getJob(id) as any;
+    if (!j || j.origin === 'helper' || j.mandate?.heard) continue;
+    // An agent's own work: only the goal's words, which the person wrote; never what its watch found (round 19).
+    if (j.origin === 'agent') texts.push(String(j.mandate?.goal || ''));
+    else if (!requestFromOutside(id)) texts.push(String(j.prompt || ''));
+  }
   return texts.map((t) => t.split('<request-context>')[0]).join('\n');
 }
 
@@ -123,8 +144,12 @@ export function personSaid(threadId: string | null | undefined, jobId: string | 
   return false;
 }
 
-/** Whether this address came from the person or from what a tool showed in this conversation. */
-export function knownAddress(threadId: string | null | undefined, jobId: string | null | undefined, url: string) {
+/**
+ * Whether this address came from the person or from what a tool showed in this conversation. wholeSite: a site
+ * the person wrote by name covers every page on it; only for a conversation that has read no outside text
+ * (mac_open), where nothing read could ride along.
+ */
+export function knownAddress(threadId: string | null | undefined, jobId: string | null | undefined, url: string, o: { wholeSite?: boolean } = {}) {
   const web = addressKey(url);
   const k = web ?? uriKey(url);
   if (!k) return false;
@@ -142,8 +167,13 @@ export function knownAddress(threadId: string | null | undefined, jobId: string 
   if (!web) return false;
   const host = hostKey(url);
   if (!host) return false;
+  // A site written by name ("open apple.com", "github.com/acme/handbook") covers what was written and no more:
+  // its front page, or the path written after it. A path or a query Sullam added could carry what was read to
+  // whoever controls that page.
   const esc = host.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
-  return new RegExp(`(^|[^a-z0-9.-])(www\\.)?${esc}([^a-z0-9-]|$)`).test(wrote);
+  const named = new RegExp(`(?:^|[^a-z0-9.-])(?:www\\.)?${esc}((?::\\d+)?(?:[/?#][^\\s"'<>()[\\]{}\`]*)?)(?=[^a-z0-9-]|$)`, 'gi');
+  for (const m of said.matchAll(named)) if (o.wholeSite || addressKey(`https://${host}${m[1]}`) === web) return true;
+  return false;
 }
 
 /**

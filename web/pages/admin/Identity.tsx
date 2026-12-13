@@ -40,6 +40,7 @@ interface OidcConfig {
   defaultClearance: DataClass;
   autoCreate: boolean;
   syncRoles: boolean;
+  trustEmail: boolean;
   domains: string;
   discovery?: Discovery | null;
 }
@@ -293,6 +294,18 @@ export function Identity() {
             <div className="grow">
               <b>{t('Update roles from groups at every sign-in', 'تحديث الأدوار من المجموعات عند كل دخول')}</b>
               <div className="small muted">{t('Applies to people created by single sign-on. Changes made here by hand are replaced.', 'ينطبق على الأشخاص المُنشئين عبر الدخول الموحّد، وتُستبدل التغييرات اليدوية.')}</div>
+            </div>
+          </div>
+          <div className="admin-switch-row">
+            <Switch on={!!form.trustEmail} onChange={(on) => set({ trustEmail: on })} label={t('Trust the provider’s email', 'الوثوق ببريد المزوّد')} />
+            <div className="grow">
+              <b>{t('Match existing people by email even when the provider does not say it checked it', 'مطابقة الأشخاص الموجودين بالبريد حتى إن لم يذكر المزوّد أنه تحقّق منه')}</b>
+              <div className="small muted">
+                {t(
+                  'Off: a first sign-in joins an existing account only when the provider says the email is verified. Either way, an account with a password or administrator rights is linked only by its owner, from Settings → General.',
+                  'عند الإيقاف: لا يُربط أول دخول بحساب موجود إلا إذا ذكر المزوّد أن البريد مُتحقَّق منه. وفي كل الأحوال، لا يربط الحساب الذي له كلمة مرور أو صلاحيات إدارية إلا صاحبه، من الإعدادات ← عام.',
+                )}
+              </div>
             </div>
           </div>
           <div className="admin-form pt-12">

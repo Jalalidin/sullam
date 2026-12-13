@@ -4,10 +4,11 @@
 import { useState } from 'react';
 import { api, useApi } from '../../lib/api.ts';
 import { useI18n } from '../../lib/i18n.tsx';
-import { Field, Icon, Modal, confirmDialog, toast, toastError } from '../../ui/index.tsx';
+import { Field, Icon, Modal, toast, toastError } from '../../ui/index.tsx';
 import { readPic, writePic } from '../../ui/agent-pic.tsx';
 import { PicPicker } from '../../shell/Agents.tsx';
 import { aliasName, type AliasOpt } from '../../agent/composer-menus.tsx';
+import { archiveAssistant } from './archive.tsx';
 
 export interface AgentInfo {
   id: string;
@@ -75,10 +76,9 @@ export function AgentForm({ agent, onClose, onSaved }: { agent?: AgentInfo; onCl
   };
   const archive = async () => {
     if (!agent) return;
-    const ok = await confirmDialog({ title: t('Archive this assistant?', 'أرشفة هذا المساعد؟'), body: t('It stops working. Its goals move to Sullam; its journal and past work stay.', 'يتوقف عن العمل، وتنتقل أهدافه إلى سُلّم، ويبقى سجله وعمله السابق.'), confirm: t('Archive', 'أرشفة') });
-    if (!ok) return;
     try {
-      await api(`resident/agents/${agent.id}/archive`, { body: {} });
+      // Its goals pause and keep its tools, unless the person keeps them running as Sullam.
+      if (!(await archiveAssistant(agent, t))) return;
       onSaved();
       onClose();
     } catch (e) {

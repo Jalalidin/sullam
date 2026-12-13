@@ -14,11 +14,14 @@ export const db = new DatabaseSync(path.join(config.dataDir, 'sullam.db'));
 // a working job writes a row per step. The cache and temp settings keep lists and sorts in memory.
 db.exec('PRAGMA journal_mode = WAL; PRAGMA synchronous = NORMAL; PRAGMA foreign_keys = ON; PRAGMA busy_timeout = 5000; PRAGMA cache_size = -16000; PRAGMA temp_store = MEMORY;');
 
-type Migration = { id: string; sql: string };
+type Migration = { id: string; sql: string | (() => void) };
 const migrations: Migration[] = [];
 
-/** Each feature area registers its own tables. Ids must be unique and stable. */
-export function registerMigration(id: string, sql: string) {
+/**
+ * Each feature area registers its own tables. Ids must be unique and stable. A function changes stored data
+ * that SQL alone cannot (sealing a value); it runs once, in the same transaction, like SQL.
+ */
+export function registerMigration(id: string, sql: string | (() => void)) {
   migrations.push({ id, sql });
 }
 
@@ -36,7 +39,8 @@ export function migrate() {
     if (done.has(m.id)) continue;
     db.exec('BEGIN');
     try {
-      db.exec(m.sql);
+      if (typeof m.sql === 'function') m.sql();
+      else db.exec(m.sql);
       db.prepare('INSERT INTO _migrations (id, at) VALUES (?, ?)').run(m.id, now());
       db.exec('COMMIT');
     } catch (e) {
@@ -73,6 +77,29 @@ export function run(sql: string, ...params: any[]) {
 }
 export function tx<T>(fn: () => T): T {
   db.exec('BEGIN');
+  try {
+    const r = fn();
+    db.exec('COMMIT');
+    return r;
+  } catch (e) {
+    db.exec('ROLLBACK');
+    throw e;
+  }
+}
+/**
+ * Like tx(), but holding the database's write lock from the first read (BEGIN IMMEDIATE), so another process writing
+ * the same file (the server's command line beside a running Sullam) cannot come in between what fn reads and what it
+ * writes. Inside a transaction already open, fn joins it.
+ */
+export function writeTx<T>(fn: () => T): T {
+  if (db.isTransaction) return fn();
+  try {
+    db.exec('BEGIN IMMEDIATE');
+  } catch (e) {
+    // A Node older than 22.16 cannot say whether a transaction is open: inside one, fn joins it.
+    if (/within a transaction/i.test((e as Error).message)) return fn();
+    throw e;
+  }
   try {
     const r = fn();
     db.exec('COMMIT');

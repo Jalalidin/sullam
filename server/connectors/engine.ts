@@ -2,11 +2,12 @@
 // workflow can be shown end to end before the real system is connected; live calls pass the egress
 // check, carry the secret from the environment and time out. Either way the call is logged, the
 // ledger says who called what for which record, and values from the answer can be saved on it.
+import { maskSecrets } from '../secrets.ts';
 import { plainError } from '../errors.ts';
 import { getRecord, listRecords, type RecordRow } from '../records.ts';
 import { getUserById } from '../auth.ts';
 import { record as ledger } from '../ledger.ts';
-import { canSee, type User } from '../policy.ts';
+import { canSee, recordHeld, type User } from '../policy.ts';
 import { actorBy, canWrite, createRecordAs, entityFor, resolveRecord, updateRecordAs, ValidationError, type Actor } from '../modules/registry.ts';
 import { localToday } from '../modules/compute.ts';
 import crypto from 'node:crypto';
@@ -21,6 +22,8 @@ export class ConnectorError extends Error {
   /** The same sentence in Arabic, and anything else the answer should carry, when the refusal is shown on a page. */
   ar?: string;
   more?: Record<string, any>;
+  /** The message carries the system's own words from its answer, so it is outside text (server/agent/outside.ts). */
+  said?: boolean;
   constructor(message: string, status = 400, ar?: string, more?: Record<string, any>) {
     super(message);
     this.status = status;
@@ -124,7 +127,12 @@ async function live(def: ConnectorDef, op: OperationDef, vars: Record<string, an
       parsed = { text };
     }
   } else parsed = /^\s*</.test(text) ? xmlLeaves(text) : { text };
-  if (!res.ok) throw new ConnectorError(`${def.name.en} answered ${res.status} ${res.statusText}${parsed?.message || parsed?.detail || parsed?.title ? `: ${parsed.message || parsed.detail || parsed.title}` : ''}.`, 502);
+  if (!res.ok) {
+    const own = parsed?.message || parsed?.detail || parsed?.title;
+    const err = new ConnectorError(maskSecrets(`${def.name.en} answered ${res.status} ${res.statusText}${own ? `: ${String(own).slice(0, 300)}` : ''}.`), 502);
+    err.said = !!own;
+    throw err;
+  }
   return unwrapped(def, parsed);
 }
 /** Values nobody gave stay out of the request, so the system applies its own defaults. */
@@ -133,7 +141,7 @@ const pruned = (o: any) => (o && typeof o === 'object' && !Array.isArray(o) ? Ob
 function unwrapped(def: ConnectorDef, parsed: any) {
   const env = def.envelope;
   if (!env || !parsed || typeof parsed !== 'object' || Array.isArray(parsed)) return parsed;
-  if (env.ok && parsed[env.ok] === false) throw new ConnectorError(`${def.name.en} refused: ${String(parsed[env.message || 'message'] || 'no reason given')}`, 502);
+  if (env.ok && parsed[env.ok] === false) throw new ConnectorError(maskSecrets(`${def.name.en} refused: ${String(parsed[env.message || 'message'] || 'no reason given').slice(0, 300)}`), 502);
   return env.data && env.data in parsed ? parsed[env.data] : parsed;
 }
 
@@ -201,6 +209,8 @@ export interface CallResult {
   saved: string[];
   record: { id: string; title: string } | null;
   error?: string;
+  /** The error carries the system's own words (its answer's message), so it is outside text. */
+  said?: boolean;
   scenario?: Bi; // the simulated case that answered
 }
 
@@ -210,6 +220,14 @@ export async function callOperation(a: Actor, connectorId: string, opId: string,
   const op = def.operations.find((o) => o.id === opId);
   if (!op) throw new ConnectorError(`${def.name.en} has no operation “${opId}”.`, 404);
   const rec = recordFor(a, op, args.record);
+  // A record more sensitive than the system is cleared for stays in Sullam, whoever asks (a person, a
+  // workflow, Sullam), as a web call holds a Confidential record. Nothing is sent; the Ledger says why.
+  const held = def.mode === 'live' && rec ? recordHeld(rec.classification, def.maxClass, def.name) : null;
+  if (held && rec) {
+    const { by, byType } = actorBy(a);
+    ledger({ actor: by, actorType: byType, action: 'system.held', subject: rec.id, jobId: a.jobId, summary: `${whoName(a)} asked to call ${def.name.en} · ${op.name.en} for ${rec.title}; nothing was sent. ${held.en}`, data: { connector: def.id, operation: op.id, class: rec.classification, ceiling: def.maxClass } });
+    throw new ConnectorError(`Held: ${rec.title} was not sent. ${held.en} An administrator can change what ${def.name.en} is cleared for.`, 403, `محجوز: لم يُرسل ${rec.title}. ${held.ar} ويمكن للمسؤول تغيير ما هو مسموح لـ${def.name.ar || def.name.en}.`);
+  }
   const seq = nextSeq(def.id);
   const email = String((a.user as any).email || '');
   // A person without an email (a personal installation) is named to the system by their name, not by an internal id.
@@ -219,6 +237,7 @@ export async function callOperation(a: Actor, connectorId: string, opId: string,
   const t0 = Date.now();
   let response: any;
   let error: string | null = null;
+  let said = false;
   let hit: SimCase | undefined;
   try {
     if (def.mode === 'live') response = await live(def, op, vars, request);
@@ -237,6 +256,7 @@ export async function callOperation(a: Actor, connectorId: string, opId: string,
     }
   } catch (e) {
     error = e instanceof EgressError ? e.message : (e as Error).name === 'TimeoutError' ? `${def.name.en} did not answer within ${LIVE_TIMEOUT_MS / 1000} seconds.` : (e as Error).message;
+    said = e instanceof ConnectorError && !!e.said;
   }
   const ms = Date.now() - t0;
   const { by, byType } = actorBy(a);
@@ -247,7 +267,7 @@ export async function callOperation(a: Actor, connectorId: string, opId: string,
     // The failure is kept on the record too, so a list, a watch or a person can follow it up.
     if (rec && Object.keys(op.saveOnError).length) updateRecordAs(a, rec.id, fill(op.saveOnError, { ...vars, request, error }), { note: `${def.name.en}: ${op.name.en} failed.` });
     ledger({ actor: by, actorType, action: 'system.failed', subject: rec?.id || def.id, jobId: a.jobId, summary: `${whoName(a)} called ${what}, which failed: ${error}`, data: { connector: def.id, operation: op.id, callId, mode: def.mode } });
-    return { callId, ok: false, mode: def.mode, ms, response: null, saved: [], record: rec ? { id: rec.id, title: rec.title } : null, error, ...(hit?.label ? { scenario: hit.label } : {}) };
+    return { callId, ok: false, mode: def.mode, ms, response: null, saved: [], record: rec ? { id: rec.id, title: rec.title } : null, error, ...(said ? { said } : {}), ...(hit?.label ? { scenario: hit.label } : {}) };
   }
   let saved: string[] = [];
   if (rec && Object.keys(op.save).length) {

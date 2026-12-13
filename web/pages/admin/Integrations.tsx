@@ -48,14 +48,36 @@ interface ServerView {
   host: string;
   egress: Egress;
   enabled: boolean;
-  status: { ok: boolean; at: string; message: string; protocolVersion?: string; serverName?: string; latencyMs?: number; resources?: boolean; signIn?: 'needed' } | null;
+  status: { ok: boolean; at: string; message: string; protocolVersion?: string; serverName?: string; latencyMs?: number; resources?: boolean; signIn?: 'needed'; refused?: string[] } | null;
   /** Outside servers that may ask to be signed in to (OAuth). */
   signIn: { signedIn: boolean; by: string | null; at: string | null; needed: boolean } | null;
   riskDefault: string;
+  /** The most sensitive material Sullam may send it. */
+  maxClass?: DataClass;
   hasToken: boolean;
   tokenHint: string;
   headerNames: string[];
   tools: { name: string; localName: string; title: string; description: string; risk: string }[];
+  /** Tools the server changed or added since they were approved: not offered until an administrator approves (#28). */
+  review?: Held[];
+}
+
+interface ToolDef {
+  title?: string;
+  description?: string;
+}
+interface Held {
+  name: string;
+  localName: string;
+  title: string;
+  kind: 'new' | 'changed';
+  declined: boolean;
+  before: ToolDef | null;
+  after: ToolDef;
+  changes: string[];
+  input: { added: string[]; removed: string[]; changed: string[] };
+  marks: { name: string; before: unknown; after: unknown }[];
+  markers: string[];
 }
 
 type RiskText = typeof RISK_TEXT;
@@ -174,7 +196,15 @@ export function Integrations() {
     setBusy(s.id);
     try {
       const r = await api<{ ok: boolean; server: ServerView }>(`integrations/servers/${s.id}/connect`, { body: {} });
-      if (r.ok) toast(t(`${s.name} connected: ${enN(r.server.tools.length, 'tool', 'tools')} available to the agent.`, `تم ربط ${s.name}: ${num(r.server.tools.length)} أدوات متاحة للوكيل.`), { tone: 'ok' });
+      const waiting = (r.server.review || []).filter((h) => !h.declined).length;
+      if (r.ok && waiting)
+        toast(
+          t(
+            `${s.name} connected: ${enN(r.server.tools.length, 'tool', 'tools')} available to the agent. ${waiting === 1 ? 'One changed or new tool waits' : `${waiting} changed or new tools wait`} for your approval below.`,
+            `تم ربط ${s.name}: ${num(r.server.tools.length)} أدوات متاحة للوكيل. ${waiting === 1 ? 'أداة واحدة جديدة أو متغيّرة' : `${num(waiting)} أدوات جديدة أو متغيّرة`} بانتظار موافقتك في الأسفل.`,
+          ),
+        );
+      else if (r.ok) toast(t(`${s.name} connected: ${enN(r.server.tools.length, 'tool', 'tools')} available to the agent.`, `تم ربط ${s.name}: ${num(r.server.tools.length)} أدوات متاحة للوكيل.`), { tone: 'ok' });
       else if (r.server.signIn?.needed) toast(t(`${s.name} asks you to sign in first. Press Sign in.`, `يطلب ${s.name} تسجيل الدخول أولًا. اضغطوا «تسجيل الدخول».`));
       else toast(`${s.name}: ${r.server.status?.message}`, { tone: 'danger' });
     } catch (e) {
@@ -228,9 +258,12 @@ export function Integrations() {
       s.transport === 'stdio'
         ? t('Its tools are removed from Sullam and its saved variables are deleted. The program itself stays on this computer.', 'تُزال أدواته من سُلّم وتُحذف متغيّراته المحفوظة. ويبقى البرنامج نفسه على هذا الجهاز.')
         : t('Its tools are removed from the agent and its token is deleted.', 'تُزال أدواته من الوكيل ويُحذف رمزه.');
-    if (!(await confirmDialog({ title: t(`Remove ${s.name}?`, `إزالة ${s.name}؟`), body, confirm: t('Remove', 'إزالة'), danger: true }))) return;
+    const grants = t(' What people chose to “Always allow” on its tools goes with it.', ' ويُسحب معه ما اختار الناس «السماح دائمًا» به على أدواته.');
+    if (!(await confirmDialog({ title: t(`Remove ${s.name}?`, `إزالة ${s.name}؟`), body: body + grants, confirm: t('Remove', 'إزالة'), danger: true }))) return;
     try {
-      await api(`integrations/servers/${s.id}`, { method: 'DELETE' });
+      const r = await api<{ grantsTakenFrom?: number }>(`integrations/servers/${s.id}`, { method: 'DELETE' });
+      const taken = r?.grantsTakenFrom || 0;
+      if (taken) toast(t(`${enN(taken, 'person', 'people')} had “Always allow” on its tools. That is taken back.`, `سُحب «السماح دائمًا» على أدواته ممن منحوه (العدد: ${num(taken)}).`));
       reload();
     } catch (e) {
       toastError(e);
@@ -285,6 +318,9 @@ export function Integrations() {
                       {tx(riskText[s.riskDefault].label)}
                     </Badge>
                   )}
+                  <Badge title={t('The most sensitive material Sullam may send it', 'أكثر المواد حساسية التي يجوز لسُلّم إرسالها إليه')}>
+                    {t('Cleared for', 'مسموح له بـ')} {tx(CLASS_TEXT[s.maxClass || 'internal'].label)}
+                  </Badge>
                   {s.envNames.length > 0 && (
                     <span className="tiny muted mono" dir="ltr" title={t('Saved variables (values hidden)', 'متغيّرات محفوظة (القيم مخفية)')}>
                       <Icon name="key-round" size={11} /> {s.envNames.join(', ')}
@@ -307,6 +343,20 @@ export function Integrations() {
                   )}
                 </div>
                 <div className="admin-mt4">{!s.egress.ok ? <span className="admin-status bad">{s.egress.reason}</span> : <StatusLine status={s.status} idle={t('Not connected yet. Nothing is called until you press Connect.', 'لم يُربط بعد. لا يُستدعى شيء حتى تضغطوا "ربط".')} />}</div>
+                {s.enabled && !!s.status?.refused?.length && (
+                  <div className="tiny warn admin-mt4">
+                    <Icon name="triangle-alert" size={12} />{' '}
+                    {t(
+                      `${enN(s.status.refused.length, 'tool was', 'tools were')} not added, because another tool already has the name Sullam would give ${s.status.refused.length === 1 ? 'it' : 'them'}:`,
+                      `لم ${s.status.refused.length === 1 ? 'تُضف أداة واحدة' : `تُضف ${num(s.status.refused.length)} أدوات`}، لأن أداة أخرى تحمل الاسم الذي كان سُلّم سيعطيه لها:`,
+                    )}{' '}
+                    <span className="mono" dir="ltr">
+                      {s.status.refused.slice(0, 5).join(', ')}
+                      {s.status.refused.length > 5 ? '…' : ''}
+                    </span>
+                  </div>
+                )}
+                {s.enabled && !!s.review?.length && <HeldTools s={s} onDone={reload} />}
                 {s.enabled && s.tools.length > 0 && (
                   <div className="admin-server-tools">
                     {s.tools.slice(0, 6).map((x) => (
@@ -538,6 +588,119 @@ export function Integrations() {
   );
 }
 
+const MARKER_TEXT: Record<string, Bi2> = {
+  hidden: { en: 'Has hidden characters', ar: 'فيها أحرف مخفية' },
+  instructions: { en: 'Its words read as instructions to the agent', ar: 'تُقرأ كلماتها كتعليمات للوكيل' },
+  other_tools: { en: 'It tells the agent to use other tools', ar: 'تطلب من الوكيل استعمال أدوات أخرى' },
+};
+
+/**
+ * Tools a server changed or added since its tools were approved (#28): what they now say, beside what was
+ * approved, with words that read as instructions flagged. Nothing of them reaches the agent until approved.
+ */
+function HeldTools({ s, onDone }: { s: ServerView; onDone: () => void }) {
+  const { t, num } = useI18n();
+  const [busy, setBusy] = useState<string | null>(null);
+  const held = s.review || [];
+  const waiting = held.filter((h) => !h.declined).length;
+  const decide = async (h: Held, decision: 'approve' | 'decline') => {
+    setBusy(h.name + decision);
+    try {
+      const r = await api<{ grantsTaken: number }>(`integrations/servers/${s.id}/tools/review`, { body: { names: [h.name], decision } });
+      if (decision === 'decline') toast(t(`Declined. ${h.title} stays off until ${s.name} changes it again.`, `تم الرفض. تبقى ${h.title} متوقفة حتى يغيّرها ${s.name} مجددًا.`));
+      else
+        toast(
+          t(
+            `Done. The agent can use ${h.title} as it now is.${r.grantsTaken ? ` ${enN(r.grantsTaken, 'person', 'people')} had “Always allow” on the old version; they will be asked again.` : ''}`,
+            `تمت الموافقة. يستطيع الوكيل استعمال ${h.title} كما هي الآن.${r.grantsTaken ? ` سُحب «السماح دائمًا» على النسخة القديمة من ${num(r.grantsTaken)}، وسيُسألون مجددًا.` : ''}`,
+          ),
+          { tone: 'ok' },
+        );
+    } catch (e) {
+      toastError(e);
+    } finally {
+      setBusy(null);
+      onDone();
+    }
+  };
+  return (
+    <div className="admin-held admin-mt4">
+      <div className="tiny warn">
+        <Icon name="shield-alert" size={12} />{' '}
+        {waiting === 0
+          ? t('Tools you declined stay off until the server changes them again.', 'تبقى الأدوات التي رفضتها متوقفة حتى يغيّرها الخادم مجددًا.')
+          : waiting === 1
+            ? t(`One tool waits for your approval: ${s.name} changed or added it after you last said yes to its tools. Sullam does not offer it to the agent until you approve it.`, `أداة واحدة بانتظار موافقتك: غيّرها ${s.name} أو أضافها بعد آخر مرة وافقت فيها على أدواته. لا يعرضها سُلّم على الوكيل حتى توافق عليها.`)
+            : t(`${waiting} tools wait for your approval: ${s.name} changed or added them after you last said yes to its tools. Sullam does not offer them to the agent until you approve them.`, `${num(waiting)} أدوات بانتظار موافقتك: غيّرها ${s.name} أو أضافها بعد آخر مرة وافقت فيها على أدواته. لا يعرضها سُلّم على الوكيل حتى توافق عليها.`)}
+      </div>
+      {held.map((h) => (
+        <HeldTool key={h.name} h={h} busy={busy} decide={decide} />
+      ))}
+    </div>
+  );
+}
+
+function HeldTool({ h, busy, decide }: { h: Held; busy: string | null; decide: (h: Held, d: 'approve' | 'decline') => void }) {
+  const { t, tx } = useI18n();
+  const fields = (xs: string[]) => (
+    <span className="mono" dir="ltr">
+      {xs.join(', ')}
+    </span>
+  );
+  return (
+    <div className="admin-held-tool">
+      <div className="row">
+        <span className="grow">
+          <b>{h.title}</b> <span className="mono tiny muted" dir="ltr">{h.localName}</span>
+        </span>
+        <Badge tone={h.declined ? 'outline' : h.kind === 'new' ? 'info' : 'attention'}>{h.declined ? t('Declined', 'مرفوضة') : h.kind === 'new' ? t('New', 'جديدة') : t('Changed', 'تغيّرت')}</Badge>
+      </div>
+      {h.markers.map((m) => (
+        <div key={m} className="tiny warn">
+          <Icon name="triangle-alert" size={12} /> {MARKER_TEXT[m] ? tx(MARKER_TEXT[m]) : m}
+        </div>
+      ))}
+      {h.changes.includes('title') && <HeldDiff label={t('Name', 'الاسم')} before={h.before?.title} after={h.after.title} />}
+      {(h.kind === 'new' || h.changes.includes('description')) && <HeldDiff label={t('Description, as the server gives it', 'الوصف، كما يقدّمه الخادم')} before={h.kind === 'changed' ? h.before?.description || '' : undefined} after={h.after.description} />}
+      {h.input.added.length > 0 && <div className="tiny">{h.kind === 'new' ? t('Input:', 'المدخلات:') : t('Input added:', 'مدخلات أُضيفت:')} {fields(h.input.added)}</div>}
+      {h.input.removed.length > 0 && <div className="tiny">{t('Input removed:', 'مدخلات أُزيلت:')} {fields(h.input.removed)}</div>}
+      {h.input.changed.length > 0 && <div className="tiny">{t('Input changed:', 'مدخلات تغيّرت:')} {fields(h.input.changed)}</div>}
+      {h.marks.length > 0 && (
+        <div className="tiny">
+          {t('Marks:', 'العلامات:')}{' '}
+          <span className="mono" dir="ltr">
+            {h.marks.map((m) => `${m.name}: ${JSON.stringify(m.before)} → ${JSON.stringify(m.after)}`).join('; ')}
+          </span>
+        </div>
+      )}
+      <div className="row admin-mt4">
+        <button type="button" className="btn sm primary" disabled={!!busy} onClick={() => decide(h, 'approve')}>
+          {busy === h.name + 'approve' ? <Spinner /> : <Icon name="check" />}
+          {t('Approve', 'موافقة')}
+        </button>
+        {!h.declined && (
+          <button type="button" className="btn sm" disabled={!!busy} onClick={() => decide(h, 'decline')}>
+            {busy === h.name + 'decline' ? <Spinner /> : <Icon name="x" />}
+            {t('Decline', 'رفض')}
+          </button>
+        )}
+      </div>
+    </div>
+  );
+}
+
+/** What was approved, struck through, above what the server now says. */
+function HeldDiff({ label, before, after }: { label: string; before?: string; after?: string }) {
+  const { t } = useI18n();
+  return (
+    <div className="admin-held-diff tiny">
+      <div className="muted">{label}</div>
+      {before !== undefined && <del dir="auto">{before || t('(none)', '(لا شيء)')}</del>}
+      <ins dir="auto">{after || t('(none)', '(لا شيء)')}</ins>
+    </div>
+  );
+}
+
 /** What happens when an outside agent calls this tool, at the current exposure settings. */
 function WhenCalled({ x }: { x: Info['tools'][number] }) {
   const { t } = useI18n();
@@ -614,6 +777,7 @@ function ServerForm({ existing, preset, local, onSaved }: { existing?: ServerVie
   const [token, setToken] = useState('');
   const [risk, setRisk] = useState(existing?.riskDefault || (kind === 'stdio' ? 'write' : 'external'));
   const [riskTouched, setRiskTouched] = useState(!!existing);
+  const [maxClass, setMaxClass] = useState<DataClass>(existing?.maxClass || 'internal');
   const [headers, setHeaders] = useState<Row[]>([]);
   const [egress, setEgress] = useState<Egress | null>(null);
   const [saving, setSaving] = useState(false);
@@ -706,10 +870,10 @@ function ServerForm({ existing, preset, local, onSaved }: { existing?: ServerVie
     setSaving(true);
     setErr('');
     try {
-      const body = bodyOf({ kind, name: name.trim(), command: command.trim(), env: objOf(env), url: url.trim(), token: token.trim(), headers: objOf(headers), risk });
+      const body = { ...bodyOf({ kind, name: name.trim(), command: command.trim(), env: objOf(env), url: url.trim(), token: token.trim(), headers: objOf(headers), risk }), maxClass };
       if (existing && stdio && !command.trim()) delete body.command;
       const r = existing ? await api<{ server: ServerView; grantsTakenFrom?: number }>(`integrations/servers/${existing.id}`, { method: 'PUT', body }) : await api<{ server: ServerView; grantsTakenFrom?: number }>('integrations/servers', { body });
-      // A higher risk took back the "Always allow" people had given its tools: say how many will be asked again.
+      // A higher risk, or a new address, took back the "Always allow" people had given its tools: say how many will be asked again.
       const taken = r.grantsTakenFrom || 0;
       if (taken) toast(t(`${enN(taken, 'person', 'people')} had “Always allow” on its tools. Sullam will ask them again.`, `سُحب «السماح دائمًا» على أدواته ممن منحوه (العدد: ${num(taken)})، وسيسألهم سُلّم من جديد.`), { ms: 8000 });
       if (andConnect) {
@@ -859,6 +1023,16 @@ function ServerForm({ existing, preset, local, onSaved }: { existing?: ServerVie
             {stdio
               ? t('A tool the connector marks as only reading is used without asking. Anything else asks first; on the approval card you can choose Always allow.', 'الأداة التي يصفها الموصِل بأنها للقراءة فقط تُستخدم دون سؤال، وما عداها يسألك أولًا، ويمكنك في بطاقة الموافقة اختيار «السماح دائمًا».')
               : t('Anything above Reads waits for approval at the usual rungs. A server inside your network may mark a tool read-only.', 'كل ما فوق "قراءة" ينتظر الموافقة في الدرجات المعتادة. ويمكن لخادم داخل شبكتكم أن يصف أداة بأنها للقراءة فقط.')}
+          </span>
+        </div>
+        <div className="field span2">
+          <span className="label">{t('Cleared for', 'مسموح له بـ')}</span>
+          <ClassPicker value={maxClass} onChange={setMaxClass} ceiling="confidential" ceilingWhy={t('Secret material never leaves Sullam through an integration.', 'المواد السرية للغاية لا تغادر سُلّم عبر أي تكامل.')} />
+          <span className="hint">
+            {t(
+              'The most sensitive material Sullam may send it. In more sensitive work its tools are refused before anything is sent; in anything beyond everyday work, Sullam asks every time.',
+              'أكثر المواد حساسية التي يجوز لسُلّم إرسالها إليه. في العمل الأكثر حساسية تُرفض أدواته قبل إرسال أي شيء، وفي كل ما يتجاوز العمل اليومي يسأل سُلّم في كل مرة.',
+            )}
           </span>
         </div>
         {!stdio && (

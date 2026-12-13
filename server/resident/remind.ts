@@ -1,17 +1,26 @@
 // Reminders reach the person when they are due: in Sullam, on this computer's screen and on their phone.
 // When and whether they reach out is the one rule in reach.ts (quiet hours, the day's number). Once a
-// morning, a short brief lists the day: meetings, reminders, replies still owed and what waits for the
-// person's OK, five lines at most. Nothing here calls a model.
+// morning, a short brief (twelve lines at most): what the goals' watches found that needs the person today,
+// with why and whether work on it is ready; meetings, reminders, replies still owed and what waits for an
+// OK; what can wait; what was checked and is quiet; what was set aside or could not be read; and what
+// Sullam's own work used yesterday. A quiet day still writes it to Updates, without reaching out, so
+// silence can be told from a fault. Four waking hours later, one follow-up for anything still unopened
+// (round 19). Nothing here calls a model: it reads what sorting stored (sort.ts).
 import { getUserById, listUsers } from '../auth.ts';
-import { get, getSetting, setSetting } from '../db.ts';
+import { all, get, getSetting, setSetting } from '../db.ts';
 import { record } from '../ledger.ts';
 import { notify, pushOnly } from '../notify.ts';
 import * as N from './notices.ts';
 import { getPrefs } from './prefs.ts';
 import { registerPhoneAction } from './telegram.ts';
 import { threadsClass } from './outside.ts';
-import { inQuiet } from './reach.ts';
+import { awakeDeadline, inQuiet } from './reach.ts';
+import { highestClass } from '../agent/clearance.ts';
 import { addDays, dayBounds, localOf, localToDate } from './when.ts';
+import { getEvent, logDecision, type EventRow } from './events.ts';
+import * as R from './store.ts';
+import { dayOf } from '../usage/store.ts';
+import { foundClass, maybeReview } from './review.ts';
 
 export { inQuiet, pushesToday, takePush } from './reach.ts';
 
@@ -156,6 +165,103 @@ export function briefText(userId: string, items: BriefItem[]) {
   return `${top.join('\n')}${more}`;
 }
 
+// ---- what the watches found, for the brief (round 19) --------------------------------------------------
+const MAX_LINES = 12;
+const clipTo = (s: string, n: number) => (s.length > n ? `${s.slice(0, n - 1)}…` : s);
+/** An item's name: a record's subject or title, else its line. */
+export function itemName(text: string) {
+  try {
+    const o = JSON.parse(text);
+    if (o && typeof o === 'object') {
+      const v = o.subject ?? o.title ?? o.name ?? o.summary;
+      if (typeof v === 'string' && v.trim()) return clipTo(v.replace(/\s+/g, ' ').trim(), 80);
+    }
+  } catch {
+    /* a line of text */
+  }
+  return clipTo(text.replace(/\s+/g, ' ').trim(), 80);
+}
+const evRow = (r: any): EventRow => ({ ...r, facts: r.facts_json ? JSON.parse(r.facts_json) : null });
+const labelOf = (g: { title: string; watch: any }) => (g.watch?.kind === 'tool' && g.watch.label) || g.title;
+
+export interface Attention {
+  /** Found since the last brief and sorted "can't wait" or "today", soonest first. */
+  need: EventRow[];
+  /** Sorted "can wait": a line each in the brief, no work. */
+  later: EventRow[];
+  /** What was looked at and turned up nothing that needs the person. */
+  quiet: string[];
+  setAside: number;
+  unread: string[];
+  own: { requests: number; costMicro: number };
+  /** Something is watched: the brief has something to say even on a quiet day. */
+  watched: boolean;
+}
+
+export function attention(userId: string, since: string, at = new Date()): Attention {
+  const rows = all<any>("SELECT * FROM resident_events WHERE user_id = ? AND (last_seen >= ? OR (sorted_at >= ? AND status IN ('later','waiting','queued'))) ORDER BY last_seen DESC LIMIT 500", userId, since, since).map(evRow);
+  const due = (e: EventRow) => (e.facts?.dueAt ? Date.parse(e.facts.dueAt) : Infinity);
+  const need = rows
+    .filter((e) => (e.level === 'now' || e.level === 'today') && ['waiting', 'queued', 'worked'].includes(e.status) && !e.outcome)
+    .sort((a, b) => due(a) - due(b) || (a.level === b.level ? 0 : a.level === 'now' ? -1 : 1) || (a.last_seen < b.last_seen ? 1 : -1));
+  const later = rows.filter((e) => e.status === 'later' && !e.outcome);
+  const setAside = rows.filter((e) => e.status === 'set_aside' && e.last_seen >= since).length;
+  const goals = R.liveGoals().filter((g) => g.user_id === userId && g.watch);
+  const busy = new Set(need.map((e) => e.goal_id));
+  const quiet: string[] = [];
+  const unread: string[] = [];
+  for (const g of goals) {
+    const st = R.watchState(g.id);
+    if (st?.error) unread.push(labelOf(g));
+    else if (st?.checked_at && st.checked_at >= since && !busy.has(g.id)) quiet.push(labelOf(g));
+  }
+  const own = get<{ r: number; c: number }>("SELECT SUM(requests) AS r, SUM(cost_micro) AS c FROM usage_days WHERE user_id = ? AND source = 'own' AND day = ?", userId, dayOf(new Date(at.getTime() - 86_400_000)));
+  return { need, later, quiet, setAside, unread, own: { requests: own?.r ?? 0, costMicro: own?.c ?? 0 }, watched: goals.length > 0 };
+}
+
+/** Where work on an item stands, and whether it already reached the person ("told you at 01:05"). */
+function needLine(userId: string, e: EventRow) {
+  const t = e.ticket_id ? R.getTicket(e.ticket_id) : undefined;
+  const asks = t?.job_id ? get<{ n: number }>("SELECT COUNT(*) AS n FROM approvals WHERE job_id = ? AND status = 'pending'", t.job_id)?.n ?? 0 : 0;
+  const state = asks ? Tx(userId, ' A draft waits for your OK.', ' مسودة بانتظار موافقتك.') : t?.status === 'done' ? Tx(userId, ' Ready to read.', ' جاهز للقراءة.') : t && ['queued', 'running', 'waiting'].includes(t.status) ? Tx(userId, ' Being prepared.', ' قيد الإعداد.') : '';
+  const n = e.notice_id ? get<{ created_at: string; push_state: string | null }>('SELECT created_at, push_state FROM notifications WHERE id = ?', e.notice_id) : undefined;
+  const told = n?.push_state === 'sent' ? Tx(userId, ` Told you at ${localOf(n.created_at).time}.`, ` أبلغتك عند ${localOf(n.created_at).time}.`) : '';
+  return `• ${itemName(e.text)}${e.why ? ` — ${e.why}` : ''}${state}${told}`;
+}
+
+/** The brief, twelve lines at most: what needs the person, the day, then one line each for the rest. */
+export function briefBody(userId: string, items: BriefItem[], a: Attention) {
+  const T = (en: string, arText: string) => Tx(userId, en, arText);
+  const needs = a.need.slice(0, 5);
+  const head = needs.length ? [T(a.need.length === 1 ? 'One thing needs you today:' : `${a.need.length} things need you today:`, a.need.length === 1 ? 'أمر واحد يحتاجك اليوم:' : `${a.need.length} أمور تحتاجك اليوم:`), ...needs.map((e) => needLine(userId, e))] : [];
+  const tail: string[] = [];
+  if (a.later.length) tail.push(T(`Also new: ${a.later.slice(0, 3).map((e) => itemName(e.text)).join('; ')}${a.later.length > 3 ? ` (and ${a.later.length - 3} more)` : ''}`, `جديد أيضًا: ${a.later.slice(0, 3).map((e) => itemName(e.text)).join('؛ ')}${a.later.length > 3 ? ` (و${a.later.length - 3} غيرها)` : ''}`));
+  if (a.quiet.length) tail.push(T(`Checked and quiet: ${a.quiet.join(', ')}`, `فُحص ولا جديد: ${a.quiet.join('، ')}`));
+  if (a.setAside) tail.push(T(`Set aside: ${a.setAside}`, `تُرك جانبًا: ${a.setAside}`));
+  if (a.unread.length) tail.push(T(`Could not read: ${a.unread.join(', ')}`, `تعذّرت قراءة: ${a.unread.join('، ')}`));
+  if (a.own.requests) {
+    const usd = a.own.costMicro >= 10_000 ? `USD ${(a.own.costMicro / 1e6).toFixed(2)}` : T('under USD 0.01', 'أقل من 0.01 دولار');
+    tail.push(T(`Yesterday, Sullam’s own work: ${a.own.requests} request${a.own.requests === 1 ? '' : 's'}, about ${usd}`, `أمس، عمل سُلّم الذاتي: ${a.own.requests} طلبًا، بنحو ${usd}`));
+  }
+  const room = Math.max(0, MAX_LINES - head.length - tail.length);
+  const fits = items.length <= room ? items.length : Math.max(0, room - 1);
+  const day = items.slice(0, Math.min(5, fits)).map((x) => `• ${x.at ? `${timeText(userId, x.at)} ` : ''}${x.text}`);
+  const rest = items.length - day.length;
+  if (rest > 0) day.push(T(`…and ${rest} more in Sullam`, `…و${rest} غيرها في سُلّم`));
+  const body = [...head, ...day, ...tail];
+  if (!head.length && !items.length) body.unshift(T('Nothing needs you today.', 'لا شيء يحتاجك اليوم.'));
+  return body.slice(0, MAX_LINES).join('\n');
+}
+
+const lastKey = (userId: string) => `resident.brief.last.${userId}`;
+interface LastBrief {
+  day: string;
+  at: string;
+  /** "Today" items in the brief: each may reach out once more, four waking hours later. */
+  follow: string[];
+  followed: boolean;
+}
+
 async function maybeBrief(userId: string, at: Date) {
   const p = getPrefs(userId);
   if (!p.brief.on || inQuiet(p, at)) return;
@@ -166,12 +272,50 @@ async function maybeBrief(userId: string, at: Date) {
   if (getSetting<string | null>(briefKey(userId), null) === l.date) return;
   setSetting(briefKey(userId), l.date);
   const items = await briefItemsFull(userId, at);
-  // A quiet day sends nothing.
-  if (!items.length) return;
-  const text = briefText(userId, items);
+  const last = getSetting<LastBrief | null>(lastKey(userId), null);
+  const since = last?.at && last.at < at.toISOString() ? last.at : new Date(at.getTime() - 86_400_000).toISOString();
+  const a = attention(userId, since, at);
+  // Nothing on the day and nothing watched: there is nothing to say.
+  if (!items.length && !a.need.length && !a.watched && !a.later.length) return;
+  const text = briefBody(userId, items, a);
   const title = Tx(userId, 'Your day', 'يومك');
-  const [row] = notify(`user:${userId}`, { kind: 'brief', title, body: text, href: '#/agent', attention: false, push: true, data: { day: l.date, dataClass: threadsClass(items.map((x) => x.thread)) } });
-  record({ actor: 'agent:reminders', actorType: 'agent', action: 'brief.sent', subject: userId, summary: `Your day: ${items.length} item${items.length === 1 ? '' : 's'}`, data: { push: !!row?.push } });
+  // A quiet day is written to Updates without reaching out.
+  const loud = items.length > 0 || a.need.length > 0;
+  const [row] = notify(`user:${userId}`, { kind: 'brief', title, body: text, href: '#/agent', attention: false, push: loud, data: { day: l.date, dataClass: highestClass([threadsClass(items.map((x) => x.thread)), foundClass([...a.need, ...a.later])]), ...(a.need.length ? { events: a.need.length } : {}) } });
+  setSetting(lastKey(userId), { day: l.date, at: at.toISOString(), follow: a.need.filter((e) => e.level === 'today').slice(0, 5).map((e) => e.id), followed: false } satisfies LastBrief);
+  logDecision({ userId, kind: 'brief', subject: userId, decision: loud ? 'sent' : 'bell', reason: `${a.need.length} need you, ${a.later.length} can wait, ${a.quiet.length} checked and quiet`, data: { need: a.need.map((e) => e.id), later: a.later.length, quiet: a.quiet, setAside: a.setAside, unread: a.unread }, at: at.toISOString() });
+  record({ actor: 'agent:reminders', actorType: 'agent', action: 'brief.sent', subject: userId, summary: `Your day: ${items.length + a.need.length} item${items.length + a.need.length === 1 ? '' : 's'}`, data: { push: !!row?.push } });
+}
+
+/** Opened: the notification that told the person was read, or the conversation of the work was opened since. */
+function opened(e: EventRow) {
+  const n = e.notice_id ? get<{ read_at: string | null; created_at: string }>('SELECT read_at, created_at FROM notifications WHERE id = ?', e.notice_id) : undefined;
+  if (n?.read_at) return true;
+  const t = e.ticket_id ? R.getTicket(e.ticket_id) : undefined;
+  const seen = t?.thread_id ? get<{ seen_at: string | null }>('SELECT seen_at FROM threads WHERE id = ?', t.thread_id)?.seen_at : null;
+  return !!(seen && seen > (n?.created_at || e.sorted_at || e.first_seen));
+}
+
+/** One follow-up, four waking hours after the brief, for "today" items nobody has opened or acted on. */
+export function maybeFollow(userId: string, at: Date) {
+  const s = getSetting<LastBrief | null>(lastKey(userId), null);
+  if (!s || s.followed || !s.follow?.length) return;
+  const p = getPrefs(userId);
+  if (inQuiet(p, at) || at < awakeDeadline(p, new Date(s.at), 4)) return;
+  setSetting(lastKey(userId), { ...s, followed: true });
+  const items = s.follow.map((id) => getEvent(id)).filter((e): e is EventRow => !!e && !e.outcome && !opened(e));
+  if (!items.length) return;
+  const first = items[0].ticket_id ? R.getTicket(items[0].ticket_id) : undefined;
+  notify(`user:${userId}`, {
+    kind: 'agent.followup',
+    title: Tx(userId, items.length === 1 ? 'Still waiting for you' : `${items.length} things still wait for you`, items.length === 1 ? 'ما زال بانتظارك' : `${items.length} أمور ما زالت بانتظارك`),
+    body: items.slice(0, 3).map((e) => needLine(userId, e)).join('\n'),
+    href: first?.thread_id ? `#/chat/${first.thread_id}` : '#/agent',
+    attention: false,
+    push: true,
+    data: { events: items.map((e) => e.id), dataClass: foundClass(items) },
+  });
+  for (const e of items) logDecision({ userId, kind: 'follow', subject: e.id, decision: 'sent', reason: 'Not opened four waking hours after the brief', at: at.toISOString() });
 }
 
 // ---- the clock --------------------------------------------------------------------------------------------
@@ -196,6 +340,17 @@ export function tick(at = new Date()): Promise<void> {
     }
     for (const u of listUsers()) {
       await maybeBrief(u.id, at).catch((e) => console.warn('[agent] brief', (e as Error).message));
+      try {
+        maybeFollow(u.id, at);
+      } catch (e) {
+        console.warn('[agent] follow-up', (e as Error).message);
+      }
+      // Once a week at the person's day and time: the review, and the rules it offers (review.ts).
+      try {
+        maybeReview(u.id, at);
+      } catch (e) {
+        console.warn('[agent] review', (e as Error).message);
+      }
     }
   })().finally(() => {
     running = null;

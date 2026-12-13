@@ -6,10 +6,11 @@ import { Hono } from 'hono';
 import { requireUser, getUserById, type AppEnv } from '../auth.ts';
 import { can, principals, RUNG_LABEL, type Rung } from '../policy.ts';
 import { listLedger, record, verifyChain } from '../ledger.ts';
-import { alwaysAllowed, isAlwaysAllowed, ladderView, LADDER, orgRules, orgRulesRev, rungOf, setAlwaysAllowed, setLadder, setOrgRules, setOrgRulesIf, type LadderId, type OrgRule, grantTool, storedGrant } from './always.ts';
+import { alwaysAllowed, isAlwaysAllowed, ladderView, LADDER, orgNever, orgRules, orgRulesRev, rungOf, setAlwaysAllowed, setLadder, setOrgRules, setOrgRulesIf, switchedOff, type LadderId, type OrgRule, grantTool, storedGrant } from './always.ts';
 import { listGrants } from '../folders/store.ts';
 import { startJob } from './api.ts';
-import { aboveClearance, mayReadThread, noteThreadViewed, threadAccess } from './threadAccess.ts';
+import { aboveClearance, listedTitle, mayReadThread, noteThreadViewed, ownLocked, threadAccess } from './threadAccess.ts';
+import { isAssignee, waitingOnly } from './decisions.ts';
 import { BusyError, canViewJob, decideApproval, jobAccess, jobBrief, jobSettled, noteJobViewed, stopJob, isLive, mayDecide, noteTap, partialText, partialThought, partialTurn, placeOf, queueFor, sendQueuedNow, suggestNext, withdrawQueued } from './harness.ts';
 import { activitySummary, myApprovals } from './attention.ts';
 import * as S from './store.ts';
@@ -23,6 +24,8 @@ import { missionLive } from './missions.ts';
 import { answerAndTell, tellWork } from './tell.ts';
 import { MAC_ONLY_ERROR, MAC_ONLY_TOOLS, onPhone } from '../phone/door.ts';
 import { getTool, listTools } from './tools.ts';
+import { NEVER, similarCovers } from './rules.ts';
+import { OFF_LIMITS_LINE, OFF_LIMITS_MAX, offLimitsOf, setOffLimits } from './outbound.ts';
 import { chatMandate } from './toolrun.ts';
 import { skillsFor } from '../skills/store.ts';
 import { get } from '../db.ts';
@@ -62,8 +65,9 @@ function offerPlace(u: any, a: { status: string; assignee: string; tool: string;
 }
 
 function offerAlways(userId: string, a: { status: string; assignee: string; tool: string; job_id?: string }) {
-  if (a.status !== 'pending' || a.assignee !== `user:${userId}` || !getTool(a.tool)?.remember || isAlwaysAllowed(userId, a.tool) || readOutsideText(a)) return false;
+  // Sending outside always asks (always.ts), so a standing yes for it would keep nothing: it is not offered.
   const row = rungOf(a.tool);
+  if (a.status !== 'pending' || a.assignee !== `user:${userId}` || row === 'send_outside' || !getTool(a.tool)?.remember || isAlwaysAllowed(userId, a.tool) || readOutsideText(a)) return false;
   const kind = row === 'change_files' ? ['write_file', 'move_file', 'save_file'] : [a.tool];
   return S.countApproved(userId, kind) >= 3;
 }
@@ -75,7 +79,7 @@ for (const p of ['/threads', '/chat', '/jobs', '/approvals', '/questions', '/act
   router.use(`${p}/*`, requireUser);
 }
 
-const err = (c: any, r: { error: string; status: number }) => c.json({ error: r.error }, r.status);
+const err = (c: any, r: { error: string; status: number; ar?: string }) => c.json({ error: r.error, ...(r.ar ? { ar: r.ar } : {}) }, r.status);
 
 // ---- threads -----------------------------------------------------------------------------------------
 router.get('/threads', (c) => {
@@ -85,14 +89,16 @@ router.get('/threads', (c) => {
   if (c.req.query('kind') === 'task') {
     return c.json({
       threads: S.listThreads(u.id, limit, ['task']).map((t) => {
+        if (ownLocked(u, t.id)) return { ...t, title: listedTitle(u, t), plan: null, locked: true };
         const plan = t.last_job ? S.getJob(t.last_job)?.plan?.steps : null;
         return { ...t, plan: plan?.length ? { done: plan.filter((p) => p.status === 'done').length, total: plan.length } : null };
       }),
     });
   }
   // What was archived, to find it again: restore it or delete it for good.
-  if (c.req.query('archived')) return c.json({ threads: S.listArchived(u.id, Math.min(300, limit)).map((t) => ({ id: t.id, title: t.title, kind: t.kind, updated_at: t.updated_at, messages: t.messages, version: !!t.version_of })) });
-  return c.json({ threads: S.listThreads(u.id, limit, undefined, c.req.query('projects') === 'none') });
+  if (c.req.query('archived')) return c.json({ threads: S.listArchived(u.id, Math.min(300, limit)).map((t) => ({ id: t.id, title: listedTitle(u, t), kind: t.kind, updated_at: t.updated_at, messages: t.messages, version: !!t.version_of })) });
+  // A conversation that holds more than the person's clearance now covers is listed by its class alone.
+  return c.json({ threads: S.listThreads(u.id, limit, undefined, c.req.query('projects') === 'none').map((t) => (ownLocked(u, t.id) ? { ...t, title: listedTitle(u, t), locked: true } : t)) });
 });
 
 const threadBrief = (t: S.ThreadRow | undefined) => (t ? { id: t.id, title: t.title, kind: t.kind } : null);
@@ -106,7 +112,7 @@ router.get('/threads/search', (c) => {
   const u = c.get('user');
   const q = (c.req.query('q') || '').trim().slice(0, 200);
   if (q.length < 2) return c.json({ hits: [] });
-  const hits = S.searchMessages(u.id, q, { limit: 30, prefix: true });
+  const hits = S.searchMessages(u.id, q, { limit: 30, prefix: true }).filter((h) => !ownLocked(u, h.thread_id));
   return c.json({ hits: hits.map((h) => ({ id: h.thread_id, title: h.title, kind: h.kind, updated_at: h.updated_at, imported_from: h.imported_from, snippet: h.snippets[0]?.text || '' })) });
 });
 
@@ -280,7 +286,9 @@ router.post('/messages/:id/rate', async (c) => {
 // written once. A tool counts when this workspace has it and the person has something for it to work on.
 router.get('/capabilities', (c) => {
   const u = c.get('user');
-  const usable = listTools((t) => (!t.available || t.available()) && (!t.usable || t.usable(u)));
+  const present = listTools((t) => (!t.available || t.available()) && (!t.usable || t.usable(u)));
+  // What the organisation says "never" to is off, and the row says so (#791).
+  const usable = present.filter((t) => !orgNever(t.name));
   const has = (n: string) => usable.some((t) => t.name === n);
   let model: { name: string; plan: boolean } | null = null;
   try {
@@ -311,6 +319,7 @@ router.get('/capabilities', (c) => {
       memory: has('remember'),
       reminders: has('set_reminder'),
     },
+    orgOff: switchedOff({ web: 'web_search', browser: 'browser_open', folders: 'list_folder', code: 'run_code', files: 'create_file', library: 'search_knowledge', memory: 'remember', reminders: 'set_reminder' }, (n) => present.some((t) => t.name === n)),
     connectors: servers,
     agents: outside,
     skills: skillsFor(u).filter((k) => k.enabled).map((k) => k.name).slice(0, 12),
@@ -329,6 +338,7 @@ router.post('/messages/:id/next', async (c) => {
   const m = S.getMessage(c.req.param('id'));
   const t = m ? S.getThread(m.thread_id) : undefined;
   if (!m || !t || t.user_id !== u.id || m.role !== 'assistant') return c.json({ error: 'Answer not found' }, 404);
+  if (!mayReadThread(u, t)) return c.json({ error: aboveClearance(u) }, 403);
   if (Array.isArray(m.meta?.next)) return c.json({ next: m.meta!.next });
   // Only the newest answer, and only in a chat of the person's own: not old answers, tasks or agents' work.
   const newest = S.recentMessages(t.id, 1)[0];
@@ -341,6 +351,7 @@ router.post('/threads/:id/branch', async (c) => {
   const u = c.get('user');
   const t = S.getThread(c.req.param('id'));
   if (!t || t.user_id !== u.id) return c.json({ error: 'Conversation not found' }, 404);
+  if (!mayReadThread(u, t)) return c.json({ error: aboveClearance(u) }, 403);
   const b = await c.req.json().catch(() => ({}));
   const all = S.listMessages(t.id);
   const at = b.messageId ? all.find((m) => m.id === String(b.messageId)) : all[all.length - 1];
@@ -364,8 +375,8 @@ router.get('/threads/:id/sides', (c) => {
 // conversation is shown only the side chats they may read too (threadAccess).
 const sidesFor = (u: any, t: S.ThreadRow) =>
   S.listSideThreads(t.id)
-    .filter((x) => t.user_id === u.id || mayReadThread(u, x))
-    .map((x) => ({ id: x.id, title: x.title, updated_at: x.updated_at, last_status: x.last_status }));
+    .filter((x) => x.user_id === u.id || mayReadThread(u, x))
+    .map((x) => ({ id: x.id, title: listedTitle(u, x), updated_at: x.updated_at, last_status: x.last_status }));
 
 // What a conversation has gathered: what the person attached (its parent's files too) and the sources its answers used.
 router.get('/threads/:id/files', (c) => {
@@ -489,7 +500,7 @@ router.post('/chat/warm', async (c) => {
 
 // ---- jobs --------------------------------------------------------------------------------------------
 /** An approval as the web shows it: whether this person may decide it, and the names around it. */
-export const approvalView = (u: any, a: S.ApprovalRow) => ({ ...a, canDecide: a.status === 'pending' && mayDecide(u, a), canTakeOver: a.status === 'pending' && S.getJob(a.job_id)?.user_id === u.id && !!getTool(a.tool || '')?.takeOver?.can(a.job_id), remember: offerAlways(u.id, a), place: offerPlace(u, a), assigneeName: assigneeName(a.assignee), decidedByName: a.decided_by ? getUserById(a.decided_by)?.name : null });
+export const approvalView = (u: any, a: S.ApprovalRow) => ({ ...a, similar: similarCovers(getTool(a.tool || '')), toolTitle: getTool(a.tool || '')?.title || null, personDoes: getTool(a.tool || '')?.personDoes?.(a.args) || null, canDecide: a.status === 'pending' && mayDecide(u, a), canTakeOver: a.status === 'pending' && S.getJob(a.job_id)?.user_id === u.id && !!getTool(a.tool || '')?.takeOver?.can(a.job_id), remember: offerAlways(u.id, a), place: offerPlace(u, a), assigneeName: assigneeName(a.assignee), decidedByName: a.decided_by ? getUserById(a.decided_by)?.name : null });
 
 function assigneeName(p: string) {
   if (p.startsWith('user:')) return getUserById(p.slice(5))?.name || p;
@@ -670,7 +681,7 @@ router.get('/approvals', (c) => {
     return !!j && canViewJob(u, j);
   };
   const rows = c.req.query('mine') === '1' || !can(u, 'admin') ? (status === 'pending' ? myApprovals(u) : S.listApprovals('status = ?', status).filter(mine)) : S.listApprovals('status = ?', status).filter((a) => mine(a) || others(a));
-  return c.json({ approvals: rows.map((a) => ({ ...a, canDecide: a.status === 'pending' && mayDecide(u, a), remember: offerAlways(u.id, a), place: offerPlace(u, a), assigneeName: assigneeName(a.assignee), job: (() => { const j = S.getJob(a.job_id); return j ? jobBrief(j) : null; })() })) });
+  return c.json({ approvals: rows.map((r) => (isAssignee(u, r) ? r : waitingOnly(r))).map((a) => ({ ...a, similar: similarCovers(getTool(a.tool || '')), toolTitle: getTool(a.tool || '')?.title || null, personDoes: getTool(a.tool || '')?.personDoes?.(a.args) || null, canDecide: a.status === 'pending' && mayDecide(u, a), remember: offerAlways(u.id, a), place: offerPlace(u, a), assigneeName: assigneeName(a.assignee), job: (() => { const j = S.getJob(a.job_id); return j ? jobBrief(j) : null; })() })) });
 });
 
 router.post('/approvals/:id', async (c) => {
@@ -748,6 +759,23 @@ router.put('/act/level', async (c) => {
   return c.json(levelFor(u.id));
 });
 
+// What Sullam never does itself, at any level (rules.ts NEVER): Settings shows the same list the code enforces.
+router.get('/act/never', (c) => c.json({ never: NEVER.map(({ id, en, ar }) => ({ id, en, ar })) }));
+// Off limits, in the person's own words (outbound.ts): read anywhere, changed at the computer Sullam runs on.
+router.get('/act/offlimits', (c) => c.json({ lines: offLimitsOf(c.get('user').id), max: OFF_LIMITS_MAX, maxLine: OFF_LIMITS_LINE }));
+router.put('/act/offlimits', async (c) => {
+  const u = c.get('user');
+  const b = (await c.req.json().catch(() => ({}))) as any;
+  let lines: string[];
+  try {
+    lines = setOffLimits(u.id, b?.lines);
+  } catch (e) {
+    return c.json({ error: (e as Error).message }, 400);
+  }
+  record({ actor: u.id, actorType: 'user', action: 'act.offlimits', subject: u.id, summary: `${u.name} set what is off limits for Sullam (${lines.length} line${lines.length === 1 ? '' : 's'})`, data: { count: lines.length } });
+  return c.json({ lines, max: OFF_LIMITS_MAX, maxLine: OFF_LIMITS_LINE });
+});
+
 // The ready check (server/agent/ready.ts): what this installation has that a switch turns on, and its state
 // for this person. Switching one on happens at the computer Sullam runs on (server/phone/door.ts).
 const readyView = (u: Parameters<typeof capabilitiesFor>[0]) => ({ capabilities: capabilitiesFor(u), canSwitch: maySwitch(u) });
@@ -806,7 +834,7 @@ router.put('/tools/policy', async (c) => {
     if (r?.effect !== 'deny' && r?.effect !== 'ask') return c.json({ error: 'Each rule is "deny" (never) or "ask" (always ask).' }, 400);
     const site = r?.site ? String(r.site).trim().toLowerCase().replace(/^https?:\/\//, '').replace(/^www\./, '').replace(/\/.*$/, '') : '';
     if (site && !/^[a-z0-9.-]+\.[a-z]{2,}$/.test(site)) return c.json({ error: `"${r.site}" is not a site name like example.com.` }, 400);
-    rules.push({ tool, effect: r.effect, ...(site ? { site } : {}), ...(r?.note ? { note: String(r.note).slice(0, 200) } : {}) });
+    rules.push({ tool: getTool(tool)?.grant || tool, effect: r.effect, ...(site ? { site } : {}), ...(r?.note ? { note: String(r.note).slice(0, 200) } : {}) });
   }
   // The page sends the whole list back with the revision it was shown: a change someone made meanwhile is not overwritten.
   if (typeof b.rev === 'string') {

@@ -20,7 +20,7 @@ import { all } from '../db.ts';
 import { publish } from '../events.ts';
 import { record } from '../ledger.ts';
 import { notify } from '../notify.ts';
-import { AgentError, agentCap, agentRoom, archiveAgent, getAgent, insertAgent, listAgents, listRoster, pauseAgent, updateAgent } from './agents.ts';
+import { AgentError, agentCap, agentRoom, archiveAgent, getAgent, insertAgent, listAgents, listRoster, movedText, pauseAgent, updateAgent, type MovedGoal } from './agents.ts';
 import { getPrefs } from './prefs.ts';
 import { submit } from './router.ts';
 import * as R from './store.ts';
@@ -200,7 +200,9 @@ export function registerAgentTools() {
       if (handed >= HANDED_PER_JOB) return { content: `You have handed over ${HANDED_PER_JOB} requests in this piece of work, which is the limit.`, isError: true };
       // What this conversation read from outside goes with the request: the other agent's work is held as this one is.
       const outside = outsideSources(ctx.threadId, ctx.jobId);
-      const r = submit({ userId: ctx.user.id, source: 'manual', why: `Handed over by ${me.name}`, dataClass: jobDataClass(ctx), brief: request, title: clip(args?.title, 120) || request.slice(0, 80), agentId: to.id, from: ctx.threadId ? { threadId: ctx.threadId, agent: me.name } : undefined, outside });
+      // Never wider than the work that hands it over, as with an agent it makes.
+      const within = ((ctx.jobId ? (A.getJob(ctx.jobId)?.mandate as any)?.tools : null) as string[] | null) || null;
+      const r = submit({ userId: ctx.user.id, source: 'manual', within, why: `Handed over by ${me.name}`, dataClass: jobDataClass(ctx), brief: request, title: clip(args?.title, 120) || request.slice(0, 80), agentId: to.id, from: ctx.threadId ? { threadId: ctx.threadId, agent: me.name } : undefined, outside });
       if ('skipped' in r) return { content: `${to.name} could not take it: ${r.skipped.en}.`, isError: true };
       return { content: `Handed to ${to.name}. Its report will arrive in this conversation when it is done. Tell the person in one line and do not do the same work yourself.`, summary: `${to.name}: ${r.ticket.title}`, data: { ticketId: r.ticket.id, agentId: to.id } };
     },
@@ -230,12 +232,16 @@ export function registerAgentTools() {
       const a = find(ctx.user.id, args?.agent, true);
       if (!a) return { content: `No agent of theirs is called “${clip(args?.agent, 40)}”.`, isError: true };
       const action = String(args?.action || '');
+      let moved: MovedGoal[] = [];
       try {
         if (action === 'pause' || action === 'resume') {
           if (a.is_default) return { content: 'The first agent stays on.', isError: true };
           pauseAgent(a.id, action === 'pause');
         } else if (action === 'archive') {
-          if (!archiveAgent(a.id)) return { content: 'The first agent cannot be archived.', isError: true };
+          // Its goals keep its tool list and are paused (#654); the person is told which.
+          const r = archiveAgent(a.id);
+          if (!r) return { content: 'The first agent cannot be archived.', isError: true };
+          moved = r.goals;
         } else if (action === 'edit') {
           if (args?.job === undefined && args?.instructions === undefined) return { content: 'Give the new job or the new instructions.', isError: true };
           updateAgent(a.id, { ...(args?.job !== undefined ? { purpose: clip(args.job, 160) } : {}), ...(args?.instructions !== undefined ? { instructions: String(args.instructions).trim().slice(0, 4000) } : {}) });
@@ -245,9 +251,9 @@ export function registerAgentTools() {
         throw e;
       }
       syncSchedules();
-      record({ actor: ctx.user.id, actorType: 'agent', action: `agent.${action === 'edit' ? 'changed' : action === 'resume' ? 'resumed' : `${action}d`}`, subject: a.id, jobId: ctx.jobId, summary: `Sullam ${action === 'edit' ? 'rewrote' : `${action}d`} the agent ${a.name} at the person's request` });
+      record({ actor: ctx.user.id, actorType: 'agent', action: `agent.${action === 'edit' ? 'changed' : action === 'resume' ? 'resumed' : `${action}d`}`, subject: a.id, jobId: ctx.jobId, summary: `Sullam ${action === 'edit' ? 'rewrote' : `${action}d`} the agent ${a.name} at the person's request${movedText(moved, false)}` });
       publish(`user:${ctx.user.id}`, 'agent.changed', { id: a.id });
-      return { content: `Done: ${a.name} (${action}).`, summary: `${a.name}: ${action}` };
+      return { content: `Done: ${a.name} (${action}).${moved.length ? ` Its goals are paused, keeping its tools: ${moved.map((g) => g.title).join(', ')}.` : ''}`, summary: `${a.name}: ${action}` };
     },
   });
 

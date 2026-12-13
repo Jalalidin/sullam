@@ -25,7 +25,7 @@ const { all, get, getSetting, setSetting } = await import('../server/db.ts');
 const { config } = await import('../server/config.ts');
 const { getActiveUser, getUserById, isActive, newApiToken, otherActiveAdmins } = await import('../server/auth.ts');
 const { tokenAuth } = await import('../server/integrations/store.ts');
-const { loginRules, reserveTry, setPassword, signInWays } = await import('../server/signin.ts');
+const { loginRules, passwordProblem, reserveTry, setPassword, signInWays } = await import('../server/signin.ts');
 const { DEFAULT_OIDC, getOidc, groupsNotSaid, matchUser } = await import('../server/admin/identity.ts');
 const { disablePerson, enablePerson } = await import('../server/admin/access.ts');
 const { notify } = await import('../server/notify.ts');
@@ -59,6 +59,12 @@ function cli(args: string[], env: Record<string, string> = {}) {
   return { code: r.status, out: r.stdout || '', err: r.stderr || '' };
 }
 const tempPassword = (out: string) => /^ {4}([a-z2-9]{4}(?:-[a-z2-9]{4}){3})$/m.exec(out)?.[1] || '';
+
+// ---- a refused password is explained (#451) ------------------------------------------------------------------
+{
+  const asked = await raw(ADMIN, 'POST', '/api/admin/users', { name: 'Maitha Example', email: `maitha.${Date.now()}@wadialnoor.example`, roles: ['staff'], clearance: 'internal', password: 'Maitha Example 2026' });
+  check('an administrator adding someone is told why their password is refused, in English and Arabic', asked.status === 400 && /your name/.test(asked.body?.error || '') && /اسمكم/.test(asked.body?.error_ar || ''), asked.body);
+}
 
 // ---- 1. switching a person off, and on again (#414) ----------------------------------------------------------
 {
@@ -298,6 +304,15 @@ let provider: http.Server | null = null;
   check('create-admin adds a platform admin cleared to the top', made.code === 0 && !!ops && JSON.parse(ops.roles_json).includes('admin') && ops.clearance === 'secret' && ops.source === 'local' && ops.name === 'Ops Person', { made, ops });
   const opsIn = await byPassword('ops@wadialnoor.example', tempPassword(made.out));
   check('…who signs in with the printed password and chooses their own', opsIn.status === 200 && opsIn.body?.mustChangePassword === true, opsIn.body);
+  // Until then, the session made with the temporary password reads who it is, chooses the new one, or signs out.
+  const onTemp = { cookie: opsIn.cookie };
+  const held = await call(onTemp, 'GET', '/api/threads');
+  const heldWrite = await call(onTemp, 'POST', '/api/chat', { prompt: 'Hello' });
+  check('…and until then the temporary password opens nothing else, saying why in both languages', held.status === 403 && heldWrite.status === 403 && held.body?.mustChangePassword === true && /new password first/.test(held.body?.error || '') && /كلمة مرور جديدة/.test(held.body?.error_ar || ''), { held, heldWrite: heldWrite.status });
+  check('…though it can read who it is', (await whoIs(onTemp)) === ops?.id);
+  const chose = await call(onTemp, 'POST', '/api/me/password', { current: tempPassword(made.out), next: 'harbour lantern seventeen walnut' });
+  const after = await call(onTemp, 'GET', '/api/threads');
+  check('…and choose a new password, after which the rest opens', chose.status === 200 && after.status === 200, { chose, after: after.status });
   check('…written to the ledger', JSON.parse(lines('identity.user.added', ops?.id).at(-1)?.data_json || '{}').source === 'cli');
   const taken = cli(['create-admin', emailOf(ADMIN)]);
   check('create-admin refuses an email someone has', taken.code === 1 && /already has this email/.test(taken.err), taken);
@@ -324,6 +339,45 @@ let provider: http.Server | null = null;
   check('it asks for one start with this version on an older folder', older.code === 1 && /Start Sullam once/.test(older.err), older);
   fs.rmSync(empty, { recursive: true, force: true });
   fs.rmSync(old, { recursive: true, force: true });
+}
+
+// ---- password hashes: today's cost, and an older one made again at the next sign-in (#198) ---------------------
+{
+  const crypto = await import('node:crypto');
+  const { run } = await import('../server/db.ts');
+  const { upsertUser } = await import('../server/auth.ts');
+  const pw = 'cedar window ninety ferry';
+  const u = upsertUser({ name: 'Hessa Example', email: `hessa.${Date.now()}@wadialnoor.example`, roles: ['staff'], groups: [], clearance: 'internal', source: 'local' });
+  const stored = () => get<any>('SELECT password_hash, set_at, must_change FROM user_secrets WHERE user_id = ?', u.id);
+  const costOf = (h?: string) => (h || '').split('$').slice(1, 4).join(',');
+  await setPassword(u.id, pw, 'system');
+  check("a new password is hashed at today's cost", costOf(stored()?.password_hash) === '32768,8,3', costOf(stored()?.password_hash));
+
+  // As one made before: the same scrypt with a third of the work.
+  const salt = crypto.randomBytes(16);
+  const key = crypto.scryptSync(pw.normalize('NFKC'), salt, 64, { N: 32768, r: 8, p: 1, maxmem: 96 * 1024 * 1024 });
+  run('UPDATE user_secrets SET password_hash = ?, set_at = ? WHERE user_id = ?', ['scrypt', 32768, 8, 1, salt.toString('base64'), key.toString('base64')].join('$'), '2026-01-02T03:04:05.000Z', u.id);
+  const wrong = await byPassword(u.email!, 'not the password at all');
+  check('a wrong password leaves an older hash as it is', wrong.status === 401 && costOf(stored()?.password_hash) === '32768,8,1');
+  const first = await byPassword(u.email!, pw);
+  const after = stored();
+  check("the right password signs in, and the older hash is made again at today's cost", first.status === 200 && costOf(after?.password_hash) === '32768,8,3', { status: first.status, cost: costOf(after?.password_hash) });
+  check('…keeping when the password was set and that it need not change', after?.set_at === '2026-01-02T03:04:05.000Z' && !after?.must_change, after && { set_at: after.set_at, must_change: after.must_change });
+  check('…and the password goes on working', (await byPassword(u.email!, pw)).status === 200);
+  run("UPDATE users SET source = 'removed', roles_json = '[]' WHERE id = ?", u.id);
+}
+
+// ---- what a password may be: not mostly what a guess tries first (#451) -------------------------------------
+{
+  const bob = { email: 'bob@x.test', name: 'Bob Staff' };
+  const refused = ['1234567890a', 'aaaaaaaaab', 'qwerty12345', 'bob@x.test1', 'sullam12345', 'Password1!', 'Bob Staff 1', 'Welcome2026!', 'zxcvbnm2025'];
+  const let_through = refused.filter((pw) => !passwordProblem(pw, bob));
+  check('passwords made mostly of common words, keyboard runs, repeats, years or the person\'s own details are refused', let_through.length === 0, let_through);
+  const org = getSetting<any>('branding', {})?.orgName || 'Wadi Al Noor';
+  const orgPw = `${org} 2026!`;
+  check("…and the organisation's name", /organisation/.test(passwordProblem(orgPw, bob)?.en || ''), { orgPw, said: passwordProblem(orgPw, bob) });
+  const good = ['cedar window ninety ferry', 'Kestrel-meadow-42-lantern', 'x7#Kq9!mPz', 'copper kettle river lantern 2026'];
+  check('a few unrelated words, or a random string, are fine', good.every((pw) => passwordProblem(pw, bob) === null), good.map((pw) => passwordProblem(pw, bob)));
 }
 
 provider?.close();

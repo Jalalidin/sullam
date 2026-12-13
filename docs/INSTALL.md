@@ -237,6 +237,8 @@ ExecStart=/usr/bin/node --import tsx server/index.ts
 # 75 is how Sullam asks to be started again after a restore.
 Restart=on-failure
 RestartForceExitStatus=75
+# 73: another Sullam holds the data folder; starting again would not help.
+RestartPreventExitStatus=73
 RestartSec=2
 
 [Install]
@@ -245,6 +247,11 @@ WantedBy=multi-user.target
 
 Then run `sudo systemctl daemon-reload && sudo systemctl enable --now sullam`. Run `node` directly
 rather than `npm start`, so systemd sees Sullam's own exit code.
+
+Only one Sullam can use a data folder at a time. A second one started on it stops within seconds with
+exit code 73 and names the process that holds the folder; see
+[One Sullam per data folder](OPERATIONS.md#running-it). On Kubernetes, give the deployment the
+`Recreate` strategy, so the old pod stops before the new one starts.
 
 ## Behind a reverse proxy
 
@@ -312,7 +319,7 @@ config file it read, the data folder, egress, initiative, the own-level ceiling 
 | `SULLAM_SETUP_CODE` | environment only | generated | Code asked for on first run unless only this computer can reach Sullam (see [Sign-in](#sign-in-sso)) |
 | `SULLAM_MCP_LOCAL` | `mcp.local` (`true` or `false`) | on in the desktop app | Connectors that run a command on this computer: `1` or `0` in the environment, `true` or `false` in the file. `1` allows them and `0` switches them off. Once the variable is set, it alone decides: any other value (`false`, `off`) leaves them to the desktop app only, whatever the file says |
 | `SULLAM_MCP_IDLE_S` | environment only | `600` | Seconds a connector on this computer may sit unused before it is stopped |
-| `SULLAM_MAX_UPLOAD_MB` | `maxUploadMb` | `200` | Largest file upload accepted, in MB: any number 0 or more, fractions too (`0.5`). Anything else (`200MB`, `-5`) logs a warning and `200` is used |
+| `SULLAM_MAX_UPLOAD_MB` | `maxUploadMb` | `200` | Ceiling for any one upload, in MB: any number 0 or more, fractions too (`0.5`). Anything else (`200MB`, `-5`) logs a warning and `200` is used. Each kind of upload has its own smaller limit, which this can lower but never raise: a file in the message box or the Library 25 MB, a record's file 15 MB, a review's documents 60 MB together, an import 10 MB, a zip of skills 4 MB, chats brought in `SULLAM_MAX_CHAT_IMPORT_MB`. Everything else takes JSON of at most 2 MB |
 | `SULLAM_MAX_CHAT_IMPORT_MB` | `maxChatImportMb` | `50` | Largest ChatGPT or Claude export one chat import reads (Settings → General → Bring your chats), in MB, the unzipped conversations file included. Same rules as the upload limit, and never more than it |
 | `SULLAM_EGRESS` | `egress` | `open` | `open` or `local-only`. Any other value stops the start |
 | `SULLAM_SECRET` | environment only | generated | Key that encrypts stored API keys and client secrets, in place of `dataDir/.secret.key`. `base64:<content of .secret.key>` moves the file's key here unchanged; any other value is a passphrase. A key that cannot open what the data folder keeps stops the start with a message naming the setting |

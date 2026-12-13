@@ -8,6 +8,7 @@ import { getUserById, newApiToken, requirePerm, type AppEnv } from '../auth.ts';
 import { refuseAndRecord } from '../admin/access.ts';
 import { RUNG_LABEL, type Risk } from '../policy.ts';
 import { record } from '../ledger.ts';
+import { notify } from '../notify.ts';
 import { dropGrantsFor } from '../agent/always.ts';
 import { publish } from '../events.ts';
 import { FriendlyError } from '../providers/http.ts';
@@ -15,7 +16,7 @@ import { egressCheck } from './egress.ts';
 import { exposedTools, MCP_VERSIONS } from './mcp.ts';
 import { A2A_VERSION } from './a2a.ts';
 import { publicBase } from './common.ts';
-import { connectServer, disconnectServer, grantFor, localConnectorsAllowed, localToolName, refreshServer, remoteRisk, startSignIn, useSdk } from './mcpClient.ts';
+import { connectServer, decideTools, disconnectServer, grantFor, localConnectorsAllowed, localToolName, refreshServer, remoteRisk, startSignIn, toolReview, useSdk } from './mcpClient.ts';
 import { forgetSignIn, signInState } from './mcpAuth.ts';
 import { joinCommand, splitCommand } from './stdio.ts';
 import {
@@ -50,9 +51,14 @@ function changed(actor: string, action: string, subject: string, summary: string
 
 const ON_THIS_COMPUTER = 'Runs on this computer';
 
+/** A server's tools by every name a grant may be stored under: their names before and after a change, and their identity. */
+const serverGrants = (prev: McpServer, saved: McpServer) => [...prev.tools, ...saved.tools].flatMap((t) => [localToolName(prev, t.name), localToolName(saved, t.name), grantFor(saved, t.name)]);
+
 /** Never sends tokens, header values or environment values to the browser. */
 function serverView(s: McpServer) {
   const local = s.transport === 'stdio';
+  // Tools the server changed or added since they were approved wait for an administrator (#28).
+  const { offered, held } = toolReview(s);
   return {
     id: s.id,
     name: s.name,
@@ -67,10 +73,12 @@ function serverView(s: McpServer) {
     // Signing in (OAuth): who signed in and when; never a token. Only for outside servers on the library.
     signIn: !local && useSdk() ? { ...signInState(s.id), needed: s.status?.signIn === 'needed' } : null,
     riskDefault: s.riskDefault,
+    maxClass: s.maxClass,
     hasToken: s.hasToken,
     tokenHint: tokenHintFor(s.id),
     headerNames: Object.keys(s.headers || {}),
-    tools: s.tools.map((t) => ({ name: t.name, localName: localToolName(s, t.name), title: t.title || t.annotations?.title || t.name, description: t.description || '', risk: remoteRisk(s, t) })),
+    tools: s.tools.filter((t) => offered.has(t.name)).map((t) => ({ name: t.name, localName: localToolName(s, t.name), title: t.title || t.annotations?.title || t.name, description: t.description || '', risk: remoteRisk(s, t) })),
+    review: held.map(({ hash: _hash, ...h }) => ({ ...h, title: h.after.title || h.name, localName: localToolName(s, h.name) })),
     createdAt: s.createdAt,
     updatedAt: s.updatedAt,
   };
@@ -123,7 +131,16 @@ function readLocal(body: any, prev?: McpServer) {
   if (!parts[0]) throw new BadRequest('Enter the command that starts the connector, e.g. npx -y <package>.');
   const riskDefault = body.riskDefault === undefined ? prev?.riskDefault : (body.riskDefault as Risk);
   if (riskDefault && !RISKS.includes(riskDefault)) throw new BadRequest('riskDefault must be read, draft, write or external.');
-  return { name, url: '', transport: 'stdio' as const, command: parts[0], args: parts.slice(1), env: readEnv(body.env), riskDefault, token: null };
+  return { name, url: '', transport: 'stdio' as const, command: parts[0], args: parts.slice(1), env: readEnv(body.env), riskDefault, maxClass: readClass(body, prev), token: null };
+}
+
+/** The most sensitive class the server may receive: Internal unless an administrator raises it. */
+function readClass(body: any, prev?: McpServer): DataClass {
+  const v = body.maxClass === undefined ? prev?.maxClass || 'internal' : body.maxClass;
+  if (!DATA_CLASSES.includes(v)) throw new BadRequest('maxClass must be public, internal or confidential.');
+  // As for outside agents: Secret material never leaves Sullam through an integration.
+  if (classRank(v) > classRank('confidential')) throw new BadRequest('Secret material never leaves Sullam through an integration, so a server can be cleared for Confidential at most.');
+  return v;
 }
 
 function readServer(body: any, prev?: McpServer) {
@@ -137,7 +154,7 @@ function readServer(body: any, prev?: McpServer) {
   const riskDefault = body.riskDefault === undefined ? prev?.riskDefault : (body.riskDefault as Risk);
   if (riskDefault && !RISKS.includes(riskDefault)) throw new BadRequest('riskDefault must be read, draft, write or external.');
   const token = body.token === undefined ? undefined : body.token === null || body.token === '' ? null : str(body.token, 4000);
-  return { name, url, transport: 'http' as const, riskDefault, token, headers: readHeaders(body.headers) };
+  return { name, url, transport: 'http' as const, riskDefault, maxClass: readClass(body, prev), token, headers: readHeaders(body.headers) };
 }
 
 const whereText = (s: McpServer) => {
@@ -214,6 +231,16 @@ export function integrationRoutes() {
       if (above) return c.json(above, 403);
       const { id, token } = newApiToken(owner.id, name, scopes);
       changed(me.id, 'integrations.token.created', id, `Created API token "${name}" acting as ${owner.name} (${scopes.join(', ')}).`, { owner: owner.id, scopes });
+      // The person it acts as hears of it, and finds it under Settings → General, where they may end it (#202).
+      if (owner.id !== me.id) {
+        const ar = owner.locale === 'ar';
+        notify(owner.id, {
+          kind: 'info',
+          title: ar ? `أنشأ ${me.name_ar || me.name} رمز API يعمل باسمكم` : `${me.name} made an API token that acts as you`,
+          body: ar ? `«${name}». تجدونه في الإعدادات ← عام، ويمكنكم إنهاؤه هناك.` : `"${name}". You find it under Settings → General, where you can end it.`,
+          href: '#/settings/general',
+        });
+      }
       return c.json({ id, token, token_shown_once: true, tokens: listTokens() });
     } catch (e) {
       return fail(c, e);
@@ -240,7 +267,7 @@ export function integrationRoutes() {
       const me = c.get('user');
       const s = readServer(await json(c));
       const saved = saveServer({ ...s, riskDefault: s.riskDefault || (s.transport === 'stdio' ? 'write' : 'external'), createdBy: me.id });
-      changed(me.id, 'integrations.mcp_server.added', saved.id, `Added ${saved.transport === 'stdio' ? 'connector' : 'outside MCP server'} ${saved.name} (${whereText(saved)}).`, { url: saved.url || undefined, command: saved.transport === 'stdio' ? serverView(saved).command : undefined, env: saved.envNames, riskDefault: saved.riskDefault });
+      changed(me.id, 'integrations.mcp_server.added', saved.id, `Added ${saved.transport === 'stdio' ? 'connector' : 'outside MCP server'} ${saved.name} (${whereText(saved)}).`, { url: saved.url || undefined, command: saved.transport === 'stdio' ? serverView(saved).command : undefined, env: saved.envNames, riskDefault: saved.riskDefault, maxClass: saved.maxClass });
       return c.json({ server: serverView(saved) });
     } catch (e) {
       return fail(c, e);
@@ -256,10 +283,14 @@ export function integrationRoutes() {
       // A risk raised takes away the "Always allow" people gave its tools at the lower one (#434): they are
       // asked again, and a tool now rated "sends outside" asks every time.
       const raised = RISKS.indexOf(saved.riskDefault || 'external') > RISKS.indexOf(prev.riskDefault || 'external');
-      const people = raised ? dropGrantsFor([...prev.tools, ...saved.tools].flatMap((t) => [localToolName(prev, t.name), localToolName(saved, t.name), grantFor(saved, t.name)])) : [];
+      // A new address (or program, for a connector on this computer) is another server (#130): what people
+      // allowed on the old one does not carry over. A new name is the same server, and keeps it.
+      const moved = prev.transport === 'stdio' ? prev.command !== saved.command || JSON.stringify(prev.args || []) !== JSON.stringify(saved.args || []) : prev.url !== saved.url;
+      const people = raised || moved ? dropGrantsFor(serverGrants(prev, saved), grantFor(saved, '')) : [];
       refreshServer(saved.id);
       const gone = people.length ? ` Took back "Always allow" on its tools from ${people.length} ${people.length === 1 ? 'person' : 'people'}.` : '';
-      changed(c.get('user').id, 'integrations.mcp_server.updated', saved.id, `Updated ${saved.transport === 'stdio' ? 'connector' : 'outside MCP server'} ${saved.name}${s.token ? ' (new token)' : ''}${raised ? ` (risk ${prev.riskDefault} → ${saved.riskDefault})` : ''}.${gone}`, { url: saved.url || undefined, command: saved.transport === 'stdio' ? serverView(saved).command : undefined, env: saved.envNames, riskDefault: saved.riskDefault, ...(raised ? { riskBefore: prev.riskDefault, grantsTakenFrom: people.length } : {}) });
+      const cleared = saved.maxClass !== prev.maxClass ? ` (cleared for ${prev.maxClass} → ${saved.maxClass})` : '';
+      changed(c.get('user').id, 'integrations.mcp_server.updated', saved.id, `Updated ${saved.transport === 'stdio' ? 'connector' : 'outside MCP server'} ${saved.name}${s.token ? ' (new token)' : ''}${moved ? ` (new address: ${whereText(saved)})` : ''}${raised ? ` (risk ${prev.riskDefault} → ${saved.riskDefault})` : ''}${cleared}.${gone}`, { url: saved.url || undefined, command: saved.transport === 'stdio' ? serverView(saved).command : undefined, env: saved.envNames, riskDefault: saved.riskDefault, ...(raised ? { riskBefore: prev.riskDefault } : {}), ...(moved ? { moved: true } : {}), ...(raised || moved ? { grantsTakenFrom: people.length } : {}) });
       return c.json({ server: serverView(getServer(saved.id)!), grantsTakenFrom: people.length });
     } catch (e) {
       return fail(c, e);
@@ -271,23 +302,56 @@ export function integrationRoutes() {
     if (!s) return c.json({ error: 'No such server.' }, 404);
     await disconnectServer(s.id);
     forgetSignIn(s.id);
+    // What people allowed on its tools goes with it (#130).
+    const people = dropGrantsFor(serverGrants(s, s), grantFor(s, ''));
     deleteServer(s.id);
-    changed(c.get('user').id, 'integrations.mcp_server.removed', s.id, `Removed ${s.transport === 'stdio' ? 'connector' : 'outside MCP server'} ${s.name} and its tools.`);
-    return c.json({ ok: true });
+    const gone = people.length ? ` Took back "Always allow" on its tools from ${people.length} ${people.length === 1 ? 'person' : 'people'}.` : '';
+    changed(c.get('user').id, 'integrations.mcp_server.removed', s.id, `Removed ${s.transport === 'stdio' ? 'connector' : 'outside MCP server'} ${s.name} and its tools.${gone}`, { grantsTakenFrom: people.length });
+    return c.json({ ok: true, grantsTakenFrom: people.length });
   });
 
   r.post('/servers/:id/connect', async (c) => {
     try {
       const s = await connectServer(c.req.param('id'));
       const ok = !!s.status?.ok;
+      const v = serverView(s);
+      const waiting = v.review.filter((h) => !h.declined).length;
       changed(
         c.get('user').id,
         ok ? 'integrations.mcp_server.connected' : 'integrations.mcp_server.failed',
         s.id,
-        ok ? `Connected ${s.name}: ${s.tools.length} tools now available to the agent.` : `Could not connect ${s.name}: ${s.status?.message}`,
+        ok ? `Connected ${s.name}: ${v.tools.length} tools now available to the agent${waiting ? `; ${waiting} wait for approval` : ''}.` : `Could not connect ${s.name}: ${s.status?.message}`,
         { tools: s.tools.map((t) => t.name), status: s.status },
       );
-      return c.json({ ok, server: serverView(s) });
+      return c.json({ ok, server: v });
+    } catch (e) {
+      return fail(c, e);
+    }
+  });
+
+  // Tools a server changed or added since they were approved (#28): an administrator approves or declines them.
+  r.post('/servers/:id/tools/review', async (c) => {
+    try {
+      const s = getServer(c.req.param('id'));
+      if (!s) return c.json({ error: 'No such server.' }, 404);
+      const body = await json(c);
+      const names = Array.isArray(body.names) ? body.names.filter((n: unknown): n is string => typeof n === 'string').slice(0, 200) : [];
+      if (!names.length) throw new BadRequest('names must list the tools to decide.');
+      if (body.decision !== 'approve' && body.decision !== 'decline') throw new BadRequest('decision must be approve or decline.');
+      const { done, grantsTaken } = decideTools(s.id, names, body.decision);
+      if (!done.length) throw new BadRequest('None of these tools waits for approval.');
+      const list = done.map((h) => h.name).join(', ');
+      const gone = grantsTaken ? ` Took back "Always allow" on the old version from ${grantsTaken} ${grantsTaken === 1 ? 'person' : 'people'}.` : '';
+      changed(
+        c.get('user').id,
+        body.decision === 'approve' ? 'integrations.mcp_tool_approved' : 'integrations.mcp_tool_declined',
+        s.id,
+        body.decision === 'approve'
+          ? `Approved ${done.length} tool${done.length === 1 ? '' : 's'} from ${s.name} as ${done.length === 1 ? 'it' : 'they'} now ${done.length === 1 ? 'is' : 'are'}: ${list}.${gone}`
+          : `Declined ${done.length} tool${done.length === 1 ? '' : 's'} from ${s.name}: ${list}. ${done.length === 1 ? 'It stays' : 'They stay'} off until ${s.name} changes ${done.length === 1 ? 'it' : 'them'} again.`,
+        { tools: done.map((h) => ({ name: h.name, kind: h.kind, changes: h.changes, markers: h.markers })), grantsTakenFrom: grantsTaken },
+      );
+      return c.json({ ok: true, server: serverView(getServer(s.id)!), grantsTaken });
     } catch (e) {
       return fail(c, e);
     }

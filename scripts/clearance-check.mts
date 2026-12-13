@@ -259,10 +259,11 @@ const open = async (user: string, topics: string) => {
   const rank = ['internal', 'confidential', 'secret'];
   const viewedBy = (who: string, id: string) => all<any>("SELECT * FROM ledger WHERE action = 'job.viewed' AND actor = ? AND subject = ?", who, id);
 
-  // The owner reads all three, and nothing is written about it.
+  // The owner (cleared to Confidential) reads what their clearance covers, and nothing is written about it; work
+  // above it is closed to them as to anyone (see "a person whose clearance is lowered").
   {
     const got = await Promise.all(rank.flatMap((c) => ROUTES(jobs[c]).map((p) => raw(KHALID, 'GET', p))));
-    check('the owner opens their own work at every class', got.every((r) => r.status === 200), got.map((r) => r.status));
+    check('the owner opens their own work at every class their clearance covers, and not above it', got.every((r, i) => r.status === (i < 2 * ROUTES('').length ? 200 : 403)), got.map((r) => r.status));
     check('and the owner reading it is not recorded', rank.every((c) => !viewedBy(KHALID, jobs[c]).length));
   }
 
@@ -473,6 +474,65 @@ const open = async (user: string, topics: string) => {
   check('its owner still sees her own work on it', ids(owner).includes(chat.id) && ids(owner).includes(worked.id), owner.body?.jobs);
 }
 
+// ---- a person whose clearance is lowered ------------------------------------------------------------------------
+// Their own conversations, work and files above their new clearance close to them as to anyone else: listed by class
+// alone, not found by search, not opened, not continued. An administrator cleared to it still reads it.
+{
+  const A = await import('../server/attachments/store.ts');
+  const LOW = 'u_lowered';
+  const MARK = 'kestrel-amount';
+  upsertUser({ id: LOW, name: 'Check lowered', email: 'lowered@check.example', roles: ['officer'], groups: [], clearance: 'secret', source: 'local' } as any);
+  const conv = (title: string, cls: string, said: string) => {
+    const t = S.createThread(LOW, title);
+    const j = S.insertJob({ user_id: LOW, thread_id: t.id, title: 'What did the tender say?', prompt: 'What did the tender say?', origin: 'chat', rung: 'draft', data_class: cls } as any);
+    S.updateJob(j.id, { status: 'done', final_text: said });
+    S.addMessage({ threadId: t.id, role: 'user', content: 'What did the tender say?', jobId: j.id });
+    const m = S.addMessage({ threadId: t.id, role: 'assistant', content: said, jobId: j.id });
+    return { t, j, m };
+  };
+  const top = conv(`Supplier ${MARK}`, 'secret', `The supplier is ${MARK}, at 4.2 million.`);
+  const plain = conv('Opening hours', 'internal', 'The office opens at eight.');
+  const made = A.insertAttachment({ user_id: LOW, kind: 'file', name: `${MARK}.md`, ext: '.md', mime: 'text/markdown', size: 40, sha256: 'lowered-made', path: null, url: null, final_url: null, title: null, doc_kind: 'text', chunks: [{ label: 'Page 1', heading: null, section: null, page: null, text: `The supplier is ${MARK}.` }], meta: { made: true }, classification: 'secret', library_doc: null } as any);
+  A.linkAttachment(made.id, top.t.id, top.m.id);
+  const meeting = (await raw(LOW, 'POST', '/api/meetings', { title: `Tender ${MARK}`, consent: true })).body?.meeting;
+  S.raiseThreadClass(meeting.id, 'secret');
+  run('UPDATE meetings SET summary = ? WHERE id = ?', `Agreed ${MARK} at 4.2 million.`, meeting.id);
+  const before = await raw(LOW, 'GET', `/api/threads/${top.t.id}`);
+  check('a person cleared to Secret opens their Secret conversation', before.status === 200, before.status);
+  const lowered = await raw(AISHA, 'PATCH', `/api/admin/users/${LOW}`, { clearance: 'internal' });
+  check('… and an administrator lowers their clearance to Internal', lowered.status === 200, lowered.status);
+
+  const page = await raw(LOW, 'GET', `/api/threads/${top.t.id}`);
+  check('after that, the Secret conversation does not open for them', page.status === 403 && !JSON.stringify(page.body).includes(MARK), page);
+  const list = ((await raw(LOW, 'GET', '/api/threads')).body?.threads || []) as any[];
+  const row = list.find((x) => x.id === top.t.id);
+  check('… it is listed by its class alone, its title not shown', !!row && !row.title.includes(MARK) && /Secret/.test(row.title), row?.title);
+  check('… their Internal conversation is listed and opens as before', list.some((x) => x.id === plain.t.id && x.title === 'Opening hours') && (await raw(LOW, 'GET', `/api/threads/${plain.t.id}`)).status === 200);
+  const found = await raw(LOW, 'GET', `/api/threads/search?q=${MARK.split('-')[0]}`);
+  check('… its words are not found by searching their conversations', !JSON.stringify(found.body).includes(top.t.id), found.body);
+  const everywhere = await raw(LOW, 'GET', `/api/search?q=${MARK.split('-')[0]}`);
+  check('… nor by searching everywhere', !JSON.stringify(everywhere.body).includes(top.t.id) && !JSON.stringify(everywhere.body).includes('4.2 million'), everywhere.body);
+  const job = await raw(LOW, 'GET', `/api/jobs/${top.j.id}`);
+  check('… its work does not open', job.status === 403 && !JSON.stringify(job.body).includes(MARK), job.status);
+  const transcript = await raw(LOW, 'GET', `/api/jobs/${top.j.id}/transcript`);
+  check('… nor what the model was shown in it', transcript.status === 403, transcript.status);
+  const file = await raw(LOW, 'GET', `/api/attachments/${made.id}`);
+  check('… a Secret file its answer made does not open', file.status === 404 && !JSON.stringify(file.body).includes(MARK), file.status);
+  const jobsBefore = S.listJobs({ threadId: top.t.id, limit: 50 }).length;
+  const send = await raw(LOW, 'POST', '/api/chat', { threadId: top.t.id, prompt: 'Remind me of the amount.' });
+  check('… it takes no more messages', send.status >= 400 && S.listJobs({ threadId: top.t.id, limit: 50 }).length === jobsBefore, send);
+  const side = await raw(LOW, 'POST', '/api/chat', { sideOf: top.t.id, prompt: 'Remind me of the amount.' });
+  check('… nor a side chat about it', side.status >= 400, side.status);
+  const branch = await raw(LOW, 'POST', `/api/threads/${top.t.id}/branch`, {});
+  check('… and is not copied into a branch', branch.status === 403, branch.status);
+  const mtg = await raw(LOW, 'GET', `/api/meetings/${meeting.id}`);
+  check('a Secret meeting of theirs does not open', mtg.status === 403 && !JSON.stringify(mtg.body).includes(MARK), mtg);
+  const mtgs = ((await raw(LOW, 'GET', '/api/meetings')).body?.meetings || []) as any[];
+  const mrow = mtgs.find((x) => x.id === meeting.id);
+  check('… and is listed by its class alone, with nothing of what was said or agreed', !!mrow && !JSON.stringify(mrow).includes(MARK) && !JSON.stringify(mrow).includes('4.2'), mrow);
+  const admin = await raw(AISHA, 'GET', `/api/threads/${top.t.id}`);
+  check('an administrator cleared to Secret still reads it', admin.status === 200 && JSON.stringify(admin.body).includes(MARK), admin.status);
+}
 // ---- a file is read at the class it is given ---------------------------------------------------------------
 // Text in a scan is read only by a model allowed the class the file is given as it is attached, and never below
 // the conversation it goes into; raising it before it is sent reads it again at the new class.
@@ -516,8 +576,10 @@ const open = async (user: string, topics: string) => {
     const sse = [`data: ${JSON.stringify({ choices: [{ index: 0, delta: { content: `Text read by ${which}` } }] })}`, `data: ${JSON.stringify({ choices: [{ index: 0, delta: {}, finish_reason: 'stop' }] })}`, 'data: [DONE]', ''].join('\n\n');
     return new Response(sse, { headers: { 'content-type': 'text/event-stream' } });
   }) as typeof fetch;
+  // The stand-ins' made-up names are not ones Sullam can place inside the network, so the address is confirmed, as
+  // an administrator saving such a connection types it.
   const conn = async (name: string, baseUrl: string, residency: string, maxClass: string) =>
-    (await k.as(AISHA, 'POST', '/api/models/connections', { kind: 'openai-compatible', name, baseUrl, residency, maxClass, alias: { name, model: 'vision-1', purpose: 'vision' } })) as any;
+    (await k.as(AISHA, 'POST', '/api/models/connections', { kind: 'openai-compatible', name, baseUrl, residency, maxClass, confirmAddress: new URL(baseUrl).hostname, alias: { name, model: 'vision-1', purpose: 'vision' } })) as any;
   const cloud = await conn('Cloud vision', 'http://vision-cloud.check/v1', 'global-cloud', 'internal');
   const onbox = await conn('On-site vision', 'http://vision-onbox.check/v1', 'client-network', 'secret');
   await k.as(AISHA, 'PUT', '/api/library/reading', { ocr: 'model', ocrAlias: cloud.alias.id });
@@ -599,7 +661,9 @@ const open = async (user: string, topics: string) => {
 
   {
     const got = await Promise.all(rank.flatMap((c) => [...ROUTES(c), `/api/attachments/${atts[c]}`].map((p) => raw(KHALID, 'GET', p))));
-    check('the owner opens their own conversations, and the files in them, at every class', got.every((r) => r.status === 200), got.map((r) => r.status));
+    // Above their clearance the conversation is closed; the Internal file they attached in it is still theirs.
+    const want = [200, 200, 200, 200, 200, 200, 200, 200, 403, 403, 403, 200];
+    check('the owner opens their own conversations, and the files in them, at every class their clearance covers', got.every((r, i) => r.status === want[i]), got.map((r) => r.status));
     check('and the owner reading them is not recorded', rank.every((c) => !viewedBy(KHALID, threads[c]).length));
   }
 
@@ -702,7 +766,7 @@ const open = async (user: string, topics: string) => {
     check('an administrator cleared to Internal follows an Internal conversation', follower.topics().includes(`thread:${t.id}`));
     publish(`thread:${t.id}`, 'message', { n: 1, words: 'while it was internal' });
     await follower.read((s) => /"n":1/.test(s));
-    S.raiseThreadClass(t.id, 'secret');
+    S.raiseThreadClass(t.id, 'confidential');
     publish(`thread:${t.id}`, 'message', { n: 2, words: 'after it rose' });
     await owner.read((s) => /"n":2/.test(s));
     await follower.read((s) => /"n":2/.test(s), 600);

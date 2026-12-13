@@ -55,6 +55,7 @@ export function Usage() {
     summary: ['Folding long chats', 'تلخيص المحادثات الطويلة'],
     check: ['Checking work before it is done', 'التحقق من العمل قبل إنهائه'],
     noticing: ['Noticing meetings and reminders', 'ملاحظة المواعيد والتذكيرات'],
+    sorting: ['Sorting what your goals find', 'فرز ما تجده أهدافك'],
     memory: ['Tidying memory', 'ترتيب الذاكرة'],
     meeting: ['Meeting notes', 'ملاحظات الاجتماعات'],
     agent: ['Your assistants, on their own', 'مساعدوك، من تلقاء أنفسهم'],

@@ -8,14 +8,20 @@ import { useI18n } from '../../lib/i18n.tsx';
 import { Badge, Empty, ErrorNote, Field, Icon, Loading, RelTime, Spinner, Switch, cx, toastError } from '../../ui/index.tsx';
 import { Modal, confirmDialog, toast } from '../../ui/overlays.tsx';
 import { Link } from '../../lib/router.tsx';
-import { CardHead, Callout, CodeLine, Head, SecretInput, useLive, type Bi2 } from './shared.tsx';
+import { CLASS_TEXT, CardHead, Callout, CodeLine, Head, SecretInput, useLive, type Bi2 } from './shared.tsx';
+import type { DataClass } from '../../lib/types.ts';
 
 type Risk = 'read' | 'write' | 'external';
+/** Why an operation has its risk: its HTTP method, words in its name, the description, or an administrator. */
+type RiskFrom = 'method' | 'words' | 'file' | 'admin';
 interface Op {
   id: string;
   name: Bi2;
   description: Bi2 | null;
   risk: Risk;
+  riskFrom: RiskFrom | null;
+  /** A looser risk the description (fetched from a link) gave it; it counts once an administrator accepts it. */
+  riskSuggested: Risk | null;
   agent: boolean;
   tool: string | null;
   input: { module: string; entity: string; label: Bi2 } | null;
@@ -39,11 +45,15 @@ interface System {
   kind: string;
   icon: string;
   mode: 'simulate' | 'live';
+  /** The most sensitive material a live call may send. */
+  maxClass?: DataClass;
   host: string | null;
   egress: { ok: boolean; reason?: string } | null;
   secret: { name: string | null; set: boolean; typed?: boolean } | null;
   /** 'user' = an administrator connected it here from its API description; 'pack' = part of the installation. */
   source: 'pack' | 'user';
+  /** "May only read": every operation that changes stays off. */
+  readOnly?: boolean;
   specUrl: string | null;
   addedAt: string | null;
   wrapped: boolean;
@@ -70,6 +80,47 @@ const RISK: Record<Risk, { en: string; ar: string; tone: 'info' | 'attention' | 
   external: { en: 'Reaches people outside', ar: 'يصل إلى جهات خارجية', tone: 'danger', icon: 'send' },
 };
 
+const RISKS: Risk[] = ['read', 'write', 'external'];
+/** Why an operation is taken to do what it does, in a few words. */
+function whyText(from: RiskFrom, method: string): { en: string; ar: string } {
+  if (from === 'words') return { en: 'Its name says it changes something', ar: 'يدل اسمها على أنها تغيّر شيئًا' };
+  if (from === 'file') return { en: 'Set in the description', ar: 'محدّد في الوصف' };
+  if (from === 'admin') return { en: 'Set by an administrator', ar: 'حدّده مسؤول' };
+  return method === 'GET' ? { en: 'A GET, so it reads', ar: 'طلب GET، لذا فهو قراءة' } : { en: `A ${method}, so it counts as a change`, ar: `طلب ${method}، لذا يُعدّ تغييرًا` };
+}
+
+/**
+ * What an operation of a system connected from its API description is taken to do, why, and the
+ * administrator's choice. A suggestion from the description counts only once it is accepted here.
+ */
+function RiskPick({ name, method, risk, from, suggested, disabled, onChange }: { name: string; method: string; risk: Risk; from: RiskFrom | null; suggested: Risk | null; disabled?: boolean; onChange: (r: Risk) => void }) {
+  const { t } = useI18n();
+  const why = from ? whyText(from, method) : null;
+  return (
+    <div className="col gap-2">
+      <div className="row wrap gap-4">
+        <select className="select admin-select" value={risk} onChange={(e) => onChange(e.target.value as Risk)} disabled={disabled} aria-label={t(`What ${name} does`, `ما تفعله ${name}`)}>
+          {RISKS.map((r) => (
+            <option key={r} value={r}>
+              {t(RISK[r].en, RISK[r].ar)}
+            </option>
+          ))}
+        </select>
+        {why && <span className="tiny muted">{t(why.en, why.ar)}</span>}
+      </div>
+      {suggested && (
+        <div className="row wrap gap-4 tiny">
+          <span className="muted">{t(`The description says it ${suggested === 'read' ? 'only reads' : 'does more'}. It counts as a change until you accept that.`, `يقول الوصف إنها ${suggested === 'read' ? 'تقرأ فقط' : 'تفعل أكثر'}. تُعدّ تغييرًا إلى أن تقبل ذلك.`)}</span>
+          <button type="button" className="btn sm ghost" onClick={() => onChange(suggested)} disabled={disabled}>
+            <Icon name="check" />
+            {t(`Accept: ${RISK[suggested].en}`, `قبول: ${RISK[suggested].ar}`)}
+          </button>
+        </div>
+      )}
+    </div>
+  );
+}
+
 function OpRow({ sys, op, onDone }: { sys: System; op: Op; onDone: () => void }) {
   const { t, tx, num } = useI18n();
   const [open, setOpen] = useState(false);
@@ -92,10 +143,10 @@ function OpRow({ sys, op, onDone }: { sys: System; op: Op; onDone: () => void })
     }
   };
   const [saving, setSaving] = useState(false);
-  const allow = async (on: boolean) => {
+  const change = async (body: Record<string, unknown>) => {
     setSaving(true);
     try {
-      await api(`connectors/${sys.id}`, { method: 'PATCH', body: { agent: { [op.id]: on } } });
+      await api(`connectors/${sys.id}`, { method: 'PATCH', body });
     } catch (e) {
       toastError(e);
     } finally {
@@ -103,6 +154,9 @@ function OpRow({ sys, op, onDone }: { sys: System; op: Op; onDone: () => void })
       onDone();
     }
   };
+  const allow = (on: boolean) => change({ agent: { [op.id]: on } });
+  // "May only read": an operation that changes stays off until that is lifted or the operation is marked as reading.
+  const held = !!sys.readOnly && op.risk !== 'read';
   const r = RISK[op.risk];
   return (
     <div className="sys-op">
@@ -110,10 +164,12 @@ function OpRow({ sys, op, onDone }: { sys: System; op: Op; onDone: () => void })
         <div className="grow">
           <div className="row wrap gap-4">
             <b className="small">{tx(op.name)}</b>
-            <Badge tone={r.tone}>
-              <Icon name={r.icon} size={11} />
-              {t(r.en, r.ar)}
-            </Badge>
+            {sys.source !== 'user' && (
+              <Badge tone={r.tone}>
+                <Icon name={r.icon} size={11} />
+                {t(r.en, r.ar)}
+              </Badge>
+            )}
             {op.agent && sys.source !== 'user' && (
               <Badge tone="accent" title={op.tool || undefined}>
                 <Icon name="sparkles" size={11} />
@@ -123,6 +179,11 @@ function OpRow({ sys, op, onDone }: { sys: System; op: Op; onDone: () => void })
             {sys.source === 'user' && <span className="tiny muted mono" dir="ltr">{op.method}</span>}
           </div>
           {op.description && <div className="tiny muted admin-mt4">{tx(op.description)}</div>}
+          {sys.source === 'user' && (
+            <div className="admin-mt4">
+              <RiskPick name={tx(op.name)} method={op.method} risk={op.risk} from={op.riskFrom} suggested={op.riskSuggested} disabled={saving} onChange={(to) => change({ risk: { [op.id]: to } })} />
+            </div>
+          )}
           {op.input && <div className="tiny muted">{t('About a', 'يخص')} {tx(op.input.label).toLowerCase()}</div>}
           {op.scenarios.length > 0 && (
             <div className="tiny muted">
@@ -133,7 +194,7 @@ function OpRow({ sys, op, onDone }: { sys: System; op: Op; onDone: () => void })
         {sys.source === 'user' && (
           <label className="sys-allow" title={op.tool || undefined}>
             <span className="tiny muted">{t('Sullam can use', 'متاح لسُلّم')}</span>
-            <Switch on={op.agent} onChange={allow} disabled={saving} label={t(`Sullam can use ${tx(op.name)}`, `متاح لسُلّم: ${tx(op.name)}`)} />
+            <Switch on={op.agent} onChange={allow} disabled={saving || held} label={t(`Sullam can use ${tx(op.name)}`, `متاح لسُلّم: ${tx(op.name)}`)} />
           </label>
         )}
         {!blocked && (
@@ -305,6 +366,26 @@ function SystemCard({ s, reload }: { s: System; reload: () => void }) {
     }
     reload();
   };
+  // "May only read": every operation that changes is turned off, and none can be turned on until it is lifted.
+  const readOnly = async (on: boolean) => {
+    try {
+      await api(`connectors/${s.id}`, { method: 'PATCH', body: { readOnly: on } });
+      toast(on ? t(`${tx(s.name)} may only read now`, `${tx(s.name)} يقرأ فقط الآن`) : t(`${tx(s.name)} may change things again. Turn on what Sullam may use.`, `يمكن لـ${tx(s.name)} أن يغيّر الأشياء مجددًا. شغّل ما يمكن لسُلّم استخدامه.`), { tone: 'ok' });
+    } catch (e) {
+      toastError(e);
+    }
+    reload();
+  };
+  // What a live call may send: work or a record above it stays in Sullam; above Internal, Sullam asks every time.
+  const clear = async (to: DataClass) => {
+    try {
+      await api(`connectors/${s.id}/ceiling`, { method: 'PUT', body: { maxClass: to } });
+      toast(t(`${tx(s.name)} is cleared for ${CLASS_TEXT[to].label.en} material`, `${tx(s.name)} مسموح له الآن بمواد «${CLASS_TEXT[to].label.ar}»`), { tone: 'ok' });
+    } catch (e) {
+      toastError(e);
+    }
+    reload();
+  };
   return (
     <section className="card">
       <div className="card-body col">
@@ -348,12 +429,32 @@ function SystemCard({ s, reload }: { s: System; reload: () => void }) {
               {s.secret.name && <span className="mono tiny" dir="ltr"> {s.secret.name}</span>}
             </span>
           )}
+          <label className="row gap-4" title={t('The most sensitive material a live call may send. Work or a record above it is refused before anything is sent; in anything beyond everyday work, Sullam asks every time.', 'أكثر المواد حساسية التي يجوز أن يرسلها استدعاء فعلي. يُرفض العمل أو السجل الأعلى منها قبل إرسال أي شيء، وفي كل ما يتجاوز العمل اليومي يسأل سُلّم في كل مرة.')}>
+            <Icon name="shield" size={13} />
+            <span className="nowrap">{t('Cleared for', 'مسموح له بـ')}</span>
+            <select className="select admin-select" value={s.maxClass || 'internal'} onChange={(e) => clear(e.target.value as DataClass)} aria-label={t('Cleared for', 'مسموح له بـ')}>
+              {(['public', 'internal', 'confidential'] as DataClass[]).map((c) => (
+                <option key={c} value={c}>
+                  {tx(CLASS_TEXT[c].label)}
+                </option>
+              ))}
+            </select>
+          </label>
           <span>
             <Icon name="activity" size={13} />
             {t(`${num(s.counts.calls)} calls in 30 days`, `${num(s.counts.calls)} استدعاء خلال 30 يومًا`)}
             {s.counts.calls > s.counts.ok && <span className="warn"> · {t(`${num(s.counts.calls - s.counts.ok)} failed`, `${num(s.counts.calls - s.counts.ok)} فشل`)}</span>}
           </span>
         </div>
+        {mine && (
+          <label className="row gap-4 small">
+            <Switch on={!!s.readOnly} onChange={readOnly} label={t('May only read', 'يقرأ فقط')} />
+            <span className="grow">
+              <b>{t('May only read', 'يقرأ فقط')}</b>
+              <span className="tiny muted"> · {t('Every operation that changes stays off, and Sullam has no tool for it.', 'كل عملية تغيّر تبقى متوقفة، ولا يملك سُلّم أداة لها.')}</span>
+            </span>
+          </label>
+        )}
         <div className="sys-ops">
           {s.operations.map((op) => (
             <OpRow key={op.id} sys={s} op={op} onDone={reload} />
@@ -420,7 +521,7 @@ interface Found {
   auth: 'none' | 'bearer' | 'basic' | 'header';
   authHeader: string | null;
   wrapped: boolean;
-  operations: { id: string; name: string; description: string | null; method: string; path: string; risk: Risk; tag: string | null; params: number }[];
+  operations: { id: string; name: string; description: string | null; method: string; path: string; risk: Risk; riskFrom: RiskFrom | null; riskSuggested: Risk | null; tag: string | null; params: number }[];
   title: string;
   version: string | null;
   skipped: { method: string; path: string; reason: string }[];
@@ -450,6 +551,9 @@ function Connect({ onClose, onDone }: { onClose: () => void; onDone: () => void 
   const [base, setBase] = useState('');
   const [key, setKey] = useState('');
   const [allow, setAllow] = useState<Record<string, boolean>>({});
+  // What the administrator set an operation to (accepting a suggestion is one of these), and "may only read".
+  const [risk, setRisk] = useState<Record<string, Risk>>({});
+  const [readOnly, setReadOnly] = useState(false);
   const [replace, setReplace] = useState(false);
   const source = () => (paste ? { text } : { url: url.trim() });
   const read = async () => {
@@ -461,6 +565,8 @@ function Connect({ onClose, onDone }: { onClose: () => void; onDone: () => void 
       setName(f.name);
       setBase(f.baseUrl || '');
       setAllow(Object.fromEntries(f.operations.map((o) => [o.id, true])));
+      setRisk({});
+      setReadOnly(false);
       setReplace(false);
     } catch (e) {
       setErr(errorText(e));
@@ -473,7 +579,7 @@ function Connect({ onClose, onDone }: { onClose: () => void; onDone: () => void 
     setBusy(true);
     setErr('');
     try {
-      await api('connectors', { method: 'POST', body: { ...source(), id: found.id, name: name.trim() || found.name, baseUrl: base.trim() || undefined, key: key.trim() || undefined, allow: found.operations.filter((o) => allow[o.id]).map((o) => o.id), ...(found.existing ? { replace } : {}) } });
+      await api('connectors', { method: 'POST', body: { ...source(), id: found.id, name: name.trim() || found.name, baseUrl: base.trim() || undefined, key: key.trim() || undefined, risk, readOnly, allow: found.operations.filter((o) => usable(o)).map((o) => o.id), ...(found.existing ? { replace } : {}) } });
       toast(t(`${name || found.name} is connected`, `تم ربط ${name || found.name}`), { tone: 'ok' });
       onDone();
       onClose();
@@ -483,9 +589,11 @@ function Connect({ onClose, onDone }: { onClose: () => void; onDone: () => void 
       setBusy(false);
     }
   };
-  const reads = found?.operations.filter((o) => o.risk === 'read') || [];
-  const writes = found?.operations.filter((o) => o.risk !== 'read') || [];
-  const on = found ? found.operations.filter((o) => allow[o.id]).length : 0;
+  const riskOf = (o: Found['operations'][number]) => risk[o.id] || o.risk;
+  const usable = (o: Found['operations'][number]) => !!allow[o.id] && (!readOnly || riskOf(o) === 'read');
+  const reads = found?.operations.filter((o) => riskOf(o) === 'read') || [];
+  const writes = found?.operations.filter((o) => riskOf(o) !== 'read') || [];
+  const on = found ? found.operations.filter(usable).length : 0;
   // Connecting again: the key on file is kept only while the address (scheme, host and port) stays the same.
   const was = found?.existing || null;
   const newBase = base.trim() || found?.baseUrl || '';
@@ -506,21 +614,16 @@ function Connect({ onClose, onDone }: { onClose: () => void; onDone: () => void 
         <div className="tiny muted">{note}</div>
         <div className="sys-ops sys-found">
           {ops.map((o) => (
-            <label key={o.id} className="sys-op sys-pick">
-              <div className="grow">
-                <div className="row wrap gap-4">
-                  <b className="small">{o.name}</b>
-                  <Badge tone={RISK[o.risk].tone}>
-                    <Icon name={RISK[o.risk].icon} size={11} />
-                    {t(RISK[o.risk].en, RISK[o.risk].ar)}
-                  </Badge>
-                </div>
+            <div key={o.id} className="sys-op sys-pick">
+              <div className="grow col gap-2">
+                <b className="small">{o.name}</b>
                 <div className="tiny muted mono ellipsis" dir="ltr">
                   {o.method} {o.path}
                 </div>
+                <RiskPick name={o.name} method={o.method} risk={riskOf(o)} from={risk[o.id] ? 'admin' : o.riskFrom} suggested={risk[o.id] ? null : o.riskSuggested} onChange={(to) => setRisk((r) => ({ ...r, [o.id]: to }))} />
               </div>
-              <Switch on={!!allow[o.id]} onChange={(v) => setAllow((a) => ({ ...a, [o.id]: v }))} label={t(`Sullam can use ${o.name}`, `متاح لسُلّم: ${o.name}`)} />
-            </label>
+              <Switch on={usable(o)} onChange={(v) => setAllow((a) => ({ ...a, [o.id]: v }))} disabled={readOnly && riskOf(o) !== 'read'} label={t(`Sullam can use ${o.name}`, `متاح لسُلّم: ${o.name}`)} />
+            </div>
           ))}
         </div>
       </div>
@@ -656,6 +759,13 @@ function Connect({ onClose, onDone }: { onClose: () => void; onDone: () => void 
               <SecretInput label={t('Key', 'المفتاح')} value={key} onChange={setKey} hint={keyOnFile ? t('key on file', 'المفتاح محفوظ') : undefined} />
             </Field>
           )}
+          <label className="row gap-4 small">
+            <Switch on={readOnly} onChange={setReadOnly} label={t('May only read', 'يقرأ فقط')} />
+            <span className="grow">
+              <b>{t('May only read', 'يقرأ فقط')}</b>
+              <span className="tiny muted"> · {t('Every operation that changes stays off, and Sullam has no tool for it. You can lift this later.', 'كل عملية تغيّر تبقى متوقفة، ولا يملك سُلّم أداة لها. يمكنك رفع ذلك لاحقًا.')}</span>
+            </span>
+          </label>
           {group(t('Sullam can read', 'يستطيع سُلّم أن يقرأ'), t('Used to answer questions. Nothing in the system changes.', 'تُستخدم للإجابة عن الأسئلة، ولا يتغير شيء في النظام.'), reads)}
           {group(
             t('Sullam can prepare changes', 'يستطيع سُلّم أن يجهّز تغييرات'),
