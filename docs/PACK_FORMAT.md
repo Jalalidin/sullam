@@ -845,7 +845,11 @@ run_workflows: false                  # optional; true when the lines are new wo
   the file too, and the message names it. A workbook (.xlsx) keeps numbers as numbers, so `decimal` only
   applies to CSV files. A cell with only a currency or brackets in it is empty.
 - A date that does not exist (31/02) or has more than a date and a time of day in it refuses the file.
-  A date column may carry AM/PM, or ص/م, after the time.
+  A date column may carry AM/PM, or ص/م, after the time. Every such date or number is named at once, the
+  first 20 with their rows, so one upload shows all that needs correcting.
+- The preview runs the checks the import runs: a line it would refuse (a value outside its list, an email
+  that is not one, a required field left empty) is marked "Will be refused" with why, and nothing can be
+  imported until the file is corrected.
 - A CSV file may be UTF-8 (with or without a byte-order mark), UTF-16 with its mark (Excel's "Unicode
   text"), or Windows-1256, which Excel on an Arabic Windows writes for "CSV (comma delimited)". The preview
   says when a file was not read as UTF-8. A text cell whose letters were lost before it reached Sullam (the

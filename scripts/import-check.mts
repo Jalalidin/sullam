@@ -308,4 +308,66 @@ const same = (a: any, b: any) => Object.is(a, b) || JSON.stringify(a) === JSON.s
   k.check('…and is imported when they do', twice.status === 200 && twice.body?.created === 3, twice);
 }
 
+// 7. Issue 790: the preview runs the checks confirm runs. A line confirm would refuse (a value outside its list, an
+//    email that is not one, a required field left empty) is marked in the preview with why, and the counts say how
+//    many; the Import button stays off until the file is fixed. Every bad date or number is named in one pass, and
+//    a value that was given and refused is not also called missing.
+{
+  const { validate } = await import('../server/modules/registry.ts');
+  const { entityFor } = await import('../server/modules/registry.ts');
+  upsertImport({
+    id: 'chk-register-790',
+    name: { en: 'Applications register', ar: 'سجل الطلبات' },
+    target: 'licensing.application',
+    format: 'csv',
+    header: { find: ['Ref', 'Status'] },
+    date_format: 'DD/MM/YYYY',
+    unique: 'ref',
+    columns: { ref: 'Ref', kind: 'Kind', business_name: 'Business', business_name_ar: 'Business AR', activity: 'Activity', applicant_name: 'Applicant', applicant_email: 'Email', submitted_at: { from: 'Submitted', type: 'date' }, status: 'Status' },
+    preview: ['ref', 'business_name', 'status'],
+  });
+  const cookie = await k.login('u_aisha');
+  const head = 'Ref,Kind,Business,Business AR,Activity,Applicant,Email,Submitted,Status\n';
+  const send = async (csv: string) => {
+    const form = new FormData();
+    form.append('file', new File([csv], 'register.csv', { type: 'text/csv' }));
+    const res = await k.app.fetch(new Request('http://x/api/imports/chk-register-790/preview', { method: 'POST', headers: { cookie }, body: form }));
+    return { status: res.status, body: (await res.json().catch(() => null)) as any };
+  };
+  const good = (ref: string) => `${ref},new,Olive Grove Cafe,مقهى بستان الزيتون,cafe,Rana Haddad,rana@olivegrove.example,02/03/2025,in_review\n`;
+  const pv = await send(
+    head +
+      good('R790-0001') +
+      'R790-0002,renewl,Olive Grove Cafe,مقهى بستان الزيتون,cafe,Rana Haddad,rana@olivegrove.example,02/03/2025,in_review\n' +
+      'R790-0003,new,Olive Grove Cafe,مقهى بستان الزيتون,cafe,Rana Haddad,not-an-email,02/03/2025,in_review\n' +
+      'R790-0004,new,,مقهى بستان الزيتون,cafe,Rana Haddad,rana@olivegrove.example,02/03/2025,in_review\n' +
+      good('R790-0005'),
+  );
+  const refused = (pv.body?.refused || []) as { row: number; en: string; ar: string }[];
+  k.check('the preview counts the lines confirm would refuse', pv.status === 200 && pv.body?.counts?.refused === 3, pv.body?.counts ?? pv.body);
+  k.check(
+    '…and lists each with its row and why, in English and Arabic',
+    refused.map((r) => r.row).join() === '3,4,5' && refused.every((r) => r.en && r.ar && r.ar !== r.en) && /renewl/.test(refused[0]?.en || '') && /Business name|business/i.test(refused[2]?.en || ''),
+    refused,
+  );
+  const line = (n: number) => (pv.body?.lines || []).find((l: any) => l.n === n);
+  k.check('each line says whether it will be refused', !!line(3)?.refused?.en && !!line(3)?.refused?.ar && !line(2)?.refused && !line(6)?.refused, [line(2), line(3)]);
+  k.check('a value given and refused is not also called missing', !/is required/.test(refused[0]?.en || '') && !/مطلوب/.test(refused[0]?.ar || ''), refused[0]);
+  const e = entityFor('licensing', 'application')!;
+  const v = validate('licensing', e, { ref: 'X', kind: 'renewl' }, false).errors.filter((x) => x.field === 'kind');
+  k.check('…in the record form too: one message for the field', v.length === 1, v);
+  const done = await k.raw('u_aisha', 'POST', `/api/imports/runs/${pv.body?.runId}/commit`, {});
+  k.check('confirm still refuses the same file, with the same rows', done.status === 422 && (done.body?.details || []).length === 3, done.body);
+
+  const dates = await send(head + good('R790-0101').replace('02/03/2025', 'xx') + good('R790-0102').replace('02/03/2025', 'yy') + good('R790-0103').replace('02/03/2025', 'zz'));
+  const det = (dates.body?.details || []) as string[];
+  k.check(
+    'every bad date is named in one pass, not only the first',
+    dates.status === 422 && det.length === 3 && /^Row 2: “xx”/.test(det[0] || '') && /^Row 4: “zz”/.test(det[2] || '') && (dates.body?.details_ar || []).length === 3 && /3/.test(dates.body?.error || ''),
+    dates.body,
+  );
+  const one = await send(head + good('R790-0201').replace('02/03/2025', '31/02/2026'));
+  k.check('a single bad date still reads as before', one.status === 422 && /^Row 2: “31\/02\/2026” in Submitted is not a date/.test(one.body?.error || ''), one.body);
+}
+
 k.done('import-check');

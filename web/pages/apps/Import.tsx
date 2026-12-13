@@ -34,6 +34,8 @@ interface Line {
   reason: Bi;
   target?: { id: string; title: string };
   candidates?: number;
+  /** Why confirming would refuse this line (a value outside its list, a required field left empty). */
+  refused?: Bi;
 }
 interface Preview {
   runId: string;
@@ -46,6 +48,8 @@ interface Preview {
   unreadable?: { row: number; column: string; value: string }[];
   /** Workflows that start when a record of this list is created; run is false for past records (the default). */
   workflows?: { run: boolean; list: { id: string; name: Bi }[] };
+  /** Lines confirming would refuse, first 20, with why; counts.refused has them all (issue 790). */
+  refused?: { row: number; en: string; ar: string }[];
 }
 
 export const LINE_STATUS: Record<Status, { en: string; ar: string; tone: 'ok' | 'attention' | 'info' | undefined; icon: string }> = {
@@ -84,7 +88,7 @@ function ImportFlow({ def, ent, onDone }: { def: ImportDefView; ent: EntityDef; 
   const [error, setError] = useState<{ text: string; details?: string[] } | null>(null);
   const [pv, setPv] = useState<Preview | null>(null);
   const [done, setDone] = useState<{ counts: Record<string, number>; created: number; updated: number } | null>(null);
-  const [filter, setFilter] = useState<Status | ''>('');
+  const [filter, setFilter] = useState<Status | 'refused' | ''>('');
   const [over, setOver] = useState(false);
   const input = useRef<HTMLInputElement>(null);
 
@@ -144,8 +148,9 @@ function ImportFlow({ def, ent, onDone }: { def: ImportDefView; ent: EntityDef; 
 
   const typeF = field(ent, def.typeField || undefined);
   const cols = def.preview.map((id) => field(ent, id)).filter(Boolean) as EntityDef['fields'];
-  const lines = useMemo(() => (pv ? pv.lines.filter((l) => !filter || l.status === filter || (filter === 'matched' && l.status === 'matched_by_hand')) : []), [pv, filter]);
+  const lines = useMemo(() => (pv ? pv.lines.filter((l) => !filter || (filter === 'refused' ? !!l.refused : l.status === filter || (filter === 'matched' && l.status === 'matched_by_hand'))) : []), [pv, filter]);
   const toImport = pv ? pv.counts.total - (pv.counts.duplicate || 0) : 0;
+  const refused = pv?.counts.refused || 0;
   const wf = pv?.workflows;
   const wfNames = (wf?.list || []).map((w) => (lang === 'ar' ? `«${tx(w.name)}»` : `“${tx(w.name)}”`)).join(lang === 'ar' ? '، ' : ', ');
   const wfLine = !wf
@@ -288,6 +293,28 @@ function ImportFlow({ def, ent, onDone }: { def: ImportDefView; ent: EntityDef; 
               </div>
             </div>
           )}
+          {!!pv.refused?.length && (
+            <div className="imp-lost imp-refused" role="alert">
+              <Icon name="ban" size={16} />
+              <div>
+                <div>
+                  {t(
+                    `${refused === 1 ? '1 line would be refused' : `${num(refused)} lines would be refused`}, so nothing can be imported yet. Correct ${refused === 1 ? 'it' : 'them'} in the file, then choose it again.`,
+                    `${refused === 1 ? 'سيُرفض بند واحد' : `سيُرفض ${num(refused)} من البنود`}، فلا يمكن استيراد شيء بعد. صحّحها في الملف ثم اختره مرة أخرى.`,
+                  )}
+                </div>
+                <ul className="tiny">
+                  {pv.refused.map((p) => (
+                    <li key={p.row}>
+                      {t(`Row ${num(p.row)}: `, `السطر ${num(p.row)}: `)}
+                      {t(p.en, p.ar)}
+                    </li>
+                  ))}
+                </ul>
+                {refused > pv.refused.length && <div className="tiny">{t(`…and ${num(refused - pv.refused.length)} more.`, `…و${num(refused - pv.refused.length)} غيرها.`)}</div>}
+              </div>
+            </div>
+          )}
           <div className="imp-sum" role="radiogroup" aria-label={t('Show', 'عرض')}>
             <button role="radio" aria-checked={!filter} className={cx('imp-chip', !filter && 'on')} onClick={() => setFilter('')}>
               {t('All', 'الكل')}
@@ -301,6 +328,13 @@ function ImportFlow({ def, ent, onDone }: { def: ImportDefView; ent: EntityDef; 
                   <b>{num(pv.counts[k])}</b>
                 </button>
               ) : null,
+            )}
+            {refused > 0 && (
+              <button role="radio" aria-checked={filter === 'refused'} className={cx('imp-chip', 'tone-danger', filter === 'refused' && 'on')} onClick={() => setFilter(filter === 'refused' ? '' : 'refused')}>
+                <Icon name="ban" size={14} />
+                {t('Will be refused', 'سيُرفض')}
+                <b>{num(refused)}</b>
+              </button>
             )}
           </div>
           <div className="table-wrap imp-table">
@@ -331,10 +365,21 @@ function ImportFlow({ def, ent, onDone }: { def: ImportDefView; ent: EntityDef; 
                       {typeF && <td>{l.type ? <Badge tone="outline">{tx(option(typeF, l.type) || { en: l.type })}</Badge> : <span className="muted">—</span>}</td>}
                       <td className="imp-result-cell">
                         <div className="imp-result">
-                          <Badge tone={st.tone} icon={st.icon}>
-                            {t(st.en, st.ar)}
-                          </Badge>
-                          <span className="tiny subtle">{tx(l.reason)}</span>
+                          {l.refused ? (
+                            <>
+                              <Badge tone="danger" icon="ban">
+                                {t('Will be refused', 'سيُرفض')}
+                              </Badge>
+                              <span className="tiny danger-text">{tx(l.refused)}</span>
+                            </>
+                          ) : (
+                            <>
+                              <Badge tone={st.tone} icon={st.icon}>
+                                {t(st.en, st.ar)}
+                              </Badge>
+                              <span className="tiny subtle">{tx(l.reason)}</span>
+                            </>
+                          )}
                         </div>
                       </td>
                     </tr>
@@ -384,9 +429,9 @@ function ImportFlow({ def, ent, onDone }: { def: ImportDefView; ent: EntityDef; 
               </span>
             )}
           </span>
-          <button className="btn primary" onClick={save} disabled={!!busy || toImport <= 0}>
-            {busy === 'saving' ? <Spinner /> : <Icon name="download" />}
-            {toImport > 0 ? t(`Import ${num(toImport)} lines`, `استيراد ${num(toImport)} بندًا`) : t('Nothing new to import', 'لا جديد للاستيراد')}
+          <button className="btn primary" onClick={save} disabled={!!busy || toImport <= 0 || refused > 0}>
+            {busy === 'saving' ? <Spinner /> : <Icon name={refused > 0 ? 'ban' : 'download'} />}
+            {refused > 0 ? t('Correct the file first', 'صحّح الملف أولًا') : toImport > 0 ? t(`Import ${num(toImport)} lines`, `استيراد ${num(toImport)} بندًا`) : t('Nothing new to import', 'لا جديد للاستيراد')}
           </button>
         </div>
       )}
