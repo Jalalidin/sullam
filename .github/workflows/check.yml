@@ -50,6 +50,10 @@ jobs:
       # until someone has looked at it and approved or denied it (npm install-scripts approve|deny <name>).
       - name: Install scripts are all decided
         run: npm install-scripts ls | tee /dev/stderr | grep -q '^No packages with unreviewed install scripts'
+      # Known high or critical advisories in what the server runs fail here, unless scripts/audit-allow.json
+      # explains one (#69). Asks the registry's advisory database, so it is a step of its own.
+      - name: Known vulnerabilities
+        run: node --import tsx scripts/audit.mts
       - run: npx tsc --noEmit -p .
       - run: npm run build
       # The core checks; at night the full run. The summary is printed, and every check's whole output goes
