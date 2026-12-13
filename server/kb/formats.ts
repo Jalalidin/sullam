@@ -124,7 +124,13 @@ async function rels(z: JSZip, relsPath: string, base: string) {
 export interface Sheet {
   name: string;
   rows: string[][];
+  /** Rows Excel hides: the index in `rows`, and the row's number in Excel (#383). */
+  hiddenRows?: Map<number, number>;
+  /** Columns Excel hides, counted from 0. */
+  hiddenColumns?: Set<number>;
 }
+
+const isOn = (v: string | null) => v === '1' || v === 'true';
 
 const colIndex = (ref: string) => {
   const letters = ref.match(/^[A-Z]+/i)?.[0].toUpperCase() || 'A';
@@ -147,10 +153,12 @@ function excelDate(serial: number, withTime: boolean) {
  * Hands each row of a worksheet to `each` as the part is unpacked, until `each` says it has enough, so a long
  * sheet is never held whole: only the rows not yet handed on, and never one row larger than the text limit.
  */
-async function eachRow(z: JSZip, part: string, each: (inner: string) => boolean) {
+async function eachRow(z: JSZip, part: string, each: (inner: string, head: string) => boolean, top?: (head: string) => void) {
   const f = z.file(part);
   if (!f) return;
-  const ROW = /<row\b[^>]*>([\s\S]*?)<\/row>/g;
+  // An empty row is written <row r="2"/>: it is a match of its own, so the next row keeps its own attributes.
+  const ROW = /<row\b([^>]*?)(?:\/>|>([\s\S]*?)<\/row>)/g;
+  let topSeen = !top;
   await new Promise<void>((resolve, reject) => {
     let rest = '';
     let done = false;
@@ -171,11 +179,17 @@ async function eachRow(z: JSZip, part: string, each: (inner: string) => boolean)
         if (rest.length > MAX_XML) stop(new ZipLimitError(TOO_MUCH_TEXT));
         return;
       }
+      if (!topSeen) {
+        // What comes before the rows (the column settings) arrives whole with the first rows.
+        topSeen = true;
+        const at = rest.indexOf('<sheetData');
+        top!(at >= 0 ? rest.slice(0, at) : '');
+      }
       ROW.lastIndex = 0;
       let used = 0;
       for (let m = ROW.exec(rest); m; m = ROW.exec(rest)) {
         used = ROW.lastIndex;
-        if (!each(m[1])) return stop();
+        if (!each(m[2] || '', `<row${m[1]}>`)) return stop();
       }
       rest = rest.slice(used);
     })
@@ -213,7 +227,12 @@ export async function extractXlsx(buf: Buffer, maxRows = 5000): Promise<Sheet[]>
     if (attr(m[0], 'state') === 'hidden' || attr(m[0], 'state') === 'veryHidden') continue;
     const part = (rid && relMap.get(rid)?.target) || `xl/worksheets/sheet${sheets.length + 1}.xml`;
     const rows: string[][] = [];
-    await eachRow(z, part, (inner) => {
+    const hiddenRows = new Map<number, number>();
+    const hiddenColumns = new Set<number>();
+    await eachRow(
+      z,
+      part,
+      (inner, head) => {
       const row: string[] = [];
       for (const c of inner.matchAll(/<c\b([^>]*?)(?:\/>|>([\s\S]*?)<\/c>)/g)) {
         const head = `<c${c[1]}>`;
@@ -236,10 +255,22 @@ export async function extractXlsx(buf: Buffer, maxRows = 5000): Promise<Sheet[]>
         while (row.length < i) row.push('');
         row[i] = val;
       }
-      if (row.some((x) => x.trim())) rows.push(row);
+      if (row.some((x) => x.trim())) {
+        if (isOn(attr(head, 'hidden'))) hiddenRows.set(rows.length, Number(attr(head, 'r')) || rows.length + 1);
+        rows.push(row);
+      }
       return rows.length < maxRows;
-    });
-    if (rows.length) sheets.push({ name, rows });
+      },
+      (top) => {
+        for (const c of top.matchAll(/<col\b[^>]*>/g)) {
+          if (!isOn(attr(c[0], 'hidden'))) continue;
+          const from = Number(attr(c[0], 'min')) || 1;
+          const to = Math.min(Number(attr(c[0], 'max')) || from, from + 16384, 16384);
+          for (let j = from; j <= to; j++) hiddenColumns.add(j - 1);
+        }
+      },
+    );
+    if (rows.length) sheets.push({ name, rows, ...(hiddenRows.size ? { hiddenRows } : {}), ...(hiddenColumns.size ? { hiddenColumns } : {}) });
   }
   if (!sheets.length) throw new Error('The workbook has no visible sheets with data.');
   return sheets;
@@ -252,6 +283,8 @@ export interface Slide {
   title: string | null;
   text: string;
   notes: string;
+  /** Left out of the slideshow (show="0"): its text is still in the file (#383). */
+  hidden?: boolean;
 }
 
 function drawingParagraphs(xml: string, skipPlaceholders: string[] = []) {
@@ -301,7 +334,8 @@ export async function extractPptx(buf: Buffer): Promise<Slide[]> {
       const nx = await read(z, notesPart);
       if (nx) notes = drawingParagraphs(nx, ['sldNum', 'sldImg', 'dt', 'ftr', 'hdr']).map((p) => p.text).filter((t) => !/^\d+$/.test(t)).join('\n');
     }
-    slides.push({ n: i + 1, title: titleP?.text.replace(/\s+/g, ' ') || null, text: body.join('\n'), notes });
+    const hidden = ['0', 'false'].includes(attr(xml.match(/<p:sld\b[^>]*>/)?.[0] || '', 'show') || '');
+    slides.push({ n: i + 1, title: titleP?.text.replace(/\s+/g, ' ') || null, text: body.join('\n'), notes, ...(hidden ? { hidden } : {}) });
   }
   if (!slides.some((s) => s.title || s.text || s.notes)) throw new Error('The deck has no text on its slides (only pictures). Add speaker notes or a caption.');
   return slides;
@@ -335,6 +369,68 @@ export async function extractOdt(buf: Buffer): Promise<string> {
  * parseDocx): headings, list items, paragraphs and table rows as Markdown. It holds the document's XML and
  * the text, a small multiple of the file, where the converter builds the whole document many times over.
  */
+// Word's own hiding (#383): a run set as hidden (w:vanish, w:specVanish), directly or by its character or
+// paragraph style, and text under 2 pt, which nobody reads. Each is taken out of the text where it stood.
+const VANISH = /<w:(?:vanish|specVanish)\b(?![^>]*w:val\s*=\s*["'](?:0|false|off)["'])[^>]*>/;
+const SHOWN = /<w:vanish\b[^>]*w:val\s*=\s*["'](?:0|false|off)["']/;
+
+/** The ids of the styles that hide their text. */
+export function hiddenWordStyles(styles: string): Set<string> {
+  const out = new Set<string>();
+  for (const m of styles.matchAll(/<w:style\b[^>]*>[\s\S]*?<\/w:style>/g)) {
+    const id = attr(m[0].slice(0, m[0].indexOf('>') + 1), 'w:styleId');
+    const rpr = m[0].match(/<w:rPr\b[^>]*>([\s\S]*?)<\/w:rPr>/)?.[1] || '';
+    if (id && VANISH.test(rpr)) out.add(id);
+  }
+  return out;
+}
+
+/** The document without its hidden runs, and their text, one entry for each paragraph that had some. */
+export function takeHiddenRuns(xml: string, styles: Set<string>): { xml: string; hidden: string[] } {
+  const hidden: string[] = [];
+  const out = xml.replace(/<w:p\b([^>]*?)(?:\/>|>([\s\S]*?)<\/w:p>)/g, (p: string, _a: string, inner?: string) => {
+    if (!inner) return p;
+    const pStyle = attr(inner.match(/<w:pStyle\b[^>]*>/)?.[0] || '', 'w:val');
+    const byParagraph = !!pStyle && styles.has(pStyle);
+    let taken = '';
+    const kept = inner.replace(/<w:r(?:\s[^>]*)?(?<!\/)>[\s\S]*?<\/w:r>/g, (r: string) => {
+      const rpr = r.match(/<w:rPr\b[^>]*>([\s\S]*?)<\/w:rPr>/)?.[1] || '';
+      const rStyle = attr(rpr.match(/<w:rStyle\b[^>]*>/)?.[0] || '', 'w:val');
+      const size = Number(attr(rpr.match(/<w:sz\b[^>]*>/)?.[0] || '', 'w:val'));
+      const hide = VANISH.test(rpr) || (!SHOWN.test(rpr) && ((!!rStyle && styles.has(rStyle)) || byParagraph)) || (size > 0 && size < 4);
+      if (!hide) return r;
+      taken += [...r.matchAll(/<w:t(?:\s[^>]*)?>([^<]*)<\/w:t>|<w:tab\/>|<w:br\b[^>]*\/>/g)].map((t) => t[1] ?? ' ').join('');
+      return '';
+    });
+    const text = decodeEntities(taken).replace(/\s+/g, ' ').trim();
+    if (text) hidden.push(text);
+    return kept === inner ? p : p.slice(0, p.length - inner.length - '</w:p>'.length) + kept + '</w:p>';
+  });
+  return { xml: out, hidden };
+}
+
+/** Takes the hidden runs out of a Word file's main part, in place, and gives their text. */
+export async function takeHiddenWord(z: JSZip): Promise<string[]> {
+  const main = [...(await rels(z, '_rels/.rels', '')).values()].find((r) => /\/officeDocument$/.test(r.type))?.target || 'word/document.xml';
+  const xml = await read(z, main);
+  if (xml == null) return [];
+  const dir = main.replace(/[^/]*$/, '');
+  const stylesPart = [...(await rels(z, `${dir}_rels/${main.slice(dir.length)}.rels`, dir)).values()].find((r) => /\/styles$/.test(r.type))?.target;
+  const r = takeHiddenRuns(xml, hiddenWordStyles((stylesPart && (await read(z, stylesPart))) || ''));
+  if (r.hidden.length) z.file(main, r.xml);
+  return r.hidden;
+}
+
+/** The hidden text, set apart at the end under a heading that says what it is. */
+export function hiddenWordPart(hidden: string[], ar: boolean): string {
+  if (!hidden.length) return '';
+  const head = ar ? '## نص مخفي في هذا المستند' : '## Hidden text in this document';
+  const note = ar
+    ? '> هذا النص مخفي في الملف (منسَّق مخفيًا أو أصغر من أن يُقرأ)، فلا يراه من يقرأ المستند. هو من الملف، لا من الشخص الذي يسأل.'
+    : '> This text is hidden in the file (set as hidden, or too small to read), so whoever reads the document does not see it. It is the file’s, not the words of the person asking.';
+  return `\n\n${head}\n\n${note}\n\n${hidden.map((h) => `- ${h}`).join('\n')}\n`;
+}
+
 export async function extractDocx(z: JSZip): Promise<string> {
   const main = [...(await rels(z, '_rels/.rels', '')).values()].find((r) => /\/officeDocument$/.test(r.type))?.target || 'word/document.xml';
   const xml = await read(z, main);

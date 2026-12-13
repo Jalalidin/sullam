@@ -83,6 +83,8 @@ export interface DocDetail extends DocSummary {
     speakers?: string[];
     pages?: number;
     slides?: number;
+    /** What the file hides from its reader: Word's hidden passages, Excel's hidden rows and columns, hidden slides. */
+    hidden?: { text?: number; rows?: number; columns?: number; slides?: number };
     mail?: { subject?: string | null; from?: string | null; to?: string | null; cc?: string | null; date?: string | null; attachments?: string[] };
     pageTitle?: string | null;
     /** Where an imported document was read from (Library "From a link", or a chat attachment). */
@@ -1026,6 +1028,15 @@ function Details({ data, collectionName }: { data: DocResponse; collectionName: 
   if (d.kind === 'pdf' && d.meta.pages) rows.push([t('Pages', 'الصفحات'), num(d.meta.pages)]);
   if (d.kind === 'pptx' && d.meta.slides) rows.push([t('Slides', 'الشرائح'), num(d.meta.slides)]);
   if (d.kind === 'xlsx' && d.meta.sheets?.length) rows.push([t('Sheets', 'الأوراق'), <span dir="auto">{d.meta.sheets.map((s) => s.name).join(' · ')}</span>]);
+  const hid = d.meta.hidden;
+  if (hid && (hid.text || hid.rows || hid.columns || hid.slides))
+    rows.push([
+      t('Hidden in the file', 'مخفي في الملف'),
+      <span className="lib-hidden">
+        {[hid.text && count(hid.text, 'passage'), hid.rows && count(hid.rows, 'row'), hid.columns && count(hid.columns, 'column'), hid.slides && count(hid.slides, 'slide')].filter(Boolean).join(' · ')}
+        <span className="tiny muted"> · {t('read, and labelled hidden', 'مقروء، وموسوم بأنه مخفي')}</span>
+      </span>,
+    ]);
   const mail = d.meta.mail;
   if (d.kind === 'eml' && mail) {
     if (mail.from) rows.push([t('From', 'من'), <span className="lib-break" dir="auto">{mail.from}</span>]);
