@@ -300,6 +300,7 @@ const PROBES: Probe[] = [
   { path: '/api/documents/:record/:doc', what: "a letter printed from A's record", ids: { record: a.record, doc: 'reply-letter' } },
   { path: '/api/imports/runs/:run', what: 'an import A previewed', ids: { run: a.importRun } },
   { path: '/api/me/imports/:id', what: "A's chats brought in from another assistant", ids: { id: a.chatImport } },
+  { path: '/api/me/tokens/:id', what: "an API token that acts as A", ids: { id: a.token } },
   { path: '/api/imports/lines/:id', what: 'a record only A may open, matched by hand', ids: { id: a.record }, body: () => ({ targetId: b.record }) },
   {
     path: '/api/modules/:m/:e/records',
