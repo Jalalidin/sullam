@@ -32,6 +32,22 @@ export function topicAllowed(user: { id: string }, topic: string) {
   return false;
 }
 
+// A guard answers once, when a stream opens. A view is asked again for every event, so what one listener is
+// shown can stop, or lose its detail, when the thing changed after they began listening (work that rose
+// above their clearance) or when one event of a shared topic is not for them (a line of the activity record).
+// It returns the event to send (the same one, or a copy with less in it) or null to send nothing; a topic
+// with no view, or a listener the view has nothing to say about (null), gets every event as it is.
+type EventView = (ev: BusEvent) => BusEvent | null;
+type TopicView = (user: { id: string }, rest: string) => EventView | null;
+const views = new Map<string, TopicView>();
+export function registerTopicView(prefix: string, fn: TopicView) {
+  views.set(prefix, fn);
+}
+export function topicView(user: { id: string }, topic: string): EventView | null {
+  for (const [prefix, fn] of views) if (topic === prefix || topic.startsWith(prefix)) return fn(user, topic.slice(prefix.length));
+  return null;
+}
+
 export function subscribe(topics: string[], fn: (ev: BusEvent) => void): () => void {
   for (const t of topics) emitter.on(t, fn);
   return () => {

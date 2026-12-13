@@ -7,7 +7,7 @@ import { bodyLimit } from 'hono/body-limit';
 import { loadUser, requireUser, destroySession, getUserById, sameOriginWrites, type AppEnv } from './auth.ts';
 import { registerSignIn, signInInfo, signInWays, workspaceKind } from './signin.ts';
 import { examples } from './workspace.ts';
-import { subscribe, topicAllowed, registerTopicGuard } from './events.ts';
+import { subscribe, topicAllowed, topicView, registerTopicGuard } from './events.ts';
 import { config, APP_VERSION } from './config.ts';
 import { get, getSetting, setSetting, uid } from './db.ts';
 import { listLedger, verifyChain, record } from './ledger.ts';
@@ -193,7 +193,13 @@ api.get('/events', requireUser, (c) => {
     const queue: any[] = [];
     let behind = false;
     let wake: (() => void) | null = null;
-    const deliver = (ev: any) => {
+    // What this person is shown of each topic, asked for every event (server/events.ts registerTopicView).
+    const views = new Map<string, ReturnType<typeof topicView>>();
+    const deliver = (sent: any) => {
+      if (!views.has(sent.topic)) views.set(sent.topic, topicView(u, sent.topic));
+      const view = views.get(sent.topic);
+      const ev = view ? view(sent) : sent;
+      if (!ev) return;
       // Record events carry the whole record; pass them only to people allowed to see it.
       const rec = ev.topic === 'records' ? ev.data?.record : null;
       if (rec && !canSee(u, rec.classification, rec.acl)) return;

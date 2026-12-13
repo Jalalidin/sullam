@@ -92,6 +92,8 @@ const STEPS: Step[] = [
   check('phone-check'),
   check('origin-check'),
   check('route-access-check'),
+  check('people-check'),
+  check('clearance-check'),
   check('push-check'),
   check('web-check'),
   check('address-check', { env: {} }),

@@ -42,6 +42,8 @@ export function keepSub(userId: string, deviceId: string | null, s: Subscription
 }
 export const dropSub = (id: string) => run('DELETE FROM push_subs WHERE id = ?', id);
 export const dropDeviceSubs = (deviceId: string) => run('DELETE FROM push_subs WHERE device_id = ?', deviceId);
+/** Every phone's notifications for one person, when their access ends. */
+export const dropSubsOf = (userId: string) => Number(run('DELETE FROM push_subs WHERE user_id = ?', userId).changes);
 export const dropEndpoint = (userId: string, endpoint: string) => run('DELETE FROM push_subs WHERE user_id = ? AND endpoint = ?', userId, endpoint);
 export const markOk = (id: string) => run('UPDATE push_subs SET last_ok = ?, fails = 0 WHERE id = ?', now(), id);
 export const markFail = (id: string) => run('UPDATE push_subs SET fails = fails + 1 WHERE id = ?', id);
