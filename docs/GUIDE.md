@@ -362,6 +362,9 @@ and how to grow this into a vector database.
   recordings and text, cited like any source. It saves, changes or moves files there only when you
   approve each change, after showing the text before and after, and keeps the earlier version. Key
   and password folders, system folders and Sullam's own data are never opened.
+  A change to a file that other programs run by themselves (a folder's `.envrc`, an editor's tasks,
+  git and CI hooks, `package.json`, Python's start-up files, login items) always shows a card, even
+  with "Always allow" for file changes.
 - **Files.** Ask for a Word document, an Excel workbook (with formulas), a web page, a drawing, or a
   Markdown, CSV or JSON file and Sullam makes it in the conversation. The file shows under the answer:
   **Open** previews it (a web page or drawing runs in a closed frame), **Save as…** keeps a copy, and
