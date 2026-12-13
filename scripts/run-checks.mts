@@ -4,12 +4,13 @@
 // scratch folder that is removed when the run ends, so nothing piles up in the system's temporary folder.
 // Each check has a time limit (10 minutes unless it sets its own): one that runs past it is stopped with
 // everything it started, and counted as failed with the end of what it wrote, so a hang names itself.
-// Usage: node --import tsx scripts/run-checks.mts [--full] [--jobs N] [--only name,name] [--tz Zone] [--verbose] [--keep] [--log file] [--mac] [--list]
+// Usage: node --import tsx scripts/run-checks.mts [--full] [--jobs N] [--only name,name] [--tz Zone] [--verbose] [--keep] [--log file] [--mac] [--list] [--counts]
 //   --tz Europe/London   runs the picked checks on that time zone's clock (the steps that name a zone keep theirs)
 //   --log run.log        writes everything each check printed into that file, while the screen keeps to the summary
 //                        (CI keeps the file when a run fails)
 //   --mac                only the checks that need macOS (CI's Mac job: a new one is picked up by its mark)
 //   --list               names the checks the run would start, one a line, and starts none
+//   --counts             raises the numbers in scripts/check-counts.json to what this run reported (see below)
 //   SULLAM_CHECK_TIMEOUT_MIN=N  gives every check N minutes instead, its own limit included (0: no limit)
 //   npm run test:core   the core checks
 //   npm test            the core checks, plus any organisation's own pack in packs/ (git-ignored)
@@ -18,7 +19,7 @@ import os from 'node:os';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { dropProviderKeys } from './kit.mts';
-import { runChild, stopAll } from './run-step.mts';
+import { runChild, shortOf, stopAll, tally } from './run-step.mts';
 
 const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
 
@@ -83,6 +84,7 @@ const STEPS: Step[] = [
   check('resident-check'),
   inZone('resident-check', 'Asia/Dubai'),
   inZone('resident-check', 'America/New_York'),
+  inZone('resident-check', 'America/Los_Angeles'),
   check('agent-chat-check'),
   check('mcp-local-check'),
   check('tool-pins-check'),
@@ -259,7 +261,11 @@ interface Result {
   code: number | null;
   ms: number;
   pass: number;
+  /** SKIP lines: checks that did not run here, each saying why. */
+  skips: string[];
   fails: string[];
+  /** Set when it reported fewer checks than its number in check-counts.json and said nothing was skipped. */
+  short?: number;
   tail: string[];
   /** Set when it ran past its limit and was stopped: the limit, in milliseconds. */
   timedOut?: number;
@@ -280,20 +286,29 @@ async function run(step: Step): Promise<Result> {
     step,
     code: r.code,
     ms: r.ms,
-    pass: lines.filter((l) => /^PASS\b/.test(l)).length,
-    fails: lines.filter((l) => /^FAIL\b/.test(l)).map((l) => l.slice(0, 400)),
+    ...tally(r.out),
     tail: lines.filter((l) => l.trim()).slice(-15),
     timedOut: r.timedOut ? limit : undefined,
   };
 }
 
-const failed = (r: Result) => r.timedOut !== undefined || r.code !== 0 || r.fails.length > 0;
+// How many checks each script reported (scripts/check-counts.json), as a floor: a script that reports fewer, and
+// prints no SKIP line saying why, fails the run, so a check that stops running is noticed rather than taken for
+// a pass (#552). More is fine. A check taken out on purpose lowers its script's number in the file by hand;
+// --counts raises the numbers to a passing run's. A script can report fewer on another system (checks that need
+// macOS or a browser), so the file keeps the lowest seen on a Mac and on CI. (SULLAM_CHECK_COUNTS: another file,
+// for runner-check.)
+const COUNTS_FILE = process.env.SULLAM_CHECK_COUNTS || path.join(ROOT, 'scripts/check-counts.json');
+const floors: Record<string, number> = fs.existsSync(COUNTS_FILE) ? JSON.parse(fs.readFileSync(COUNTS_FILE, 'utf8')) : {};
+const baseName = (s: Step) => s.name.split('@')[0];
+const failed = (r: Result) => r.timedOut !== undefined || r.code !== 0 || r.fails.length > 0 || r.short !== undefined;
 const secs = (ms: number) => `${(ms / 1000).toFixed(1)} s`;
 const timedOutText = (r: Result) => `timed out after ${secs(r.timedOut!)}`;
+const shortText = (r: Result) => `${r.pass + r.fails.length} checks where scripts/check-counts.json has ${r.short}, and no SKIP line said why`;
 function report(r: Result) {
   const mark = failed(r) ? 'FAILED' : 'ok';
-  const counts = r.pass || r.fails.length ? ` · ${r.pass} passed${r.fails.length ? `, ${r.fails.length} failed` : ''}` : '';
-  const why = r.timedOut !== undefined ? ` · ${timedOutText(r)}` : r.code !== 0 && !r.fails.length ? ` · exit ${r.code}` : '';
+  const counts = r.pass || r.fails.length || r.skips.length ? ` · ${r.pass} passed${r.fails.length ? `, ${r.fails.length} failed` : ''}${r.skips.length ? `, ${r.skips.length} skipped` : ''}` : '';
+  const why = r.timedOut !== undefined ? ` · ${timedOutText(r)}` : r.code !== 0 && !r.fails.length ? ` · exit ${r.code}` : r.short !== undefined ? ` · ${shortText(r)}` : '';
   console.log(`${mark.padEnd(7)}${r.step.name.padEnd(22)}${secs(r.ms).padStart(8)}${counts}${why}`);
 }
 
@@ -304,6 +319,7 @@ async function lane(list: Step[], width: number): Promise<Result[]> {
     Array.from({ length: Math.min(width, list.length) }, async () => {
       while (next < list.length) {
         const r = await run(list[next++]);
+        r.short = shortOf(r.step.name, r, floors);
         report(r);
         out.push(r);
       }
@@ -320,11 +336,27 @@ const results = [...(await lane(steps.filter((s) => !s.alone), jobs)), ...(await
 
 const bad = results.filter(failed);
 const total = results.reduce((n, r) => n + r.pass, 0);
-console.log(`\n${total} checks passed in ${results.length} scripts, ${secs(Date.now() - t0)}.`);
+const skipCount = results.reduce((n, r) => n + r.skips.length, 0);
+console.log(`\n${total} checks passed${skipCount ? `, ${skipCount} skipped` : ''} in ${results.length} scripts, ${secs(Date.now() - t0)}.`);
+if (skipCount) {
+  console.log('\nSkipped here, with the reason each gave:');
+  for (const r of results) for (const l of r.skips) console.log(`  ${r.step.name}: ${l.replace(/^SKIP\s+/, '')}`);
+}
+if (argv.includes('--counts')) {
+  // Only from a run that passed, and only upwards: a lower number goes into the file by hand, on purpose.
+  if (bad.length) console.log('\n--counts: nothing written, since the run failed.');
+  else {
+    const next = { ...floors };
+    for (const r of results) if (r.pass && !r.skips.length) next[baseName(r.step)] = Math.max(next[baseName(r.step)] ?? 0, r.pass);
+    fs.writeFileSync(COUNTS_FILE, JSON.stringify(Object.fromEntries(Object.entries(next).sort(([a], [b]) => a.localeCompare(b))), null, 2) + '\n');
+    console.log(`\n--counts: scripts/check-counts.json holds ${Object.keys(next).length} numbers.`);
+  }
+}
 if (bad.length) {
   console.log(`\n${bad.length} script${bad.length === 1 ? '' : 's'} failed:`);
   for (const r of bad) {
     console.log(`\n${r.step.name}${r.timedOut !== undefined ? ` (${timedOutText(r)}; the end of what it wrote)` : r.code !== 0 ? ` (exit ${r.code})` : ''}`);
+    if (r.short !== undefined) console.log(`  ${shortText(r)}: a check that stopped running? One taken out on purpose lowers the number in that file.`);
     // A check that timed out shows where it stopped, even after some FAIL lines.
     for (const f of r.fails.length && r.timedOut === undefined ? r.fails : r.tail) console.log(`  ${f}`);
   }

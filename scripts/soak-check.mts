@@ -114,7 +114,9 @@ const dateOf = (d: number) => localOf(new RealDate(START + d * DAY + 12 * 3_600_
 const at = (d: number, hhmm: string) => localToDate(`${dateOf(d)}T${hhmm}`)!.getTime();
 
 const pr = await api('PATCH', '/api/resident/prefs', { quiet: { on: true, from: '22:00', to: '07:00' }, dailyCap: 4, brief: { on: true, at: '07:00' }, noticing: false });
-check('prefs: quiet 22:00 to 07:00, four pushes a day, a brief at 07:00', pr.status === 200, pr.body);
+// Read back, each value as set (#145): a saved answer alone would pass with nothing kept.
+const back = (await api('GET', '/api/resident/prefs')).body?.prefs;
+check('prefs: quiet 22:00 to 07:00, four pushes a day, a brief at 07:00', pr.status === 200 && back?.quiet?.on === true && back.quiet.from === '22:00' && back.quiet.to === '07:00' && back.dailyCap === 4 && back.brief?.on === true && back.brief.at === '07:00' && back.noticing === false, { status: pr.status, back });
 
 const goals = {
   morning: R.insertGoal({ userId: ME, title: 'Morning news', brief: 'Tell me what is new on permits [R:report]', when: { kind: 'daily', at: '07:30' }, quiet: false }),

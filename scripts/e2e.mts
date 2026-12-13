@@ -247,8 +247,10 @@ d = await as('u_khalid', 'GET', '/api/desks/licensing');
 const pending = d.reviews.filter((r: any) => r.status === 'pending');
 check('15 pending reviews after the run', pending.length === 15, pending.length);
 const plain = pending.filter((r: any) => !r.blocked && r.ref !== 'TL-2026-0408');
-const bulk = await as('u_khalid', 'POST', '/api/reviews/bulk-accept', { ids: plain.map((r: any) => r.id) });
-check('bulk accept', true, bulk.accepted ?? bulk);
+const sentIds: string[] = plain.map((r: any) => r.id);
+const bulk = await as('u_khalid', 'POST', '/api/reviews/bulk-accept', { ids: sentIds });
+const afterBulk = await Promise.all(sentIds.map((id) => as('u_khalid', 'GET', `/api/reviews/${id}`).then((x: any) => x.review?.status, () => 'unreadable')));
+check('bulk accept: every draft sent is accepted, none is skipped, and each now reads as accepted', sentIds.length > 0 && JSON.stringify([...(bulk.accepted || [])].sort()) === JSON.stringify([...sentIds].sort()) && !bulk.skipped?.length && afterBulk.every((s) => s === 'accepted'), { sent: sentIds.length, bulk, afterBulk });
 
 // 2. The lesson: test, two approvals, canary.
 const t1 = await as('u_khalid', 'POST', '/api/lessons/L-1/test', {});
@@ -620,7 +622,9 @@ if (ap) {
     check('Try a file: only the scanned page of a mixed PDF is read', mixed.status === 200 && JSON.stringify(mixed.ocr?.pages) === '[2]' && mixed.ocr?.via === 'builtin', mixed.ocr || mixed);
     const photo = await tryFile('notice.png', fixture('notice.png'), 'image/png');
     check('Try a file: a photo of a document gives its text', photo.status === 200 && photo.passages.some((p: any) => /INS-2026-0731/.test(p.text)), photo.passages?.map((p: any) => p.text.slice(0, 60)));
-  } else check('text recognition is not installed: scans are skipped (skipped test)', true);
+  } else
+    for (const label of ['the scanned notice was read by text recognition when the pack loaded', 'what was read from the scan can be searched', 'Try a file: only the scanned page of a mixed PDF is read', 'Try a file: a photo of a document gives its text'])
+      console.log(`SKIP  ${label} (text recognition is not installed here)`);
   if (builtinSpeech().ok && voice) {
     const vd = await as('u_khalid', 'GET', `/api/library/documents/${voice.id}`);
     check('the voice note was transcribed with timed passages', vd.document.kind === 'audio' && vd.passages.length > 0 && vd.passages.every((p: any) => typeof p.t === 'number') && vd.passages.some((p: any) => /temperature/i.test(p.text)) && vd.document.meta.speech?.via === 'builtin', { speech: vd.document.meta.speech, first: vd.passages[0]?.text });
