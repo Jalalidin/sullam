@@ -47,8 +47,10 @@ export interface Approval {
   canTakeOver?: boolean;
   /** The card may offer "Always allow" (a tool such as run_code, asked of the person whose work it is). */
   remember?: boolean;
-  /** "Also allow similar actions in this job" may be offered: never for a send or anything that reaches outside (round 19). */
+  /** "Also allow any later <tool> in this job" may be offered: never for a send or anything that reaches outside (round 19). */
   similar?: boolean;
+  /** The tool's own name, for what that box covers (#57). */
+  toolTitle?: { en: string; ar: string } | null;
   /** A step only the person may do (paying): no Approve, only "I'll do it myself" or Decline (round 19). */
   personDoes?: string | null;
   /** "Always allow" can cover only the place this action touches: "in Documents/Reports", "on u.ae". */

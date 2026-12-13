@@ -500,7 +500,7 @@ router.post('/chat/warm', async (c) => {
 
 // ---- jobs --------------------------------------------------------------------------------------------
 /** An approval as the web shows it: whether this person may decide it, and the names around it. */
-export const approvalView = (u: any, a: S.ApprovalRow) => ({ ...a, similar: similarCovers(getTool(a.tool || '')), personDoes: getTool(a.tool || '')?.personDoes?.(a.args) || null, canDecide: a.status === 'pending' && mayDecide(u, a), canTakeOver: a.status === 'pending' && S.getJob(a.job_id)?.user_id === u.id && !!getTool(a.tool || '')?.takeOver?.can(a.job_id), remember: offerAlways(u.id, a), place: offerPlace(u, a), assigneeName: assigneeName(a.assignee), decidedByName: a.decided_by ? getUserById(a.decided_by)?.name : null });
+export const approvalView = (u: any, a: S.ApprovalRow) => ({ ...a, similar: similarCovers(getTool(a.tool || '')), toolTitle: getTool(a.tool || '')?.title || null, personDoes: getTool(a.tool || '')?.personDoes?.(a.args) || null, canDecide: a.status === 'pending' && mayDecide(u, a), canTakeOver: a.status === 'pending' && S.getJob(a.job_id)?.user_id === u.id && !!getTool(a.tool || '')?.takeOver?.can(a.job_id), remember: offerAlways(u.id, a), place: offerPlace(u, a), assigneeName: assigneeName(a.assignee), decidedByName: a.decided_by ? getUserById(a.decided_by)?.name : null });
 
 function assigneeName(p: string) {
   if (p.startsWith('user:')) return getUserById(p.slice(5))?.name || p;
@@ -681,7 +681,7 @@ router.get('/approvals', (c) => {
     return !!j && canViewJob(u, j);
   };
   const rows = c.req.query('mine') === '1' || !can(u, 'admin') ? (status === 'pending' ? myApprovals(u) : S.listApprovals('status = ?', status).filter(mine)) : S.listApprovals('status = ?', status).filter((a) => mine(a) || others(a));
-  return c.json({ approvals: rows.map((r) => (isAssignee(u, r) ? r : waitingOnly(r))).map((a) => ({ ...a, similar: similarCovers(getTool(a.tool || '')), personDoes: getTool(a.tool || '')?.personDoes?.(a.args) || null, canDecide: a.status === 'pending' && mayDecide(u, a), remember: offerAlways(u.id, a), place: offerPlace(u, a), assigneeName: assigneeName(a.assignee), job: (() => { const j = S.getJob(a.job_id); return j ? jobBrief(j) : null; })() })) });
+  return c.json({ approvals: rows.map((r) => (isAssignee(u, r) ? r : waitingOnly(r))).map((a) => ({ ...a, similar: similarCovers(getTool(a.tool || '')), toolTitle: getTool(a.tool || '')?.title || null, personDoes: getTool(a.tool || '')?.personDoes?.(a.args) || null, canDecide: a.status === 'pending' && mayDecide(u, a), remember: offerAlways(u.id, a), place: offerPlace(u, a), assigneeName: assigneeName(a.assignee), job: (() => { const j = S.getJob(a.job_id); return j ? jobBrief(j) : null; })() })) });
 });
 
 router.post('/approvals/:id', async (c) => {

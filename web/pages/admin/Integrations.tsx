@@ -58,6 +58,26 @@ interface ServerView {
   tokenHint: string;
   headerNames: string[];
   tools: { name: string; localName: string; title: string; description: string; risk: string }[];
+  /** Tools the server changed or added since they were approved: not offered until an administrator approves (#28). */
+  review?: Held[];
+}
+
+interface ToolDef {
+  title?: string;
+  description?: string;
+}
+interface Held {
+  name: string;
+  localName: string;
+  title: string;
+  kind: 'new' | 'changed';
+  declined: boolean;
+  before: ToolDef | null;
+  after: ToolDef;
+  changes: string[];
+  input: { added: string[]; removed: string[]; changed: string[] };
+  marks: { name: string; before: unknown; after: unknown }[];
+  markers: string[];
 }
 
 type RiskText = typeof RISK_TEXT;
@@ -176,7 +196,15 @@ export function Integrations() {
     setBusy(s.id);
     try {
       const r = await api<{ ok: boolean; server: ServerView }>(`integrations/servers/${s.id}/connect`, { body: {} });
-      if (r.ok) toast(t(`${s.name} connected: ${enN(r.server.tools.length, 'tool', 'tools')} available to the agent.`, `تم ربط ${s.name}: ${num(r.server.tools.length)} أدوات متاحة للوكيل.`), { tone: 'ok' });
+      const waiting = (r.server.review || []).filter((h) => !h.declined).length;
+      if (r.ok && waiting)
+        toast(
+          t(
+            `${s.name} connected: ${enN(r.server.tools.length, 'tool', 'tools')} available to the agent. ${waiting === 1 ? 'One changed or new tool waits' : `${waiting} changed or new tools wait`} for your approval below.`,
+            `تم ربط ${s.name}: ${num(r.server.tools.length)} أدوات متاحة للوكيل. ${waiting === 1 ? 'أداة واحدة جديدة أو متغيّرة' : `${num(waiting)} أدوات جديدة أو متغيّرة`} بانتظار موافقتك في الأسفل.`,
+          ),
+        );
+      else if (r.ok) toast(t(`${s.name} connected: ${enN(r.server.tools.length, 'tool', 'tools')} available to the agent.`, `تم ربط ${s.name}: ${num(r.server.tools.length)} أدوات متاحة للوكيل.`), { tone: 'ok' });
       else if (r.server.signIn?.needed) toast(t(`${s.name} asks you to sign in first. Press Sign in.`, `يطلب ${s.name} تسجيل الدخول أولًا. اضغطوا «تسجيل الدخول».`));
       else toast(`${s.name}: ${r.server.status?.message}`, { tone: 'danger' });
     } catch (e) {
@@ -328,6 +356,7 @@ export function Integrations() {
                     </span>
                   </div>
                 )}
+                {s.enabled && !!s.review?.length && <HeldTools s={s} onDone={reload} />}
                 {s.enabled && s.tools.length > 0 && (
                   <div className="admin-server-tools">
                     {s.tools.slice(0, 6).map((x) => (
@@ -555,6 +584,119 @@ export function Integrations() {
 
         </>
       )}
+    </div>
+  );
+}
+
+const MARKER_TEXT: Record<string, Bi2> = {
+  hidden: { en: 'Has hidden characters', ar: 'فيها أحرف مخفية' },
+  instructions: { en: 'Its words read as instructions to the agent', ar: 'تُقرأ كلماتها كتعليمات للوكيل' },
+  other_tools: { en: 'It tells the agent to use other tools', ar: 'تطلب من الوكيل استعمال أدوات أخرى' },
+};
+
+/**
+ * Tools a server changed or added since its tools were approved (#28): what they now say, beside what was
+ * approved, with words that read as instructions flagged. Nothing of them reaches the agent until approved.
+ */
+function HeldTools({ s, onDone }: { s: ServerView; onDone: () => void }) {
+  const { t, num } = useI18n();
+  const [busy, setBusy] = useState<string | null>(null);
+  const held = s.review || [];
+  const waiting = held.filter((h) => !h.declined).length;
+  const decide = async (h: Held, decision: 'approve' | 'decline') => {
+    setBusy(h.name + decision);
+    try {
+      const r = await api<{ grantsTaken: number }>(`integrations/servers/${s.id}/tools/review`, { body: { names: [h.name], decision } });
+      if (decision === 'decline') toast(t(`Declined. ${h.title} stays off until ${s.name} changes it again.`, `تم الرفض. تبقى ${h.title} متوقفة حتى يغيّرها ${s.name} مجددًا.`));
+      else
+        toast(
+          t(
+            `Done. The agent can use ${h.title} as it now is.${r.grantsTaken ? ` ${enN(r.grantsTaken, 'person', 'people')} had “Always allow” on the old version; they will be asked again.` : ''}`,
+            `تمت الموافقة. يستطيع الوكيل استعمال ${h.title} كما هي الآن.${r.grantsTaken ? ` سُحب «السماح دائمًا» على النسخة القديمة من ${num(r.grantsTaken)}، وسيُسألون مجددًا.` : ''}`,
+          ),
+          { tone: 'ok' },
+        );
+    } catch (e) {
+      toastError(e);
+    } finally {
+      setBusy(null);
+      onDone();
+    }
+  };
+  return (
+    <div className="admin-held admin-mt4">
+      <div className="tiny warn">
+        <Icon name="shield-alert" size={12} />{' '}
+        {waiting === 0
+          ? t('Tools you declined stay off until the server changes them again.', 'تبقى الأدوات التي رفضتها متوقفة حتى يغيّرها الخادم مجددًا.')
+          : waiting === 1
+            ? t(`One tool waits for your approval: ${s.name} changed or added it after you last said yes to its tools. Sullam does not offer it to the agent until you approve it.`, `أداة واحدة بانتظار موافقتك: غيّرها ${s.name} أو أضافها بعد آخر مرة وافقت فيها على أدواته. لا يعرضها سُلّم على الوكيل حتى توافق عليها.`)
+            : t(`${waiting} tools wait for your approval: ${s.name} changed or added them after you last said yes to its tools. Sullam does not offer them to the agent until you approve them.`, `${num(waiting)} أدوات بانتظار موافقتك: غيّرها ${s.name} أو أضافها بعد آخر مرة وافقت فيها على أدواته. لا يعرضها سُلّم على الوكيل حتى توافق عليها.`)}
+      </div>
+      {held.map((h) => (
+        <HeldTool key={h.name} h={h} busy={busy} decide={decide} />
+      ))}
+    </div>
+  );
+}
+
+function HeldTool({ h, busy, decide }: { h: Held; busy: string | null; decide: (h: Held, d: 'approve' | 'decline') => void }) {
+  const { t, tx } = useI18n();
+  const fields = (xs: string[]) => (
+    <span className="mono" dir="ltr">
+      {xs.join(', ')}
+    </span>
+  );
+  return (
+    <div className="admin-held-tool">
+      <div className="row">
+        <span className="grow">
+          <b>{h.title}</b> <span className="mono tiny muted" dir="ltr">{h.localName}</span>
+        </span>
+        <Badge tone={h.declined ? 'outline' : h.kind === 'new' ? 'info' : 'attention'}>{h.declined ? t('Declined', 'مرفوضة') : h.kind === 'new' ? t('New', 'جديدة') : t('Changed', 'تغيّرت')}</Badge>
+      </div>
+      {h.markers.map((m) => (
+        <div key={m} className="tiny warn">
+          <Icon name="triangle-alert" size={12} /> {MARKER_TEXT[m] ? tx(MARKER_TEXT[m]) : m}
+        </div>
+      ))}
+      {h.changes.includes('title') && <HeldDiff label={t('Name', 'الاسم')} before={h.before?.title} after={h.after.title} />}
+      {(h.kind === 'new' || h.changes.includes('description')) && <HeldDiff label={t('Description, as the server gives it', 'الوصف، كما يقدّمه الخادم')} before={h.kind === 'changed' ? h.before?.description || '' : undefined} after={h.after.description} />}
+      {h.input.added.length > 0 && <div className="tiny">{h.kind === 'new' ? t('Input:', 'المدخلات:') : t('Input added:', 'مدخلات أُضيفت:')} {fields(h.input.added)}</div>}
+      {h.input.removed.length > 0 && <div className="tiny">{t('Input removed:', 'مدخلات أُزيلت:')} {fields(h.input.removed)}</div>}
+      {h.input.changed.length > 0 && <div className="tiny">{t('Input changed:', 'مدخلات تغيّرت:')} {fields(h.input.changed)}</div>}
+      {h.marks.length > 0 && (
+        <div className="tiny">
+          {t('Marks:', 'العلامات:')}{' '}
+          <span className="mono" dir="ltr">
+            {h.marks.map((m) => `${m.name}: ${JSON.stringify(m.before)} → ${JSON.stringify(m.after)}`).join('; ')}
+          </span>
+        </div>
+      )}
+      <div className="row admin-mt4">
+        <button type="button" className="btn sm primary" disabled={!!busy} onClick={() => decide(h, 'approve')}>
+          {busy === h.name + 'approve' ? <Spinner /> : <Icon name="check" />}
+          {t('Approve', 'موافقة')}
+        </button>
+        {!h.declined && (
+          <button type="button" className="btn sm" disabled={!!busy} onClick={() => decide(h, 'decline')}>
+            {busy === h.name + 'decline' ? <Spinner /> : <Icon name="x" />}
+            {t('Decline', 'رفض')}
+          </button>
+        )}
+      </div>
+    </div>
+  );
+}
+
+/** What was approved, struck through, above what the server now says. */
+function HeldDiff({ label, before, after }: { label: string; before?: string; after?: string }) {
+  const { t } = useI18n();
+  return (
+    <div className="admin-held-diff tiny">
+      <div className="muted">{label}</div>
+      {before !== undefined && <del dir="auto">{before || t('(none)', '(لا شيء)')}</del>}
+      <ins dir="auto">{after || t('(none)', '(لا شيء)')}</ins>
     </div>
   );
 }

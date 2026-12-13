@@ -4,7 +4,7 @@
 // environment, a tool that only reads runs without asking, a tool that changes something asks first
 // ("Always allow" stops the asking, "Ask every time" brings it back), a crash is reported and never
 // repeated by itself, the program starts again on the next call, it is stopped when idle and on
-// disconnect (with what it started), a changed tool list is picked up, a missing program and a program
+// disconnect (with what it started), a changed tool list is picked up (a new tool once approved), a missing program and a program
 // that fails at start say why, and nothing of this is offered where it is switched off.
 // Usage: SULLAM_DEMO_FAST=1 node --import tsx scripts/mcp-local-check.mts
 import fs from 'node:fs';
@@ -286,17 +286,21 @@ let helper1: number | undefined;
   check('a new program is running', alive(localPid(S.id)) && localPid(S.id) !== pid1, localPid(S.id));
 }
 
-// 6. A changed tool list is picked up.
+// 6. A changed tool list is picked up. A tool added since the connector was approved waits for an
+// administrator (#28; scripts/tool-pins-check.mts has the rest), and is offered once approved.
 {
   const r = await use('mcp__notes__grow');
-  let seen = false;
-  for (let i = 0; i < 60 && !seen; i++) {
-    seen = listTools().some((t) => t.name === 'mcp__notes__extra');
-    if (!seen) await sleep(50);
+  let v: any = null;
+  for (let i = 0; i < 60; i++) {
+    v = await as(ADMIN, 'GET', '/api/integrations/servers');
+    if ((v.servers[0].review || []).some((t: any) => t.name === 'extra')) break;
+    await sleep(50);
   }
-  check('when the program says its tools changed, they are listed again', r.step?.status === 'done' && seen, listTools().filter((t) => t.source === 'mcp').map((t) => t.name));
-  const v = await as(ADMIN, 'GET', '/api/integrations/servers');
-  check('and the page shows the new tool', v.servers[0].tools.some((t: any) => t.name === 'extra'), v.servers[0].tools.map((t: any) => t.name));
+  check('when the program says its tools changed, they are listed again', r.step?.status === 'done' && (v.servers[0].review || []).some((t: any) => t.name === 'extra' && t.kind === 'new'), v.servers[0].review);
+  check('…and the new one waits for approval before it is offered', !listTools().some((t) => t.name === 'mcp__notes__extra'), listTools().filter((t) => t.source === 'mcp').map((t) => t.name));
+  await as(ADMIN, 'POST', `/api/integrations/servers/${v.servers[0].id}/tools/review`, { names: ['extra'], decision: 'approve' });
+  v = await as(ADMIN, 'GET', '/api/integrations/servers');
+  check('approved, it is offered and the page shows it', listTools().some((t) => t.name === 'mcp__notes__extra') && v.servers[0].tools.some((t: any) => t.name === 'extra'), v.servers[0].tools.map((t: any) => t.name));
 }
 
 // 7. Idle: stopped after a while; starts again when needed.
