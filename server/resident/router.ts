@@ -57,6 +57,8 @@ export interface Submit {
   from?: { threadId: string; agent: string };
   /** The class of the work that handed it over: its work starts at least there. */
   dataClass?: DataClass;
+  /** What the conversation that handed it over had read from outside. */
+  outside?: string[];
 }
 export type Submitted = { ticket: TicketRow } | { skipped: Bi };
 
@@ -105,6 +107,7 @@ function mandateFor(s: Submit): Mandate {
     ...(s.from ? { from: s.from } : {}),
     // Handed over from sensitive work, or a part of a mission started in a sensitive chat: it starts there too.
     ...(highest(s.dataClass, lw?.mission?.dataClass) ? { dataClass: highest(s.dataClass, lw?.mission?.dataClass)! } : {}),
+    ...(s.outside?.length ? { outside: s.outside } : {}),
   };
 }
 /** The higher of two classes, when either is above Internal; nothing otherwise (the work's own default). */

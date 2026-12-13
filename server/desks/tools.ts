@@ -55,7 +55,7 @@ export function registerDeskTools() {
       'The draft goes to the desk review queue for a person; nothing is sent. Returns the decision line, then "---", then the letter.',
     parameters: { type: 'object', properties: { ref: { type: 'string', description: 'Application reference, e.g. TL-2026-0411' } }, required: ['ref'] },
     // Drafting into the review queue changes nothing outside Sullam, so it works from Suggest up.
-    risk: 'read',
+    risk: 'own',
     source: 'desk',
     moduleId: 'licensing',
     available: () => !!renewalTask(),

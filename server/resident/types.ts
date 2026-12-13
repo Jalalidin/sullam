@@ -127,6 +127,8 @@ export interface Mandate {
   from?: { threadId: string; agent: string };
   /** The class of the work it was handed on from (a hand-over, a mission's chat): its work starts at least there. */
   dataClass?: DataClass;
+  /** What the conversation that handed it over had read from outside: the work starts marked with it. */
+  outside?: string[];
 }
 
 export type TicketSource = 'goal' | 'watch' | 'phone' | 'manual' | 'long';
