@@ -29,7 +29,7 @@ interface PageData {
   agentCap?: { min: number; max: number };
   makeAgents?: 'ask' | 'free';
   goals: Goal[];
-  reach: { telegram: Telegram | null; blocked?: string | null };
+  reach: { telegram: Telegram | null; blocked?: string | null; why?: 'off' | 'closed' | null };
   templates: Template[];
 }
 interface Entry {
@@ -136,7 +136,7 @@ export function AgentPane({ a, threadId, part, onClose }: { a: AgentBrief; threa
                 <LongWorkCard agents={d.agents} />
               </div>
               <div className={cx('agp-part', part === 'phone' && 'asked')}>
-                <PhoneCard telegram={d.reach.telegram} blocked={d.reach.blocked} onChange={reload} />
+                <PhoneCard telegram={d.reach.telegram} blocked={d.reach.blocked} why={d.reach.why} onChange={reload} />
               </div>
               <div className={cx('agp-part', part === 'agents' && 'asked')}>
                 <Rules d={d} onChange={reload} />
@@ -199,6 +199,10 @@ function Level() {
           {t('What always stays your decision', 'ما يبقى قرارك دائمًا')}
         </Link>
       )}
+      {/* The decision log (round 19): what was told, what was kept back, and why. */}
+      <Link to="/settings/reach" className="tiny agp-more">
+        {t('What Sullam told you, and what it kept', 'ما أبلغك به سُلّم، وما احتفظ به')}
+      </Link>
     </section>
   );
 }

@@ -270,5 +270,95 @@ for (const [i, text] of said.entries()) {
   check('the name said in passing is no request from the call either', askFromLine('Thanks, Sullam', 'Sullam', 'call') === null);
 }
 
+// ---- 10. A meeting's class -----------------------------------------------------------------------------------
+// Chosen when it starts, never above the person's clearance, raised and never lowered; only a model approved for
+// it writes the notes, answers in it or hears it.
+{
+  const { saveAlias } = await import('../server/providers/store.ts');
+  const { BUILTIN_CONNECTION, DEFAULT_ALIAS } = await import('../server/providers/service.ts');
+  const S = await import('../server/agent/store.ts');
+  const M = await import('../server/meetings/store.ts');
+  const ledger = (action: string, subject: string) => all<any>('SELECT * FROM ledger WHERE action = ? AND subject = ?', action, subject);
+  const SAID = 'the quarterly Westbrook tender figures';
+
+  const above = await raw(OTHER, 'POST', '/api/meetings', { title: 'Too high', consent: true, dataClass: 'confidential' });
+  check('a meeting cannot be set above the person’s clearance, said in both languages', above.status === 403 && /cleared up to Internal/.test(above.body?.error) && !!above.body?.error_ar, above);
+  const odd = await raw(ME, 'POST', '/api/meetings', { title: 'Odd', consent: true, dataClass: 'top' });
+  check('a class that is not one is refused', odd.status === 400, odd);
+  const plain = (await as(ME, 'POST', '/api/meetings', { title: 'Plain', consent: true })).meeting;
+  check('a meeting started without choosing is Internal', plain.dataClass === 'internal', plain.dataClass);
+  const conf = (await as(ME, 'POST', '/api/meetings', { title: 'Board pay review', consent: true, dataClass: 'confidential' })).meeting;
+  check('a meeting started as Confidential is Confidential, and so is its conversation', conf.dataClass === 'confidential' && S.threadClass(conf.id) === 'confidential', [conf.dataClass, S.threadClass(conf.id)]);
+  const listed = (await as(ME, 'GET', '/api/meetings')).meetings.find((x: any) => x.id === conf.id);
+  check('… and shows it in the list', listed?.dataClass === 'confidential', listed);
+  const started = ledger('meeting.started', conf.id);
+  check('starting it is written down with its class, and without its name', started.length === 1 && JSON.parse(started[0].data_json || started[0].data || '{}').dataClass === 'confidential' && !started[0].summary.includes('Board pay review'), started);
+
+  // A meeting from before the change has no class of its own: it is Internal, as before.
+  const oldThread = S.createThread(ME, 'Old meeting', null, { kind: 'meeting' });
+  M.createMeeting({ id: oldThread.id, userId: ME, title: 'Old meeting', computerSound: false });
+  check('a meeting saved before has no class of its own and opens as Internal', (await meeting(oldThread.id)).dataClass === 'internal');
+
+  // Only the built-in model is approved above Internal; for a while it is approved for Internal only.
+  const builtIn = (maxClass: string) => saveAlias({ id: DEFAULT_ALIAS, name: 'Auto', purpose: 'agent', connectionId: BUILTIN_CONNECTION, model: 'sullam-demo', maxClass: maxClass as any, isDefault: true });
+  builtIn('internal');
+  await as(ME, 'POST', `/api/meetings/${conf.id}/lines`, { text: `We went through ${SAID}.`, heard: 'mic' });
+  await as(ME, 'POST', `/api/meetings/${conf.id}/end`);
+  const refused = await until(() => meeting(conf.id), (x: any) => x.wrap !== 'writing' && (!!x.summary || !!x.wrapError), 'the notes to be refused');
+  check('with no model approved for Confidential, the notes are not written and the person is told why', !refused.summary && /^No model is approved for Confidential meetings, so the transcript was not sent/.test(refused.wrapError || ''), refused.wrapError);
+  const no = ledger('meeting.notes.refused', conf.id);
+  check('… which is written down with the class, and none of what was said', no.length === 1 && /Confidential/.test(no[0].summary) && !JSON.stringify(no).includes('Westbrook'), no);
+  const noData = JSON.parse(no[0]?.data_json || '{}');
+  check('… and with where the models passed over run', noData.dataClass === 'confidential' && Array.isArray(noData.refused) && noData.refused.includes('on-box') && /on this server/i.test(no[0]?.summary || ''), [noData, no[0]?.summary]);
+  const q = await as(ME, 'POST', '/api/chat', { threadId: conf.id, prompt: 'what did we decide?' });
+  const qj = await until(() => as(ME, 'GET', `/api/jobs/${q.jobId}`), (d: any) => ['done', 'failed', 'stopped'].includes(d.job.status), 'the question to end');
+  check('a question asked in it is Confidential, and is not answered by a model approved for less', qj.job.data_class === 'confidential' && qj.job.status !== 'done' && qj.job.alias?.id !== DEFAULT_ALIAS, [qj.job.data_class, qj.job.status, qj.job.alias?.id]);
+
+  builtIn('secret');
+  await as(ME, 'POST', `/api/meetings/${conf.id}/notes`);
+  const wrote = await until(() => meeting(conf.id), (x: any) => x.wrap !== 'writing' && (!!x.summary || !!x.wrapError), 'the notes');
+  check('with a model approved for it, the notes are written', !!wrote.summary && !wrote.wrapError, wrote.wrapError);
+  const wroteRow = ledger('meeting.notes.written', conf.id);
+  const wroteData = JSON.parse(wroteRow[0]?.data_json || '{}');
+  check('writing them is written down with the class and where the model runs, and none of what was said', wroteRow.length === 1 && wroteData.dataClass === 'confidential' && wroteData.residency === 'on-box' && /on this server/i.test(wroteRow[0].summary) && !wroteRow[0].summary.includes('Board pay review') && !JSON.stringify(wroteRow).includes('Westbrook'), [wroteRow, wroteData]);
+  const q2 = await as(ME, 'POST', '/api/chat', { threadId: conf.id, prompt: 'what did we decide?' });
+  const q2j = await until(() => as(ME, 'GET', `/api/jobs/${q2.jobId}`), (d: any) => ['done', 'failed', 'stopped'].includes(d.job.status), 'the answer');
+  check('… and a question in it is answered by that model', q2j.job.data_class === 'confidential' && q2j.job.status === 'done' && q2j.job.alias?.id === DEFAULT_ALIAS, [q2j.job.data_class, q2j.job.status, q2j.job.alias?.id]);
+
+  // Raised, never lowered.
+  const lower = await raw(ME, 'PATCH', `/api/meetings/${conf.id}`, { dataClass: 'internal' });
+  check('a meeting’s class is not lowered', lower.status === 400 && S.threadClass(conf.id) === 'confidential' && !!lower.body?.error_ar, lower);
+  const tooHigh = await raw(ME, 'PATCH', `/api/meetings/${conf.id}`, { dataClass: 'secret' });
+  check('… nor raised above the person’s clearance', tooHigh.status === 403 && S.threadClass(conf.id) === 'confidential', tooHigh);
+  const up = await raw(ME, 'PATCH', `/api/meetings/${plain.id}`, { dataClass: 'confidential' });
+  check('it can be raised', up.status === 200 && up.body.meeting.dataClass === 'confidential' && S.threadClass(plain.id) === 'confidential', up);
+  const raised = ledger('meeting.classified', plain.id);
+  check('… and raising it is written down with both classes', raised.length === 1 && /Internal to Confidential/.test(raised[0].summary), raised);
+
+  // What is said is heard only by a speech model approved for the meeting's class.
+  const realFetch = globalThis.fetch;
+  let heard = 0;
+  globalThis.fetch = (async (input: any, init?: any) => {
+    const url = typeof input === 'string' ? input : input.url;
+    if (!String(url).startsWith('http://stt.check/')) return realFetch(input, init);
+    heard++;
+    return new Response(JSON.stringify({ text: 'Hello there', language: 'english', duration: 1, segments: [] }), { headers: { 'content-type': 'application/json' } });
+  }) as typeof fetch;
+  const made = await as('u_aisha', 'POST', '/api/models/connections', { kind: 'openai-compatible', name: 'Cloud speech', baseUrl: 'http://stt.check/v1', residency: 'global-cloud', maxClass: 'internal', alias: { name: 'Cloud speech', model: 'whisper-1', purpose: 'transcribe' } });
+  await as('u_aisha', 'PUT', '/api/library/reading', { speech: 'model', speechAlias: made.alias.id });
+  const sound = Buffer.alloc(16_000 * 2);
+  const say = async (thread: string) => {
+    const res = await app.fetch(new Request(`http://x/api/dictate?thread=${thread}`, { method: 'POST', headers: { 'content-type': 'application/octet-stream', cookie: cookies[ME] }, body: sound }));
+    return { status: res.status, body: (await res.json().catch(() => null)) as any };
+  };
+  const inPlain = await say(oldThread.id);
+  check('speech in an Internal meeting goes to the speech model approved for Internal', inPlain.status === 200 && heard === 1, [inPlain, heard]);
+  const inConf = await say(conf.id);
+  check('speech in a Confidential meeting does not', inConf.status !== 200 && heard === 1, [inConf, heard]);
+  await as('u_aisha', 'PUT', '/api/library/reading', { speech: 'builtin', speechAlias: null });
+  await as('u_aisha', 'DELETE', `/api/models/connections/${made.connection.id}`);
+  globalThis.fetch = realFetch;
+}
+
 console.log(failures ? `\n${failures} check(s) failed` : '\nAll meeting checks passed');
 process.exit(failures ? 1 : 0);

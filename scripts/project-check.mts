@@ -131,7 +131,8 @@ check('a chat cannot be started in someone else’s project', (await status(OTHE
 await chat('[P:search] When are the tide tables read?', { threadId: c1.threadId });
 const sent = (seen.search || []).at(-1) || [];
 const result = txt(sent.find((m: any) => m.role === 'tool'));
-const firstHit = result.split('\n')[0] || '';
+// The first line says where the result came from (outsideHead); the hits follow it.
+const firstHit = result.replace(/^Result from [^\n]*\n/, '').split('\n')[0] || '';
 check('search_knowledge returns the project file first', firstHit.startsWith('[') && firstHit.includes('Quillfeather tide tables') && !firstHit.includes('Harbour notice'), result.slice(0, 400));
 check('the rest of the library still comes after it', result.includes('Harbour notice on quillfeather'), result.slice(0, 600));
 
@@ -146,7 +147,7 @@ await as(ME, 'POST', `/api/projects/${made.id}/docs`, { docId: guide.id });
 const toolText = (tag: string) => txt(((seen[tag] || []).at(-1) || []).find((m: any) => m.role === 'tool'));
 await chat('[P:related] How can I extend my business permit before it lapses?', { threadId: c1.threadId });
 const rel = toolText('related');
-check('a project file that answers in other words is found first', (rel.split('\n')[0] || '').includes('Renewal guide'), rel.slice(0, 500));
+check('a project file that answers in other words is found first', (rel.replace(/^Result from [^\n]*\n/, '').split('\n')[0] || '').includes('Renewal guide'), rel.slice(0, 500));
 await chat('[P:unrelated] Plan a cycling holiday.', { threadId: c1.threadId });
 check('a question about something else does not bring in the project file', !toolText('unrelated').includes('Renewal guide'), toolText('unrelated').slice(0, 500));
 await as(ME, 'DELETE', `/api/projects/${made.id}/docs/${guide.id}`);

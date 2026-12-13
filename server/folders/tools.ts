@@ -10,6 +10,7 @@ import path from 'node:path';
 import { config, type DataClass } from '../config.ts';
 import { registerTool, type ToolContext } from '../agent/tools.ts';
 import { cutText } from '../agent/text.ts';
+import { jobDataClass } from '../agent/harness.ts';
 import { AttachError, MAX_FILE, addFile, citationFor, fileOf, partsOf, pickParts } from '../attachments/service.ts';
 import { attachToThread, mergeMeta, threadAttachments, type AttachmentRow } from '../attachments/store.ts';
 import { uid } from '../db.ts';
@@ -275,7 +276,8 @@ export function registerFolderTools() {
         const buf = fs.readFileSync(r.abs);
         if (holdsKey(buf.subarray(0, 4096))) return fail(`${r.shown} holds a private key; Sullam does not read it.`, 'Refused: the file holds a private key', 'رُفض: الملف يحتوي على مفتاح خاص');
         try {
-          a = await addFile(ctx.user, { name: path.basename(r.abs), buf }, { path: r.abs, shown: r.shown, mtime: r.stat.mtimeMs });
+          // A scan or a recording is read only by engines allowed the class of the work reading it.
+          a = await addFile(ctx.user, { name: path.basename(r.abs), buf }, { path: r.abs, shown: r.shown, mtime: r.stat.mtimeMs }, { readAt: jobDataClass(ctx) });
         } catch (e) {
           if (e instanceof AttachError) return fail(`Could not read ${r.shown}: ${e.message}`, `Could not read ${path.basename(r.abs)}: ${clip(e.message, 140)}`, `تعذّرت قراءة ${path.basename(r.abs)}: ${clip(e.message, 140)}`);
           throw e;
@@ -300,6 +302,8 @@ export function registerFolderTools() {
 
   registerTool({
     name: 'write_file',
+    // Put it back on the step returns it (folders/routes.ts), so the card can say so (round 19).
+    undo: () => 'yes',
     title: { en: 'Save a file', ar: 'حفظ ملف' },
     description:
       'Write a plain-text file (Markdown, text, CSV, JSON, HTML, SVG, code) into a folder the person shared. how: "create" a new file (the default; fails if it exists), "replace" all of its text, or "append" to the end. ' +
@@ -389,6 +393,8 @@ export function registerFolderTools() {
 
   registerTool({
     name: 'move_file',
+    // Put it back on the step returns it (folders/routes.ts), so the card can say so (round 19).
+    undo: () => 'yes',
     title: { en: 'Move or rename a file', ar: 'نقل ملف أو إعادة تسميته' },
     description:
       'Move or rename a file or folder inside the folders the person shared. to may be a new name, a new path, or an existing folder to move it into. ' +
@@ -518,6 +524,8 @@ export function registerFolderTools() {
   });
   registerTool({
     name: 'copy_file',
+    // Put it back on the step returns it (folders/routes.ts), so the card can say so (round 19).
+    undo: () => 'yes',
     title: { en: 'Copy a file', ar: 'نسخ ملف' },
     description:
       'Copy a file or folder inside the folders Sullam may use. to may be a new name, a new path, or an existing folder to copy it into. ' +
@@ -580,6 +588,8 @@ export function registerFolderTools() {
 
   registerTool({
     name: 'trash_file',
+    // Put it back on the step returns it (folders/routes.ts), so the card can say so (round 19).
+    undo: () => 'yes',
     title: { en: 'Move to the Trash', ar: 'نقل إلى سلة المهملات' },
     description:
       'Move a file or folder to the Trash on this Mac, as Finder does: nothing is deleted for good, and Finder\'s Put Back returns it. ' +

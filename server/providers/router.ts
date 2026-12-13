@@ -15,6 +15,8 @@ import type { Alias, ChatRequest, RouteDecision, StreamEvent, ToolCall } from '.
 
 export class RouteError extends Error {
   code = 'NO_COMPLIANT_MODEL';
+  /** Where each model passed over for the class runs (its residency), for a record that names no model. */
+  refused: string[] = [];
 }
 
 const PURPOSE_FALLBACK: Record<Alias['purpose'], Alias['purpose'][]> = {
@@ -30,6 +32,7 @@ const PURPOSE_FALLBACK: Record<Alias['purpose'], Alias['purpose'][]> = {
 
 export function route(opts: { aliasId?: string | null; purpose: Alias['purpose']; dataClass: DataClass; userId?: string | null }): RouteDecision {
   const tried: string[] = [];
+  const refused: string[] = [];
   const consider = (a: Alias | undefined, why: string, whyAr: string): RouteDecision | null => {
     const seen = new Set<string>();
     while (a && !seen.has(a.id)) {
@@ -55,6 +58,7 @@ export function route(opts: { aliasId?: string | null; purpose: Alias['purpose']
           return { alias: a, connection: conn, model: a.model, reason, reasonAr };
         }
         tried.push(`${a.name} (allowed up to ${eff})`);
+        if (!refused.includes(conn.residency)) refused.push(conn.residency);
       } else tried.push(`${a.name} (${conn && !egress?.ok ? 'blocked by the egress rule' : conn && !conn.enabled ? 'turned off' : 'unavailable'})`);
       a = a.fallbackAliasId ? getAlias(a.fallbackAliasId) : undefined;
     }
@@ -85,9 +89,11 @@ export function route(opts: { aliasId?: string | null; purpose: Alias['purpose']
       }
   }
   if (org) return org;
-  throw new RouteError(
+  const e = new RouteError(
     `No model is approved for ${opts.dataClass} data. Tried: ${tried.join(', ') || 'none configured'}. An admin can add an on-box or in-country model under Settings → Models.`,
   );
+  e.refused = refused;
+  throw e;
 }
 
 const cap = (s: string) => s.charAt(0).toUpperCase() + s.slice(1);

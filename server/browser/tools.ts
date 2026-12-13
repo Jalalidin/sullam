@@ -209,6 +209,8 @@ function actTool(def: {
       return ctx.acting ? null : { en: `Sullam asks before it acts on ${where || 'a website'}.`, ar: `يسألك سُلّم قبل أن يتصرّف في ${where || 'موقع'}.` };
     },
     check: (args) => CHECKABLE.has(args?.riskyKind) && !args?.prepareOnly,
+    // Paying, buying or moving money: Sullam prepares it, and the last click is the person's, even with an OK (round 19).
+    personDoes: (args) => (args?.riskyKind === 'pay' ? 'Paying is always your own click. Sullam filled in what it could; press it yourself.' : null),
     preview: (args) => `${def.verb(args)} on ${args?.frameSite ? `${args.frameSite}, in a frame on ${args.site}` : args?.site || 'the page'}`,
     // "I'll do it myself" on the card (stage 9A): the person does this step in Sullam's window instead.
     takeOver: { can: canShowFor, run: (args, ctx) => handOver(ctx, `${def.verb(args)}, yourself.`) },

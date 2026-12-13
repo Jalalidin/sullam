@@ -49,6 +49,9 @@ export function decideApproval(user: User, id: string, decision: 'approve' | 're
     const row = S.decideApprovalRow(id, 'expired', null, 'The job is no longer running.');
     return { approval: row };
   }
+  // A step only the person may do (paying): an OK does not let Sullam do it (round 19).
+  const theirs = getTool(ap.tool)?.personDoes?.(ap.args) || null;
+  if (decision === 'approve' && theirs) return { error: `${theirs} Choose “I'll do it myself”, or decline.`, status: 409 as const };
   // "I'll do it myself" (stage 9A): only the person whose work it is, on a step that can be handed over now.
   if (decision === 'takeover' && (rt.job.user_id !== user.id || !getTool(ap.tool)?.takeOver?.can(ap.job_id))) return { error: 'This step cannot be handed to you here.', status: 400 as const };
   const row = S.decideApprovalRow(id, decision === 'approve' ? 'approved' : decision === 'takeover' ? 'taken' : 'rejected', user.id, note, applySimilar, edits);
@@ -66,7 +69,8 @@ export function decideApproval(user: User, id: string, decision: 'approve' | 're
   const tool = getTool(ap.tool);
   // No standing grant from a conversation that read outside text (mayGrant above).
   const own = decision === 'approve' && ap.assignee === `user:${user.id}` && rt.job.user_id === user.id;
-  if (always === true && own && mayGrant(rt.job, ap.tool, 'tool') && tool?.remember && !isAlwaysAllowed(user.id, ap.tool)) {
+  // Sending outside always asks, so nothing is kept for it, whatever the answer asked for.
+  if (always === true && own && mayGrant(rt.job, ap.tool, 'tool') && tool?.remember && rungOf(ap.tool) !== 'send_outside' && !isAlwaysAllowed(user.id, ap.tool)) {
     setAlwaysAllowed(user.id, alwaysKey(ap.tool), true);
     ledger({ actor: user.id, actorType: 'user', action: 'tool.always', subject: ap.tool, jobId: ap.job_id, summary: `${user.name} allowed Sullam to ${tool.title.en.toLowerCase() || ap.tool} without asking`, data: { tool: ap.tool, on: true } });
   }

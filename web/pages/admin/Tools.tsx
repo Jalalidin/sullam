@@ -44,6 +44,7 @@ export function Tools() {
       <Head id="tools" />
       {showMacAccess() && <MacAccessCard />}
       <ActLevelCard />
+      <NeverCard />
       {personal && <MacActCard />}
       {personal && <LadderCard />}
       <FoldersCard />
@@ -126,17 +127,78 @@ function ActLevelCard() {
           </div>
         </div>
       )}
+    </section>
+  );
+}
+
+/**
+ * What stays the person's own at every level (server/agent/rules.ts NEVER, the same list the code enforces),
+ * and what is off limits in their own words (server/agent/outbound.ts): a step that touches one waits for
+ * them, and the instructions and the second check are told. The list is changed at the Mac only.
+ */
+function NeverCard() {
+  const { t } = useI18n();
+  const nv = useApi<{ never: { id: string; en: string; ar: string }[] }>('act/never');
+  const ol = useApi<{ lines: string[]; max: number; maxLine: number }>('act/offlimits');
+  const [text, setText] = useState<string | null>(null);
+  const [busy, setBusy] = useState(false);
+  const phone = onPhone();
+  const saved = (ol.data?.lines || []).join('\n');
+  const draft = text ?? saved;
+  const save = async () => {
+    setBusy(true);
+    try {
+      ol.setData(await api<{ lines: string[]; max: number; maxLine: number }>('act/offlimits', { method: 'PUT', body: { lines: draft.split('\n') } }));
+      setText(null);
+      toast(t('Saved', 'تم الحفظ'), { tone: 'ok' });
+    } catch (e) {
+      toastError(e);
+    } finally {
+      setBusy(false);
+    }
+  };
+  return (
+    <section className="card set-card">
       <div className="set-row">
         <div className="set-txt">
           <b>{t('Always your own decision', 'قرارك أنت دائمًا')}</b>
-          <span>{t('At every level, Sullam leaves these to you:', 'في كل المستويات يترك سُلّم هذه الأمور لك:')}</span>
-          <ul className="tiny muted col gap-4 browser-rules">
-            <li>{t('Paying', 'الدفع')}</li>
-            <li>{t('Solving “are you human” checks', 'حلّ اختبارات «هل أنت إنسان»')}</li>
-            <li>{t('Typing passwords and codes', 'كتابة كلمات المرور والرموز')}</li>
-            <li>{t('Deleting for good', 'الحذف النهائي')}</li>
-            <li>{t('Changing Sullam’s own permissions', 'تغيير أذونات سُلّم نفسه')}</li>
-          </ul>
+          <span>{t('At every level, and even with your OK, Sullam never does these itself:', 'في كل المستويات، وحتى بموافقتك، لا يفعل سُلّم هذه الأمور بنفسه:')}</span>
+          {nv.data ? (
+            <ul className="tiny muted col gap-4 browser-rules">
+              {nv.data.never.map((n) => (
+                <li key={n.id}>{t(n.en, n.ar)}</li>
+              ))}
+            </ul>
+          ) : (
+            <Loading />
+          )}
+        </div>
+      </div>
+      <div className="set-row">
+        <div className="set-txt grow">
+          <b>{t('Off limits, in your words', 'خارج الحدود، بكلماتك')}</b>
+          <span>
+            {t(
+              'One thing per line, such as “anything about my health” or “the Tax folder”. Sullam is told to stay away from them, and a step that touches one waits for you, whatever the level.',
+              'شيء واحد في كل سطر، مثل «أي شيء عن صحتي» أو «مجلد الضرائب». يُطلب من سُلّم الابتعاد عنها، وتنتظرك أي خطوة تمسّ أحدها مهما كان المستوى.',
+            )}
+          </span>
+          <textarea className="textarea" dir="auto" rows={4} value={draft} readOnly={phone} maxLength={(ol.data?.max || 20) * ((ol.data?.maxLine || 200) + 1)} onChange={(e) => setText(e.target.value)} aria-label={t('Off limits, in your words', 'خارج الحدود، بكلماتك')} />
+          {phone ? (
+            <span className="tiny muted">{t('You can change this list only at the computer Sullam runs on.', 'لا يمكن تغيير هذه القائمة إلا من الجهاز الذي يعمل عليه سُلّم.')}</span>
+          ) : (
+            <div className="row gap-8">
+              <button type="button" className="btn sm primary" disabled={busy || draft === saved} onClick={() => void save()}>
+                {busy ? <Spinner /> : <Icon name="check" />}
+                {t('Save', 'حفظ')}
+              </button>
+              {text !== null && draft !== saved && (
+                <button type="button" className="btn sm ghost" disabled={busy} onClick={() => setText(null)}>
+                  {t('Cancel', 'إلغاء')}
+                </button>
+              )}
+            </div>
+          )}
         </div>
       </div>
     </section>

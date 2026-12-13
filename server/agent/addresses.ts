@@ -38,7 +38,24 @@ const hostKey = (raw: string) => {
   }
 };
 
-export const addressesIn = (text: string) => [...new Set((String(text || '').match(URL_RE) || []).map(addressKey).filter((x): x is string => !!x))];
+/**
+ * One form for a document's address on another kind of server (docs://handbook, file:///notes/a.md): its
+ * scheme in lower case, no fragment or trailing slash. Web addresses use addressKey.
+ */
+export function uriKey(raw: string): string | null {
+  const s = String(raw || '')
+    .trim()
+    .replace(/[.,;:!?'"»”’]+$/, '');
+  const m = /^([a-z][a-z0-9+.-]{1,31}):(\S+)$/i.exec(s);
+  if (!m || /^(https?|javascript|data|vbscript|blob)$/i.test(m[1])) return null;
+  const rest = m[2].replace(/#.*$/, '').replace(/\/+$/, '');
+  return rest ? `${m[1].toLowerCase()}:${rest}` : null;
+}
+// Addresses with any scheme written out in text ("docs://handbook"); web ones keep their own form.
+const ANY_RE = /\b[a-z][a-z0-9+.-]{1,31}:\/\/[^\s"'<>()[\]{}`]+/gi;
+const keyOf = (raw: string) => addressKey(raw) ?? uriKey(raw);
+
+export const addressesIn = (text: string) => [...new Set((String(text || '').match(ANY_RE) || []).map(keyOf).filter((x): x is string => !!x))];
 
 /** Remembers the addresses a tool's answer showed, leaving out the ones the call itself was given. */
 export function noteAddresses(job: { id: string; thread_id?: string | null }, text: string, args: unknown) {
@@ -73,7 +90,12 @@ function jobLine(jobId: string) {
   return ids;
 }
 
-/** What the person wrote in this conversation, without the context Sullam adds to a request. */
+/**
+ * What the person wrote in this conversation, without the context Sullam adds to a request. Never what a
+ * routine, an agent or another program sent in their place (meta.from), as the second check reads it
+ * (reviewer.ts personWords). For an agent's own work, only the goal's words: its request also carries what
+ * a watch found (a mail, a page), and an address named there is not one the person asked for (round 19).
+ */
 function personWrote(threadId: string | null | undefined, jobId: string | null | undefined) {
   const texts: string[] = [];
   if (threadId) {
@@ -82,9 +104,15 @@ function personWrote(threadId: string | null | undefined, jobId: string | null |
     // Nor was a request that came with outside text in it (a task an outside agent handed in, work handed over
     // from a conversation that read outside text, what a watch found, a workflow's record): its addresses are not theirs.
     // Nor is a request heard in a meeting: anyone in the room, or on the call, may have said it.
-    for (const r of all<{ content: string | null }>(`SELECT content FROM messages m WHERE role = 'user' AND thread_id IN (${ids.map(() => '?').join(',')}) AND (meta_json IS NULL OR (json_extract(meta_json, '$.imported') IS NULL AND json_extract(meta_json, '$.heard') IS NULL)) AND NOT EXISTS (SELECT 1 FROM outside_marks o WHERE o.job_id = m.job_id AND o.request = 1)`, ...ids)) texts.push(r.content || '');
+    for (const r of all<{ content: string | null }>(`SELECT content FROM messages m WHERE role = 'user' AND thread_id IN (${ids.map(() => '?').join(',')}) AND (meta_json IS NULL OR (json_extract(meta_json, '$.imported') IS NULL AND json_extract(meta_json, '$.heard') IS NULL AND json_extract(meta_json, '$.from') IS NULL)) AND NOT EXISTS (SELECT 1 FROM outside_marks o WHERE o.job_id = m.job_id AND o.request = 1)`, ...ids)) texts.push(r.content || '');
   }
-  for (const id of jobId ? jobLine(jobId) : []) if (!requestFromOutside(id) && !(S.getJob(id) as any)?.mandate?.heard) texts.push(String((S.getJob(id) as any)?.prompt || ''));
+  for (const id of jobId ? jobLine(jobId) : []) {
+    const j = S.getJob(id) as any;
+    if (!j || j.origin === 'helper' || j.mandate?.heard) continue;
+    // An agent's own work: only the goal's words, which the person wrote; never what its watch found (round 19).
+    if (j.origin === 'agent') texts.push(String(j.mandate?.goal || ''));
+    else if (!requestFromOutside(id)) texts.push(String(j.prompt || ''));
+  }
   return texts.map((t) => t.split('<request-context>')[0]).join('\n');
 }
 
@@ -108,7 +136,8 @@ export function personSaid(threadId: string | null | undefined, jobId: string | 
 
 /** Whether this address came from the person or from what a tool showed in this conversation. */
 export function knownAddress(threadId: string | null | undefined, jobId: string | null | undefined, url: string) {
-  const k = addressKey(url);
+  const web = addressKey(url);
+  const k = web ?? uriKey(url);
   if (!k) return false;
   const jobs = jobId ? jobLine(jobId) : [];
   if (jobs.length && get(`SELECT 1 AS x FROM known_addresses WHERE url = ? AND job_id IN (${jobs.map(() => '?').join(',')}) LIMIT 1`, k, ...jobs)) return true;
@@ -117,10 +146,43 @@ export function knownAddress(threadId: string | null | undefined, jobId: string 
     if (get(`SELECT 1 AS x FROM known_addresses WHERE url = ? AND thread_id IN (${ids.map(() => '?').join(',')}) LIMIT 1`, k, ...ids)) return true;
   }
   // The person's own words: the address itself, or its site written by them ("open apple.com").
-  const wrote = personWrote(threadId, jobId).toLowerCase();
-  if (addressesIn(wrote).includes(k)) return true;
+  const said = personWrote(threadId, jobId);
+  const wrote = said.toLowerCase();
+  if (addressesIn(wrote).includes(k) || addressesIn(said).includes(k)) return true;
+  // A site by name is for web addresses only: a document server's name ("handbook") is an ordinary word.
+  if (!web) return false;
   const host = hostKey(url);
   if (!host) return false;
   const esc = host.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
   return new RegExp(`(^|[^a-z0-9.-])(www\\.)?${esc}([^a-z0-9-]|$)`).test(wrote);
+}
+
+/**
+ * Whether this value already went to, or came from, the same outside party in this work or conversation:
+ * it is in a finished step of one of that party's tools (what was sent and what it answered). Sending it
+ * there again tells that party nothing it did not have. Matched as a whole word.
+ */
+export function shownTo(threadId: string | null | undefined, jobId: string | null | undefined, tools: string, value: string) {
+  const want = JSON.stringify(String(value)).slice(1, -1);
+  if (!want || !tools) return false;
+  const jobs = new Set(jobId ? jobLine(jobId) : []);
+  if (threadId) {
+    const ids = threadLine(threadId);
+    for (const r of all<{ id: string }>(`SELECT id FROM jobs WHERE thread_id IN (${ids.map(() => '?').join(',')}) ORDER BY created_at DESC LIMIT 100`, ...ids)) jobs.add(r.id);
+  }
+  if (!jobs.size) return false;
+  const like = `${tools.replace(/[\\%_]/g, (c) => `\\${c}`)}%`;
+  const rows = all<{ result_json: string | null; args_json: string | null }>(
+    `SELECT result_json, args_json FROM job_steps WHERE job_id IN (${[...jobs].map(() => '?').join(',')}) AND status = 'done' AND tool LIKE ? ESCAPE '\\'`,
+    ...jobs,
+    like,
+  );
+  const word = /[\p{L}\p{N}]/u;
+  for (const r of rows)
+    for (const hay of [r.result_json || '', r.args_json || '']) {
+      for (let i = hay.indexOf(want); i >= 0; i = hay.indexOf(want, i + 1)) {
+        if (!word.test(hay[i - 1] || ' ') && !word.test(hay[i + want.length] || ' ')) return true;
+      }
+    }
+  return false;
 }

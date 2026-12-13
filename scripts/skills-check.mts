@@ -116,6 +116,28 @@ const refusals = {
 };
 check('refused: a path outside the folder, a link, more than 40 files, more than 2 MB, a key in a file, no SKILL.md, not a zip', Object.values(refusals).every((r) => r.status === 400), Object.fromEntries(Object.entries(refusals).map(([k, r]) => [k, r.data.error || r.data.errors])));
 check('nothing of a refused zip was kept', !K.listSkills().some((s) => ['x1', 'linky', 'many', 'big', 'keyed'].includes(s.slug)));
+
+// A zip that unpacks to far more than its skills may hold is refused while it is unpacked: quickly, and without
+// the server holding what it unpacks to, whether its headers say how big it is or claim it is small.
+{
+  const { buildZip } = await import('./fixtures.mts');
+  for (const lie of [false, true]) {
+    const bomb = await buildZip([{ name: 'bomb/SKILL.md', body: ['---\nname: bomb\ndescription: d\n---\nb\n'] }, { name: 'bomb/assets/blob.bin', body: [[Buffer.alloc(1024 * 1024), 256]], lie }]);
+    const before = process.memoryUsage().rss;
+    let peak = before;
+    const watch = setInterval(() => (peak = Math.max(peak, process.memoryUsage().rss)), 5);
+    const started = performance.now();
+    const r = await upload(NOURA, 'bomb.zip', bomb);
+    const ms = Math.round(performance.now() - started);
+    clearInterval(watch);
+    const grewMb = Math.round((Math.max(peak, process.memoryUsage().rss) - before) / 1024 / 1024);
+    check(
+      `a ${Math.round(bomb.length / 1024)} KB zip that unpacks to 256 MB (${lie ? 'its headers claim 1 KB' : 'its headers say so'}) is refused within 1 s, and memory grows by under 50 MB`,
+      r.status === 400 && /unpacks to more than 20 MB/.test(r.data.error) && ms < 1000 && grewMb < 50 && !K.listSkills().some((s) => s.slug === 'bomb'),
+      { status: r.status, error: r.data.error, ms, grewMb },
+    );
+  }
+}
 check('only an admin can import for the organisation', (await upload(NOURA, 'h.zip', await zipOf({ 'org-one/SKILL.md': '---\nname: org-one\ndescription: d\n---\nbody text\n' }), true)).status === 403);
 const orgImp = await upload(ADMIN, 'h.zip', await zipOf({ 'org-one/SKILL.md': '---\nname: org-one\ndescription: For everyone.\n---\nbody text\n' }), true);
 check('an admin imports for the organisation, still switched off', orgImp.status === 200 && orgImp.data.imported[0]?.source === 'org' && !orgImp.data.imported[0]?.enabled);
@@ -284,6 +306,14 @@ check('the most used come first', /^ {2}- extra-skill-29: /m.test((catalogue(me)
   await as(NOURA, 'POST', `/api/messages/${ans.id}/rate`, { rating: 'down', note: 'Always give the fee in dirhams first' });
   for (let i = 0; i < 200 && asked.length === before; i++) await new Promise((r) => setTimeout(r, 25));
   check('a thumbs down later is a correction the reviewer reads', settled.some((x) => x.startsWith(`rated-down:${chat.data.jobId}:Always give`)) && /thumbs down: Always give the fee in dirhams first/.test(asked.at(-1) || ''), asked.at(-1)?.slice(-200));
+  // A draft the person edited before approving (round 19): the reviewer reads what Sullam wrote and what they sent.
+  setSetting('skills.learn.u_noura', { day: '', reviews: 0, since: 0 });
+  const eJob = workJob({ tools: 1, user: NOURA });
+  const eAp = A.insertApproval({ job_id: eJob.id, step_id: null, tool: 'mail_send', args: { to: 'sam@example.com' }, preview: 'Send an email to sam@example.com', risk: 'external', reason: 'r', assignee: `user:${NOURA}`, desk_id: null, draft: { to: 'sam@example.com', subject: 'Renewals', body: 'Dear Sam, please find the renewals.', editable: ['subject', 'body'] } } as any);
+  A.decideApprovalRow(eAp.id, 'approved', NOURA, null, false, { body: 'Hi Sam, the renewals are below.' });
+  const nAsked = asked.length;
+  await L.reviewWork(eJob);
+  check('an edited draft is a correction the reviewer reads, with what Sullam wrote and what was sent', asked.length === nAsked + 1 && /edited the text before approving: Send an email to sam@example\.com\. Sullam wrote the text as “Dear Sam, please find the renewals\.”; they sent “Hi Sam, the renewals are below\.”/.test(asked.at(-1) || ''), asked.at(-1)?.slice(-400));
   L.setLearnReviewer(null);
 
   // Overnight: a skill nobody used in two months, or one that repeats another, is proposed to step aside.

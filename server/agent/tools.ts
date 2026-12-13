@@ -126,6 +126,14 @@ export interface ToolDef {
    * person nor a tool's answer waits for them (server/agent/addresses.ts), unless they allowed that site always.
    */
   address?: (args: any) => string | null;
+  /**
+   * What this call sends to an outside party that the model chose (a live connected system's query values),
+   * the party's name, and the start of the tool names whose earlier steps went to that same party. After
+   * outside text, a value that party was not sent or shown before in this conversation waits for the person,
+   * as an address does (server/agent/addresses.ts): it could carry what was read there. Null when nothing
+   * leaves Sullam (a simulated system).
+   */
+  sends?: (args: any) => { values: string[]; to: { en: string; ar: string }; tools: string } | null;
   moduleId?: string;
   /**
    * Whether this workspace has what the tool works on. A tool that answers false is left out of every
@@ -186,6 +194,24 @@ export interface ToolDef {
    * person and returns what the tool would have returned.
    */
   takeOver?: { can(jobId: string): boolean; run(args: any, ctx: ToolContext): Promise<ToolResult> };
+  /**
+   * A step only the person may do, even with their OK (round 19: paying). When it gives a reason, the card
+   * offers "I'll do it myself" or Decline, never Approve; an approval is refused; with no window to hand it
+   * over, the step is refused with the address; in a mission it is set aside for the person.
+   */
+  personDoes?: (args: any) => string | null;
+  /**
+   * Whether this step can be put back once done (round 19), said on the approval card: yes (the person can
+   * put it back, as with a file change), partly, or no. Left out, a step that reaches outside is "no" and
+   * anything else says nothing.
+   */
+  undo?: (args: any) => 'yes' | 'partly' | 'no' | null;
+  /**
+   * Looked at again just before an approved step runs, when the card was shown more than ten minutes earlier
+   * (round 19): a reason means the situation changed since (a newer message in the thread a reply answers),
+   * so the step is not done and the person is told why. `since` is when the card was shown.
+   */
+  recheck?: (args: any, ctx: ToolContext, since: string) => Promise<string | null>;
   handler: (args: any, ctx: ToolContext) => Promise<ToolResult>;
 }
 

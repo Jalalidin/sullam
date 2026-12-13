@@ -18,6 +18,8 @@
 //   it was asked in; marking it lower asks why and is written to the activity record as a lowering; filing it
 //   into the Library keeps its class and, above Internal, files it for the person alone unless they choose.
 // Usage: SULLAM_DEMO_FAST=1 node --import tsx scripts/clearance-check.mts
+import fs from 'node:fs';
+import path from 'node:path';
 import { bootKit } from './kit.mts';
 
 const k = await bootKit();
@@ -257,10 +259,11 @@ const open = async (user: string, topics: string) => {
   const rank = ['internal', 'confidential', 'secret'];
   const viewedBy = (who: string, id: string) => all<any>("SELECT * FROM ledger WHERE action = 'job.viewed' AND actor = ? AND subject = ?", who, id);
 
-  // The owner reads all three, and nothing is written about it.
+  // The owner (cleared to Confidential) reads what their clearance covers, and nothing is written about it; work
+  // above it is closed to them as to anyone (see "a person whose clearance is lowered").
   {
     const got = await Promise.all(rank.flatMap((c) => ROUTES(jobs[c]).map((p) => raw(KHALID, 'GET', p))));
-    check('the owner opens their own work at every class', got.every((r) => r.status === 200), got.map((r) => r.status));
+    check('the owner opens their own work at every class their clearance covers, and not above it', got.every((r, i) => r.status === (i < 2 * ROUTES('').length ? 200 : 403)), got.map((r) => r.status));
     check('and the owner reading it is not recorded', rank.every((c) => !viewedBy(KHALID, jobs[c]).length));
   }
 
@@ -330,6 +333,40 @@ const open = async (user: string, topics: string) => {
     const mine = await raw('u_approve_low', 'GET', '/api/approvals?status=pending');
     check('a step waiting for a person is still on that person’s own list', (mine.body?.approvals || []).length === 3, mine.body?.approvals?.length);
   }
+}
+
+// ---- what the Library's numbers are worked out from ----------------------------------------------------------
+// How well a passage covers a question, and the meaning score, weigh each word by how rare it is. Only documents
+// the person may see count towards that, so a document they may not see moves none of their numbers.
+{
+  const { ingest } = await import('../server/kb/ingest.ts');
+  const { invalidate } = await import('../server/kb/store.ts');
+  const { afterIngest } = await import('../server/kb/search.ts');
+  const dir = fs.mkdtempSync(path.join(k.dir, 'kb-stats-'));
+  const add = async (name: string, title: string, text: string, classification: any, acl: string[], by: string) => {
+    const file = path.join(dir, name);
+    fs.writeFileSync(file, text);
+    const d = await ingest({ title, collection: 'Check statistics', lang: 'en', classification, acl, source: 'upload', file, fileName: name, createdBy: by });
+    invalidate();
+    afterIngest();
+    return d;
+  };
+  await add('stats-note.txt', 'Statistics public note', 'Marrowfield is the public item.', 'public', [], SARA);
+  const look = async (u: string) => {
+    const r = await raw(u, 'POST', '/api/library/search', { q: 'quillonet marrowfield' });
+    const hit = (r.body?.results || []).find((x: any) => x.doc?.title === 'Statistics public note' || x.title === 'Statistics public note');
+    return { answered: r.body?.answered, coverage: hit?.why?.coverage, vector: hit?.why?.vector, found: !!hit, titles: (r.body?.results || []).map((x: any) => x.doc?.title || x.title) };
+  };
+  const before = await look(SARA);
+  const para = (n: number) => `Section ${n}. The quillonet register for the eastern yards lists every crane, its last inspection and the crew that signed it off. ` + 'Each entry is checked against the site diary before the weekly meeting, and any gap is sent back to the yard supervisor within two working days. '.repeat(3);
+  await add('stats-secret.txt', 'Statistics restricted register', Array.from({ length: 15 }, (_, i) => para(i + 1)).join('\n\n'), 'secret', [`user:${AISHA}`], AISHA);
+  const after = await look(SARA);
+  check('a Library search finds the visible passage', before.found && after.found, { before, after });
+  check('a document the person may not see does not change how well a visible passage covers their question, or whether it answers it', before.coverage === after.coverage && before.answered === after.answered, { before, after });
+  check('… nor its meaning score', before.vector === after.vector, { before: before.vector, after: after.vector });
+  check('… and is not among their results', !after.titles.includes('Statistics restricted register'), after.titles);
+  const aisha = await look(AISHA);
+  check('the person who may see it has it counted', aisha.titles.includes('Statistics restricted register') && aisha.coverage !== after.coverage, aisha);
 }
 
 // ---- a desk's reviews, edits, lessons and letters ------------------------------------------------------------
@@ -437,6 +474,164 @@ const open = async (user: string, topics: string) => {
   check('its owner still sees her own work on it', ids(owner).includes(chat.id) && ids(owner).includes(worked.id), owner.body?.jobs);
 }
 
+// ---- a person whose clearance is lowered ------------------------------------------------------------------------
+// Their own conversations, work and files above their new clearance close to them as to anyone else: listed by class
+// alone, not found by search, not opened, not continued. An administrator cleared to it still reads it.
+{
+  const A = await import('../server/attachments/store.ts');
+  const LOW = 'u_lowered';
+  const MARK = 'kestrel-amount';
+  upsertUser({ id: LOW, name: 'Check lowered', email: 'lowered@check.example', roles: ['officer'], groups: [], clearance: 'secret', source: 'local' } as any);
+  const conv = (title: string, cls: string, said: string) => {
+    const t = S.createThread(LOW, title);
+    const j = S.insertJob({ user_id: LOW, thread_id: t.id, title: 'What did the tender say?', prompt: 'What did the tender say?', origin: 'chat', rung: 'draft', data_class: cls } as any);
+    S.updateJob(j.id, { status: 'done', final_text: said });
+    S.addMessage({ threadId: t.id, role: 'user', content: 'What did the tender say?', jobId: j.id });
+    const m = S.addMessage({ threadId: t.id, role: 'assistant', content: said, jobId: j.id });
+    return { t, j, m };
+  };
+  const top = conv(`Supplier ${MARK}`, 'secret', `The supplier is ${MARK}, at 4.2 million.`);
+  const plain = conv('Opening hours', 'internal', 'The office opens at eight.');
+  const made = A.insertAttachment({ user_id: LOW, kind: 'file', name: `${MARK}.md`, ext: '.md', mime: 'text/markdown', size: 40, sha256: 'lowered-made', path: null, url: null, final_url: null, title: null, doc_kind: 'text', chunks: [{ label: 'Page 1', heading: null, section: null, page: null, text: `The supplier is ${MARK}.` }], meta: { made: true }, classification: 'secret', library_doc: null } as any);
+  A.linkAttachment(made.id, top.t.id, top.m.id);
+  const meeting = (await raw(LOW, 'POST', '/api/meetings', { title: `Tender ${MARK}`, consent: true })).body?.meeting;
+  S.raiseThreadClass(meeting.id, 'secret');
+  run('UPDATE meetings SET summary = ? WHERE id = ?', `Agreed ${MARK} at 4.2 million.`, meeting.id);
+  const before = await raw(LOW, 'GET', `/api/threads/${top.t.id}`);
+  check('a person cleared to Secret opens their Secret conversation', before.status === 200, before.status);
+  const lowered = await raw(AISHA, 'PATCH', `/api/admin/users/${LOW}`, { clearance: 'internal' });
+  check('… and an administrator lowers their clearance to Internal', lowered.status === 200, lowered.status);
+
+  const page = await raw(LOW, 'GET', `/api/threads/${top.t.id}`);
+  check('after that, the Secret conversation does not open for them', page.status === 403 && !JSON.stringify(page.body).includes(MARK), page);
+  const list = ((await raw(LOW, 'GET', '/api/threads')).body?.threads || []) as any[];
+  const row = list.find((x) => x.id === top.t.id);
+  check('… it is listed by its class alone, its title not shown', !!row && !row.title.includes(MARK) && /Secret/.test(row.title), row?.title);
+  check('… their Internal conversation is listed and opens as before', list.some((x) => x.id === plain.t.id && x.title === 'Opening hours') && (await raw(LOW, 'GET', `/api/threads/${plain.t.id}`)).status === 200);
+  const found = await raw(LOW, 'GET', `/api/threads/search?q=${MARK.split('-')[0]}`);
+  check('… its words are not found by searching their conversations', !JSON.stringify(found.body).includes(top.t.id), found.body);
+  const everywhere = await raw(LOW, 'GET', `/api/search?q=${MARK.split('-')[0]}`);
+  check('… nor by searching everywhere', !JSON.stringify(everywhere.body).includes(top.t.id) && !JSON.stringify(everywhere.body).includes('4.2 million'), everywhere.body);
+  const job = await raw(LOW, 'GET', `/api/jobs/${top.j.id}`);
+  check('… its work does not open', job.status === 403 && !JSON.stringify(job.body).includes(MARK), job.status);
+  const transcript = await raw(LOW, 'GET', `/api/jobs/${top.j.id}/transcript`);
+  check('… nor what the model was shown in it', transcript.status === 403, transcript.status);
+  const file = await raw(LOW, 'GET', `/api/attachments/${made.id}`);
+  check('… a Secret file its answer made does not open', file.status === 404 && !JSON.stringify(file.body).includes(MARK), file.status);
+  const jobsBefore = S.listJobs({ threadId: top.t.id, limit: 50 }).length;
+  const send = await raw(LOW, 'POST', '/api/chat', { threadId: top.t.id, prompt: 'Remind me of the amount.' });
+  check('… it takes no more messages', send.status >= 400 && S.listJobs({ threadId: top.t.id, limit: 50 }).length === jobsBefore, send);
+  const side = await raw(LOW, 'POST', '/api/chat', { sideOf: top.t.id, prompt: 'Remind me of the amount.' });
+  check('… nor a side chat about it', side.status >= 400, side.status);
+  const branch = await raw(LOW, 'POST', `/api/threads/${top.t.id}/branch`, {});
+  check('… and is not copied into a branch', branch.status === 403, branch.status);
+  const mtg = await raw(LOW, 'GET', `/api/meetings/${meeting.id}`);
+  check('a Secret meeting of theirs does not open', mtg.status === 403 && !JSON.stringify(mtg.body).includes(MARK), mtg);
+  const mtgs = ((await raw(LOW, 'GET', '/api/meetings')).body?.meetings || []) as any[];
+  const mrow = mtgs.find((x) => x.id === meeting.id);
+  check('… and is listed by its class alone, with nothing of what was said or agreed', !!mrow && !JSON.stringify(mrow).includes(MARK) && !JSON.stringify(mrow).includes('4.2'), mrow);
+  const admin = await raw(AISHA, 'GET', `/api/threads/${top.t.id}`);
+  check('an administrator cleared to Secret still reads it', admin.status === 200 && JSON.stringify(admin.body).includes(MARK), admin.status);
+}
+// ---- a file is read at the class it is given ---------------------------------------------------------------
+// Text in a scan is read only by a model allowed the class the file is given as it is attached, and never below
+// the conversation it goes into; raising it before it is sent reads it again at the new class.
+{
+  const zlib = await import('node:zlib');
+  const A = await import('../server/attachments/store.ts');
+  // A plain white picture large enough to be read.
+  const png = (w: number, h: number, shade: number) => {
+    const crc = (b: Buffer) => {
+      let c = ~0;
+      for (const x of b) {
+        c ^= x;
+        for (let k = 0; k < 8; k++) c = (c >>> 1) ^ (0xedb88320 & -(c & 1));
+      }
+      return (~c >>> 0);
+    };
+    const chunk = (type: string, data: Buffer) => {
+      const t = Buffer.concat([Buffer.from(type), data]);
+      const len = Buffer.alloc(4);
+      len.writeUInt32BE(data.length);
+      const c = Buffer.alloc(4);
+      c.writeUInt32BE(crc(t));
+      return Buffer.concat([len, t, c]);
+    };
+    const ihdr = Buffer.alloc(13);
+    ihdr.writeUInt32BE(w, 0);
+    ihdr.writeUInt32BE(h, 4);
+    ihdr[8] = 8;
+    ihdr[9] = 0;
+    const rows = Buffer.alloc((w + 1) * h, shade);
+    for (let y = 0; y < h; y++) rows[y * (w + 1)] = 0;
+    return Buffer.concat([Buffer.from([137, 80, 78, 71, 13, 10, 26, 10]), chunk('IHDR', ihdr), chunk('IDAT', zlib.deflateSync(rows)), chunk('IEND', Buffer.alloc(0))]);
+  };
+  const realFetch = globalThis.fetch;
+  const seen = { cloud: 0, onbox: 0 };
+  globalThis.fetch = (async (input: any, init?: any) => {
+    const url = String(typeof input === 'string' ? input : input.url);
+    const which = url.startsWith('http://vision-cloud.check/') ? 'cloud' : url.startsWith('http://vision-onbox.check/') ? 'onbox' : null;
+    if (!which) return realFetch(input, init);
+    seen[which]++;
+    const sse = [`data: ${JSON.stringify({ choices: [{ index: 0, delta: { content: `Text read by ${which}` } }] })}`, `data: ${JSON.stringify({ choices: [{ index: 0, delta: {}, finish_reason: 'stop' }] })}`, 'data: [DONE]', ''].join('\n\n');
+    return new Response(sse, { headers: { 'content-type': 'text/event-stream' } });
+  }) as typeof fetch;
+  // The stand-ins' made-up names are not ones Sullam can place inside the network, so the address is confirmed, as
+  // an administrator saving such a connection types it.
+  const conn = async (name: string, baseUrl: string, residency: string, maxClass: string) =>
+    (await k.as(AISHA, 'POST', '/api/models/connections', { kind: 'openai-compatible', name, baseUrl, residency, maxClass, confirmAddress: new URL(baseUrl).hostname, alias: { name, model: 'vision-1', purpose: 'vision' } })) as any;
+  const cloud = await conn('Cloud vision', 'http://vision-cloud.check/v1', 'global-cloud', 'internal');
+  const onbox = await conn('On-site vision', 'http://vision-onbox.check/v1', 'client-network', 'secret');
+  await k.as(AISHA, 'PUT', '/api/library/reading', { ocr: 'model', ocrAlias: cloud.alias.id });
+  const cookie = await login(AISHA);
+  let shade = 200;
+  const upload = async (fields: Record<string, string>) => {
+    const fd = new FormData();
+    fd.append('file', new File([png(240, 80, shade++)], `scan-${shade}.png`, { type: 'image/png' }));
+    for (const [key, v] of Object.entries(fields)) fd.append(key, v);
+    const res = await app.fetch(new Request('http://x/api/attachments', { method: 'POST', headers: { cookie }, body: fd }));
+    return { status: res.status, body: (await res.json().catch(() => null)) as any };
+  };
+  const delta = async (f: () => Promise<any>) => {
+    const before = { ...seen };
+    const r = await f();
+    return { r, cloud: seen.cloud - before.cloud, onbox: seen.onbox - before.onbox };
+  };
+
+  const plain = await delta(() => upload({}));
+  check('a scan attached as Internal is read by the model allowed Internal', plain.r.status === 200 && plain.cloud === 1 && plain.r.body.attachment.classification === 'internal', plain);
+  const secret = await delta(() => upload({ classification: 'secret' }));
+  check('a scan attached as Secret is never sent to a model allowed only Internal', secret.r.status === 200 && secret.cloud === 0 && secret.onbox === 1, secret);
+  check('… and keeps the class it was given', secret.r.body?.attachment?.classification === 'secret', secret.r.body?.attachment?.classification);
+  const t = S.createThread(AISHA, 'Tender review');
+  S.insertJob({ user_id: AISHA, thread_id: t.id, title: 'Work', prompt: 'Work', origin: 'chat', rung: 'draft', data_class: 'confidential' } as any);
+  const inConf = await delta(() => upload({ threadId: t.id }));
+  check('a scan attached in a Confidential conversation is not sent to a model allowed only Internal', inConf.r.status === 200 && inConf.cloud === 0 && inConf.onbox === 1, inConf);
+  const saraCookie = await login('u_sara');
+  const fd = new FormData();
+  fd.append('file', new File([png(240, 80, 90)], 'mine.png', { type: 'image/png' }));
+  fd.append('classification', 'secret');
+  const tooHigh = await app.fetch(new Request('http://x/api/attachments', { method: 'POST', headers: { cookie: saraCookie }, body: fd }));
+  check('a file cannot be attached above the person’s clearance', tooHigh.status === 403, tooHigh.status);
+
+  // Raised before it is sent: read again by a model allowed the new class.
+  const id = plain.r.body.attachment.id;
+  const raised = await delta(() => k.as(AISHA, 'PATCH', `/api/attachments/${id}`, { classification: 'secret' }));
+  const row = A.getAttachment(id)!;
+  check('raising a scan before it is sent reads it again with a model allowed the new class', raised.onbox === 1 && raised.cloud === 0 && row.meta?.readAt === 'secret', [raised.onbox, raised.cloud, row.meta?.readAt]);
+  check('… and what the first model read is not kept', JSON.stringify(row.chunks || []).includes('onbox') && !JSON.stringify(row.chunks || []).includes('cloud'), row.chunks);
+  // With no model allowed the new class, the earlier text goes and the file is sent without it.
+  const again = await delta(() => upload({}));
+  await k.as(AISHA, 'DELETE', `/api/models/connections/${onbox.connection.id}`);
+  const raisedNone = await delta(() => k.as(AISHA, 'PATCH', `/api/attachments/${again.r.body.attachment.id}`, { classification: 'secret' }));
+  const none = A.getAttachment(again.r.body.attachment.id)!;
+  check('with no model allowed the new class, nothing the first model read is kept', raisedNone.cloud === 0 && !JSON.stringify(none.chunks || []).includes('cloud') && none.classification === 'secret', [raisedNone, none.chunks, none.classification]);
+
+  await k.as(AISHA, 'PUT', '/api/library/reading', { ocr: 'builtin', ocrAlias: null });
+  await k.as(AISHA, 'DELETE', `/api/models/connections/${cloud.connection.id}`);
+  globalThis.fetch = realFetch;
+}
+
 // ---- conversations that are not one's own (#14) ---------------------------------------------------------------
 {
   const A = await import('../server/attachments/store.ts');
@@ -466,7 +661,9 @@ const open = async (user: string, topics: string) => {
 
   {
     const got = await Promise.all(rank.flatMap((c) => [...ROUTES(c), `/api/attachments/${atts[c]}`].map((p) => raw(KHALID, 'GET', p))));
-    check('the owner opens their own conversations, and the files in them, at every class', got.every((r) => r.status === 200), got.map((r) => r.status));
+    // Above their clearance the conversation is closed; the Internal file they attached in it is still theirs.
+    const want = [200, 200, 200, 200, 200, 200, 200, 200, 403, 403, 403, 200];
+    check('the owner opens their own conversations, and the files in them, at every class their clearance covers', got.every((r, i) => r.status === want[i]), got.map((r) => r.status));
     check('and the owner reading them is not recorded', rank.every((c) => !viewedBy(KHALID, threads[c]).length));
   }
 
@@ -569,7 +766,7 @@ const open = async (user: string, topics: string) => {
     check('an administrator cleared to Internal follows an Internal conversation', follower.topics().includes(`thread:${t.id}`));
     publish(`thread:${t.id}`, 'message', { n: 1, words: 'while it was internal' });
     await follower.read((s) => /"n":1/.test(s));
-    S.raiseThreadClass(t.id, 'secret');
+    S.raiseThreadClass(t.id, 'confidential');
     publish(`thread:${t.id}`, 'message', { n: 2, words: 'after it rose' });
     await owner.read((s) => /"n":2/.test(s));
     await follower.read((s) => /"n":2/.test(s), 600);
