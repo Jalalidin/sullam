@@ -481,7 +481,8 @@ export async function runTool(rt: Runtime, call: ToolCall, callId: string | null
     /* preview is cosmetic */
   }
   const kind: S.StepKind = t.name === 'update_plan' ? 'plan' : t.name === 'ask_person' ? 'question' : 'tool';
-  const st = reuse || addStep(rt, { kind, verb: verbFor(t), title: preview || t.title.en, titleAr: t.title.ar || null, tool: t.name, args, callId });
+  const opening = rt.opening?.callId === call.id ? rt.opening : null;
+  const st = reuse || addStep(rt, { kind, verb: verbFor(t), title: opening?.en || preview || t.title.en, titleAr: opening?.ar || t.title.ar || null, tool: t.name, args, callId });
   if (reuse && reuse.status !== 'waiting') editStep(rt, st.id, { status: 'running' });
   (ctx as any).stepId = st.id;
 

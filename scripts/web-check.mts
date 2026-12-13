@@ -186,7 +186,9 @@ function script(tag: string, turn: number): any[] | null {
       return say('Not searched.');
     case 'pre':
     case 'pre2':
+    case 'pre3':
     case 'chip':
+    case 'chip2':
     case 'plain':
       return say('Answered.');
   }
@@ -352,13 +354,26 @@ let threadId = '';
   const d = await waitEnd((await chat('[W:pre] What is the zorbite price today?')).jobId);
   check('the first request already holds the search results', /Web results for "\[W:pre\] What is the zorbite price today\?"/.test(firstSaw.pre || '') && ran === 1, (firstSaw.pre || '').slice(0, 200));
   check('the search shows as the first step', d.steps.filter((s: any) => s.kind === 'tool')[0]?.tool === 'web_search', d.steps.map((s: any) => s.title));
+  const opening = d.steps.find((s: any) => s.tool === 'web_search');
+  check(
+    'the step says Sullam searched before answering, with the words it sent, in English and Arabic',
+    opening?.title === 'Searched the web before answering: “[W:pre] What is the zorbite price today?”' && opening?.title_ar === 'بحث في الويب قبل الإجابة: «[W:pre] What is the zorbite price today?»',
+    [opening?.title, opening?.title_ar],
+  );
   await waitEnd((await chat('[W:plain] Tell me about zorbite in general')).jobId);
   check('a question that is not about now is not searched first', !firstSaw.plain && ran === 1, firstSaw.plain);
   await waitEnd((await chat('[W:chip] Tell me about zorbite', { web: true })).jobId);
   check('"Web" searches first for any question', /Web results for "\[W:chip\] Tell me about zorbite"/.test(firstSaw.chip || '') && ran === 2, (firstSaw.chip || '').slice(0, 200));
+  // A person can turn the search before answering off; "Web" on a message still asks for it.
+  await as(ME, 'PATCH', '/api/me/prefs', { searchFirst: false });
+  await waitEnd((await chat('[W:pre3] What is the zorbite price today?')).jobId);
+  check('with “Search the web first” off, a question about now is not searched before the model starts', !firstSaw.pre3 && ran === 2, firstSaw.pre3);
+  await waitEnd((await chat('[W:chip2] Tell me about zorbite', { web: true })).jobId);
+  check('… but “Web” on the message still searches first', /Web results for "\[W:chip2\] Tell me about zorbite"/.test(firstSaw.chip2 || '') && ran === 3, (firstSaw.chip2 || '').slice(0, 200));
+  await as(ME, 'PATCH', '/api/me/prefs', { searchFirst: true });
   setTestEngine({ id: 'test', kind: 'test', slow: true, label: { en: 'the test engine', ar: 'محرك الاختبار' }, run: async () => (ran++, { hits: [{ title: 'x', url: NEWS }] }) });
   await waitEnd((await chat('[W:pre2] What is the zorbite price today?')).jobId);
-  check('with only a slow engine, nothing is searched first unless asked', !firstSaw.pre2 && ran === 2, firstSaw.pre2);
+  check('with only a slow engine, nothing is searched first unless asked', !firstSaw.pre2 && ran === 3, firstSaw.pre2);
 }
 
 // 12. The fastest engine first: a search key, then models that search over an API, then a plan's own tool.

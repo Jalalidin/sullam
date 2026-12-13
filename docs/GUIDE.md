@@ -402,7 +402,10 @@ and how to grow this into a vector database.
   names or numbers from what else Sullam read there (a Library document, a record, a file, a note),
   and from neither you nor the web, wait for your OK on a card that shows the words, and so do search
   words holding an address from nowhere. Every search that goes out is in the Ledger, with its words,
-  the engine that received them and the class of the work.
+  the engine that received them and the class of the work. For a question about something current,
+  Sullam searches with your question's words before the model starts, and the step says "Searched the
+  web before answering". Turn that off with **Search the web first** under **Settings → General**;
+  **Web** on a message still searches first.
 - **Your folders.** In the desktop app, share a folder (**+ → Share a folder…** or **Settings → Tools
   and access**) and Sullam lists, finds and reads the files in it: PDF, Word, Excel, slides, images,
   recordings and text, cited like any source. It saves, changes or moves files there only when you

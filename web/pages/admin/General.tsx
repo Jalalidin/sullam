@@ -335,12 +335,14 @@ const SHORTCUTS = [
 
 /**
  * How answers come: where the person is, so "the weather", "near me" and local prices are answered for there;
- * and whether questions to ask next are suggested under the newest answer (stage 7C).
+ * whether a question about something current is searched on the web before the model starts; and whether
+ * questions to ask next are suggested under the newest answer (stage 7C).
  */
 function PlaceCard() {
   const { t } = useI18n();
-  const prefs = useApi<{ place?: string; followUps?: boolean; answerLength?: 'short' | 'balanced' | 'detailed' }>('me/prefs');
+  const prefs = useApi<{ place?: string; followUps?: boolean; searchFirst?: boolean; answerLength?: 'short' | 'balanced' | 'detailed' }>('me/prefs');
   const followUps = prefs.data?.followUps !== false;
+  const searchFirst = prefs.data?.searchFirst !== false;
   const length = prefs.data?.answerLength || 'short';
   const setLength = async (next: 'short' | 'balanced' | 'detailed') => {
     const before = prefs.data || {};
@@ -356,6 +358,14 @@ function PlaceCard() {
     try {
       await api('me/prefs', { method: 'PATCH', body: { followUps: on } });
       prefs.setData({ ...(prefs.data || {}), followUps: on });
+    } catch (e) {
+      toastError(e);
+    }
+  };
+  const setSearchFirst = async (on: boolean) => {
+    try {
+      await api('me/prefs', { method: 'PATCH', body: { searchFirst: on } });
+      prefs.setData({ ...(prefs.data || {}), searchFirst: on });
     } catch (e) {
       toastError(e);
     }
@@ -415,6 +425,17 @@ function PlaceCard() {
             { id: 'detailed', label: t('Detailed', 'مفصّلة') },
           ]}
         />
+      </div>
+      <div className="set-row">
+        <div className="set-txt">
+          <b>{t('Search the web first', 'البحث في الويب أولًا')}</b>
+          <span>
+            {searchFirst
+              ? t('For news, prices and anything current, Sullam searches with the words of your question before the model starts, and the step says so.', 'للأخبار والأسعار وكل ما هو جارٍ، يبحث سُلّم بكلمات سؤالك قبل أن يبدأ النموذج، وتذكر الخطوة ذلك.')
+              : t('Off: the model decides whether to search. “Web” on a message still searches first.', 'متوقف: يقرر النموذج هل يبحث. ويبقى «الويب» في الرسالة يبحث أولًا.')}
+          </span>
+        </div>
+        <Switch on={searchFirst} onChange={(on) => void setSearchFirst(on)} disabled={!prefs.data && !prefs.error} label={t('Search the web first', 'البحث في الويب أولًا')} />
       </div>
       <div className="set-row">
         <div className="set-txt">
