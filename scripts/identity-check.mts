@@ -66,6 +66,38 @@ const tempPassword = (out: string) => /^ {4}([a-z2-9]{4}(?:-[a-z2-9]{4}){3})$/m.
   check('an administrator adding someone is told why their password is refused, in English and Arabic', asked.status === 400 && /your name/.test(asked.body?.error || '') && /اسمكم/.test(asked.body?.error_ar || ''), asked.body);
 }
 
+// ---- a person who could pass for another --------------------------------------------------------------------
+{
+  const pw = 'copper kettle river lantern 2026';
+  const stamp = Date.now();
+  const add = (body: any) => raw(ADMIN, 'POST', '/api/admin/users', { roles: ['staff'], clearance: 'internal', password: pw, ...body });
+  const zw = await add({ name: 'Hessa Example', email: `hessa\u200b.${stamp}@wadialnoor.example` });
+  check('an email with a character nobody sees is refused, with the character named, in English and Arabic', zw.status === 400 && /U\+200B/.test(zw.body?.error || '') && /لا يُرى/.test(zw.body?.error_ar || ''), zw.body);
+  const turned = await add({ name: 'Hessa \u202eelpmaxE', email: `hessa.t.${stamp}@wadialnoor.example` });
+  check('so is a name holding one', turned.status === 400 && /U\+202E/.test(turned.body?.error || ''), turned.body);
+  const mixed = await add({ name: 'Hessa Example', email: `h\u0435ssa.${stamp}@wadialnoor.example` });
+  check('an email mixing Latin letters with Cyrillic ones that look the same is refused', mixed.status === 400 && /Cyrillic/.test(mixed.body?.error || ''), mixed.body);
+  const wide = await add({ name: 'Hessa Example', email: emailOf(NOURA).replace(/^n/, '\uff4e') });
+  check('a full-width spelling of an address already here is that address', wide.status === 400 && /already has that email/.test(wide.body?.error || ''), wide.body);
+  const twinName = getUserById(ADMIN)!.name;
+  const twin = await add({ name: `  ${twinName.toUpperCase()} `, email: `twin.${stamp}@wadialnoor.example` });
+  check('adding someone with the name of a person already here asks first, and says who it is', twin.status === 409 && twin.body?.sameName?.some((p: any) => p.email === emailOf(ADMIN)) && /يوجد هنا/.test(twin.body?.error_ar || ''), twin.body);
+  check('…and nobody is added until the administrator answers', !get('SELECT 1 FROM users WHERE email = ?', `twin.${stamp}@wadialnoor.example`));
+  const yes = await add({ name: twinName, email: `twin.${stamp}@wadialnoor.example`, sameNameOk: true });
+  check('…then the second person is added once they say it is someone else', yes.status === 200 && yes.body?.user?.name === twinName, yes.body);
+  const em = `ren\u00e9.${stamp}@wadialnoor.example`;
+  const rene = await add({ name: 'Rene Example', email: em.normalize('NFD') });
+  const apart = await byPassword(em.normalize('NFD'), pw);
+  const together = await byPassword(em, pw);
+  const capitals = await byPassword(em.toUpperCase(), pw);
+  check('an address is kept in one spelling, and the person signs in whichever way the accent is typed', rene.status === 200 && rene.body?.user?.email === em && apart.status === 200 && together.status === 200 && capitals.status === 200, { added: rene.body?.user?.email, apart: apart.status, together: together.status, capitals: capitals.status });
+  const { validate } = await import('../server/modules/registry.ts');
+  const form = { id: 'applications', fields: [{ id: 'applicant_email', type: 'email', label: { en: 'Applicant email', ar: 'البريد الإلكتروني لمقدم الطلب' } }] } as any;
+  const field = validate('licensing', form, { applicant_email: 'a.alkaabi@mail.example\u202e' }, true);
+  check("a record's email field holding a character nobody sees is refused", field.errors[0]?.field === 'applicant_email' && /U\+202E/.test(field.errors[0]?.en || ''), field);
+  check('…while an ordinary one is kept', validate('licensing', form, { applicant_email: ' a.alkaabi@mail.example ' }, true).data.applicant_email === 'a.alkaabi@mail.example');
+}
+
 // ---- 1. switching a person off, and on again (#414) ----------------------------------------------------------
 {
   const signedIn = await persona(SARA);
