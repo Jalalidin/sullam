@@ -24,7 +24,8 @@ export interface ModelsPolicy {
   // It must stay off on a shared server: the tools there would be signed in as one person and used by all.
   planSignIn: boolean;
   // Models are asked for a summary of their thinking, shown under the question while they work (router.ts,
-  // showsThinking). On by default; Gemini bills its thought summaries as output.
+  // showsThinking). On by default. Gemini bills all its thought tokens whether or not a summary is asked
+  // for, so asking adds no charge.
   showThinking: boolean;
 }
 export const getModelsPolicy = (): ModelsPolicy => ({ userPicker: false, personalKeys: true, planSignIn: config.desktop || process.env.SULLAM_PLAN_SIGNIN === '1', showThinking: true, ...getSetting<Partial<ModelsPolicy>>('models_policy', {}) });
