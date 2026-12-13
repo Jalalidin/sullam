@@ -803,4 +803,41 @@ const has = (u: { id: string }) => ({
   run('DELETE FROM api_tokens WHERE id IN (?, ?)', running.id, program.id);
 }
 
+// ---- a person sees and ends the tokens that act as them (#202) -------------------------------------------------
+{
+  const { tokenAuth } = await import('../server/integrations/store.ts');
+  const fresh = async (id: string) => {
+    const r = await k.app.fetch(new Request('http://x/api/auth/demo', { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ userId: id }) }));
+    return (r.headers.get('set-cookie') || '').split(';')[0];
+  };
+  const call = async (cookie: string, method: string, p: string, body?: any, headers: Record<string, string> = {}) => {
+    const r = await k.app.fetch(new Request('http://x' + p, { method, headers: { 'content-type': 'application/json', ...(cookie ? { cookie } : {}), ...headers }, body: body === undefined ? undefined : JSON.stringify(body) }));
+    return { status: r.status, body: (await r.json().catch(() => null)) as any };
+  };
+  const aisha = await fresh('u_aisha');
+  const sara = await fresh('u_sara');
+  const toldSara = () => count("SELECT COUNT(*) AS n FROM notifications WHERE user_id = ? AND href = '#/settings/general'", 'u_sara');
+  const before = toldSara();
+  const made = await call(aisha, 'POST', '/api/integrations/tokens', { name: 'Spreadsheet at the front desk', userId: 'u_sara', scopes: ['mcp'] });
+  check('an administrator making a token that acts as someone else tells that person', made.status === 200 && toldSara() === before + 1, made);
+
+  const someoneElse = newApiToken('u_aisha', 'An editor', ['mcp']);
+  const program = newApiToken('u_sara', 'A program with REST access', ['api']);
+  const list = await call(sara, 'GET', '/api/me/tokens');
+  const ids: string[] = (list.body?.tokens || []).map((x: any) => x.id);
+  check("a person sees the tokens that act as them, and nobody else's", list.status === 200 && ids.includes(made.body?.id) && ids.includes(program.id) && !ids.includes(someoneElse.id), list.body);
+  const theirs = await call(sara, 'DELETE', `/api/me/tokens/${someoneElse.id}`);
+  check("…cannot end someone else's", theirs.status === 404 && !!get('SELECT 1 FROM api_tokens WHERE id = ?', someoneElse.id), theirs);
+  const byToken = await call('', 'GET', '/api/me/tokens', undefined, { authorization: `Bearer ${program.token}` });
+  const endByToken = await call('', 'DELETE', `/api/me/tokens/${made.body?.id}`, undefined, { authorization: `Bearer ${program.token}` });
+  check('…and a program with a token can neither read the list nor end one', byToken.status === 403 && endByToken.status === 403 && !!get('SELECT 1 FROM api_tokens WHERE id = ?', made.body?.id), { byToken, endByToken });
+  const ended = await call(sara, 'DELETE', `/api/me/tokens/${made.body?.id}`);
+  check(
+    'ending their own token: it then lets nothing in, and the record says so',
+    ended.status === 200 && !get('SELECT 1 FROM api_tokens WHERE id = ?', made.body?.id) && !tokenAuth(`Bearer ${made.body?.token}`, 'mcp') && count("SELECT COUNT(*) AS n FROM ledger WHERE action = 'integrations.token.revoked' AND subject = ?", made.body?.id) === 1,
+    ended,
+  );
+  run('DELETE FROM api_tokens WHERE id IN (?, ?)', someoneElse.id, program.id);
+}
+
 k.done('people-check');

@@ -9,7 +9,7 @@ import YAML from 'yaml';
 import type { Context, Hono, MiddlewareHandler } from 'hono';
 import { config, isLoopbackName, rootDir, DATA_CLASSES } from './config.ts';
 import { resetAll } from './lifecycle.ts';
-import { get, run, now, tx, registerMigration, getSetting, setSetting } from './db.ts';
+import { all, get, run, now, tx, registerMigration, getSetting, setSetting } from './db.ts';
 import { clientOf, createSession, endSessions, getActiveUser, getUserById, isActive, listPeople, upsertUser, requireUser, type AppEnv } from './auth.ts';
 import { record } from './ledger.ts';
 import { isService, type User } from './policy.ts';
@@ -423,6 +423,30 @@ export function registerSignIn(api: Hono<AppEnv>) {
     endSessions(u.id, c.get('session') || '');
     record({ actor: u.id, actorType: 'user', action: 'identity.password.changed', subject: u.id, summary: `${u.name} ${had ? 'changed' : 'set'} their password.` });
     return c.json({ ok: true });
+  });
+
+  // The tokens that act as this person: they see each one and may end it (#202). Only from Sullam itself, not
+  // with a token: one program has no need to read or end another's.
+  const ownTokens = (userId: string) =>
+    all<any>('SELECT id, name, scopes_json, created_at, last_used, expires_at FROM api_tokens WHERE user_id = ? AND (expires_at IS NULL OR expires_at > ?) ORDER BY created_at DESC', userId, now()).map((t) => ({
+      id: t.id,
+      name: t.name,
+      scopes: JSON.parse(t.scopes_json || '[]') as string[],
+      createdAt: t.created_at,
+      lastUsed: t.last_used || null,
+      expiresAt: t.expires_at || null,
+    }));
+  const inSullam = (c: Context<AppEnv>) => (c.get('session') ? null : c.json({ error: 'Open this in Sullam itself.', error_ar: 'افتحوا هذا في سُلّم نفسه.' }, 403));
+  api.get('/me/tokens', requireUser, (c) => inSullam(c) || c.json({ tokens: ownTokens(c.get('user').id) }));
+  api.delete('/me/tokens/:id', requireUser, (c) => {
+    const refused = inSullam(c);
+    if (refused) return refused;
+    const u = c.get('user');
+    const t = get<any>('SELECT id, name FROM api_tokens WHERE id = ? AND user_id = ?', c.req.param('id'), u.id);
+    if (!t) return c.json({ error: 'You have no such token.', error_ar: 'لا يوجد رمز كهذا باسمكم.' }, 404);
+    run('DELETE FROM api_tokens WHERE id = ?', t.id);
+    record({ actor: u.id, actorType: 'user', action: 'integrations.token.revoked', subject: t.id, summary: `${u.name} ended the API token "${t.name}" that acted as them.` });
+    return c.json({ ok: true, tokens: ownTokens(u.id) });
   });
 
   api.get('/setup', async (c) =>
