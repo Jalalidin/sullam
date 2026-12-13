@@ -32,7 +32,8 @@ for (const e of settled(events)) {
   } else if (e.kind === 'msg') {
     const m = e.data;
     const body = m.outline ? `[${m.chars} characters, not kept]` : text(m.content);
-    const calls = (m.toolCalls || []).map((c: any) => `${c.name}(${JSON.stringify(c.arguments).slice(0, 160)})`).join(', ');
+    // An outline keeps a tool's input as its size and fingerprint only.
+    const calls = (m.toolCalls || []).map((c: any) => `${c.name}(${c.input ? `[${c.input.chars} characters, ${c.input.hash}]` : JSON.stringify(c.arguments).slice(0, 160)})`).join(', ');
     console.log(`${at}  turn ${e.turn}  ${m.role}${m.isError ? ' (failed)' : ''}${m.name ? ` ${m.name}` : ''}: ${line(body)}${calls ? `\n    calls: ${calls}` : ''}`);
   } else if (e.kind === 'mask') console.log(`${at}  turn ${e.turn}  shortened ${e.data.items.length} earlier result(s)`);
   else if (e.kind === 'end') console.log(`${at}  end: ${e.data.status}${e.data.final ? `\n    ${line(e.data.final)}` : ''}`);

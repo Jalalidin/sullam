@@ -548,6 +548,11 @@ export function notesToRank(userId: string, agentId?: string | null): Memory[] {
   return fits ? [] : [...shared, ...mine, ...own];
 }
 
+/** The class of a conversation: the highest of its own class and its work's (Internal when neither is known). */
+export function conversationClass(threadId: string | null | undefined): DataClass {
+  if (!threadId) return 'internal';
+  return highestClass(all<{ c: string | null }>('SELECT data_class AS c FROM threads WHERE id = ? UNION ALL SELECT data_class FROM jobs WHERE thread_id = ?', threadId, threadId).map((r) => r.c));
+}
 /** A note's class (Internal when unknown). */
 export const noteClass = (m: Pick<Memory, 'data_class'>): DataClass => asClass(m.data_class || 'internal');
 /**
@@ -657,7 +662,8 @@ export interface Dream {
   status: 'running' | 'review' | 'nothing' | 'applied' | 'discarded' | 'undone' | 'failed';
   trigger: 'manual' | 'nightly';
   instructions: string | null;
-  read: { threads: number; messages: number; notes: number; since: string | null } | null;
+  /** dataClass: the class the review was asked at; above: conversations and notes left out because no model allowed for this person may read their class. */
+  read: { threads: number; messages: number; notes: number; since: string | null; dataClass?: string; above?: number } | null;
   changes: Change[];
   applied: number[] | null;
   summary: string | null;

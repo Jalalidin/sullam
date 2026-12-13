@@ -233,6 +233,10 @@ rail). It is small on purpose: one sentence per note, read at the start of every
   words. Nothing changes until the person ticks what to keep and applies it, and an applied review
   can be undone. A review runs when asked, or overnight (02:00 to 05:00) after a day with new
   conversations. Overnight is a per-person setting: **Ask me** (default), **Apply**, or **Off**.
+  A review reads only the conversations and notes the person's clearance covers, and is sent to a
+  model at the highest class among them that a model allowed for the person may take. Anything above
+  that is left out, and the review says how many. A note it writes takes the highest class of the
+  notes and the conversation it came from, and its Ledger line records the class it was read at.
 - **Shared notes.** In a team installation an administrator keeps notes and a brief that every
   conversation reads ("We close the books on the 25th"). Personal notes are never visible to
   anyone else.
@@ -356,7 +360,10 @@ and how to grow this into a vector database.
   and those lines cannot be changed afterwards, so they stay. The lines that say a piece of work
   started or finished name its kind ("a request in a conversation"), not the words of the request;
   Activity shows the request's title beside them only while the work itself is still there. On a team
-  installation the record of the work stays in Activity and the Ledger for whoever must answer for it.
+  installation the record of the work stays in Activity and the Ledger for whoever must answer for it:
+  which tools ran, who approved them, and the size of what each was given, not the words. A step that
+  saved a note, wrote a file or drafted a message no longer holds or quotes them, as when old work's
+  step details are trimmed after 30 days.
 - **Bringing your chats in, and taking them out.** Settings → General → Bring your chats takes the
   export ChatGPT or Claude sends you (the .zip, or the conversations.json inside it, up to 50 MB unless
   `maxChatImportMb` says otherwise). Each conversation comes in as one of yours, with its title and

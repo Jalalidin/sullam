@@ -1,6 +1,7 @@
 // The module registry: which apps exist, which are installed, and the one place record writes go
 // through when a person, the agent or a routine changes module data (validation + ledger).
 import { all, get, getSetting } from '../db.ts';
+import { nameProblem } from '../invisible.ts';
 import { record as ledger } from '../ledger.ts';
 import { publish } from '../events.ts';
 import { canSee, principals, type User } from '../policy.ts';
@@ -218,8 +219,13 @@ function coerce(module: string, f: FieldDef, v: any): { value?: any; error?: Omi
     }
     case 'datetime':
       return Number.isNaN(Date.parse(String(v))) ? bad(`${f.label.en} must be a date and time.`, `يجب أن تكون قيمة «${f.label.ar || f.label.en}» تاريخًا ووقتًا.`) : { value: String(v) };
-    case 'email':
-      return /^[^@\s]+@[^@\s]+\.[^@\s]+$/.test(String(v).trim()) ? { value: String(v).trim() } : bad(`${f.label.en} is not an email address.`, `«${f.label.ar || f.label.en}» ليس بريدًا إلكترونيًا صحيحًا.`);
+    case 'email': {
+      const s = String(v).trim();
+      // An address holding a character nobody sees could pass for another one on a card or in a letter.
+      const hidden = nameProblem(s);
+      if (hidden) return bad(`${f.label.en} holds a character nobody sees (${hidden.char}).`, `في «${f.label.ar || f.label.en}» حرف لا يُرى (${hidden.char}).`);
+      return /^[^@\s]+@[^@\s]+\.[^@\s]+$/.test(s) ? { value: s } : bad(`${f.label.en} is not an email address.`, `«${f.label.ar || f.label.en}» ليس بريدًا إلكترونيًا صحيحًا.`);
+    }
     case 'user':
     case 'person': {
       const s = String(v).trim().replace(/^user:/, '');

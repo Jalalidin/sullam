@@ -790,6 +790,66 @@ check('a review cannot run while memory is paused', /switched off/.test(await fa
   check('the person’s own message still reads as they wrote it', steps.some((m) => m.role === 'user' && m.content.includes('Saltmarsh depot keys stay with the night porter')));
 }
 
+// 14. The memory review reads and writes at the class of what it reads: only what the person's clearance covers,
+// asked at the highest class a model allowed for them may take, the rest left out and counted. A note it writes takes
+// the highest class of its sources, and its Ledger line carries the class it was asked at.
+{
+  const { upsertUser } = await import('../server/auth.ts');
+  const S = await import('../server/agent/store.ts');
+  const { run: sql, now: when } = await import('../server/db.ts');
+  const { insertNote } = await import('../server/memory/store.ts');
+  const { registerAdapter, getAdapter, saveConnection, saveAlias, getAlias, deleteAlias, deleteConnection } = await import('../server/providers/store.ts');
+  const { DEFAULT_ALIAS } = await import('../server/providers/service.ts');
+  const REV = upsertUser({ id: 'u_review_cls', name: 'Check reviewer', email: 'reviewer@check.example', roles: ['officer'], groups: [], clearance: 'secret', source: 'local' } as any).id;
+  const builtIn = { ...getAlias(DEFAULT_ALIAS)! };
+  saveAlias({ ...builtIn, maxClass: 'internal' } as any); // the built-in model is held to Internal for this part
+  const realAnthropic = getAdapter('anthropic')!;
+  const sent: { where: string; body: string }[] = [];
+  let quoteFrom = '';
+  registerAdapter({
+    ...realAnthropic,
+    async *chat(conn: any, req: any) {
+      sent.push({ where: conn.residency, body: JSON.stringify(req) });
+      const changes = quoteFrom ? [{ op: 'add', text: 'The Kestrel Quay tender closes in March.', kind: 'fact', reason: 'Said in passing.', thread: quoteFrom, quote: 'the Kestrel Quay tender closes in March' }] : [];
+      yield { type: 'text', delta: JSON.stringify({ changes }) };
+      yield { type: 'usage', inputTokens: 100, outputTokens: 20 };
+      yield { type: 'done', stopReason: 'stop' };
+    },
+  } as any);
+  const cloud = saveConnection({ kind: 'anthropic', name: 'Reviewer cloud', baseUrl: 'https://api.anthropic.com', residency: 'global-cloud', maxClass: 'internal', enabled: true, owner: REV, apiKey: 'test-key-not-real' } as any);
+  saveAlias({ name: 'Reviewer cloud model', purpose: 'agent', connectionId: cloud.id, model: 'claude-sonnet-5-5', maxClass: 'internal', owner: REV } as any);
+  const plain = S.createThread(REV, 'Tea');
+  S.addMessage({ threadId: plain.id, role: 'user', content: 'I always take tea in the afternoon.' });
+  const conf = S.createThread(REV, 'Tender');
+  S.addMessage({ threadId: conf.id, role: 'user', content: 'For the record, the Kestrel Quay tender closes in March.' });
+  S.raiseThreadClass(conf.id, 'confidential');
+  insertNote({ userId: REV, text: 'The Heron Wharf budget is held by the treasurer.', source: 'person', dataClass: 'confidential' });
+  insertNote({ userId: REV, text: 'Prefers short answers.', source: 'person' });
+  const r1 = await review(REV);
+  const d1 = r1.open || r1.dreams?.[0];
+  check('with no model allowed Confidential, the review sends no Confidential conversation or note to the Internal model', sent.length > 0 && sent.every((x) => x.where === 'global-cloud' && !x.body.includes('Kestrel Quay') && !x.body.includes('Heron Wharf')) && sent.some((x) => x.body.includes('tea in the afternoon')), sent.map((x) => [x.where, x.body.includes('Kestrel Quay'), x.body.includes('Heron Wharf')]));
+  check('… and says how many it left out for their class', d1?.read?.above === 2 && d1?.read?.dataClass === 'internal', d1?.read);
+  const led1 = ((await as(ADMIN, 'GET', '/api/ledger?limit=50')).entries as any[]).find((e) => e.action === 'memory.reviewed' && e.actor === REV);
+  check('… and its Ledger line carries the class it was asked at', led1?.data?.dataClass === 'internal' && /left out/.test(led1?.summary || ''), led1);
+  if (r1.open?.status === 'review') await as(REV, 'POST', `/api/memory/dreams/${r1.open.id}/discard`, {});
+
+  // An organisation's model on this computer, allowed Confidential (a person's own account never is).
+  const box = saveConnection({ kind: 'anthropic', name: 'Reviewer on-box', baseUrl: 'http://127.0.0.1:9', residency: 'on-box', maxClass: 'confidential', enabled: true, apiKey: 'test-key-not-real' } as any);
+  const boxModel = saveAlias({ name: 'Reviewer on-box model', purpose: 'agent', connectionId: box.id, model: 'claude-sonnet-5-5', maxClass: 'confidential' } as any);
+  sql('UPDATE threads SET updated_at = ? WHERE id IN (?, ?)', when(), plain.id, conf.id);
+  sent.length = 0;
+  quoteFrom = conf.id;
+  const r2 = await review(REV);
+  check('with a model allowed Confidential, the review is asked there and reads the Confidential conversation and note', sent.length > 0 && sent.every((x) => x.where === 'on-box') && sent.some((x) => x.body.includes('Kestrel Quay') && x.body.includes('Heron Wharf')) && r2.open?.read?.above === 0, { sent: sent.map((x) => x.where), read: r2.open?.read });
+  await as(REV, 'POST', `/api/memory/dreams/${r2.open?.id}/apply`, {});
+  const made = ((await as(REV, 'GET', '/api/memory')).notes as any[]).find((n) => n.text.includes('Kestrel Quay'));
+  check('a note the review writes from a Confidential conversation is Confidential', made?.dataClass === 'confidential', made);
+  registerAdapter(realAnthropic);
+  saveAlias(builtIn as any);
+  deleteAlias(boxModel.id);
+  deleteConnection(box.id);
+}
+
 const led = (await as(ADMIN, 'GET', '/api/ledger?limit=200')).entries || (await as(ADMIN, 'GET', '/api/ledger?limit=200')).rows || [];
 const mem = led.filter((e: any) => String(e.action).startsWith('memory.'));
 check('saving, reviewing and forgetting are in the Ledger', ['memory.saved', 'memory.review.applied', 'memory.forgotten', 'memory.switched'].every((a) => mem.some((e: any) => e.action === a)), [...new Set(mem.map((e: any) => e.action))]);
