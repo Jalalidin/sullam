@@ -160,6 +160,7 @@ const STEPS: Step[] = [
   check('import-check'),
   check('proactive-runs-check'),
   check('letters-check'),
+  check('document-copies-check'),
   check('records-check'),
   check('ocr-check'),
   check('secret-key-check'),

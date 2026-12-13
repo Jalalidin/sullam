@@ -17,6 +17,8 @@ interface Brand {
   accent?: string;
   attention?: string;
   showPoweredBy?: boolean;
+  /** Which side a bilingual letter puts its Arabic on, whatever language the person printing uses. */
+  letterArabicSide?: 'right' | 'left';
 }
 
 /** Text colour the app will put on the brand fill in light theme, and how well it reads. */
@@ -138,6 +140,19 @@ export function Branding() {
                   <Switch on={form.showPoweredBy !== false} onChange={(on) => set({ showPoweredBy: on })} label={t('Powered by Sullam', 'بتقنية سُلّم')} />
                   <span className="small muted">{form.showPoweredBy !== false ? t('Shown', 'ظاهر') : t('Hidden', 'مخفي')}</span>
                 </div>
+              </div>
+              <div className="field span2">
+                <span className="label">{t('Arabic on bilingual letters', 'العربية في الخطابات ثنائية اللغة')}</span>
+                <Seg
+                  label={t('Arabic on bilingual letters', 'العربية في الخطابات ثنائية اللغة')}
+                  value={form.letterArabicSide === 'left' ? 'left' : 'right'}
+                  onChange={(v) => set({ letterArabicSide: v })}
+                  options={[
+                    { id: 'right', label: t('Right column', 'العمود الأيمن') },
+                    { id: 'left', label: t('Left column', 'العمود الأيسر') },
+                  ]}
+                />
+                <span className="hint">{t('Every printed letter has the same layout, whatever language the person printing uses.', 'كل خطاب مطبوع بالترتيب نفسه، أيًّا كانت لغة من يطبعه.')}</span>
               </div>
             </div>
           </section>
