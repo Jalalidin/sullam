@@ -60,6 +60,10 @@ export interface Approval {
   draft?: { to: string | null; subject?: string | null; subject_ar?: string | null; body: string; body_ar?: string | null; editable: ('subject' | 'subject_ar' | 'body' | 'body_ar')[] } | null;
   /** The fields the approver changed. */
   edited?: Partial<Record<'subject' | 'subject_ar' | 'body' | 'body_ar', string>> | null;
+  /** Why now, what the work read before it, and what held it for the person (round 19). */
+  why?: { now?: { en: string; ar: string } | null; items?: string[]; read?: string[]; found?: { en: string; ar: string } | null; offLimits?: string | null } | null;
+  /** Whether the step can be put back once done. */
+  undo?: 'yes' | 'partly' | 'no' | null;
 }
 
 export interface Question {

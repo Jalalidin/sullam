@@ -174,6 +174,18 @@ export interface ToolDef {
    * over, the step is refused with the address; in a mission it is set aside for the person.
    */
   personDoes?: (args: any) => string | null;
+  /**
+   * Whether this step can be put back once done (round 19), said on the approval card: yes (the person can
+   * put it back, as with a file change), partly, or no. Left out, a step that reaches outside is "no" and
+   * anything else says nothing.
+   */
+  undo?: (args: any) => 'yes' | 'partly' | 'no' | null;
+  /**
+   * Looked at again just before an approved step runs, when the card was shown more than ten minutes earlier
+   * (round 19): a reason means the situation changed since (a newer message in the thread a reply answers),
+   * so the step is not done and the person is told why. `since` is when the card was shown.
+   */
+  recheck?: (args: any, ctx: ToolContext, since: string) => Promise<string | null>;
   handler: (args: any, ctx: ToolContext) => Promise<ToolResult>;
 }
 

@@ -573,6 +573,11 @@ export function ApprovalCard({ a, onDone }: { a: Approval; onDone?: () => void }
   // In a personal workspace the reason is plain; a team keeps the policy's own words for its record.
   // A tool's own reason, given in both languages (why this step in particular), is shown to both.
   const why = a.reason_ar ? t(a.reason, a.reason_ar) : personal ? personalReason(a.risk, t, a.tool) : a.reason;
+  // Under the plain reason, the specific one when it says more (round 19): it was hidden in a personal workspace.
+  const specific = !a.reason_ar && personal && a.reason && a.reason !== why ? a.reason : '';
+  const undo = a.undo === 'no' ? t('Cannot be undone', 'لا يمكن التراجع عنه') : a.undo === 'partly' ? t('Can be partly undone', 'يمكن التراجع عن جزء منه') : a.undo === 'yes' ? t('You can put it back', 'يمكنك إرجاعه') : '';
+  const now = a.why?.now ? t(a.why.now.en, a.why.now.ar) : '';
+  const read = a.why?.read?.length ? a.why.read.slice(0, 4).join(t(', ', '، ')) + (a.why.read.length > 4 ? t(` and ${a.why.read.length - 4} more`, ` و${a.why.read.length - 4} غيرها`) : '') : '';
   return (
     <div className={cx('ag-card ag-approval', pending && 'pending', tone)}>
       <div className="ag-card-head">
@@ -580,10 +585,40 @@ export function ApprovalCard({ a, onDone }: { a: Approval; onDone?: () => void }
         <b className="grow">{label}</b>
         <Badge tone={a.risk === 'external' ? 'danger' : 'outline'}>{riskLabel(a.risk, t, a.tool, personal)}</Badge>
       </div>
-      {/* One sentence: what will happen if this is approved. */}
+      {/* One sentence: what will happen if this is approved, and whether it can be undone. */}
       <div className="ag-preview" dir="auto">
         {sentence}
+        {undo && (
+          <span className={cx('tiny', a.undo === 'no' ? 'ag-undo-no' : 'muted')}>
+            {' · '}
+            {undo}
+          </span>
+        )}
       </div>
+      {/* Why this is asked now, and what the work read before it (round 19). */}
+      {(now || read) && (
+        <div className="ag-context tiny muted col gap-4">
+          {now && (
+            <span dir="auto">
+              <b>{t('Why now', 'لماذا الآن')}:</b> {now}
+            </span>
+          )}
+          {now && !!a.why?.items?.length && (
+            <ul className="col gap-4">
+              {a.why.items.map((x, i) => (
+                <li key={i} dir="auto">
+                  {x}
+                </li>
+              ))}
+            </ul>
+          )}
+          {read && (
+            <span dir="auto">
+              <b>{t('After reading', 'بعد قراءة')}:</b> {read}
+            </span>
+          )}
+        </div>
+      )}
       {pending && a.lapses_at && (
         <div className="ag-lapse tiny muted">
           <Icon name="hourglass" size={12} />
@@ -620,6 +655,11 @@ export function ApprovalCard({ a, onDone }: { a: Approval; onDone?: () => void }
       )}
       <div className="ag-why tiny muted">
         <span dir="auto">{why}</span>
+        {specific && (
+          <span className="ag-why-specific" dir="auto">
+            {specific}
+          </span>
+        )}
         {hasArgs && !flat && (
           <button type="button" className="ag-link" onClick={() => setDetails(!details)} aria-expanded={details}>
             <Icon name="braces" size={12} /> {details ? t('Hide details', 'إخفاء التفاصيل') : t('Show details', 'عرض التفاصيل')}

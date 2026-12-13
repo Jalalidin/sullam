@@ -18,6 +18,7 @@ import { PERSON_ONLY, reachesOutside, refusedText, rungNow, similarCovers, under
 import { countSent, missionOf, parkFor, parkedText, sentToday, siteAllowed, stepKind, termsLines } from './missions.ts';
 import { allowedBefore, checkTripped, secondCheck } from './reviewer.ts';
 import { argsObject, argsProblem } from './validate.ts';
+import { foundWords, offLimitsHit, offLimitsOf, outgoingText, sensitive, type Found } from './outbound.ts';
 import { HELPER_NEVER, lapseClock, unattended, askedNow, StopError, DeadError, type Runtime, alive, waitFor, setJob, addStep, editStep, advancePlan } from './runtime.ts';
 
 // ---- tools ------------------------------------------------------------------------------------------
@@ -288,15 +289,50 @@ export function personName(principal: string) {
   return principal;
 }
 
-export async function requestApproval(rt: Runtime, stepId: string, t: Pick<ToolDef, 'name' | 'risk'>, args: any, preview: string, reason: string, assignee: string, draft: Draft | null = null, reasonAr: string | null = null) {
+const oneLine = (s: unknown, n = 140) => {
+  const x = String(s ?? '').replace(/\s+/g, ' ').trim();
+  return x.length > n ? `${x.slice(0, n - 1)}…` : x;
+};
+/**
+ * What started this work, for the card's "Why now" (round 19): the person's request, the goal and what its
+ * watch found (the worker puts that in the job's mandate as `started`), or a schedule.
+ */
+export function whyNow(job: Pick<S.JobRow, 'origin' | 'prompt' | 'title' | 'mandate'>): Pick<S.ApprovalWhy, 'now' | 'items'> {
+  const m = job.mandate || {};
+  if (m.started?.why) {
+    const goal = oneLine(m.goal || job.title, 80);
+    return { now: { en: `Your goal “${goal}”: ${oneLine(m.started.why, 120)}`, ar: `هدفك «${goal}»: ${oneLine(m.started.why, 120)}` }, items: (Array.isArray(m.started.items) ? m.started.items : []).slice(0, 3).map((x: unknown) => oneLine(x)) };
+  }
+  if (job.origin === 'chat' && job.prompt) return { now: { en: `You asked: “${oneLine(job.prompt)}”`, ar: `طلبت: «${oneLine(job.prompt)}»` } };
+  if (job.origin === 'routine') return { now: { en: `A scheduled task: ${oneLine(job.title, 100)}`, ar: `مهمة مجدولة: ${oneLine(job.title, 100)}` } };
+  return job.title ? { now: { en: `Work: ${oneLine(job.title, 100)}`, ar: `العمل: ${oneLine(job.title, 100)}` } } : {};
+}
+
+/** What a card carries besides its sentence (round 19): whether the step can be undone, and what held it for the person. */
+export interface AskExtra {
+  undo?: S.Undo | null;
+  found?: Found[];
+  offLimits?: string | null;
+}
+
+export async function requestApproval(rt: Runtime, stepId: string, t: Pick<ToolDef, 'name' | 'risk'>, args: any, preview: string, reason: string, assignee: string, draft: Draft | null = null, reasonAr: string | null = null, extra: AskExtra = {}) {
   alive(rt);
   // After a restart the request may already be waiting on this step: it is picked up, not asked twice.
   const held = S.listApprovals("status = 'pending' AND step_id = ?", stepId)[0];
-  const ap = held || S.insertApproval({ job_id: rt.job.id, step_id: stepId, tool: t.name, args, preview, risk: t.risk, reason, reason_ar: reasonAr, assignee, desk_id: rt.job.desk_id, draft });
+  // Why now, and what the work read before it: on every card, whoever is asked (round 19).
+  const why: S.ApprovalWhy = {
+    ...whyNow(rt.job),
+    read: outsideSources(rt.job.thread_id, rt.job.id).slice(0, 6),
+    ...(extra.found?.length ? { found: { en: foundWords(extra.found), ar: foundWords(extra.found, 'ar') } } : {}),
+    ...(extra.offLimits ? { offLimits: extra.offLimits } : {}),
+  };
+  const ap = held || S.insertApproval({ job_id: rt.job.id, step_id: stepId, tool: t.name, args, preview, risk: t.risk, reason, reason_ar: reasonAr, assignee, desk_id: rt.job.desk_id, draft, why, undo: extra.undo ?? null });
   const who = ap.assignee === `user:${rt.job.user_id}` ? 'you' : personName(ap.assignee);
   editStep(rt, stepId, { status: 'waiting', detail: `Waiting for ${who} to approve` });
   setJob(rt, { status: 'waiting' });
   if (!held) {
+    // The record links the request, its answer and what ran (round 19): tool.executed names this id.
+    ledger({ actor: rt.job.user_id, actorType: 'agent', action: 'approval.requested', subject: ap.id, deskId: rt.job.desk_id, jobId: rt.job.id, summary: `Sullam asked ${assignee === `user:${rt.job.user_id}` ? rt.user.name : personName(assignee)} to approve: ${preview}`, data: { tool: t.name, risk: t.risk, step: stepId, ...(ap.undo ? { undo: ap.undo } : {}), ...(why.found ? { found: why.found.en } : {}), ...(why.read?.length ? { read: why.read } : {}) } });
     publish(`job:${rt.job.id}`, 'approval.requested', ap);
     if (rt.job.thread_id) publish(`thread:${rt.job.thread_id}`, 'approval.requested', ap);
     // The conversation is the requester's; another approver opens the job, which they may see.
@@ -308,7 +344,8 @@ export async function requestApproval(rt: Runtime, stepId: string, t: Pick<ToolD
   }
   const res = await waitFor<{ status: 'approved' | 'rejected' | 'expired' | 'taken'; by: string; note?: string; applySimilar?: boolean; edits?: DraftEdits; lapsed?: number }>(rt, ap.id);
   setJob(rt, { status: 'running' });
-  return res;
+  // When the card was shown, read again: what the yes was given to (recheck, round 19).
+  return { ...res, approvalId: ap.id, shownAt: S.getApproval(ap.id)?.created_at || ap.created_at };
 }
 
 export type Ran = ToolResult & { cites?: number[] };
@@ -471,19 +508,38 @@ export async function runTool(rt: Runtime, call: ToolCall, callId: string | null
     editStep(rt, st.id, { status: 'denied', detail: d.reason });
     return { content: `Not allowed: ${d.reason}`, isError: true };
   }
+  // What goes out is looked at (round 19, outbound.ts). A card number, a bank account, an ID number, a password
+  // or a key in a step that reaches outside, or a step that touches what the person said is off limits, is
+  // theirs to see: never the second check, a standing permission or "similar actions". In a mission it is set aside.
+  let draftNow: Draft | null = null;
+  try {
+    draftNow = t.draft?.(args, ctx) || null;
+  } catch {
+    draftNow = null;
+  }
+  const outText = outgoingText(args, draftNow);
+  const found = reachesOutside(t) && !helper ? sensitive(outText) : [];
+  const limits = mine && !helper ? offLimitsOf(rt.job.user_id) : [];
+  const offHit = limits.length ? offLimitsHit(limits, `${preview}\n${place ? `${place.label.en} ${place.value}` : ''}\n${outText}`) : null;
+  const heldForPerson = found.length > 0 || !!offHit;
+  if (heldForPerson) {
+    const en = found.length ? `This would send ${foundWords(found)} outside, so it is yours to look at first.` : `This touches something you said is off limits: “${offHit}”.`;
+    const arText = found.length ? `سيُرسل هذا ${foundWords(found, 'ar')} إلى الخارج، لذا تراه أنت أولًا.` : `يمسّ هذا شيئًا قلت إنه خارج الحدود: «${offHit}».`;
+    d = { decision: 'approve' as const, reason: en };
+    own = { en, ar: arText };
+    via = 'person';
+  }
   // Outside text in this conversation (a page, a message, a connector): what the person allowed always does
   // not count here, and the card says why (stage 13). A tool that decides per call (asks) weighs it itself.
   const outsideFrom = d.decision === 'approve' && mine && !helper ? outsideSources(rt.job.thread_id, rt.job.id) : [];
   const tainted = outsideFrom.length > 0;
   let edits: DraftEdits = {};
+  // What answered for this step, for the record (round 19): the request's id, the second check's, or a standing yes.
+  let basis: { approvalId?: string; review?: string; allowedBy?: 'always' | 'similar' } = {};
+  let shownAt: string | null = null;
   if (d.decision === 'approve') {
     // A letter or message is shown in full on the card, and what the person approves is what is sent.
-    let draft: Draft | null = null;
-    try {
-      draft = t.draft?.(args, ctx) || null;
-    } catch {
-      draft = null;
-    }
+    const draft: Draft | null = draftNow;
     // Approved before a restart: the person is not asked twice for the same action.
     const earlier = reuse ? S.listApprovals("status = 'approved' AND step_id = ?", st.id)[0] : undefined;
     // "Always allow" counts only where the person who chose it is the one who would be asked, and never
@@ -491,24 +547,28 @@ export async function runTool(rt: Runtime, call: ToolCall, callId: string | null
     const allowedAlways = !orgAsks && (!!t.remember || !!place) && mine && isAlwaysAllowed(rt.job.user_id, t.name, place);
     // Outside text stops "Free" on this Mac and any standing permission for a tool that acts on the Mac.
     const strict = tainted && (MAC_ACTING.has(t.name) || allowedByLevelOnly(rt.job.user_id, t.name));
-    const always = allowedAlways && !strict;
-    if (allowedAlways && strict) d = { ...d, reason: `This conversation read outside text (${outsideFrom.slice(0, 3).join(', ')}), so Sullam asks before this even though you allowed it always.` };
+    const always = allowedAlways && !strict && !heldForPerson;
+    if (allowedAlways && strict && !heldForPerson) d = { ...d, reason: `This conversation read outside text (${outsideFrom.slice(0, 3).join(', ')}), so Sullam asks before this even though you allowed it always.` };
     // "Similar actions" never covers a tool that decides per call (a second agent), nor a send or anything
     // else that reaches outside (similarCovers): those are asked, or checked, every time.
     // Asked of the person unless something below already answers it.
     let ask = true;
     let reason = d.reason;
-    if (rt.autoApprove.has(t.name) && similarCovers(t) && !orgAsks && !strict) {
+    if (rt.autoApprove.has(t.name) && similarCovers(t) && !orgAsks && !strict && !heldForPerson) {
       editStep(rt, st.id, { detail: 'Approved earlier for similar actions in this job' });
+      basis = { allowedBy: 'similar' };
       ask = false;
     } else if (always) {
       editStep(rt, st.id, { detail: place && !isAlwaysAllowed(rt.job.user_id, t.name) ? `Allowed always ${place.label.en}` : 'Allowed always' });
+      basis = { allowedBy: 'always' };
       ask = false;
     } else if (earlier) {
       edits = earlier.edited || {};
       editStep(rt, st.id, { status: 'running', detail: `Approved by ${getUserById(earlier.decided_by || '')?.name || 'you'} before the restart` });
       ctx.personApproved = true;
       ctx.approvedBy = earlier.decided_by || null;
+      basis = { approvalId: earlier.id };
+      shownAt = earlier.created_at;
       ask = false;
     } else if (via === 'check' && reuse && allowedBefore(st.id)) {
       editStep(rt, st.id, { status: 'running', detail: 'Allowed by the second check before the restart' });
@@ -517,7 +577,7 @@ export async function runTool(rt: Runtime, call: ToolCall, callId: string | null
     } else if (via === 'check') {
       // "Act and report": the second check decides in the person's place (server/agent/reviewer.ts).
       editStep(rt, st.id, { status: 'running', detail: 'The second check is looking at this step' });
-      const v = await secondCheck(rt, { stepId: st.id, tool: t, args, preview: preview || t.title.en, why: d.reason, place, draft, from: outsideFrom, ...(mission ? { terms: termsLines(mission.terms) } : {}) });
+      const v = await secondCheck(rt, { stepId: st.id, tool: t, args, preview: preview || t.title.en, why: d.reason, place, draft, from: outsideFrom, ...(limits.length ? { offLimits: limits } : {}), ...(mission ? { terms: termsLines(mission.terms) } : {}) });
       if (v.decision === 'deny') {
         editStep(rt, st.id, { status: 'denied', detail: `Refused by the second check${v.reason ? `: ${v.reason}` : ''}`, result: { summary: null, data: { review: v.id } } });
         return { content: refusedText(v.reason), isError: true };
@@ -525,6 +585,7 @@ export async function runTool(rt: Runtime, call: ToolCall, callId: string | null
       if (v.decision === 'allow') {
         editStep(rt, st.id, { status: 'running', detail: v.overruled ? 'Allowed by you after the second check refused it' : `Allowed by the second check${v.reason ? `: ${v.reason}` : ''}` });
         ctx.reviewed = true;
+        basis = { review: v.id };
         ask = false;
         if (mission && outKind === 'send') countSent(mission);
       } else reason = `The second check leaves this to you${v.reason ? `: ${v.reason}` : '.'}`;
@@ -551,7 +612,14 @@ export async function runTool(rt: Runtime, call: ToolCall, callId: string | null
       return { content: `Not done: ${theirs} Ask them to do it themselves.`, isError: true };
     }
     if (ask) {
-      const res = await requestApproval(rt, st.id, t, args, preview || t.title.en, theirs ? `${reason} ${theirs}` : reason, approverFor(rt, t), draft, own && own.en === reason ? own.ar : null);
+      const undo = (() => {
+        try {
+          return t.undo?.(args) ?? (reachesOutside(t) ? 'no' : null);
+        } catch {
+          return null;
+        }
+      })();
+      const res = await requestApproval(rt, st.id, t, args, preview || t.title.en, theirs ? `${reason} ${theirs}` : reason, approverFor(rt, t), draft, own && own.en === reason ? own.ar : null, { undo, found, offLimits: offHit });
       const by = getUserById(res.by)?.name || res.by;
       if (res.lapsed) {
         editStep(rt, st.id, { status: 'denied', detail: `Nobody answered within ${res.lapsed} hours` });
@@ -574,8 +642,26 @@ export async function runTool(rt: Runtime, call: ToolCall, callId: string | null
       editStep(rt, st.id, { status: 'running', detail: changed.length ? `Approved by ${by} · edited ${changedWords(changed)}` : `Approved by ${by}` });
       ctx.personApproved = res.status === 'approved';
       ctx.approvedBy = res.status === 'approved' ? res.by : null;
+      basis = { approvalId: res.approvalId };
+      shownAt = res.shownAt;
     }
     if (draft) ctx.approved = { draft: withEdits(draft, edits), edited: Object.keys(edits).length > 0 };
+    // Looked at again before it runs (round 19): a card shown more than ten minutes ago may describe what has
+    // changed since (a newer message in the thread a reply answers). Then the step is not done, and the person
+    // is told why.
+    if (ctx.personApproved && t.recheck && shownAt && Date.now() - Date.parse(shownAt) > RECHECK_AFTER_MS) {
+      let moved: string | null = null;
+      try {
+        moved = await t.recheck(args, ctx, shownAt);
+      } catch {
+        moved = null;
+      }
+      if (moved) {
+        editStep(rt, st.id, { status: 'denied', detail: `Not done: the situation changed. ${moved}` });
+        ledger({ actor: rt.job.user_id, actorType: 'agent', action: 'tool.rechecked', subject: t.name, deskId: rt.job.desk_id, jobId: rt.job.id, summary: `Not done, the situation changed since the OK: ${preview || t.title.en} (${moved})`, data: { tool: t.name, ...basis } });
+        return { content: `Not done: the situation changed since the person approved this. ${moved} Do not do it now; tell the person what changed and offer to prepare it again.`, isError: true };
+      }
+    }
   }
 
   let res: ToolResult;
@@ -605,7 +691,7 @@ export async function runTool(rt: Runtime, call: ToolCall, callId: string | null
       deskId: rt.job.desk_id,
       jobId: rt.job.id,
       summary: `Sullam for ${rt.user.name}: ${preview || t.title.en}${res.summary ? ` (${res.summary})` : ''}`,
-      data: { tool: t.name, risk: t.risk, args, ...(Object.keys(edits).length ? { editedByPerson: Object.keys(edits) } : {}), ...(ctx.reviewed ? { secondCheck: true } : {}) },
+      data: { tool: t.name, risk: t.risk, args, ...basis, ...(Object.keys(edits).length ? { editedByPerson: Object.keys(edits) } : {}), ...(ctx.reviewed ? { secondCheck: true } : {}) },
     });
   }
   // Text from outside (the web, a connector, the person's apps) is remembered for this conversation.
@@ -617,5 +703,8 @@ export async function runTool(rt: Runtime, call: ToolCall, callId: string | null
   return { ...res, cites };
 }
 
+
+/** How old a card may be before an approved step is looked at again (ToolDef.recheck). */
+export const RECHECK_AFTER_MS = 10 * 60_000;
 
 export const lapsedText = (h: number) => `Nobody answered within ${h} hours, so this was not done. Do not try it again; say in your report what was left undone.`;

@@ -285,6 +285,26 @@ registerAdapter({
   await prefs({ hideDetails: false, lapseHours: 0 });
 }
 
+// Round 19: the phone shows what will run, why now and what was read; a request too long to read there is
+// approved in Sullam, where all of it is shown.
+{
+  const { phoneMessage, whatRuns, PHONE_READ_MAX } = await import('../server/resident/telegram.ts');
+  const card = (body: string) =>
+    A.insertApproval({ job_id: 'job_none', step_id: null, tool: 'mail_send', args: { to: 'sam@example.com', body }, preview: 'Send an email to sam@example.com', risk: 'external', reason: 'Sends an email.', assignee: `user:${ME}`, desk_id: null, draft: { to: 'sam@example.com', subject: 'Plan', body, editable: ['subject', 'body'] }, why: { now: { en: 'You asked: “send Sam the plan”', ar: 'طلبت: «أرسل الخطة إلى سام»' }, read: ['example.com'] }, undo: 'no' } as any);
+  const note = (ap: any) => ({ id: `n_${ap.id}`, user_id: ME, kind: 'approval', title: `Approve: ${ap.preview}`, body: ap.reason, data: { approvalId: ap.id } }) as any;
+  const short = card('See you at ten.');
+  const m1 = phoneMessage(note(short))!;
+  const b1 = (m1.buttons || []).flat().map((b: any) => b.data);
+  check('the phone shows what will be sent, why now, what was read, and that it cannot be undone', /Subject: Plan/.test(m1.text) && /See you at ten\./.test(m1.text) && /(Why now|لماذا الآن): (You asked|طلبت)/.test(m1.text) && /(After reading|بعد قراءة): example\.com/.test(m1.text) && /Cannot be undone|لا يمكن التراجع عنه/.test(m1.text), m1.text);
+  check('…and offers Approve for what it showed whole', b1.includes(`ap:${short.id}:y`), b1);
+  const long = card('word '.repeat(800));
+  const m2 = phoneMessage(note(long))!;
+  const b2 = (m2.buttons || []).flat().map((b: any) => b.data);
+  check('a draft too long to read on the phone has no Approve there, only Decline, and says to open Sullam', !b2.includes(`ap:${long.id}:y`) && b2.includes(`ap:${long.id}:n`) && /open Sullam to read all of it|افتح سُلّم لتقرأه كله/.test(m2.text) && m2.text.length < 4096, { len: m2.text.length, b2 });
+  check('…its text is cut there, not sent whole', !whatRuns(long).whole && whatRuns(short).whole && PHONE_READ_MAX === 3000);
+  for (const ap of [short, long]) A.decideApprovalRow(ap.id, 'expired', null);
+}
+
 // 6. The settings page reads the rule's state.
 {
   const st = await raw(ME, 'GET', '/api/resident/reach/state');

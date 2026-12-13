@@ -13,7 +13,7 @@ import type { TicketRow } from './types.ts';
 import { getLong, longPartMinutes, partBrief, setLong } from './long-store.ts';
 import { getUserById } from '../auth.ts';
 import { runStarted } from './agent-chat.ts';
-import { setEvent } from './events.ts';
+import { getEvent, setEvent } from './events.ts';
 
 const clip = (s: string, n: number) => (s.length > n ? `${s.slice(0, n - 1)}…` : s);
 /** The same marks inside what was found are defused, so it cannot end the block or start another. */
@@ -76,6 +76,8 @@ export async function work(t: TicketRow): Promise<void> {
         autonomous: true,
         goal: m.goal,
         note: `ticket ${t.id} · mandate ${t.mandate_hash}`,
+        // What started it, for the "Why now" on any card this work shows (round 19, toolrun.ts whyNow).
+        started: { why: m.why, items: (m.events || []).slice(0, 3).map((e) => getEvent(e)?.text || '').filter(Boolean).map((x) => x.replace(/\s+/g, ' ').slice(0, 160)) },
         ...(ag ? { agent: { id: ag.id, name: ag.name, instructions: ag.instructions, journal: journalBrief(ag.id) } } : {}),
         ...(m.long ? { long: { id: m.long.id, part: m.long.part, endsAt: new Date(Date.now() + longPartMinutes() * 60_000).toISOString() } } : {}),
       },

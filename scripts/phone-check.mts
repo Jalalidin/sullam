@@ -230,6 +230,8 @@ let secret = '';
     // The person's own browser (stage 16): letting Sullam act on its pages is raised at the Mac.
     ['PUT', '/api/mac/screen/browser', { mode: 'free' }],
     ['PUT', '/api/mac/screen/browser', { mode: 'ask' }],
+    // What is off limits (round 19): taking a line away lets Sullam do more.
+    ['PUT', '/api/act/offlimits', { lines: [] }],
   ];
   const leaked: string[] = [];
   for (const [method, p, body] of macOnly) {
@@ -257,6 +259,8 @@ let secret = '';
     ['PUT', '/api/mac/level', { level: 'off' }],
     ['PUT', '/api/act/level', { level: 'draft' }],
     ['GET', '/api/act/level'],
+    ['GET', '/api/act/offlimits'],
+    ['GET', '/api/act/never'],
     ['GET', '/api/reviews'],
     ['GET', '/api/ready'],
     ['PUT', '/api/mac/screen/browser', { mode: 'look' }],

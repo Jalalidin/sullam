@@ -21,7 +21,8 @@ import { missionLive } from './missions.ts';
 import { answerAndTell, tellWork } from './tell.ts';
 import { MAC_ONLY_ERROR, MAC_ONLY_TOOLS, onPhone } from '../phone/door.ts';
 import { getTool, listTools } from './tools.ts';
-import { similarCovers } from './rules.ts';
+import { NEVER, similarCovers } from './rules.ts';
+import { OFF_LIMITS_LINE, OFF_LIMITS_MAX, offLimitsOf, setOffLimits } from './outbound.ts';
 import { chatMandate } from './toolrun.ts';
 import { skillsFor } from '../skills/store.ts';
 import { get } from '../db.ts';
@@ -696,6 +697,23 @@ router.put('/act/level', async (c) => {
   if (b.level === 'act') resumeReviews(u.id);
   record({ actor: u.id, actorType: 'user', action: 'act.level', subject: u.id, summary: `${u.name} set how far Sullam goes in their own work: ${b.level === 'act' ? RUNG_LABEL.act.en : RUNG_LABEL.draft.en}`, data: { level: b.level } });
   return c.json(levelFor(u.id));
+});
+
+// What Sullam never does itself, at any level (rules.ts NEVER): Settings shows the same list the code enforces.
+router.get('/act/never', (c) => c.json({ never: NEVER.map(({ id, en, ar }) => ({ id, en, ar })) }));
+// Off limits, in the person's own words (outbound.ts): read anywhere, changed at the computer Sullam runs on.
+router.get('/act/offlimits', (c) => c.json({ lines: offLimitsOf(c.get('user').id), max: OFF_LIMITS_MAX, maxLine: OFF_LIMITS_LINE }));
+router.put('/act/offlimits', async (c) => {
+  const u = c.get('user');
+  const b = (await c.req.json().catch(() => ({}))) as any;
+  let lines: string[];
+  try {
+    lines = setOffLimits(u.id, b?.lines);
+  } catch (e) {
+    return c.json({ error: (e as Error).message }, 400);
+  }
+  record({ actor: u.id, actorType: 'user', action: 'act.offlimits', subject: u.id, summary: `${u.name} set what is off limits for Sullam (${lines.length} line${lines.length === 1 ? '' : 's'})`, data: { count: lines.length } });
+  return c.json({ lines, max: OFF_LIMITS_MAX, maxLine: OFF_LIMITS_LINE });
 });
 
 // The ready check (server/agent/ready.ts): what this installation has that a switch turns on, and its state

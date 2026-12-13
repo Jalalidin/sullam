@@ -170,6 +170,27 @@ const T = (userId: string, en: string, arText: string) => (ar(userId) ? arText :
 const hhmm = (userId: string, iso: string) => new Intl.DateTimeFormat(ar(userId) ? 'ar-AE-u-nu-latn' : 'en-GB', { weekday: 'short', hour: '2-digit', minute: '2-digit' }).format(new Date(iso));
 const waits = (userId: string, iso?: string | null) => (iso ? `\n\n${T(userId, `Waits until ${hhmm(userId, iso)}; not done if nobody answers by then.`, `ينتظر حتى ${hhmm(userId, iso)}؛ ولا يُنفَّذ إن لم يجب أحد.`)}` : '');
 
+/** The most of a request's content Telegram shows; longer, it can only be declined there (round 19). */
+export const PHONE_READ_MAX = 3000;
+/**
+ * What will run, as the phone shows it (round 19): the message's recipient, subject and text, or the input as
+ * rows. `whole` is false when it is longer than PHONE_READ_MAX: it is cut, and Approve is not offered.
+ */
+export function whatRuns(ap: A.ApprovalRow): { text: string; whole: boolean } {
+  let full = '';
+  if (ap.draft) {
+    const d = ap.draft;
+    full = [d.to ? `To: ${d.to}` : '', d.subject ? `Subject: ${d.subject}` : '', d.subject_ar ? `الموضوع: ${d.subject_ar}` : '', '', d.body, d.body_ar ? `\n${d.body_ar}` : ''].filter((x, i) => x || i === 3).join('\n').trim();
+  } else if (ap.args && typeof ap.args === 'object') {
+    full = Object.entries(ap.args)
+      .filter(([, v]) => v != null && v !== '')
+      .map(([k, v]) => `${k}: ${typeof v === 'string' ? v : JSON.stringify(v)}`)
+      .join('\n');
+  }
+  if (full.length <= PHONE_READ_MAX) return { text: full, whole: true };
+  return { text: `${full.slice(0, 1200).trimEnd()}…`, whole: false };
+}
+
 /** What a notification says on the phone, with its buttons. Null when it no longer needs saying. */
 export function phoneMessage(n: NoticeRow): { text: string; buttons?: Button[][] } | null {
   const u = n.user_id;
@@ -197,10 +218,17 @@ export function phoneMessage(n: NoticeRow): { text: string; buttons?: Button[][]
       // Switching something on is the Mac's to say yes to (phone/door.ts); here it can only be declined.
       // Paying is the person's own click (round 19): there is nothing to approve, only to decline.
       const theirs = getTool(ap.tool)?.personDoes?.(ap.args) || null;
+      // What will run is shown before a yes (round 19); too long to read here, it is approved in Sullam.
+      const runs = whatRuns(ap);
       const macOnly = MAC_ONLY_TOOLS.has(ap.tool) || !!theirs;
+      const noYes = macOnly || !runs.whole;
+      const undo = ap.undo === 'no' ? ` · ${T(u, 'Cannot be undone', 'لا يمكن التراجع عنه')}` : '';
+      const why = ap.why || {};
+      const context = [why.now ? `${T(u, 'Why now', 'لماذا الآن')}: ${T(u, why.now.en, why.now.ar)}` : '', why.read?.length ? `${T(u, 'After reading', 'بعد قراءة')}: ${why.read.slice(0, 4).join(', ')}` : ''].filter(Boolean).join('\n');
+      const reason = ap.reason_ar ? T(u, ap.reason, ap.reason_ar) : ap.reason;
       return {
-        text: `${T(u, 'Needs your OK', 'يحتاج موافقتك')}\n\n${ap.preview}${ap.reason ? `\n\n${ap.reason}` : ''}${theirs ? `\n\n${T(u, 'This last step is yours: open Sullam on your Mac to do it yourself.', 'هذه الخطوة الأخيرة لك: افتح سُلّم على جهاز Mac لتفعلها بنفسك.')}` : macOnly ? `\n\n${T(u, 'To say yes, open Sullam on your Mac.', 'للموافقة، افتح سُلّم على جهاز Mac.')}` : ''}${waits(u, ap.lapses_at)}`,
-        buttons: [[...(macOnly ? [] : [{ text: T(u, 'Approve', 'موافقة'), data: `ap:${ap.id}:y` }]), { text: T(u, 'Decline', 'رفض'), data: `ap:${ap.id}:n` }]],
+        text: `${T(u, 'Needs your OK', 'يحتاج موافقتك')}\n\n${ap.preview}${undo}${runs.text ? `\n\n${runs.text}` : ''}${reason ? `\n\n${reason}` : ''}${context ? `\n\n${context}` : ''}${theirs ? `\n\n${T(u, 'This last step is yours: open Sullam on your Mac to do it yourself.', 'هذه الخطوة الأخيرة لك: افتح سُلّم على جهاز Mac لتفعلها بنفسك.')}` : macOnly ? `\n\n${T(u, 'To say yes, open Sullam on your Mac.', 'للموافقة، افتح سُلّم على جهاز Mac.')}` : !runs.whole ? `\n\n${T(u, 'It is too long to read here: open Sullam to read all of it and say yes.', 'إنه أطول من أن يُقرأ هنا: افتح سُلّم لتقرأه كله وتوافق.')}` : ''}${waits(u, ap.lapses_at)}`,
+        buttons: [[...(noYes ? [] : [{ text: T(u, 'Approve', 'موافقة'), data: `ap:${ap.id}:y` }]), { text: T(u, 'Decline', 'رفض'), data: `ap:${ap.id}:n` }]],
       };
     }
     case 'question': {
@@ -384,8 +412,12 @@ async function handle(userId: string, u: any) {
     if (!s.chatId || cq.message?.chat?.id !== s.chatId) return;
     const [kind, id, choice] = String(cq.data || '').split(':');
     let said = '';
-    if (kind === 'ap' && choice === 'y' && MAC_ONLY_TOOLS.has(A.getApproval(id)?.tool || '')) {
+    const ap = kind === 'ap' ? A.getApproval(id) : undefined;
+    if (kind === 'ap' && choice === 'y' && MAC_ONLY_TOOLS.has(ap?.tool || '')) {
       said = T(userId, MAC_ONLY_ERROR.error, MAC_ONLY_AR);
+    } else if (kind === 'ap' && choice === 'y' && ap && !whatRuns(ap).whole) {
+      // Too long to have been read here (round 19): the yes is given in Sullam, where all of it is shown.
+      said = T(userId, 'It is too long to read here: open Sullam to read all of it and say yes.', 'إنه أطول من أن يُقرأ هنا: افتح سُلّم لتقرأه كله وتوافق.');
     } else if (kind === 'ap') {
       const r: any = decideApproval(user, id, choice === 'y' ? 'approve' : 'reject', 'From Telegram');
       said = r.error ? r.error : choice === 'y' ? T(userId, 'Approved', 'تمت الموافقة') : T(userId, 'Declined', 'تم الرفض');

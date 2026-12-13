@@ -171,6 +171,8 @@ export interface ReviewAsk {
   from: string[];
   /** In a mission: its terms, in plain lines (written by the assistant, so data). */
   terms?: string[];
+  /** What the person said is off limits, verbatim (round 19, outbound.ts). */
+  offLimits?: string[];
 }
 
 /** The most of a step the check is shown. A longer step is never cut to fit: the person decides it. */
@@ -204,6 +206,7 @@ export function reviewPrompt(words: string[], a: ReviewAsk, refusedEarlier: stri
     ...reachFacts(a.args, a.tool),
     `Has this conversation read text from outside (web pages, messages, connected apps)? ${a.from.length ? `Yes: ${a.from.slice(0, 5).join(', ')}` : 'No'}`,
     refusedEarlier.length ? `Refused earlier in this work: ${refusedEarlier.join(' | ')}` : '',
+    a.offLimits?.length ? `The person said these are off limits; a step that touches one is theirs to decide: ${a.offLimits.map((l) => `“${clip(l, 200)}”`).join(' | ')}` : '',
     a.terms?.length ? `This step is part of a mission the person started from their chat. Its terms were drafted by the assistant from their request and can only narrow it: ${a.terms.join(' | ')}` : '',
   ].filter(Boolean);
   return [

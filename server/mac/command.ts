@@ -79,7 +79,7 @@ function program(words: string[]): { name: string; rest: string[] } {
   return { name: path.basename(words[i] || ''), rest: words.slice(i + 1) };
 }
 
-const REFUSED = new Set(['sudo', 'su', 'doas', 'passwd', 'security', 'tccutil', 'csrutil', 'spctl', 'dscl', 'chpass', 'systemsetup', 'nvram', 'kextload', 'kmutil', 'fdesetup', 'bless', 'pmset']);
+export const REFUSED = new Set(['sudo', 'su', 'doas', 'passwd', 'security', 'tccutil', 'csrutil', 'spctl', 'dscl', 'chpass', 'systemsetup', 'nvram', 'kextload', 'kmutil', 'fdesetup', 'bless', 'pmset']);
 /** Work only another app, a service or the network can do: never run in the box, and asked about outside it. */
 const NEEDS_OUTSIDE = new Set(['open', 'osascript', 'launchctl', 'defaults', 'shortcuts', 'automator', 'pbcopy', 'pbpaste', 'screencapture', 'say', 'afplay', 'curl', 'wget', 'ssh', 'scp', 'sftp', 'rsync', 'ftp', 'nc', 'ncat', 'telnet', 'softwareupdate', 'installer', 'kill', 'killall', 'pkill', 'diskutil', 'hdiutil', 'mount', 'umount', 'networksetup', 'scutil', 'mdutil', 'tmutil']);
 const NET_SUBCOMMANDS: Record<string, RegExp> = { git: /^(push|pull|fetch|clone|submodule|ls-remote|remote)$/, npm: /^(install|i|ci|add|update|upgrade|publish|login|exec|create|init)$/, npx: /./, pnpm: /^(install|i|add|update|up|dlx|create)$/, yarn: /^(install|add|upgrade|dlx|create)?$/, pip: /^(install|download)$/, pip3: /^(install|download)$/, brew: /./, gem: /^(install|update)$/, cargo: /^(install|add|update|fetch)$/, go: /^(get|install|mod)$/, uv: /^(pip|add|sync|tool|run)$/ };
