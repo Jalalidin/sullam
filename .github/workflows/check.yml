@@ -15,10 +15,11 @@ on:
 permissions:
   contents: read
 
-# A newer push to a pull request stops the run it replaces. Runs on main and develop are left to finish,
-# so every merge gets its own answer.
+# A newer push to a pull request stops the run it replaces. Every other run has a group of its own (its
+# commit), so each merge into main or develop gets its own answer: in a group shared by a branch, GitHub
+# cancels a run that is still waiting when the next one arrives, and merges come faster than runs end.
 concurrency:
-  group: check-${{ github.event.pull_request.number || github.ref }}
+  group: check-${{ github.event.pull_request.number || github.sha }}
   cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 jobs:
