@@ -343,7 +343,8 @@ const SAFE = /^(GET|HEAD|OPTIONS)$/;
 const STARTS_SESSION = /^\/api\/(auth\/(login|demo)|setup(\/sample)?)$/;
 // Bodies a page on another site can send without asking the browser first. Sullam's own pages send
 // JSON, files (multipart) or recordings (octet-stream), never these. The third such body, multipart, is
-// not refused: uploads need it, from Sullam's pages and from programs holding the cookie. So this rule adds
+// not refused here: uploads need it, from Sullam's pages and from programs holding the cookie (server/app.ts
+// takes it only on the routes that take files, and refuses it on every other one). So this rule adds
 // something only for a request that says nothing of where it came from (no Sec-Fetch-Site, no Origin);
 // every other request from another site is already refused by where it came from.
 const PLAIN_BODY = new Set(['text/plain', 'application/x-www-form-urlencoded']);

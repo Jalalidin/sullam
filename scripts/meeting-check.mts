@@ -308,6 +308,8 @@ for (const [i, text] of said.entries()) {
   check('with no model approved for Confidential, the notes are not written and the person is told why', !refused.summary && /^No model is approved for Confidential meetings, so the transcript was not sent/.test(refused.wrapError || ''), refused.wrapError);
   const no = ledger('meeting.notes.refused', conf.id);
   check('… which is written down with the class, and none of what was said', no.length === 1 && /Confidential/.test(no[0].summary) && !JSON.stringify(no).includes('Westbrook'), no);
+  const noData = JSON.parse(no[0]?.data_json || '{}');
+  check('… and with where the models passed over run', noData.dataClass === 'confidential' && Array.isArray(noData.refused) && noData.refused.includes('on-box') && /on this server/i.test(no[0]?.summary || ''), [noData, no[0]?.summary]);
   const q = await as(ME, 'POST', '/api/chat', { threadId: conf.id, prompt: 'what did we decide?' });
   const qj = await until(() => as(ME, 'GET', `/api/jobs/${q.jobId}`), (d: any) => ['done', 'failed', 'stopped'].includes(d.job.status), 'the question to end');
   check('a question asked in it is Confidential, and is not answered by a model approved for less', qj.job.data_class === 'confidential' && qj.job.status !== 'done' && qj.job.alias?.id !== DEFAULT_ALIAS, [qj.job.data_class, qj.job.status, qj.job.alias?.id]);
@@ -316,6 +318,9 @@ for (const [i, text] of said.entries()) {
   await as(ME, 'POST', `/api/meetings/${conf.id}/notes`);
   const wrote = await until(() => meeting(conf.id), (x: any) => x.wrap !== 'writing' && (!!x.summary || !!x.wrapError), 'the notes');
   check('with a model approved for it, the notes are written', !!wrote.summary && !wrote.wrapError, wrote.wrapError);
+  const wroteRow = ledger('meeting.notes.written', conf.id);
+  const wroteData = JSON.parse(wroteRow[0]?.data_json || '{}');
+  check('writing them is written down with the class and where the model runs, and none of what was said', wroteRow.length === 1 && wroteData.dataClass === 'confidential' && wroteData.residency === 'on-box' && /on this server/i.test(wroteRow[0].summary) && !wroteRow[0].summary.includes('Board pay review') && !JSON.stringify(wroteRow).includes('Westbrook'), [wroteRow, wroteData]);
   const q2 = await as(ME, 'POST', '/api/chat', { threadId: conf.id, prompt: 'what did we decide?' });
   const q2j = await until(() => as(ME, 'GET', `/api/jobs/${q2.jobId}`), (d: any) => ['done', 'failed', 'stopped'].includes(d.job.status), 'the answer');
   check('… and a question in it is answered by that model', q2j.job.data_class === 'confidential' && q2j.job.status === 'done' && q2j.job.alias?.id === DEFAULT_ALIAS, [q2j.job.data_class, q2j.job.status, q2j.job.alias?.id]);
