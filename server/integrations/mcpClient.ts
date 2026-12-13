@@ -11,7 +11,7 @@ import { cutText } from '../agent/text.ts';
 import { now } from '../db.ts';
 import type { Risk } from '../policy.ts';
 import { describeError, readSSE, safeJson, FriendlyError, type CallCtl } from '../providers/http.ts';
-import { assertEgress, isLocalHost } from './egress.ts';
+import { assertEgress, isLocalHost, egressFetch, EgressError } from './egress.ts';
 import { ConnGone, StdioConn } from './stdio.ts';
 import { getServer, listServers, serverEnv, serverPins, serverToken, setServerPins, setServerState, type McpServer, type McpServerStatus, type RemoteTool } from './store.ts';
 import { pinAll, pinnedDef, reviewTools, toolHash, type HeldTool } from './toolPins.ts';
@@ -124,8 +124,9 @@ async function rpc(server: McpServer, method: string, params: any, opts: { sessi
   const body = opts.notify ? { jsonrpc: '2.0', method } : { jsonrpc: '2.0', id, method, params: params ?? {} };
   let res: Response;
   try {
-    res = await capReply(await fetch(server.url, { method: 'POST', headers, body: JSON.stringify(body), signal }), JSON.stringify(body));
+    res = await capReply(await egressFetch(server.url, { method: 'POST', headers, body: JSON.stringify(body), signal }), JSON.stringify(body));
   } catch (e) {
+    if (e instanceof EgressError) throw e;
     throw new FriendlyError(isTimeout(e, signal) ? `${label} did not answer within ${opts.timeoutMs / 1000} s.` : describeError(e, label));
   }
   const sessionId = res.headers.get('mcp-session-id') || opts.session?.id || null;
@@ -715,7 +716,7 @@ export async function disconnectServer(id: string) {
   if (server && session?.id) {
     try {
       assertEgress(server.url);
-      await fetch(server.url, { method: 'DELETE', headers: { 'mcp-session-id': session.id, 'mcp-protocol-version': session.version }, signal: AbortSignal.timeout(3000) });
+      await egressFetch(server.url, { method: 'DELETE', headers: { 'mcp-session-id': session.id, 'mcp-protocol-version': session.version }, signal: AbortSignal.timeout(3000) });
     } catch {
       /* the session expires on its own */
     }

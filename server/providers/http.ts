@@ -1,7 +1,7 @@
 // Shared plumbing for provider adapters: egress-checked fetch, Server-Sent Events parsing, an idle
 // timeout that works with the caller's AbortSignal, plain-language errors, and a stream guard
 // that guarantees exactly one terminal event ('done' or 'error').
-import { assertEgress, EgressError } from '../integrations/egress.ts';
+import { assertEgress, EgressError, egressFetch } from '../integrations/egress.ts';
 import { wellFormedJson } from '../agent/text.ts';
 import type { ChatMessage, ContentPart, StreamEvent } from './types.ts';
 
@@ -215,7 +215,7 @@ export async function openStream(
     const ctl = startCall(init.signal);
     let res: Response;
     try {
-      res = await fetch(url, {
+      res = await egressFetch(url, {
         method: 'POST',
         headers: { 'content-type': 'application/json', accept: 'text/event-stream', ...(init.headers || {}) },
         // Half an emoji left by a cut somewhere upstream would make the vendor refuse the whole request,
@@ -225,6 +225,8 @@ export async function openStream(
       });
     } catch (e) {
       ctl.end();
+      // A refusal by the outbound rule (where the name points, a redirect) keeps its own words.
+      if (e instanceof EgressError) throw e;
       throw new FriendlyError(describeError(e, init.label, ctl));
     }
     if (res.ok) return { res, ctl };
@@ -248,13 +250,14 @@ export async function fetchJson<T = any>(url: string, init: RequestInit2): Promi
   const signal = init.signal ? AbortSignal.any([init.signal, AbortSignal.timeout(init.timeoutMs ?? 30_000)]) : AbortSignal.timeout(init.timeoutMs ?? 30_000);
   let res: Response;
   try {
-    res = await fetch(url, {
+    res = await egressFetch(url, {
       method: init.method || (init.body !== undefined ? 'POST' : 'GET'),
       headers: { accept: 'application/json', ...(init.body !== undefined ? { 'content-type': 'application/json' } : {}), ...(init.headers || {}) },
       body: init.body !== undefined ? (typeof init.body === 'string' ? init.body : JSON.stringify(init.body, wellFormedJson)) : undefined,
       signal,
     });
   } catch (e) {
+    if (e instanceof EgressError) throw e;
     throw new FriendlyError(describeError(e, init.label));
   }
   if (!res.ok) throw await httpError(res, init.label);
