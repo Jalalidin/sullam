@@ -76,6 +76,8 @@ export async function bootKit(o: KitOptions = {}) {
     if (!ok) failures++;
     console.log(`${ok ? 'PASS' : 'FAIL'}  ${label}${!ok && extra !== undefined ? '  ' + JSON.stringify(extra).slice(0, 900) : ''}`);
   };
+  /** Checks that cannot run here: a SKIP line with the reason, which the runner counts apart from passes (#145). */
+  const skip = (label: string, why: string) => console.log(`SKIP  ${label} (${why})`);
   const done = (name: string) => {
     fs.rmSync(dir, { recursive: true, force: true });
     console.log(failures ? `\n${failures} check(s) failed` : `\n${name}: all passed`);
@@ -223,5 +225,5 @@ export async function bootKit(o: KitOptions = {}) {
     return [sys, asked ? txt(asked).slice(txt(asked).indexOf('<request-context>')) : ''].filter(Boolean).join('\n');
   };
 
-  return { app, dir, check, done, login, raw, as, until, script, chat, sent, instructionsOf, reviewer, reviews, failures: () => failures };
+  return { app, dir, check, skip, done, login, raw, as, until, script, chat, sent, instructionsOf, reviewer, reviews, failures: () => failures };
 }
