@@ -5,6 +5,7 @@
 import { Hono, type Context } from 'hono';
 import type { AppEnv } from '../auth.ts';
 import { classRank, APP_VERSION, type DataClass } from '../config.ts';
+import { findInOtherText, sensitiveSettings } from '../sensitive.ts';
 import { decide, RUNG_LABEL, type Decision, type Risk, type User } from '../policy.ts';
 import { getTool, listTools, type Citation, type ToolDef, type ToolResult } from '../agent/tools.ts';
 import { record } from '../ledger.ts';
@@ -264,6 +265,9 @@ async function callTool(auth: TokenAuth, name: string, args: any, policy: Exposu
     res = { content: `The tool failed: ${(e as Error).message}`, isError: true };
   }
 
+  // Personal data in the result (an ID number in an email) makes it the class it would raise a conversation to (issue 73).
+  const sens = sensitiveSettings();
+  if (res.content && classRank(touched) < classRank(sens.raiseTo) && findInOtherText(res.content, sens).length) touched = sens.raiseTo;
   const ceiling = classRank(policy.maxClass) < classRank(user.clearance) ? policy.maxClass : user.clearance;
   if (classRank(touched) > classRank(ceiling)) {
     audit(auth, name, 'withheld', `Outside agent used ${t.title.en}; the result (${touched}) stayed in Sullam.`, { dataClass: touched });
