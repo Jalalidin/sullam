@@ -282,11 +282,11 @@ registerAdapter({
   (config as any).egress = 'local-only';
   await until(() => reachView(ME).telegram?.listening === false, 'listening to stop on a closed network');
   const view = (await raw(ME, 'GET', '/api/resident/reach')).body;
-  check('on a closed network a connected bot is no longer listened to, and the page is told why', view.telegram?.listening === false && /inside its own network|داخل شبكته/.test(view.blocked || ''), view);
+  check('on a closed network a connected bot is no longer listened to, and the page is told why', view.telegram?.listening === false && /inside your network|داخل شبكتك/.test(view.blocked || ''), view);
   const st = (await raw(ME, 'GET', '/api/resident/reach/state')).body;
-  check('Settings → Reaching you is told too', /inside its own network|داخل شبكته/.test(st.channels.telegramBlocked || ''), st.channels);
+  check('Settings → Reaching you is told too', /inside your network|داخل شبكتك/.test(st.channels.telegramBlocked || ''), st.channels);
   const other = await raw('u_khalid', 'POST', '/api/resident/reach/telegram', { token: TOKEN });
-  check('connecting a bot is refused with that reason, not as a lost connection', other.status === 403 && /inside its own network/.test(other.body?.error || ''), other);
+  check('connecting a bot is refused with that reason, not as a lost connection', other.status === 403 && /inside your network|داخل شبكتك/.test(other.body?.error || ''), other);
   const before = sent.length;
   const went = await sendToPhone(ME, 'A line that must stay here.').catch((e) => (e as Error).message);
   startPoller(ME);

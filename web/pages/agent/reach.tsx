@@ -58,7 +58,7 @@ export function PhoneCard({ telegram, blocked, onChange }: { telegram: Telegram 
           // The installation's outbound rule keeps Telegram out: say so, and offer only what still makes sense.
           <div className="ag2-phone-body">
             <b>{t('Telegram is not available here', 'تيليجرام غير متاح هنا')}</b>
-            <p className="small muted">{t('This installation only calls addresses inside its own network, so Telegram cannot be used here.', 'هذا التثبيت لا يتصل إلا بعناوين داخل شبكته، لذلك لا يمكن استخدام تيليجرام هنا.')}</p>
+            <p className="small muted">{t('Sullam is set to call only addresses inside your network, so Telegram cannot be used here.', 'سُلّم مضبوط على ألا يتصل إلا بعناوين داخل شبكتك، لذلك لا يمكن استخدام تيليجرام هنا.')}</p>
             {telegram && (
               <div className="ag2-phone-row">
                 <button className="btn sm ghost" disabled={!!busy} onClick={off}>

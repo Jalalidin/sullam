@@ -67,8 +67,8 @@ export class ReachError extends Error {
 
 // Telegram is an outside service like any other: the installation's outbound rule (integrations/egress.ts)
 // decides whether it may be called at all, so a closed network makes no call to it.
-const CLOSED_EN = 'This installation only calls addresses inside its own network, so Telegram cannot be used here.';
-const CLOSED_AR = 'هذا التثبيت لا يتصل إلا بعناوين داخل شبكته، لذلك لا يمكن استخدام تيليجرام هنا.';
+const CLOSED_EN = 'Sullam is set to call only addresses inside your network, so Telegram cannot be used here.';
+const CLOSED_AR = 'سُلّم مضبوط على ألا يتصل إلا بعناوين داخل شبكتك، لذلك لا يمكن استخدام تيليجرام هنا.';
 /** Why Telegram cannot be used on this installation, in the person's language; null when it can. */
 export const reachBlocked = (userId: string): string | null => (egressCheck(API()).ok ? null : T(userId, CLOSED_EN, CLOSED_AR));
 
