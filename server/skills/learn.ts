@@ -26,6 +26,7 @@ import { onJobSettled } from '../agent/harness.ts';
 import * as A from '../agent/store.ts';
 import { outsideInThread } from '../resident/tools.ts';
 import { alike, getPrefs, insertNote, listNotes, looksSecret, tidy, wasForgotten } from '../memory/store.ts';
+import { refusalFor } from '../memory/special.ts';
 import { holdsSecret } from './package.ts';
 import { LIMITS, SLUG, getSkill, insertSkill, listSkills, personalCount, slugTaken, updateSkill, type Bi, type Skill } from './store.ts';
 import { changedWords } from '../drafts.ts';
@@ -359,7 +360,8 @@ export async function reviewWork(job: A.JobRow, rated?: string): Promise<'skippe
     const outside = outsideInThread(job.thread_id, job.id);
     if (out?.type === 'note') {
       const t = tidy(String(out.text || ''));
-      if (!t || !getPrefs(user.id).enabled || looksSecret(t) || wasForgotten(user.id, t) || listNotes(user.id).some((n) => alike(n.text, t) >= 0.75)) return 'refused';
+      // A sensitive kind the person did not turn on, or one never kept (memory/special.ts, #72), is not proposed either.
+      if (!t || !getPrefs(user.id).enabled || looksSecret(t) || refusalFor(t, getPrefs(user.id).special) || wasForgotten(user.id, t) || listNotes(user.id).some((n) => alike(n.text, t) >= 0.75)) return 'refused';
       // A note Sullam inferred waits for the person, as any note an agent proposes does.
       insertNote({ userId: user.id, text: t, source: 'agent', threadId: job.thread_id, jobId: job.id, pending: true, proposedBy: 'after-work' });
       publish(`user:${user.id}`, 'memory.changed', { scope: 'personal' });
