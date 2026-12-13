@@ -218,6 +218,7 @@ function registerSkillTools() {
     description: 'Load one of the skills listed in your instructions: its full instructions and the list of its files. Call it when the request matches the skill, before doing the work.',
     parameters: { type: 'object', properties: { name: { type: 'string', description: 'The skill\u2019s name from the list, e.g. one-page-brief.' } }, required: ['name'] },
     risk: 'read',
+    outside: false, // skills are installed or approved by a person
     source: 'core',
     usable: (u) => skillsFor(u).length > 0,
     promptNote: (u) => catalogue(u),
@@ -246,6 +247,7 @@ function registerSkillTools() {
     description: 'Read one file of a skill (from references/, assets/ or scripts/), when the skill\u2019s instructions point to it. Text files only.',
     parameters: { type: 'object', properties: { name: { type: 'string', description: 'The skill\u2019s name.' }, path: { type: 'string', description: 'The file\u2019s path inside the skill, e.g. references/forms.md.' } }, required: ['name', 'path'] },
     risk: 'read',
+    outside: false, // a file of a skill a person installed or approved
     source: 'core',
     usable: (u) => skillsFor(u).some((s) => listSkillFiles(s.id).length > 0),
     preview: (a) => `${String(a?.path || '').slice(0, 80)} from the ${String(a?.name || '').slice(0, 40)} skill`,

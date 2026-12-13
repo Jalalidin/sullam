@@ -23,6 +23,9 @@ export function registerAttachmentTools() {
       },
     },
     risk: 'read',
+    // Files, links and pasted text are someone else's words (server/agent/outside.ts); a Library document is the
+    // organisation's own unless it was filed from a link or a chat.
+    outside: (_args, res) => (res.data?.outside?.length ? `an attachment (${String(res.data.outside.join(', ')).slice(0, 80)})` : null),
     source: 'knowledge',
     preview: (a) => (a?.query ? `Look in the attachments for "${a.query}"` : `Read ${a?.id || 'the attachments'}`),
     handler: async (args, ctx) => {
@@ -55,7 +58,7 @@ export function registerAttachmentTools() {
       return {
         content: lines.length ? `${outsideHead('an attached file')}\n${lines.join('\n')}` : 'No parts matched.',
         summary,
-        data: { summary: { en: summary, ar: `قراءة ${shown} من أجزاء ${chosen.length === 1 ? chosen[0].name : `${chosen.length} مرفقات`}` } },
+        data: { summary: { en: summary, ar: `قراءة ${shown} من أجزاء ${chosen.length === 1 ? chosen[0].name : `${chosen.length} مرفقات`}` }, outside: chosen.filter((a) => a.kind !== 'library' || a.meta?.source).map((a) => a.name) },
       };
     },
   });

@@ -6,10 +6,20 @@ import { askPerson, setPlan } from './harness.ts';
 import { canSee } from '../policy.ts';
 import { classRank, type DataClass } from '../config.ts';
 import { importedFrom, importedSpeaker, searchMessages, threadDataClasses } from './store.ts';
-import { importLabel } from './outside.ts';
+import { chatsReadOutside, importLabel } from './outside.ts';
+import { getRecord } from '../records.ts';
+import { holdsOutsideText } from '../modules/manifest.ts';
 import { getTool } from './tools.ts';
 import { get } from '../db.ts';
 import { resolveRecord, entityFor, getModule, subtitleOf } from '../modules/registry.ts';
+
+/** A record lookup_record opened is outside text when people outside the organisation wrote its fields (modules/manifest.ts). */
+function recordWrittenOutside(d: any): string | null {
+  if (!d?.found || typeof d.id !== 'string') return null;
+  const e = entityFor(d.module, d.entity);
+  const r = e ? getRecord(d.id) : undefined;
+  return e && r && holdsOutsideText(e, r.data) ? `the ${e.label.en.toLowerCase()} ${r.title}` : null;
+}
 
 export function registerCoreTools() {
   registerTool({
@@ -30,6 +40,7 @@ export function registerCoreTools() {
       required: ['steps'],
     },
     risk: 'read',
+    outside: false, // Sullam's own plan
     source: 'core',
     preview: (a) => `Planned ${Array.isArray(a?.steps) ? a.steps.length : 0} steps`,
     handler: async (args, ctx) => {
@@ -53,8 +64,8 @@ export function registerCoreTools() {
     risk: 'read',
     source: 'core',
     preview: (a) => `Searched earlier conversations for “${String(a?.query || '').slice(0, 60)}”`,
-    // Excerpts of a conversation brought in from another assistant are outside text (server/agent/outside.ts).
-    outside: (_a, res) => (res.data?.imported ? importLabel(res.data.imported) : null),
+    // Excerpts of a conversation brought in from another assistant, or of one that read outside text, are outside text (server/agent/outside.ts).
+    outside: (_a, res) => (res.data?.imported ? importLabel(res.data.imported) : chatsReadOutside(res.data?.chats)),
     handler: async (args, ctx) => {
       const q = String(args?.query || '').trim();
       if (!q) return { content: 'Give a few words to look for.', isError: true };
@@ -100,6 +111,7 @@ export function registerCoreTools() {
       required: ['question', 'options'],
     },
     risk: 'read',
+    outside: false, // the answer is the person's own
     source: 'core',
     preview: (a) => String(a?.question || 'A question for you'),
     handler: async (args, ctx) => {
@@ -133,6 +145,7 @@ export function registerCoreTools() {
     description: 'Open any record by its reference number or id, whichever module it belongs to. Returns its fields and recent notes.',
     parameters: { type: 'object', properties: { ref: { type: 'string', description: 'Reference or record id' } }, required: ['ref'] },
     risk: 'read',
+    outside: (_args, res) => recordWrittenOutside(res.data),
     source: 'core',
     // Offered once there is a record to open.
     usable: () => !!get('SELECT 1 FROM records LIMIT 1'),

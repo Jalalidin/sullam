@@ -177,6 +177,27 @@ let secret = '';
 
   const forged = await phone({ sullam_device: `${deviceId}.${'A'.repeat(43)}` }, 'POST', '/api/phone/session');
   check('a made-up credential is refused', forged.status === 401, forged);
+
+  // Wrong credentials and wrong codes are counted apart, per device and per client: neither holds up pairing,
+  // nor a phone that holds the right credential.
+  for (let i = 0; i < 8; i++) await phone({ sullam_device: `ph_fake${i % 2}.${'B'.repeat(43)}` }, 'POST', '/api/phone/session');
+  for (let i = 0; i < 6; i++) await phone({ sullam_device: `${deviceId}.${'C'.repeat(43)}` }, 'POST', '/api/phone/session');
+  const junked = await phone({ sullam_device: `${deviceId}.${'C'.repeat(43)}` }, 'POST', '/api/phone/session');
+  check('wrong credentials naming one device wait after five', junked.status === 429 && junked.body?.retryInS > 0, junked.status);
+  const noted = all<any>("SELECT summary FROM ledger WHERE action = 'phone.refused' AND subject = ? AND summary LIKE '%tried five times%'", deviceId);
+  check('…and the record says so, once', noted.length === 1, noted);
+  const still = await phone(phoneJar, 'POST', '/api/phone/session');
+  check('…while the phone holding the right credential still renews its session', still.status === 200 && still.body?.user?.id === OWNER, still);
+  const code2 = await mac(macJar, 'POST', '/api/phone/pair-code');
+  const second = await phone({}, 'POST', '/api/phone/pair', { code: code2.body.code, name: 'Second phone' });
+  check('…and a second phone still pairs after them', second.status === 200 && !!second.body?.device?.id, second);
+  const code3 = await mac(macJar, 'POST', '/api/phone/pair-code');
+  const wrongCode = code3.body.code === '000000' ? '111111' : '000000';
+  const codes: number[] = [];
+  for (let i = 0; i < 10; i++) codes.push((await phone({}, 'POST', '/api/phone/pair', { code: wrongCode })).status);
+  const afterCodes = await phone(phoneJar, 'POST', '/api/phone/session');
+  check('ten wrong pairing codes from one client wait after five, and the paired phone still renews its session', codes.slice(0, 5).every((x) => x === 403) && codes.slice(5).every((x) => x === 429) && afterCodes.status === 200, { codes, renew: afterCodes.status });
+  await mac(macJar, 'DELETE', `/api/phone/devices/${second.body?.device?.id}`);
 }
 
 // ---- only the Mac can widen access ------------------------------------------------------------------

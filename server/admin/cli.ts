@@ -55,7 +55,7 @@ if (!all<{ name: string }>('PRAGMA table_info(users)').some((c) => c.name === 'd
   stop('This data folder has not been opened by this version of Sullam yet. Start Sullam once, then run this again.');
 
 const { endSessions, isActive, toUser, upsertUser } = await import('../auth.ts');
-const { clearTries, hasPassword, setPassword, setupNeeded, signInWays } = await import('../signin.ts');
+const { clearLoginTries, hasPassword, setPassword, setupNeeded, signInWays } = await import('../signin.ts');
 const { record } = await import('../ledger.ts');
 const { enablePerson } = await import('./access.ts');
 const { getOidc, syncSsoPublic } = await import('./identity.ts');
@@ -120,7 +120,7 @@ if (cmd === 'list') {
   await setPassword(row.id, pw, 'system', true);
   const sessions = write(() => {
     const n = endSessions(row.id);
-    clearTries(String(row.email).toLowerCase());
+    clearLoginTries(String(row.email).toLowerCase());
     record({ actor: 'system', actorType: 'system', action: 'identity.password.reset', subject: row.id, summary: `${BY} set a temporary password for ${row.name}.`, data: { source: 'cli', sessions: n } });
     return n;
   });
@@ -157,7 +157,7 @@ if (cmd === 'list') {
   if (!email) stop('Give the email that was typed: npm run admin -- unlock <email>');
   const row = get<any>('SELECT id, name FROM users WHERE lower(email) = ?', email);
   write(() => {
-    clearTries(email);
+    clearLoginTries(email);
     record({ actor: 'system', actorType: 'system', action: 'identity.signin.unlocked', subject: row?.id || email, summary: `${BY} ended the wait after wrong passwords for ${row?.name || email}.`, data: { source: 'cli' } });
   });
   say(`Sign-in for ${email} can be tried again now.`);
