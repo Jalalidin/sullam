@@ -1,0 +1,128 @@
+// Files that are zips inside (Word, Excel, PowerPoint, OpenDocument and skill packages) are measured by what
+// they really unpack to before anything in them is read, stopping at the limit, so a small file cannot make
+// the server unpack or build far more than a real one would. A long Word file is read paragraph by paragraph
+// instead of by the converter, which holds many times the document in memory; a picture in it is named, not
+// read. The Library and chat attachments read Word files the same way. Each case measures the server's memory
+// while it answers, in this process.
+//
+//   node --import tsx scripts/unpack-check.mts
+import { bootKit } from './kit.mts';
+import { buildZip } from './fixtures.mts';
+
+const k = await bootKit();
+const { check, login } = k;
+const NOURA = 'u_noura';
+const MB = 1024 * 1024;
+
+/** Sends a file as a browser would, and measures how long the answer took and how far memory rose meanwhile. */
+async function send(p: string, name: string, data: Buffer, fields: Record<string, string> = {}) {
+  const form = new FormData();
+  form.append('file', new Blob([new Uint8Array(data)]), name);
+  for (const [key, v] of Object.entries(fields)) form.append(key, v);
+  const cookie = await login(NOURA);
+  const before = process.memoryUsage().rss;
+  let peak = before;
+  const watch = setInterval(() => (peak = Math.max(peak, process.memoryUsage().rss)), 5);
+  const started = performance.now();
+  const res = await k.app.fetch(new Request(`http://x${p}`, { method: 'POST', headers: { cookie }, body: form }));
+  const body: any = await res.json().catch(() => ({}));
+  const ms = Math.round(performance.now() - started);
+  clearInterval(watch);
+  peak = Math.max(peak, process.memoryUsage().rss);
+  return { status: res.status, body, ms, grewMb: Math.round((peak - before) / MB) };
+}
+const library = (name: string, data: Buffer) => send('/api/library/upload', name, data, { collection: 'Guides' });
+const attach = (name: string, data: Buffer) => send('/api/attachments', name, data);
+const brief = (r: Awaited<ReturnType<typeof send>>) => ({ status: r.status, ms: r.ms, grewMb: r.grewMb, error: r.body?.error });
+
+// ---- Word parts ----------------------------------------------------------------------------------------
+const NS = 'xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main" xmlns:r="http://schemas.openxmlformats.org/officeDocument/2006/relationships" xmlns:wp="http://schemas.openxmlformats.org/drawingml/2006/wordprocessingDrawing" xmlns:a="http://schemas.openxmlformats.org/drawingml/2006/main" xmlns:pic="http://schemas.openxmlformats.org/drawingml/2006/picture"';
+const TYPES = '<?xml version="1.0"?><Types xmlns="http://schemas.openxmlformats.org/package/2006/content-types"><Default Extension="rels" ContentType="application/vnd.openxmlformats-package.relationships+xml"/><Default Extension="xml" ContentType="application/xml"/><Default Extension="png" ContentType="image/png"/><Override PartName="/word/document.xml" ContentType="application/vnd.openxmlformats-officedocument.wordprocessingml.document.main+xml"/></Types>';
+const ROOT = '<?xml version="1.0"?><Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships"><Relationship Id="rId1" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/officeDocument" Target="word/document.xml"/></Relationships>';
+const DOC_RELS = '<?xml version="1.0"?><Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships"><Relationship Id="rIdSt" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/styles" Target="styles.xml"/><Relationship Id="rIdPic" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/image" Target="media/image1.png"/></Relationships>';
+// A heading style whose id is not English, as in Word in another language: it is known by its name.
+const STYLES = `<?xml version="1.0"?><w:styles ${NS}><w:style w:type="paragraph" w:styleId="Heading1"><w:name w:val="heading 1"/></w:style><w:style w:type="paragraph" w:styleId="Ueberschrift2"><w:name w:val="heading 2"/></w:style></w:styles>`;
+const OPENING =
+  '<w:p><w:pPr><w:pStyle w:val="Heading1"/></w:pPr><w:r><w:t>Market licence terms</w:t></w:r></w:p>' +
+  '<w:p><w:r><w:t xml:space="preserve">Stalls open at </w:t></w:r><w:r><w:rPr><w:b/></w:rPr><w:t>seven</w:t></w:r><w:r><w:t xml:space="preserve"> each morning.</w:t></w:r></w:p>' +
+  '<w:p><w:pPr><w:pStyle w:val="Ueberschrift2"/></w:pPr><w:r><w:t>Fees</w:t></w:r></w:p>' +
+  '<w:p><w:pPr><w:numPr><w:ilvl w:val="0"/><w:numId w:val="1"/></w:numPr></w:pPr><w:r><w:t>Keep the aisle clear.</w:t></w:r></w:p>' +
+  '<w:tbl><w:tr><w:tc><w:p><w:r><w:t>Stall</w:t></w:r></w:p></w:tc><w:tc><w:p><w:r><w:t>40 &amp; up</w:t></w:r></w:p></w:tc></w:tr></w:tbl>' +
+  '<w:p><w:r><w:delText>A sentence that was deleted.</w:delText></w:r></w:p>';
+const PICTURE =
+  '<w:p><w:r><w:drawing><wp:inline><wp:extent cx="100" cy="100"/><wp:docPr id="1" name="Picture 1" descr="Site plan of the market"/><a:graphic><a:graphicData uri="http://schemas.openxmlformats.org/drawingml/2006/picture"><pic:pic><pic:nvPicPr><pic:cNvPr id="0" name="p.png"/><pic:cNvPicPr/></pic:nvPicPr><pic:blipFill><a:blip r:embed="rIdPic"/></pic:blipFill><pic:spPr/></pic:pic></a:graphicData></a:graphic></wp:inline></w:drawing></w:r></w:p>';
+const TINY = '<w:p><w:r><w:t>a</w:t></w:r></w:p>';
+
+/** A Word file: the opening above, `tiny` MB of one-letter paragraphs, an optional picture of `pictureMb`. */
+function word(o: { tinyMb?: number; pictureMb?: number; lie?: boolean } = {}) {
+  const times = Math.round(((o.tinyMb || 0) * MB) / TINY.length);
+  return buildZip([
+    { name: '[Content_Types].xml', body: [TYPES] },
+    { name: '_rels/.rels', body: [ROOT] },
+    { name: 'word/_rels/document.xml.rels', body: [DOC_RELS] },
+    { name: 'word/styles.xml', body: [STYLES] },
+    ...(o.pictureMb ? [{ name: 'word/media/image1.png', body: [[Buffer.alloc(MB, 1), o.pictureMb] as [Buffer, number]] }] : []),
+    { name: 'word/document.xml', body: [`<?xml version="1.0" encoding="UTF-8" standalone="yes"?><w:document ${NS}><w:body>${OPENING}`, [TINY, times], `${o.pictureMb ? PICTURE : ''}</w:body></w:document>`], lie: o.lie },
+  ]);
+}
+const docText = async (id: string) => {
+  const r = await k.as(NOURA, 'GET', `/api/library/documents/${id}`);
+  return { chunks: (r?.passages || []) as { text: string; heading?: string | null; section?: string | null }[] };
+};
+
+// 1. A short Word file is read by the converter as before: its heading, bold words and list. (Its one top
+// heading is the document's title, which the Library shows apart from its passages.)
+const short = await library('licence-terms.docx', await word());
+check('a short Word file is read as before', short.status === 200, brief(short));
+const shortDoc = short.body?.document?.id ? await docText(short.body.document.id) : null;
+const shortAll = shortDoc?.chunks.map((c) => `${c.section || ''} ${c.heading || ''} ${c.text}`).join('\n') || '';
+check('its heading, bold words and list item are there, and deleted words are not', /Fees/.test(shortAll) && /Stalls open at \*\*seven\*\*/.test(shortAll) && /Keep the aisle clear/.test(shortAll) && !/was deleted/.test(shortAll), shortAll.slice(0, 400));
+
+// 2. A picture is named by its description; its bytes are not read into the text.
+const pictured = await library('site-plan.docx', await word({ pictureMb: 6 }));
+const pictureDoc = pictured.body?.document?.id ? await docText(pictured.body.document.id) : null;
+const pictureAll = pictureDoc?.chunks.map((c) => c.text).join('\n') || '';
+check('a picture in a Word file is kept as its description', pictured.status === 200 && /Site plan of the market/.test(pictureAll), brief(pictured));
+check('and none of the picture itself goes into the text', !/base64|data:image/.test(pictureAll) && pictureAll.length < 20_000, { chars: pictureAll.length, grewMb: pictured.grewMb });
+
+// 3. A long Word file is read paragraph by paragraph, with its headings, list and table, and memory stays low.
+const long = await library('long-terms.docx', await word({ tinyMb: 8 }));
+const longDoc = long.body?.document?.id ? await docText(long.body.document.id) : null;
+const longAll = longDoc?.chunks.map((c) => `${c.section || ''} ${c.heading || ''} ${c.text}`).join('\n') || '';
+check('a Word file too long for the converter is still read', long.status === 200 && (longDoc?.chunks.length || 0) > 0, brief(long));
+check('with its headings (one named in another language), list item and table row, and without deleted words', longDoc?.chunks.some((c) => c.section === 'Fees' || c.heading === 'Fees') && /Keep the aisle clear/.test(longAll) && /Stall \| 40 & up/.test(longAll) && !/was deleted/.test(longAll), longAll.slice(0, 400));
+check('reading it raises memory by far less than the converter would (under 400 MB)', long.grewMb < 400, brief(long));
+const bounded = long.grewMb < 1000; // without the bound, the larger cases below would take the process down
+
+// 4. The same long file as a chat attachment.
+const longAttach = await attach('long-terms.docx', await word({ tinyMb: 8 }));
+check('the same file attached in a chat is read the same way, with memory as low', longAttach.status === 200 && longAttach.grewMb < 400, brief(longAttach));
+
+// 5. Text far past what any document holds is not opened, whatever its headers claim, quickly and without memory.
+if (bounded) {
+  for (const lie of [false, true]) {
+    const huge = await word({ tinyMb: 80, lie });
+    const lib = await library('huge.docx', huge);
+    const chat = await attach('huge.docx', huge);
+    const label = lie ? 'claims to be small' : 'says how big it is';
+    check(`a Word file with 80 MB of text that ${lie ? 'claims to be small' : 'says its size'} is refused in the Library`, lib.status >= 400 && lib.status < 500 && /expands to far more/.test(lib.body?.error || ''), brief(lib));
+    check(`and in a chat (${label})`, chat.status >= 400 && chat.status < 500 && /expands to far more/.test(chat.body?.error || ''), brief(chat));
+    check(`both stop early: under 2 s and 100 MB each (${label})`, lib.ms < 2000 && chat.ms < 2000 && lib.grewMb < 100 && chat.grewMb < 100, [brief(lib), brief(chat)]);
+  }
+} else console.log('SKIP  the 80 MB cases: the long Word file above already took more than 1 GB');
+
+// 6. Excel, PowerPoint and OpenDocument files are held to the same limit on their text.
+const office = {
+  'figures.xlsx': [{ name: 'xl/workbook.xml', body: ['<workbook><sheets><sheet name="S" r:id="rId1"/></sheets></workbook>'] }, { name: 'xl/sharedStrings.xml', body: ['<sst>', ['<si><t>a</t></si>', Math.round((80 * MB) / 17)], '</sst>'], lie: true }],
+  'slides.pptx': [{ name: 'ppt/presentation.xml', body: ['<p:presentation/>'] }, { name: 'ppt/slides/slide1.xml', body: ['<p:sld>', ['<a:p><a:r><a:t>a</a:t></a:r></a:p>', Math.round((80 * MB) / 33)], '</p:sld>'], lie: true }],
+  'notes.odt': [{ name: 'mimetype', body: ['application/vnd.oasis.opendocument.text'] }, { name: 'content.xml', body: ['<office:document-content><office:body><office:text>', ['<text:p>a</text:p>', Math.round((80 * MB) / 18)], '</office:text></office:body></office:document-content>'], lie: true }],
+};
+for (const [name, parts] of Object.entries(office)) {
+  const r = await library(name, await buildZip(parts as any));
+  check(`${name.split('.')[1]}: 80 MB of text that claims to be small is refused quickly and without memory`, r.status >= 400 && r.status < 500 && /expands to far more/.test(r.body?.error || '') && r.ms < 2000 && r.grewMb < 100, brief(r));
+}
+
+// 7. The server still answers.
+check('the server still answers afterwards', (await k.app.fetch(new Request('http://x/api/health'))).status === 200);
+
+k.done('unpack');
