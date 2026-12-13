@@ -227,7 +227,10 @@ and how to grow this into a vector database.
   (OpenAI, Azure). The transcript keeps its timings, so a citation jumps to the moment.
 - **Always marked.** Text read this way says "machine-read" wherever it is shown or cited, with the
   engine and its confidence. Confidential and Secret files are only ever read on this server or
-  by a model cleared for them.
+  by a model cleared for them. In a chat, "+" → **Add a sensitive file** marks a file Confidential
+  or Secret before it is read, and a file attached in a conversation that already holds Confidential
+  material is read at that class. Raising a file's class before you send it reads it again at the
+  new class; when no engine may, it goes without the text read earlier.
 - **Settings.** Admin → Reading files picks the engines, languages and limits (pages per document,
   minutes per recording), and **Try a file** shows what an engine makes of a sample.
 

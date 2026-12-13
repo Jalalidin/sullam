@@ -351,6 +351,103 @@ const open = async (user: string, topics: string) => {
   check('its owner still sees her own work on it', ids(owner).includes(chat.id) && ids(owner).includes(worked.id), owner.body?.jobs);
 }
 
+// ---- a file is read at the class it is given ---------------------------------------------------------------
+// Text in a scan is read only by a model allowed the class the file is given as it is attached, and never below
+// the conversation it goes into; raising it before it is sent reads it again at the new class.
+{
+  const zlib = await import('node:zlib');
+  const A = await import('../server/attachments/store.ts');
+  // A plain white picture large enough to be read.
+  const png = (w: number, h: number, shade: number) => {
+    const crc = (b: Buffer) => {
+      let c = ~0;
+      for (const x of b) {
+        c ^= x;
+        for (let k = 0; k < 8; k++) c = (c >>> 1) ^ (0xedb88320 & -(c & 1));
+      }
+      return (~c >>> 0);
+    };
+    const chunk = (type: string, data: Buffer) => {
+      const t = Buffer.concat([Buffer.from(type), data]);
+      const len = Buffer.alloc(4);
+      len.writeUInt32BE(data.length);
+      const c = Buffer.alloc(4);
+      c.writeUInt32BE(crc(t));
+      return Buffer.concat([len, t, c]);
+    };
+    const ihdr = Buffer.alloc(13);
+    ihdr.writeUInt32BE(w, 0);
+    ihdr.writeUInt32BE(h, 4);
+    ihdr[8] = 8;
+    ihdr[9] = 0;
+    const rows = Buffer.alloc((w + 1) * h, shade);
+    for (let y = 0; y < h; y++) rows[y * (w + 1)] = 0;
+    return Buffer.concat([Buffer.from([137, 80, 78, 71, 13, 10, 26, 10]), chunk('IHDR', ihdr), chunk('IDAT', zlib.deflateSync(rows)), chunk('IEND', Buffer.alloc(0))]);
+  };
+  const realFetch = globalThis.fetch;
+  const seen = { cloud: 0, onbox: 0 };
+  globalThis.fetch = (async (input: any, init?: any) => {
+    const url = String(typeof input === 'string' ? input : input.url);
+    const which = url.startsWith('http://vision-cloud.check/') ? 'cloud' : url.startsWith('http://vision-onbox.check/') ? 'onbox' : null;
+    if (!which) return realFetch(input, init);
+    seen[which]++;
+    const sse = [`data: ${JSON.stringify({ choices: [{ index: 0, delta: { content: `Text read by ${which}` } }] })}`, `data: ${JSON.stringify({ choices: [{ index: 0, delta: {}, finish_reason: 'stop' }] })}`, 'data: [DONE]', ''].join('\n\n');
+    return new Response(sse, { headers: { 'content-type': 'text/event-stream' } });
+  }) as typeof fetch;
+  const conn = async (name: string, baseUrl: string, residency: string, maxClass: string) =>
+    (await k.as(AISHA, 'POST', '/api/models/connections', { kind: 'openai-compatible', name, baseUrl, residency, maxClass, alias: { name, model: 'vision-1', purpose: 'vision' } })) as any;
+  const cloud = await conn('Cloud vision', 'http://vision-cloud.check/v1', 'global-cloud', 'internal');
+  const onbox = await conn('On-site vision', 'http://vision-onbox.check/v1', 'client-network', 'secret');
+  await k.as(AISHA, 'PUT', '/api/library/reading', { ocr: 'model', ocrAlias: cloud.alias.id });
+  const cookie = await login(AISHA);
+  let shade = 200;
+  const upload = async (fields: Record<string, string>) => {
+    const fd = new FormData();
+    fd.append('file', new File([png(240, 80, shade++)], `scan-${shade}.png`, { type: 'image/png' }));
+    for (const [key, v] of Object.entries(fields)) fd.append(key, v);
+    const res = await app.fetch(new Request('http://x/api/attachments', { method: 'POST', headers: { cookie }, body: fd }));
+    return { status: res.status, body: (await res.json().catch(() => null)) as any };
+  };
+  const delta = async (f: () => Promise<any>) => {
+    const before = { ...seen };
+    const r = await f();
+    return { r, cloud: seen.cloud - before.cloud, onbox: seen.onbox - before.onbox };
+  };
+
+  const plain = await delta(() => upload({}));
+  check('a scan attached as Internal is read by the model allowed Internal', plain.r.status === 200 && plain.cloud === 1 && plain.r.body.attachment.classification === 'internal', plain);
+  const secret = await delta(() => upload({ classification: 'secret' }));
+  check('a scan attached as Secret is never sent to a model allowed only Internal', secret.r.status === 200 && secret.cloud === 0 && secret.onbox === 1, secret);
+  check('… and keeps the class it was given', secret.r.body?.attachment?.classification === 'secret', secret.r.body?.attachment?.classification);
+  const t = S.createThread(AISHA, 'Tender review');
+  S.insertJob({ user_id: AISHA, thread_id: t.id, title: 'Work', prompt: 'Work', origin: 'chat', rung: 'draft', data_class: 'confidential' } as any);
+  const inConf = await delta(() => upload({ threadId: t.id }));
+  check('a scan attached in a Confidential conversation is not sent to a model allowed only Internal', inConf.r.status === 200 && inConf.cloud === 0 && inConf.onbox === 1, inConf);
+  const saraCookie = await login('u_sara');
+  const fd = new FormData();
+  fd.append('file', new File([png(240, 80, 90)], 'mine.png', { type: 'image/png' }));
+  fd.append('classification', 'secret');
+  const tooHigh = await app.fetch(new Request('http://x/api/attachments', { method: 'POST', headers: { cookie: saraCookie }, body: fd }));
+  check('a file cannot be attached above the person’s clearance', tooHigh.status === 403, tooHigh.status);
+
+  // Raised before it is sent: read again by a model allowed the new class.
+  const id = plain.r.body.attachment.id;
+  const raised = await delta(() => k.as(AISHA, 'PATCH', `/api/attachments/${id}`, { classification: 'secret' }));
+  const row = A.getAttachment(id)!;
+  check('raising a scan before it is sent reads it again with a model allowed the new class', raised.onbox === 1 && raised.cloud === 0 && row.meta?.readAt === 'secret', [raised.onbox, raised.cloud, row.meta?.readAt]);
+  check('… and what the first model read is not kept', JSON.stringify(row.chunks || []).includes('onbox') && !JSON.stringify(row.chunks || []).includes('cloud'), row.chunks);
+  // With no model allowed the new class, the earlier text goes and the file is sent without it.
+  const again = await delta(() => upload({}));
+  await k.as(AISHA, 'DELETE', `/api/models/connections/${onbox.connection.id}`);
+  const raisedNone = await delta(() => k.as(AISHA, 'PATCH', `/api/attachments/${again.r.body.attachment.id}`, { classification: 'secret' }));
+  const none = A.getAttachment(again.r.body.attachment.id)!;
+  check('with no model allowed the new class, nothing the first model read is kept', raisedNone.cloud === 0 && !JSON.stringify(none.chunks || []).includes('cloud') && none.classification === 'secret', [raisedNone, none.chunks, none.classification]);
+
+  await k.as(AISHA, 'PUT', '/api/library/reading', { ocr: 'builtin', ocrAlias: null });
+  await k.as(AISHA, 'DELETE', `/api/models/connections/${cloud.connection.id}`);
+  globalThis.fetch = realFetch;
+}
+
 // ---- conversations that are not one's own (#14) ---------------------------------------------------------------
 {
   const A = await import('../server/attachments/store.ts');
