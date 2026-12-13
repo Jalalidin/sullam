@@ -69,6 +69,22 @@ function revoke(d: Device, by: { id: string; name: string }, why: string) {
   publish(`user:${d.user_id}`, 'phone.changed');
 }
 
+/**
+ * Every phone one person paired, when their access ends (server/admin/access.ts): the device credentials stop
+ * working and their notifications stop. The caller ends the sessions and writes the record.
+ */
+export function revokePhonesOf(userId: string): number {
+  const rows = all<Device>('SELECT * FROM phone_devices WHERE user_id = ? AND revoked_at IS NULL', userId);
+  for (const d of rows) {
+    run('UPDATE phone_devices SET revoked_at = ? WHERE id = ?', now(), d.id);
+    run('DELETE FROM sessions WHERE device_id = ?', d.id);
+    dropDeviceSubs(d.id);
+  }
+  if (pairing?.userId === userId) pairing = null;
+  if (rows.length) publish(`user:${userId}`, 'phone.changed');
+  return rows.length;
+}
+
 const router = new Hono<AppEnv>();
 
 // ---- on the Mac --------------------------------------------------------------------------------

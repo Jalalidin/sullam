@@ -88,6 +88,8 @@ export interface SullamConfig {
   readonly linkAllow: string[];
   /** Sites allowed to show Sullam in a panel inside their own pages (SULLAM_EMBED_ORIGINS). */
   readonly embedOrigins: string[];
+  /** Proxies in front of Sullam whose X-Forwarded-For is believed (SULLAM_TRUSTED_PROXIES): addresses, or "loopback". */
+  readonly trustedProxies: string[];
   /** Pins one text embedding model (SULLAM_EMBED_MODEL); null: the first one found. */
   readonly embedModel: string | null;
   /** Text recognition or speech-to-text switched off regardless of Admin (SULLAM_OCR=off, SULLAM_SPEECH=off). */
@@ -263,6 +265,9 @@ export const config: SullamConfig = {
   },
   get embedOrigins() {
     return list(env.SULLAM_EMBED_ORIGINS, raw.embedOrigins);
+  },
+  get trustedProxies() {
+    return list(env.SULLAM_TRUSTED_PROXIES, raw.trustedProxies);
   },
   get embedModel() {
     return text(env.SULLAM_EMBED_MODEL, raw.embedModel);
