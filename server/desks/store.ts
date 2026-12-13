@@ -4,6 +4,7 @@
 import { registerMigration, all, get, run, now, uid, J, hydrate } from '../db.ts';
 import type { Rung } from '../policy.ts';
 import type { Citation } from '../agent/tools.ts';
+import { highestClass } from '../agent/clearance.ts';
 
 registerMigration(
   '090_desks',
@@ -44,6 +45,21 @@ CREATE TABLE desk_outbox (
 );
 
 registerMigration('091_desk_task_run', 'ALTER TABLE desk_tasks ADD COLUMN run_json TEXT;');
+// A letter waiting in a desk's outbox keeps the class it was queued at: the highest of its record's and the work's
+// (queueOutbox). Letters from before take the class their record and work have now.
+registerMigration('325_desk_outbox_class', () => {
+  run("ALTER TABLE desk_outbox ADD COLUMN data_class TEXT NOT NULL DEFAULT 'internal'");
+  // On a new installation the records and jobs tables may come later; there is nothing to fill in then.
+  const have = (t: string) => !!get("SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = ?", t);
+  if (have('records') && have('jobs'))
+    run(`UPDATE desk_outbox SET data_class = COALESCE((
+        SELECT c FROM (
+          SELECT classification AS c FROM records WHERE records.id = desk_outbox.record_id
+          UNION ALL SELECT data_class FROM jobs WHERE jobs.id = desk_outbox.job_id
+        ) WHERE c IN ('public','internal','confidential','secret')
+        ORDER BY CASE c WHEN 'secret' THEN 3 WHEN 'confidential' THEN 2 WHEN 'internal' THEN 1 ELSE 0 END DESC LIMIT 1
+      ), 'internal')`);
+});
 registerMigration('092_desk_icon', 'ALTER TABLE desks ADD COLUMN icon TEXT;');
 registerMigration('093_desk_lesson_apply', 'ALTER TABLE desk_lessons ADD COLUMN apply_json TEXT;');
 
@@ -333,12 +349,18 @@ export interface OutboxRow {
   queued_at: string;
   review_id: string | null;
   job_id: string | null;
+  /** The class the letter was queued at: the highest of its record's and its work's (325_desk_outbox_class). */
+  data_class: string;
 }
-export function queueOutbox(o: Omit<OutboxRow, 'id' | 'queued_at' | 'status'> & { status?: string }) {
+export function queueOutbox(o: Omit<OutboxRow, 'id' | 'queued_at' | 'status' | 'data_class'> & { status?: string }) {
   const id = uid('ob_');
+  const cls = highestClass([
+    o.record_id ? get<{ classification: string }>('SELECT classification FROM records WHERE id = ?', o.record_id)?.classification : null,
+    o.job_id ? get<{ data_class: string }>('SELECT data_class FROM jobs WHERE id = ?', o.job_id)?.data_class : null,
+  ]);
   run(
-    'INSERT INTO desk_outbox (id, desk_id, record_id, ref, to_name, to_address, subject, body, lang, status, queued_by, queued_at, review_id, job_id) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?)',
-    id, o.desk_id, o.record_id, o.ref, o.to_name, o.to_address, o.subject, o.body, o.lang, o.status || 'queued', o.queued_by, now(), o.review_id, o.job_id,
+    'INSERT INTO desk_outbox (id, desk_id, record_id, ref, to_name, to_address, subject, body, lang, status, queued_by, queued_at, review_id, job_id, data_class) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)',
+    id, o.desk_id, o.record_id, o.ref, o.to_name, o.to_address, o.subject, o.body, o.lang, o.status || 'queued', o.queued_by, now(), o.review_id, o.job_id, cls,
   );
   return get<OutboxRow>('SELECT * FROM desk_outbox WHERE id = ?', id)!;
 }

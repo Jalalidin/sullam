@@ -10,6 +10,11 @@ export interface Draft {
   subject_ar?: string | null;
   body: string;
   body_ar?: string | null;
+  /**
+   * The class of what the letter was written from (its record), when the tool knows it. The card that asks to send
+   * it is marked at least that class, whatever else the work read (server/agent/toolrun.ts requestApproval).
+   */
+  dataClass?: string | null;
   /** What a person may change before approving. */
   editable: DraftField[];
 }

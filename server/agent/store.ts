@@ -129,6 +129,13 @@ registerMigration('151_approval_reason_ar', 'ALTER TABLE approvals ADD COLUMN re
 // The card says everything (round 19): why now, what was read before it, what was found in what goes out,
 // and whether the step can be undone.
 registerMigration('274_approval_packet', 'ALTER TABLE approvals ADD COLUMN why_json TEXT; ALTER TABLE approvals ADD COLUMN undo TEXT;');
+// The class of what a card asks about: the work's class when it was asked, raised to the class of the record a
+// letter was written from. Cards from before carry the class their work has now.
+registerMigration(
+  '324_approval_class',
+  `ALTER TABLE approvals ADD COLUMN data_class TEXT;
+   UPDATE approvals SET data_class = COALESCE((SELECT data_class FROM jobs WHERE jobs.id = approvals.job_id), 'internal');`,
+);
 // mode: how Sullam works in the conversation (round 18). chat: answers, looking things up and small things in
 // the person's calendar, reminders and notes; work: everything Sullam may do. Conversations from before stay work.
 registerMigration('152_thread_mode', "ALTER TABLE threads ADD COLUMN mode TEXT DEFAULT 'work';");
@@ -363,6 +370,8 @@ export interface ApprovalRow {
   why?: ApprovalWhy | null;
   /** Whether the step can be put back: yes, partly or no; null when nobody knows. */
   undo?: Undo | null;
+  /** The class of what this card asks about (migration 324_approval_class). */
+  data_class?: string | null;
 }
 
 export type Undo = 'yes' | 'partly' | 'no';
@@ -1106,8 +1115,8 @@ export const listCitations = (jobId: string): (Citation & { n: number })[] =>
 export function insertApproval(a: Omit<ApprovalRow, 'id' | 'status' | 'decided_by' | 'decided_at' | 'note' | 'apply_similar' | 'created_at' | 'edited'>): ApprovalRow {
   const id = uid('ap_');
   run(
-    `INSERT INTO approvals (id, job_id, step_id, tool, args_json, preview, risk, reason, reason_ar, status, assignee, desk_id, created_at, draft_json, why_json, undo)
-     VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, 'pending', ?, ?, ?, ?, ?, ?)`,
+    `INSERT INTO approvals (id, job_id, step_id, tool, args_json, preview, risk, reason, reason_ar, status, assignee, desk_id, created_at, draft_json, why_json, undo, data_class)
+     VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, 'pending', ?, ?, ?, ?, ?, ?, ?)`,
     id,
     a.job_id,
     a.step_id,
@@ -1123,6 +1132,7 @@ export function insertApproval(a: Omit<ApprovalRow, 'id' | 'status' | 'decided_b
     J(a.draft ?? null),
     a.why ? J(a.why) : null,
     a.undo ?? null,
+    a.data_class ?? 'internal',
   );
   return getApproval(id)!;
 }

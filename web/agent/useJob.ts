@@ -51,6 +51,8 @@ export interface Approval {
   similar?: boolean;
   /** The tool's own name, for what that box covers (#57). */
   toolTitle?: { en: string; ar: string } | null;
+  /** The class of what the card asks about: the work's, or the record's a letter was written from when higher. */
+  data_class?: string | null;
   /** A step only the person may do (paying): no Approve, only "I'll do it myself" or Decline (round 19). */
   personDoes?: string | null;
   /** "Always allow" can cover only the place this action touches: "in Documents/Reports", "on u.ae". */
