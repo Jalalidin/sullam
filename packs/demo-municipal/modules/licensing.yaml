@@ -17,7 +17,7 @@ entities:
     classification: confidential
     acl: [group:licensing, role:section_head, role:director, role:auditor, role:admin]
     fields:
-      - { id: ref, type: text, label: { en: Reference, ar: المرجع }, required: true }
+      - { id: ref, type: text, label: { en: Reference, ar: المرجع }, required: true, unique: true }
       - id: kind
         type: select
         label: { en: Application type, ar: نوع الطلب }

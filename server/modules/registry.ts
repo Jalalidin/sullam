@@ -180,6 +180,8 @@ export interface FieldError {
   field: string;
   en: string;
   ar: string;
+  /** The record that already holds this value, when the writer may open it (issue 732). */
+  record?: { id: string; title: string };
 }
 
 function coerce(module: string, f: FieldDef, v: any): { value?: any; error?: Omit<FieldError, 'field'> } {
@@ -263,14 +265,17 @@ export function validate(module: string, e: EntityDef, input: Record<string, any
   return { data, errors };
 }
 
-/** Values a unique field already holds on another record in the same list. */
-function duplicateErrors(module: string, e: EntityDef, data: Record<string, any>, selfId = '') {
+/** Values a unique field already holds on another record in the same list, with that record when the writer may see it. */
+function duplicateErrors(module: string, e: EntityDef, data: Record<string, any>, selfId = '', user?: User) {
   const errors: FieldError[] = [];
   for (const f of e.fields) {
     const v = data[f.id];
     if (!f.unique || v === '' || (typeof v !== 'string' && typeof v !== 'number')) continue;
     const hit = get<any>('SELECT id FROM records WHERE module = ? AND entity = ? AND json_extract(data_json, ?) = ? AND id != ? LIMIT 1', module, e.id, `$.${f.id}`, v, selfId);
-    if (hit) errors.push({ field: f.id, en: `A ${e.label.en.toLowerCase()} with ${f.label.en} “${v}” already exists.`, ar: `يوجد بالفعل سجل «${e.label.ar || e.label.en}» بقيمة «${v}» في حقل «${f.label.ar || f.label.en}».` });
+    if (!hit) continue;
+    const other = user ? getRecord(hit.id) : undefined;
+    const open = other && canSee(user!, other.classification, other.acl) ? { record: { id: other.id, title: other.title } } : {};
+    errors.push({ field: f.id, en: `${/^[aeiou]/i.test(e.label.en) ? 'An' : 'A'} ${e.label.en.toLowerCase()} with ${f.label.en} “${v}” already exists.`, ar: `يوجد بالفعل سجل «${e.label.ar || e.label.en}» بقيمة «${v}» في حقل «${f.label.ar || f.label.en}».`, ...open });
   }
   return errors;
 }
@@ -389,7 +394,7 @@ export function createRecordAs(a: Actor, module: string, entity: string, input: 
   if (!m || !e || !isInstalled(module)) throw new Error('This app is not installed.');
   if (!canWrite(a.user, e.classification, e.acl)) throw new Error(`${a.user.name} cannot add ${e.plural.en.toLowerCase()}.`);
   const { data, errors } = validate(module, e, input, false);
-  if (!errors.length) errors.push(...editorErrors(a, e, data, null), ...flowErrors(a, e, data), ...duplicateErrors(module, e, data));
+  if (!errors.length) errors.push(...editorErrors(a, e, data, null), ...flowErrors(a, e, data), ...duplicateErrors(module, e, data, '', a.user));
   if (errors.length) throw new ValidationError(errors);
   const rec = createRecord({ module, entity, data }, writeMeta(a, opts.note));
   ledger({
@@ -411,7 +416,7 @@ export function updateRecordAs(a: Actor, id: string, input: Record<string, any>,
   if (!canWrite(a.user, cur.classification, cur.acl)) throw new Error(`${a.user.name} cannot change this record.`);
   const { data, errors } = validate(cur.module, e, input, true);
   if (cur.data._merged_into && (a.kind === 'user' || a.kind === 'agent')) throw new Error(`${cur.title} was merged into another record; change that record instead.`);
-  if (!errors.length) errors.push(...editorErrors(a, e, data, cur.data), ...flowErrors(a, e, data, e.statusField ? (cur.data[e.statusField] ?? '') : '', cur.data), ...duplicateErrors(cur.module, e, data, id));
+  if (!errors.length) errors.push(...editorErrors(a, e, data, cur.data), ...flowErrors(a, e, data, e.statusField ? (cur.data[e.statusField] ?? '') : '', cur.data), ...duplicateErrors(cur.module, e, data, id, a.user));
   if (errors.length) throw new ValidationError(errors);
   const { record, diff } = updateRecord(id, data, writeMeta(a, opts.note));
   const keys = Object.keys(diff);
