@@ -23,7 +23,7 @@ import { classRank, config, type DataClass } from '../config.ts';
 import { publish } from '../events.ts';
 import { notify } from '../notify.ts';
 import { record as ledger } from '../ledger.ts';
-import { getUserById } from '../auth.ts';
+import { getUserById, stillFor } from '../auth.ts';
 import { chatAgent, defaultAgentBrief, setJobStarter, threadContext, type Effort, type SkillBrief, type StartJobInput, type StartedJob } from './api.ts';
 import { attachmentBrief, claimAttachments, earlierNote, linkToMessage, madeBy, prepareForModel } from '../attachments/service.ts';
 import { getAttachment, threadAttachments, type AttachmentRow } from '../attachments/store.ts';
@@ -39,7 +39,8 @@ import { halt } from './decisions.ts';
 import { checkDone, repairNote } from './donecheck.ts';
 import { foldThread, handoffNote, keepVersion, sideContext, threadHistory, titleThread } from './upkeep.ts';
 import { clip, cutText, estimateTokens, isArabicChar, workName, WorkName } from './text.ts';
-import { className, cleared, highestClass, viewedOnce } from './clearance.ts';
+import { className, cleared, highestClass, ownCleared, viewedOnce } from './clearance.ts';
+import { aboveClearance, mayReadThread } from './threadAccess.ts';
 // Parts moved to their own files (stage 9E); importers of harness.ts keep their names.
 export { answerQuestion, decideApproval, haltJob, lapse, mayDecide, placeOf, startLapses, stopJob, stopLapses } from './decisions.ts';
 export { cleanNext, cleanTitle, suggestNext, titleThread } from './upkeep.ts';
@@ -242,6 +243,11 @@ export async function approveInTool(ctx: ToolContext, a: { tool: string; risk: R
   const st = addStep(rt, { kind: 'approval', verb: verbFor({ name: a.tool, risk: a.risk }), title: a.preview, tool: a.tool, args: a.args });
   const res = await requestApproval(rt, st.id, { name: a.tool, risk: a.risk }, a.args ?? null, a.preview, a.reason, approverFor(rt, { risk: a.risk } as ToolDef));
   const by = getUserById(res.by)?.name || res.by;
+  // Approved after the access of the person it is for changed: not done with the access they had (toolrun.ts does the same).
+  if (res.status === 'approved' && !stillFor(undefined, rt.user)) {
+    editStep(rt, st.id, { status: 'denied', detail: 'Not done: the access of the person this work is for changed while it waited.' });
+    return { ok: false, by, note: 'The access of the person this work is for changed while this step waited.' };
+  }
   const ok = res.status === 'approved';
   editStep(rt, st.id, { status: ok ? 'done' : 'denied', detail: res.lapsed ? `Nobody answered within ${res.lapsed} hours` : `${ok ? 'Approved' : 'Rejected'} by ${by}${res.note ? `: ${res.note}` : ''}` });
   return { ok, by, note: res.note };
@@ -1726,6 +1732,10 @@ export async function startChatJob(input: StartJobInput): Promise<StartedJob> {
   // One piece of work per conversation: a message for a conversation Sullam is working in waits, joins
   // the work, stops it, or is refused (StartJobInput.whenBusy). It never starts a second answer beside it.
   const asked0 = input.threadId ? S.getThread(input.threadId) : undefined;
+  // A conversation of theirs that holds more than their clearance now covers takes no more messages: an answer
+  // in it would carry what it holds.
+  for (const t of [asked0, !asked0 && input.sideOf ? S.getThread(input.sideOf) : undefined])
+    if (t && t.user_id === user.id && !mayReadThread(user, t)) throw new Error(aboveClearance(user));
   const busyRt = asked0 && asked0.user_id === user.id ? liveOn(asked0.id) : undefined;
   if (busyRt && asked0) return whileBusy(input, user, asked0, busyRt);
   const max = config.agentLoop.maxJobsPerPerson;
@@ -2054,6 +2064,10 @@ export async function runStructuredJob(
     approve: async (a) => {
       const stepId = a.stepId || addStep(rt, { kind: 'approval', verb: verbFor({ name: a.tool, risk: a.risk }), title: a.preview, tool: a.tool, args: a.args }).id;
       const res = await requestApproval(rt, stepId, { name: a.tool, risk: a.risk }, a.args ?? null, a.preview, a.reason, a.assignee || approverFor(rt, { risk: a.risk } as ToolDef));
+      if (res.status === 'approved' && !stillFor(undefined, rt.user)) {
+        editStep(rt, stepId, { status: 'denied', detail: 'Not done: the access of the person this work is for changed while it waited.' });
+        return false;
+      }
       editStep(rt, stepId, { status: res.status === 'approved' ? 'done' : 'denied', detail: res.lapsed ? `Nobody answered within ${res.lapsed} hours` : `${res.status === 'approved' ? 'Approved' : 'Rejected'} by ${getUserById(res.by)?.name || res.by}${res.note ? `: ${res.note}` : ''}` });
       return res.status === 'approved';
     },
@@ -2097,7 +2111,8 @@ export async function runStructuredJob(
  * Job detail, proof of work, the lists, search and the live stream all ask here (server/agent/clearance.ts).
  */
 export function jobAccess(user: User, job: S.JobRow): 'own' | 'view' | 'class' | null {
-  if (job.user_id === user.id) return 'own';
+  // The person's own work, while their clearance as it is now covers what it read (ownCleared).
+  if (job.user_id === user.id) return ownCleared(user, job.data_class) ? 'own' : 'class';
   // A helper is part of the work that asked for it: whoever may see that work may see the helper.
   if (job.origin === 'helper' && job.parent_job_id) {
     const parent = S.getJob(job.parent_job_id);

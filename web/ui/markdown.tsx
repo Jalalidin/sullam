@@ -14,9 +14,36 @@ import { stableSplit, type Scan } from './md-stable.ts';
 import type { Citation } from '../lib/types.ts';
 
 marked.setOptions({ gfm: true, breaks: true });
+// A task list's boxes are drawn as characters: an answer carries no form fields of its own (see below).
+marked.use({ renderer: { checkbox: ({ checked }) => (checked ? '☑ ' : '☐ ') } });
 
-/** A web address on another site (not a route inside this app). */
-const isOutside = (href: string | null) => !!href && /^https?:\/\//i.test(href) && !href.startsWith(`${location.origin}/`);
+/**
+ * A web address on another site (not a route inside this app), however it is written: `//host` and `/\host`
+ * lead elsewhere as surely as `https://host` does.
+ */
+const isOutside = (href: string | null) => {
+  if (!href) return false;
+  try {
+    const u = new URL(href, location.href);
+    return /^https?:$/.test(u.protocol) && u.origin !== location.origin;
+  } catch {
+    return false;
+  }
+};
+
+// What an answer may contain. Answers are written by a model and carry outside text (a document, a page, a
+// mail), so they may say anything but change nothing around them: what markdown makes is kept (headings,
+// paragraphs, lists, quotes, tables, code, links, pictures, emphasis), and nothing else. No forms, fields or
+// buttons; no style, as an element or an attribute; no drawing in code (svg, MathML), players or frames; no
+// classes, ids or data of the answer's own, so nothing in it can take the look of Sullam's own controls or
+// cover them. A code block keeps the name of its language. Maths is typeset after this, from TeX alone.
+const purify = DOMPurify(window);
+const ANSWER_TAGS = ['a', 'abbr', 'b', 'blockquote', 'br', 'code', 'del', 'div', 'em', 'h1', 'h2', 'h3', 'h4', 'h5', 'h6', 'hr', 'i', 'img', 'ins', 'kbd', 'li', 'mark', 'ol', 'p', 'pre', 's', 'small', 'span', 'strong', 'sub', 'sup', 'table', 'tbody', 'td', 'tfoot', 'th', 'thead', 'tr', 'u', 'ul'];
+const ANSWER_ATTRS = ['href', 'title', 'alt', 'src', 'align', 'start', 'colspan', 'rowspan', 'lang', 'dir', 'class'];
+purify.addHook('uponSanitizeAttribute', (node, data) => {
+  if (data.attrName === 'class') data.keepAttr = node.nodeName === 'CODE' && /^language-[\w#+.-]{1,40}$/.test(data.attrValue);
+});
+const clean = (html: string) => purify.sanitize(html, { ALLOWED_TAGS: ANSWER_TAGS, ALLOWED_ATTR: ANSWER_ATTRS, ALLOW_DATA_ATTR: false, ALLOW_ARIA_ATTR: false, RETURN_DOM_FRAGMENT: true });
 
 const CITE = /\[(\d+(?:\s*,\s*\d+)*)\](?!\()/g;
 
@@ -283,7 +310,7 @@ function linkPhones(root: DocumentFragment) {
 function build(text: string, citeCount: number, copy: boolean, open = false): DocumentFragment {
   const math = extractMath(text || '');
   const html = marked.parse(math.text, { async: false }) as string;
-  const frag = DOMPurify.sanitize(html, { ADD_ATTR: ['target'], RETURN_DOM_FRAGMENT: true });
+  const frag = clean(html);
   if (math.items.length) placeMath(frag, math.items);
   addCites(frag, citeCount);
   linkPhones(frag);

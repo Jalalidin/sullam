@@ -242,6 +242,17 @@ function keyMismatch() {
   return e;
 }
 
+// 73: another Sullam already uses this data folder (server/data-lock.ts, IN_USE_CODE). The server stopped before opening
+// anything and wrote which process holds the folder into server.log.
+const IN_USE_CODE = 73;
+function inUse() {
+  const e = new Error(
+    'Another Sullam is already using this data folder, so this one stopped without changing anything. Only one can use it at a time. Quit the other one (Show log says which process it is), then open Sullam again.',
+  );
+  e.messageAr = 'نسخة أخرى من سُلّم تستخدم مجلد البيانات هذا الآن، فتوقفت هذه دون أن تغيّر شيئًا. لا يستخدم المجلدَ إلا سُلّم واحد في كل مرة. أغلقوا النسخة الأخرى (يبيّن «عرض السجل» أيّ عملية هي)، ثم افتحوا سُلّم مجددًا.';
+  return e;
+}
+
 async function startServer() {
   const port = await freePort(readSettings().port || PREFERRED_PORT);
   saveSettings({ port });
@@ -316,6 +327,10 @@ async function startServer() {
       const e = keyMismatch();
       return void showError(e.message, 'server.log', e.messageAr);
     }
+    if (code === IN_USE_CODE) {
+      const e = inUse();
+      return void showError(e.message, 'server.log', e.messageAr);
+    }
     showError(`Sullam stopped unexpectedly (exit code ${code}).`);
   });
   // The server says when it listens (server/index.ts), over the channel above. Its health is asked as well, once a
@@ -330,7 +345,7 @@ async function startServer() {
       if (err) reject(err);
       else resolve(v);
     }
-    s.starting = { listening: (m) => done(null, { by: 'message', boot: m.boot }), exited: (code) => done(code === KEY_MISMATCH_CODE ? keyMismatch() : new Error('Sullam stopped while starting.')) };
+    s.starting = { listening: (m) => done(null, { by: 'message', boot: m.boot }), exited: (code) => done(code === KEY_MISMATCH_CODE ? keyMismatch() : code === IN_USE_CODE ? inUse() : new Error('Sullam stopped while starting.')) };
     if (s.exited) return done(new Error('Sullam stopped while starting.'));
     const ask = async () => {
       try {

@@ -6,12 +6,13 @@ import { api, useApi, useEvents } from '../lib/api.ts';
 import { useI18n } from '../lib/i18n.tsx';
 import { Link, navigate, type Route } from '../lib/router.tsx';
 import { useSession } from '../lib/session.tsx';
-import { cx, Dropdown, Field, Icon, Modal, Seg, confirmDialog, toast, toastError, type MenuItem } from '../ui/index.tsx';
+import { cx, Dropdown, Field, Icon, Modal, Seg, toast, toastError, type MenuItem } from '../ui/index.tsx';
 import { AgentPic, FACES, SHAPES, TONES, readPic, writePic, type Face, type Pic } from '../ui/agent-pic.tsx';
 import { Orb } from './Presence.tsx';
 import { orbFor, useAgentStatus } from './agentStatus.ts';
 import { NameField } from './Projects.tsx';
 import { useLongPress } from './chats.tsx';
+import { archiveAssistant } from '../pages/agent/archive.tsx';
 
 export interface AgentBrief {
   id: string;
@@ -91,13 +92,15 @@ export function AgentsGroup({ route }: { route: Route }) {
     if (name) await change(a, '', { name }, 'PATCH');
   };
   const archive = async (a: AgentBrief) => {
-    const ok = await confirmDialog({
-      title: t(`Archive ${a.name}?`, `أرشفة ${a.name}؟`),
-      body: t('It stops working. Its routines move to Sullam; its conversation, journal and past work stay.', 'يتوقف عن العمل، وتنتقل مهامه الدورية إلى سُلّم، وتبقى محادثته وسجله وعمله السابق.'),
-      confirm: t('Archive', 'أرشفة'),
-    });
-    if (!ok) return;
-    await change(a, '/archive', {});
+    try {
+      // Its goals pause and keep its tools, unless the person keeps them running as Sullam.
+      if (!(await archiveAssistant(a, t))) return;
+    } catch (e) {
+      toastError(e);
+      return;
+    }
+    reload(true);
+    agentsChanged();
     if (here === a.id) navigate('/agent');
   };
   const menu = (a: AgentBrief): MenuItem[] => [

@@ -126,6 +126,9 @@ registerMigration('138_lapses', 'ALTER TABLE approvals ADD COLUMN lapses_at TEXT
 // reason_ar: set when the reason is the tool's own (ToolDef.asks with both languages), so a personal
 // workspace's card shows it instead of its plain general line (stage 16).
 registerMigration('151_approval_reason_ar', 'ALTER TABLE approvals ADD COLUMN reason_ar TEXT;');
+// The card says everything (round 19): why now, what was read before it, what was found in what goes out,
+// and whether the step can be undone.
+registerMigration('274_approval_packet', 'ALTER TABLE approvals ADD COLUMN why_json TEXT; ALTER TABLE approvals ADD COLUMN undo TEXT;');
 // mode: how Sullam works in the conversation (round 18). chat: answers, looking things up and small things in
 // the person's calendar, reminders and notes; work: everything Sullam may do. Conversations from before stay work.
 registerMigration('152_thread_mode', "ALTER TABLE threads ADD COLUMN mode TEXT DEFAULT 'work';");
@@ -356,6 +359,25 @@ export interface ApprovalRow {
   edited?: DraftEdits | null;
   /** Asked by work nobody was watching: unanswered by then, it counts as "not done". */
   lapses_at?: string | null;
+  /** Why this is asked now, and what the work read before it (round 19). */
+  why?: ApprovalWhy | null;
+  /** Whether the step can be put back: yes, partly or no; null when nobody knows. */
+  undo?: Undo | null;
+}
+
+export type Undo = 'yes' | 'partly' | 'no';
+/** The packet a card shows under its first line (round 19). */
+export interface ApprovalWhy {
+  /** What started the work: the person's request, a goal and what its watch found, a schedule. */
+  now?: { en: string; ar: string } | null;
+  /** The found items the work is on, a few lines. */
+  items?: string[];
+  /** Outside sources this conversation read before the step (web pages, messages, connected apps). */
+  read?: string[];
+  /** What was found in what would go out (server/agent/outbound.ts). */
+  found?: { en: string; ar: string } | null;
+  /** The person's own off-limits line this step touches, verbatim. */
+  offLimits?: string | null;
 }
 
 export interface QuestionRow {
@@ -1082,8 +1104,8 @@ export const listCitations = (jobId: string): (Citation & { n: number })[] =>
 export function insertApproval(a: Omit<ApprovalRow, 'id' | 'status' | 'decided_by' | 'decided_at' | 'note' | 'apply_similar' | 'created_at' | 'edited'>): ApprovalRow {
   const id = uid('ap_');
   run(
-    `INSERT INTO approvals (id, job_id, step_id, tool, args_json, preview, risk, reason, reason_ar, status, assignee, desk_id, created_at, draft_json)
-     VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, 'pending', ?, ?, ?, ?)`,
+    `INSERT INTO approvals (id, job_id, step_id, tool, args_json, preview, risk, reason, reason_ar, status, assignee, desk_id, created_at, draft_json, why_json, undo)
+     VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, 'pending', ?, ?, ?, ?, ?, ?)`,
     id,
     a.job_id,
     a.step_id,
@@ -1097,6 +1119,8 @@ export function insertApproval(a: Omit<ApprovalRow, 'id' | 'status' | 'decided_b
     a.desk_id,
     now(),
     J(a.draft ?? null),
+    a.why ? J(a.why) : null,
+    a.undo ?? null,
   );
   return getApproval(id)!;
 }

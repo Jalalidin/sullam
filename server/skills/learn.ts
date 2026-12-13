@@ -26,8 +26,10 @@ import { onJobSettled } from '../agent/harness.ts';
 import * as A from '../agent/store.ts';
 import { outsideInThread } from '../resident/tools.ts';
 import { alike, getPrefs, insertNote, listNotes, looksSecret, tidy, wasForgotten } from '../memory/store.ts';
+import { refusalFor } from '../memory/special.ts';
 import { holdsSecret } from './package.ts';
 import { LIMITS, SLUG, getSkill, insertSkill, listSkills, personalCount, slugTaken, updateSkill, type Bi, type Skill } from './store.ts';
+import { changedWords } from '../drafts.ts';
 
 registerMigration(
   '149_skill_proposals',
@@ -265,7 +267,15 @@ function corrections(job: A.JobRow, rated?: string) {
   for (const s of steps) if (s.verb === 'check' && /not met/.test(s.title)) out.push(`The finish check sent the work back: ${s.detail || s.title}`);
   for (const ap of A.listApprovals('job_id = ?', job.id)) {
     if (ap.status === 'rejected') out.push(`The person declined: ${ap.preview}${ap.note ? ` (they said: ${ap.note})` : ''}`);
-    else if (ap.edited) out.push(`The person edited before approving: ${ap.preview}`);
+    else if (ap.edited) {
+      // What Sullam wrote and what the person sent instead (round 19): the reviewer can learn their style from it.
+      const fields = Object.keys(ap.edited);
+      const was = (f: string) => String((ap.draft as Record<string, unknown> | null | undefined)?.[f] ?? '').replace(/\s+/g, ' ').slice(0, 300);
+      const pairs = fields
+        .filter((f) => f === 'subject' || f === 'body')
+        .map((f) => `Sullam wrote ${f === 'body' ? 'the text' : 'the subject'} as “${was(f)}”; they sent “${String((ap.edited as Record<string, string>)[f] ?? '').replace(/\s+/g, ' ').slice(0, 300)}”.`);
+      out.push(`The person edited ${changedWords(fields)} before approving: ${ap.preview}.${pairs.length ? ` ${pairs.join(' ')}` : ''}`);
+    }
   }
   if (rated !== undefined) out.push(`The person gave the answer a thumbs down${rated ? `: ${rated}` : ''}.`);
   return { steps, notes: out };
@@ -350,7 +360,8 @@ export async function reviewWork(job: A.JobRow, rated?: string): Promise<'skippe
     const outside = outsideInThread(job.thread_id, job.id);
     if (out?.type === 'note') {
       const t = tidy(String(out.text || ''));
-      if (!t || !getPrefs(user.id).enabled || looksSecret(t) || wasForgotten(user.id, t) || listNotes(user.id).some((n) => alike(n.text, t) >= 0.75)) return 'refused';
+      // A sensitive kind the person did not turn on, or one never kept (memory/special.ts, #72), is not proposed either.
+      if (!t || !getPrefs(user.id).enabled || looksSecret(t) || refusalFor(t, getPrefs(user.id).special) || wasForgotten(user.id, t) || listNotes(user.id).some((n) => alike(n.text, t) >= 0.75)) return 'refused';
       // A note Sullam inferred waits for the person, as any note an agent proposes does.
       insertNote({ userId: user.id, text: t, source: 'agent', threadId: job.thread_id, jobId: job.id, pending: true, proposedBy: 'after-work' });
       publish(`user:${user.id}`, 'memory.changed', { scope: 'personal' });

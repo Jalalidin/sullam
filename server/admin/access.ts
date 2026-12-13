@@ -23,12 +23,15 @@ import { record } from '../ledger.ts';
 import { publish } from '../events.ts';
 import { CLASS_INFO } from '../providers/catalog.ts';
 import { revokePhonesOf } from '../phone/index.ts';
+import { forgetSignInsBy } from '../integrations/mcpAuth.ts';
 import { dropSubsOf } from '../push/store.ts';
 import { forgetTelegram } from '../resident/telegram.ts';
 import * as Goals from '../resident/store.ts';
 import { syncSchedules } from '../resident/schedule.ts';
 import { deskMap, listRoutineRows, rotateHookToken, saveRoutine } from '../routines/store.ts';
 import { needsPublisher, refreshSchedules, settleRunsOf } from '../routines/engine.ts';
+import { live } from '../agent/runtime.ts';
+import { halt } from '../agent/decisions.ts';
 import { notify } from '../notify.ts';
 
 // ---- who may act on whom -----------------------------------------------------------------------
@@ -82,12 +85,16 @@ export interface AccessEnded {
   notifications: number;
   telegram: boolean;
   tokens: number;
+  /** Connectors they had signed Sullam in to, whose sign-in is now cleared. */
+  connectors: number;
   /** Workflows that were live under this person's authority and are now paused. */
   workflows: { id: string; name: string }[];
   /** Their own runs that were waiting (a timer, a sign-off) and are now stopped. */
   runs: number;
   /** Sign-offs in other people's runs that waited for them and were passed on. */
   signoffs: number;
+  /** Work Sullam was doing for them (a chat, a task) that is now stopped, with whatever of it waited for approval. */
+  jobs: number;
   goals: number;
 }
 
@@ -99,7 +106,7 @@ export interface EndAccess {
 
 /** Ends the access (see the top of this file) and says what was ended. The caller writes the record. */
 export function endAccess(userId: string, o: EndAccess): AccessEnded {
-  const ended: AccessEnded = { sessions: 0, phones: 0, notifications: 0, telegram: false, tokens: 0, workflows: [], runs: 0, signoffs: 0, goals: 0 };
+  const ended: AccessEnded = { sessions: 0, phones: 0, notifications: 0, telegram: false, tokens: 0, connectors: 0, workflows: [], runs: 0, signoffs: 0, jobs: 0, goals: 0 };
 
   // Every way of being signed in.
   ended.phones = revokePhonesOf(userId);
@@ -111,6 +118,8 @@ export function endAccess(userId: string, o: EndAccess): AccessEnded {
 
   // What acts for them while they are away.
   ended.tokens = Number(run('DELETE FROM api_tokens WHERE user_id = ?', userId).changes);
+  // Connectors they signed Sullam in to: nobody's calls go on with their outside account.
+  ended.connectors = forgetSignInsBy(userId).length;
 
   ended.workflows = pauseWorkflowsOf(userId);
   // Nothing goes on in their name, and nothing waits for their answer. The person is marked as gone before
@@ -118,6 +127,13 @@ export function endAccess(userId: string, o: EndAccess): AccessEnded {
   const runs = settleRunsOf(userId);
   ended.runs = runs.stopped;
   ended.signoffs = runs.passedOn;
+  // Work running for them stops. A step of it waiting for approval is closed with it, so no yes given later runs it
+  // with the access they had; each stop is in the activity record.
+  for (const rt of [...live.values()]) {
+    if (rt.job.user_id !== userId || rt.dead || ['done', 'failed', 'stopped'].includes(rt.job.status)) continue;
+    halt(rt, 'Sullam, as their access ended');
+    ended.jobs++;
+  }
 
   // Sullam's own work for them: nothing starts on its own, and no goal keeps a clock or a watch.
   Goals.setPaused(userId, true);
@@ -178,9 +194,11 @@ export function endedWords(e: AccessEnded): string {
     n(e.notifications, 'phone notification subscription'),
     e.telegram ? 'the Telegram link' : '',
     n(e.tokens, 'API token'),
+    n(e.connectors, 'connector sign-in'),
     e.workflows.length ? `${n(e.workflows.length, 'live workflow')} paused (${e.workflows.map((w) => `“${w.name}”`).join(', ')})` : '',
     n(e.runs, 'waiting run') && `${n(e.runs, 'waiting run')} stopped`,
     n(e.signoffs, 'sign-off') && `${n(e.signoffs, 'sign-off')} passed on`,
+    n(e.jobs, 'piece of running work', 'pieces of running work') && `${n(e.jobs, 'piece of running work', 'pieces of running work')} stopped`,
     n(e.goals, 'goal') && `${n(e.goals, 'goal')} switched off`,
   ]
     .filter(Boolean)

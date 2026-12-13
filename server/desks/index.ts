@@ -18,6 +18,7 @@ import { onDraftEdited } from '../modules/outbox.ts';
 import { decideRenewal, scoreCase, RENEWAL_LESSONS, type RenewalTest } from './renewal.ts';
 import { desksRouter, lessonsRouter, reviewsRouter } from './routes.ts';
 import { registerDeskTools } from './tools.ts';
+import { plainForPrompt } from '../agent/text.ts';
 
 const isAdmin = (u: User) => u.roles.includes('admin');
 const bi = (v: any, fallback = ''): St.Bi => (typeof v === 'string' ? { en: v, ar: v } : { en: v?.en || fallback, ar: v?.ar || v?.en || fallback });
@@ -83,13 +84,14 @@ function deskContext(deskId: string, taskId: string | null, user?: User) {
   const tasks = St.listTasks(d.id);
   const t = taskId ? tasks.find((x) => x.id === taskId) : null;
   const top = tasks.reduce<Rung>((r, x) => (rungRank(x.rung) > rungRank(r) ? x.rung : r), 'watch');
-  const rules = d.rules.map((r) => `- ${r.text.en}${r.origin === 'lesson' ? ' (learned from reviewers, tested and approved)' : ''}`);
+  // A rule or lesson is written in as plain text (plainForPrompt): it cannot open or close a section.
+  const rules = d.rules.map((r) => `- ${plainForPrompt(r.text.en)}${r.origin === 'lesson' ? ' (learned from reviewers, tested and approved)' : ''}`);
   return {
     name: d.name.en,
     // Only people on the desk (and administrators) may start work in its name.
     member: !user || isMember(user, d) || isAdmin(user),
     rung: t?.rung || top,
-    prompt: rules.length ? `You are working on the ${d.name.en}. ${d.description.en}\nDesk rules (follow them exactly):\n${rules.join('\n')}` : null,
+    prompt: rules.length ? `You are working on the ${plainForPrompt(d.name.en)}. ${plainForPrompt(d.description.en)}\nDesk rules (follow them exactly):\n${rules.join('\n')}` : null,
     approver: `user:${d.owner}`,
     module: d.module,
     viewers: [...new Set([d.owner, ...d.members])].map((m) => `user:${m}`).concat(['role:auditor', `group:${d.id}`]),

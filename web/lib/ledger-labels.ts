@@ -16,6 +16,8 @@ const EXACT: Record<string, Words> = {
   'tool.always': { en: 'Always allowed', ar: 'مسموح دائمًا' },
   'approval.decided': { en: 'A decision', ar: 'قرار' },
   'approval.lapsed': { en: 'A request ran out', ar: 'انتهت مهلة طلب' },
+  'approval.requested': { en: 'A request for your OK', ar: 'طلب موافقتك' },
+  'tool.rechecked': { en: 'Not done: the situation changed', ar: 'لم يُنفَّذ: تغيّر الوضع' },
   'question.lapsed': { en: 'A question ran out', ar: 'انتهت مهلة سؤال' },
   'reminder.sent': { en: 'Reminder', ar: 'تذكير' },
   'brief.sent': { en: 'Your day', ar: 'يومك' },
@@ -63,6 +65,7 @@ const EXACT: Record<string, Words> = {
   'mac.undo': { en: 'Change on this Mac put back', ar: 'إرجاع تغيير على هذا الماك' },
   'mac.level': { en: 'How freely Sullam acts on this Mac', ar: 'مدى حرية سُلّم في العمل على هذا الماك' },
   'act.level': { en: 'How far Sullam goes in your own work', ar: 'إلى أي حد يمضي سُلّم في عملك' },
+  'act.offlimits': { en: 'What is off limits', ar: 'ما هو خارج الحدود' },
   'review.allowed': { en: 'Second check allowed a step', ar: 'سمح الفحص الثاني بخطوة' },
   'review.denied': { en: 'Second check refused a step', ar: 'رفض الفحص الثاني خطوة' },
   'review.escalated': { en: 'Second check left a step to you', ar: 'ترك الفحص الثاني خطوة لك' },
@@ -89,6 +92,8 @@ const EXACT: Record<string, Words> = {
 // The longest prefix wins, so "agent.goal." comes before "agent.".
 const FAMILY: [string, Words][] = [
   ['agent.goal.', { en: 'Goal', ar: 'هدف' }],
+  ['agent.rule.', { en: 'A rule for what reaches you', ar: 'قاعدة لما يصلك' }],
+  ['agent.review.', { en: 'Your weekly review', ar: 'مراجعتك الأسبوعية' }],
   ['agent.long.', { en: 'Long work', ar: 'عمل طويل' }],
   ['agent.ticket.', { en: 'Assistant task', ar: 'مهمة مساعد' }],
   ['agent.watchdog.loop', { en: 'Work stopped going round', ar: 'إيقاف عمل يدور في حلقة' }],

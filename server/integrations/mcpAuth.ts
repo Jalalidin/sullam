@@ -4,8 +4,10 @@
 // checks the returned `state` itself. The person's browser comes back to /oauth/mcp/callback on this
 // server (on the Mac: 127.0.0.1, open without the launch token like the ChatGPT return page).
 import crypto from 'node:crypto';
-import { auth, type OAuthClientProvider, type FetchLike } from '@modelcontextprotocol/client';
-import { registerMigration, get, run, now, J, P } from '../db.ts';
+import { auth, IssuerMismatchError, type OAuthClientProvider, type FetchLike } from '@modelcontextprotocol/client';
+import { registerMigration, all, get, run, now, J, P } from '../db.ts';
+import { getActiveUser } from '../auth.ts';
+import { can } from '../policy.ts';
 import { config, seal, unseal } from '../config.ts';
 import { publicBase } from './common.ts';
 
@@ -52,12 +54,36 @@ const unsealJson = (s: string | null) => {
   }
 };
 
+/**
+ * A sign-in is used only while the person who made it may still hold the connector: someone active in Sullam who
+ * manages connectors. Their sign-ins are cleared when they leave or lose that right (forgetSignInsBy), and this
+ * holds even where that was not seen, such as roles changed at the identity provider. A sign-in that names nobody
+ * (its return outlived a restart of Sullam) is judged by nobody.
+ */
+function signerHolds(r: Row | undefined): boolean {
+  if (!r?.signed_in_by) return true;
+  const u = getActiveUser(r.signed_in_by);
+  return !!u && can(u, 'admin');
+}
+
 /** Where the last sign-in stands, for the page. Never any token. */
 export function signInState(id: string): { signedIn: boolean; by: string | null; at: string | null } {
   const r = row(id);
-  return { signedIn: !!r?.tokens_sealed, by: r?.signed_in_by || null, at: r?.signed_in_at || null };
+  return { signedIn: !!r?.tokens_sealed && signerHolds(r), by: r?.signed_in_by || null, at: r?.signed_in_at || null };
 }
-export const hasSignIn = (id: string) => !!row(id)?.tokens_sealed;
+export const hasSignIn = (id: string) => {
+  const r = row(id);
+  return !!r?.tokens_sealed && signerHolds(r);
+};
+/**
+ * Clears the connector sign-ins a person made, when they leave or may no longer manage connectors: nobody's calls go
+ * on with their outside account. Each connector then asks to be signed in to again. Returns those connectors' ids.
+ */
+export function forgetSignInsBy(userId: string): string[] {
+  const ids = all<{ server_id: string }>('SELECT server_id FROM mcp_auth WHERE signed_in_by = ? AND tokens_sealed IS NOT NULL', userId).map((r) => r.server_id);
+  if (ids.length) run('UPDATE mcp_auth SET tokens_sealed = NULL, verifier_sealed = NULL, state = NULL WHERE signed_in_by = ?', userId);
+  return ids;
+}
 export function forgetSignIn(id: string) {
   run('DELETE FROM mcp_auth WHERE server_id = ?', id);
   pendingUrls.delete(id);
@@ -97,7 +123,8 @@ export class SullamOAuth implements OAuthClientProvider {
     patch(this.serverId, { client_sealed: sealJson(info) });
   }
   tokens() {
-    return unsealJson(row(this.serverId)?.tokens_sealed ?? null);
+    const r = row(this.serverId);
+    return r && signerHolds(r) ? unsealJson(r.tokens_sealed) : undefined;
   }
   saveTokens(tokens: any) {
     patch(this.serverId, { tokens_sealed: sealJson(tokens) });
@@ -153,9 +180,13 @@ export function serverForState(state: string): string | null {
 }
 
 /** Finishes a sign-in with the code the browser brought back. The state is used once. */
-export async function finishSignIn(id: string, serverUrl: string, code: string, fetchFn: FetchLike, by: string | null) {
+/** The return named a sign-in server other than the connector's own (RFC 9207): nothing it carried is used or shown. */
+export const issuerMismatch = (e: unknown) => e instanceof IssuerMismatchError || (e as { mcpBrand?: unknown } | null)?.mcpBrand === 'mcp.IssuerMismatchError';
+
+/** `iss`: the issuer the return names, checked against the server's own before the code is redeemed. */
+export async function finishSignIn(id: string, serverUrl: string, code: string, fetchFn: FetchLike, by: string | null, iss?: string | null) {
   run('UPDATE mcp_auth SET state = NULL WHERE server_id = ?', id);
-  const r = await auth(new SullamOAuth(id), { serverUrl, authorizationCode: code, fetchFn });
+  const r = await auth(new SullamOAuth(id), { serverUrl, authorizationCode: code, fetchFn, ...(iss != null ? { iss } : {}) });
   if (r !== 'AUTHORIZED') throw new Error('The server did not accept the sign-in.');
   pendingUrls.delete(id);
   patch(id, { signed_in_by: by, signed_in_at: now(), verifier_sealed: null });

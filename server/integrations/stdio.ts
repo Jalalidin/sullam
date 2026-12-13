@@ -2,6 +2,7 @@
 // itself, without a shell, with a clean environment (only what a program needs to run, plus the
 // connector's own variables: none of Sullam's keys or settings), speaks JSON-RPC one line per message,
 // and stops the program when it has been idle for a while or when Sullam quits.
+import { maskSecrets } from '../secrets.ts';
 import { spawn, type ChildProcess } from 'node:child_process';
 import os from 'node:os';
 import { cleanEnv } from '../providers/cli.ts';
@@ -129,7 +130,8 @@ export class StdioConn {
       this.end(msg);
     });
     this.proc.on('exit', (code, signal) => {
-      const tail = this.errTail.trim().split('\n').slice(-4).join(' ').replace(/\s+/g, ' ').slice(-400);
+      // A local connector's last words may print the key it was started with: masked first.
+      const tail = maskSecrets(this.errTail.trim().split('\n').slice(-4).join(' ').replace(/\s+/g, ' ')).slice(-400);
       this.end(this.why || `${spec.label} stopped${signal ? ` (${signal})` : code !== null ? ` (exit code ${code})` : ''}.${tail ? ` It said: ${tail}` : ''}`);
     });
     this.touch();

@@ -145,6 +145,16 @@ export const orgRules = (): OrgRule[] => {
 export const setOrgRules = (rules: OrgRule[]) => setSetting(POLICY, rules);
 /** The rules' revision: sent back with a change so one made meanwhile by someone else is not overwritten. */
 export const orgRulesRev = () => settingRev(POLICY);
+
+/**
+ * A rule the organisation set for one tool by a name that can change (a connector tool's name follows its
+ * server's display name) moves to what the tool is: `from` maps such names to the identity to keep.
+ */
+export function moveOrgRules(from: Record<string, string>) {
+  const rules = orgRules();
+  if (!rules.some((r) => from[r.tool] && from[r.tool] !== r.tool)) return;
+  setOrgRules(rules.map((r) => (from[r.tool] ? { ...r, tool: from[r.tool] } : r)));
+}
 /** Saves the rules unless they changed since `rev`; false when they did. */
 export const setOrgRulesIf = (rules: OrgRule[], rev: string) => setSettingIf(POLICY, rules, rev);
 
@@ -153,6 +163,26 @@ export function orgRule(tool: string, place?: Place | null): OrgRule | null {
   const row = rungOf(tool);
   const hits = orgRules().filter((r) => (r.tool === tool || r.tool === alwaysKey(tool) || (!!row && r.tool === `@${row}`)) && (!r.site || (place?.kind === 'site' && covers('site', r.site.toLowerCase().replace(/^www\./, ''), place.value))));
   return hits.find((r) => r.effect === 'deny') || hits.find((r) => r.effect === 'ask') || null;
+}
+
+/**
+ * The "never" rule for everyone that covers a tool everywhere (one with no site), if any (#791). Such a tool is
+ * not offered at all: not to the model, not in "What Sullam can do". A rule for one site, and an "ask" rule,
+ * leave it offered; the site check and the card handle those.
+ */
+export function orgNever(tool: string): OrgRule | null {
+  const r = orgRule(tool, null);
+  return r?.effect === 'deny' && !r.site ? r : null;
+}
+
+/** Of the rows given (row → the tool it stands for, where that tool is there at all), those a "never" rule switches off, with its note. */
+export function switchedOff(rows: Record<string, string>, present: (tool: string) => boolean): Record<string, { note: string | null }> {
+  const out: Record<string, { note: string | null }> = {};
+  for (const [row, tool] of Object.entries(rows)) {
+    const r = present(tool) ? orgNever(tool) : null;
+    if (r) out[row] = { note: r.note?.trim() || null };
+  }
+  return out;
 }
 
 /**
@@ -184,14 +214,16 @@ const grantBase = (k: string) => k.split('#')[0];
  * Takes these tools' "Always allow" from everyone, for one place too. Returns the people who had one. A tool
  * is named by its name or its identity (ToolDef.grant); a name is also taken as the identity it has now.
  */
-export function dropGrantsFor(tools: Iterable<string>): string[] {
+export function dropGrantsFor(tools: Iterable<string>, prefix?: string): string[] {
   const names = new Set([...tools].flatMap((t) => [t, grantId(t)]));
-  if (!names.size) return [];
+  if (!names.size && !prefix) return [];
+  // prefix: every identity that starts with it too (all of one server's tools, those it no longer lists included).
+  const hit = (g: string) => names.has(grantBase(g)) || (!!prefix && grantBase(g).startsWith(prefix));
   const people: string[] = [];
   for (const { key: k } of all<{ key: string }>("SELECT key FROM settings WHERE key LIKE 'tools.always.%'")) {
     const userId = k.slice('tools.always.'.length);
     const before = alwaysAllowed(userId);
-    const after = before.filter((g) => !names.has(grantBase(g)));
+    const after = before.filter((g) => !hit(g));
     if (after.length === before.length) continue;
     setSetting(k, after);
     people.push(userId);

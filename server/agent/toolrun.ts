@@ -4,25 +4,30 @@ import { markOutside, outsideOf, outsideSources, outsideStamp } from './outside.
 import { ask } from '../providers/router.ts';
 import type { ToolCall, ToolSpec } from '../providers/types.ts';
 import { listTools, getTool, type ToolDef, type ToolContext, type Citation, type ToolResult, type Place } from './tools.ts';
-import { decide, can, type Rung } from '../policy.ts';
+import { decide, can, emergencyOn, stopAllows, CLASS_NAMES, type Rung } from '../policy.ts';
+import { highestClass } from './clearance.ts';
 import { classRank, config, type DataClass } from '../config.ts';
 import { publish } from '../events.ts';
 import { notify } from '../notify.ts';
 import { record as ledger } from '../ledger.ts';
-import { getUserById } from '../auth.ts';
+import { getUserById, stillFor } from '../auth.ts';
 import * as S from './store.ts';
 import { changedWords, withEdits, type Draft, type DraftEdits } from '../drafts.ts';
-import { allowedInPlaceOnly, asksFirst, isAlwaysAllowed, orgRule } from './always.ts';
+import { allowedInPlaceOnly, asksFirst, isAlwaysAllowed, orgNever, orgRule } from './always.ts';
 import { knownAddress, noteAddresses, shownTo } from './addresses.ts';
-import { PERSON_ONLY, reachesOutside, refusedText, rungNow, underCheck } from './rules.ts';
+import { PERSON_ONLY, reachesOutside, refusedText, rungNow, similarCovers, underCheck } from './rules.ts';
 import { countSent, missionOf, parkFor, parkedText, sentToday, siteAllowed, stepKind, termsLines } from './missions.ts';
 import { allowedBefore, checkTripped, secondCheck } from './reviewer.ts';
 import { argsObject, argsProblem } from './validate.ts';
 import { findInOtherText, findInPersonText, foundWords, sensitiveSettings, type Found } from '../sensitive.ts';
+// What goes out (round 19): its own words and kinds, apart from the data-class finder above.
+import { foundWords as outWords, offLimitsHit, offLimitsOf, outgoingText, sensitive, type Found as OutFound } from './outbound.ts';
 import { HELPER_NEVER, lapseClock, unattended, askedNow, StopError, DeadError, type Runtime, alive, waitFor, setJob, addStep, editStep, advancePlan } from './runtime.ts';
 
 // ---- tools ------------------------------------------------------------------------------------------
 /** A person's memory, their other conversations, their agents' work and their skills stay out of work an outside agent handed over. */
+/** The person's own memory and earlier conversations: not offered to work whose answer reaches other people (#834). */
+export const OWN_MEMORY_TOOLS = new Set(['remember', 'recall_memory', 'forget_memory', 'search_chats', 'read_chat', 'search_agent_work', 'agent_journal']);
 export const MEMORY_TOOLS = new Set(['save_progress', 'remember', 'recall_memory', 'forget_memory', 'search_chats', 'read_chat', 'search_agent_work', 'agent_journal', 'my_agenda', 'set_reminder', 'list_agents', 'create_agent', 'hand_to_agent', 'change_agent', 'load_skill', 'read_skill_file', 'propose_skill']);
 /** Ways of working, not actions: offered even when the work names which tools it may use (stage 4B). */
 export const SKILL_TOOLS = new Set(['load_skill', 'read_skill_file']);
@@ -105,7 +110,12 @@ export function toolsFor(rt: Runtime): ToolDef[] {
   // never in unattended work, from the phone, or in a confidential conversation.
   const screen = rt.job.origin === 'chat' && !!rt.job.mandate?.atMac && classRank((rt.job.data_class || 'internal') as DataClass) < classRank('confidential');
   const chat = rt.job.origin === 'chat' && !!rt.job.mandate?.chat;
-  return listTools((t) => (t.name !== OFFER_WORK || chat) && (!chat || chatTool(t)) && (t.name !== 'read_attachment' || attached) && (!t.name.startsWith('screen_') || screen) && (t.name !== 'ask_helpers' || !spoken) && (t.name !== 'save_progress' || long) && (t.name !== 'start_mission' || (!long && rt.job.origin === 'chat' && !rt.job.parent_job_id)) && usable(t) && !offDesk(t) && !(relayed && (t.source === 'agent' || t.source === 'personal' || MEMORY_TOOLS.has(t.name))) && (!allow?.length || allow.includes(t.name) || mandateFree(t.name))).sort((a, b) =>
+  // Work whose answer reaches other people neither reads nor changes the person's own memory or conversations
+  // (#834); and no workflow run forgets a note, since nobody is in the conversation to ask for it.
+  const forOthers = !!rt.job.mandate?.forOthers;
+  const ownMemory = (t: ToolDef) => (forOthers && OWN_MEMORY_TOOLS.has(t.name)) || (rt.job.origin === 'routine' && t.name === 'forget_memory');
+  // What the organisation says "never" to, everywhere, is not offered at all (#791).
+  return listTools((t) => !orgNever(t.name) && !ownMemory(t) && (t.name !== OFFER_WORK || chat) && (!chat || chatTool(t)) && (t.name !== 'read_attachment' || attached) && (!t.name.startsWith('screen_') || screen) && (t.name !== 'ask_helpers' || !spoken) && (t.name !== 'save_progress' || long) && (t.name !== 'start_mission' || (!long && rt.job.origin === 'chat' && !rt.job.parent_job_id)) && usable(t) && !offDesk(t) && !(relayed && (t.source === 'agent' || t.source === 'personal' || MEMORY_TOOLS.has(t.name))) && (!allow?.length || allow.includes(t.name) || mandateFree(t.name))).sort((a, b) =>
     a.name < b.name ? -1 : a.name > b.name ? 1 : 0,
   );
 }
@@ -357,15 +367,50 @@ export function personName(principal: string) {
   return principal;
 }
 
-export async function requestApproval(rt: Runtime, stepId: string, t: Pick<ToolDef, 'name' | 'risk'>, args: any, preview: string, reason: string, assignee: string, draft: Draft | null = null, reasonAr: string | null = null) {
+const oneLine = (s: unknown, n = 140) => {
+  const x = String(s ?? '').replace(/\s+/g, ' ').trim();
+  return x.length > n ? `${x.slice(0, n - 1)}…` : x;
+};
+/**
+ * What started this work, for the card's "Why now" (round 19): the person's request, the goal and what its
+ * watch found (the worker puts that in the job's mandate as `started`), or a schedule.
+ */
+export function whyNow(job: Pick<S.JobRow, 'origin' | 'prompt' | 'title' | 'mandate'>): Pick<S.ApprovalWhy, 'now' | 'items'> {
+  const m = job.mandate || {};
+  if (m.started?.why) {
+    const goal = oneLine(m.goal || job.title, 80);
+    return { now: { en: `Your goal “${goal}”: ${oneLine(m.started.why, 120)}`, ar: `هدفك «${goal}»: ${oneLine(m.started.why, 120)}` }, items: (Array.isArray(m.started.items) ? m.started.items : []).slice(0, 3).map((x: unknown) => oneLine(x)) };
+  }
+  if (job.origin === 'chat' && job.prompt) return { now: { en: `You asked: “${oneLine(job.prompt)}”`, ar: `طلبت: «${oneLine(job.prompt)}»` } };
+  if (job.origin === 'routine') return { now: { en: `A scheduled task: ${oneLine(job.title, 100)}`, ar: `مهمة مجدولة: ${oneLine(job.title, 100)}` } };
+  return job.title ? { now: { en: `Work: ${oneLine(job.title, 100)}`, ar: `العمل: ${oneLine(job.title, 100)}` } } : {};
+}
+
+/** What a card carries besides its sentence (round 19): whether the step can be undone, and what held it for the person. */
+export interface AskExtra {
+  undo?: S.Undo | null;
+  found?: OutFound[];
+  offLimits?: string | null;
+}
+
+export async function requestApproval(rt: Runtime, stepId: string, t: Pick<ToolDef, 'name' | 'risk'>, args: any, preview: string, reason: string, assignee: string, draft: Draft | null = null, reasonAr: string | null = null, extra: AskExtra = {}) {
   alive(rt);
   // After a restart the request may already be waiting on this step: it is picked up, not asked twice.
   const held = S.listApprovals("status = 'pending' AND step_id = ?", stepId)[0];
-  const ap = held || S.insertApproval({ job_id: rt.job.id, step_id: stepId, tool: t.name, args, preview, risk: t.risk, reason, reason_ar: reasonAr, assignee, desk_id: rt.job.desk_id, draft });
+  // Why now, and what the work read before it: on every card, whoever is asked (round 19).
+  const why: S.ApprovalWhy = {
+    ...whyNow(rt.job),
+    read: outsideSources(rt.job.thread_id, rt.job.id).slice(0, 6),
+    ...(extra.found?.length ? { found: { en: outWords(extra.found), ar: outWords(extra.found, 'ar') } } : {}),
+    ...(extra.offLimits ? { offLimits: extra.offLimits } : {}),
+  };
+  const ap = held || S.insertApproval({ job_id: rt.job.id, step_id: stepId, tool: t.name, args, preview, risk: t.risk, reason, reason_ar: reasonAr, assignee, desk_id: rt.job.desk_id, draft, why, undo: extra.undo ?? null });
   const who = ap.assignee === `user:${rt.job.user_id}` ? 'you' : personName(ap.assignee);
   editStep(rt, stepId, { status: 'waiting', detail: `Waiting for ${who} to approve` });
   setJob(rt, { status: 'waiting' });
   if (!held) {
+    // The record links the request, its answer and what ran (round 19): tool.executed names this id.
+    ledger({ actor: rt.job.user_id, actorType: 'agent', action: 'approval.requested', subject: ap.id, deskId: rt.job.desk_id, jobId: rt.job.id, summary: `Sullam asked ${assignee === `user:${rt.job.user_id}` ? rt.user.name : personName(assignee)} to approve: ${preview}`, data: { tool: t.name, risk: t.risk, step: stepId, ...(ap.undo ? { undo: ap.undo } : {}), ...(why.found ? { found: why.found.en } : {}), ...(why.read?.length ? { read: why.read } : {}) } });
     publish(`job:${rt.job.id}`, 'approval.requested', ap);
     if (rt.job.thread_id) publish(`thread:${rt.job.thread_id}`, 'approval.requested', ap);
     // The conversation is the requester's; another approver opens the job, which they may see.
@@ -377,7 +422,8 @@ export async function requestApproval(rt: Runtime, stepId: string, t: Pick<ToolD
   }
   const res = await waitFor<{ status: 'approved' | 'rejected' | 'expired' | 'taken'; by: string; note?: string; applySimilar?: boolean; edits?: DraftEdits; lapsed?: number }>(rt, ap.id);
   setJob(rt, { status: 'running' });
-  return res;
+  // When the card was shown, read again: what the yes was given to (recheck, round 19).
+  return { ...res, approvalId: ap.id, shownAt: S.getApproval(ap.id)?.created_at || ap.created_at };
 }
 
 export type Ran = ToolResult & { cites?: number[] };
@@ -478,6 +524,29 @@ export async function runTool(rt: Runtime, call: ToolCall, callId: string | null
     editStep(rt, st.id, { status: 'denied', detail: why });
     return { content: `Not allowed: ${why}`, isError: true };
   }
+  // What the party a call reaches is cleared for (ToolDef.ceiling: an outside MCP server, a live connected
+  // system). Work more sensitive than that stays in Sullam: refused before anything is sent, and the Ledger
+  // says so. Above Internal and within it, the person is asked every time; nothing they allowed before covers it.
+  const ceil = t.ceiling?.(args, rt.user) || null;
+  const here = ceil ? highestClass([rt.dataClass, rt.job.thread_id ? S.threadClass(rt.job.thread_id) : null]) : 'internal';
+  if (ceil && classRank(here) > classRank(ceil.max)) {
+    const c = CLASS_NAMES[here];
+    const m = CLASS_NAMES[ceil.max];
+    const why = {
+      en: `This conversation holds ${c.en} material, and ${ceil.to.en} is cleared only for ${m.en} or lower, so nothing was sent to it.`,
+      ar: `تحتوي هذه المحادثة على مواد «${c.ar}»، و${ceil.to.ar} مسموح له بمواد «${m.ar}» أو أقل فقط، لذا لم يُرسل إليه شيء.`,
+    };
+    editStep(rt, st.id, { status: 'denied', detail: why.en, result: { summary: why, data: { class: here, ceiling: ceil.max } } });
+    ledger({ actor: rt.job.user_id, actorType: 'agent', action: 'tool.class_refused', subject: t.name, jobId: rt.job.id, summary: `Sullam for ${rt.user.name} did not use ${t.title.en}: ${why.en}`, data: { tool: t.name, class: here, ceiling: ceil.max } });
+    return { content: `Not allowed: ${why.en} Do not try it another way. Tell the person: they can start a new chat without that material, or ${ceil.change || `an administrator can clear ${ceil.to.en} for ${c.en} material`}.`, isError: true };
+  }
+  const classAsk =
+    ceil && classRank(here) > classRank('internal')
+      ? {
+          en: `This conversation is ${CLASS_NAMES[here].en}. ${ceil.to.en} is cleared for ${CLASS_NAMES[ceil.max].en}, so Sullam asks every time.`,
+          ar: `هذه المحادثة «${CLASS_NAMES[here].ar}». ${ceil.to.ar} مسموح له بمواد «${CLASS_NAMES[ceil.max].ar}»، لذا يسألك سُلّم في كل مرة.`,
+        }
+      : null;
   const mine = approverFor(rt, t) === `user:${rt.job.user_id}`;
   // The level this step is judged at, and whether the second check stands in for the person (rules.ts).
   // After three refusals running, this work is back at Draft: the person is asked, nothing runs unlooked-at.
@@ -492,7 +561,7 @@ export async function runTool(rt: Runtime, call: ToolCall, callId: string | null
   let d =
     t.risk === 'read' && mine && !helper && asksFirst(rt.job.user_id, t.name) && !isAlwaysAllowed(rt.job.user_id, t.name, place)
       ? { decision: 'approve' as const, reason: 'You asked Sullam to ask before it uses the web.' }
-      : decide({ risk: t.risk, rung, alwaysApprove: t.alwaysApprove });
+      : decide({ risk: t.risk, rung, alwaysApprove: t.alwaysApprove, duringStop: stopAllows(t) });
   // A tool that decides per call whether to ask (ToolDef.asks): never against a refusal above.
   // Its reason in both languages is kept only while nothing below replaces it (checked against d.reason).
   let own: { en: string; ar: string } | null = null;
@@ -536,6 +605,14 @@ export async function runTool(rt: Runtime, call: ToolCall, callId: string | null
       if (checked) via = 'check';
     }
   }
+  // Sensitive work going to a party cleared for it: the person says yes each time (the class rule above).
+  // A reason the step already had (an address from nowhere, the tool's own) stays on the card after it.
+  if (classAsk && d.decision !== 'deny') {
+    const had = d.decision === 'approve' && own && own.en === d.reason ? own : null;
+    own = had ? { en: `${classAsk.en} ${had.en}`, ar: `${classAsk.ar} ${had.ar}` } : classAsk;
+    d = { decision: 'approve' as const, reason: own.en };
+    via = 'person';
+  }
   // A mission's terms say which kinds of outside step the second check may allow, and how many sends a day.
   // Only the browser's acting tools set riskyKind themselves (their fix drops whatever the call said).
   const outKind = mission ? stepKind(args, reachesOutside(t), !!t.fix && t.name.startsWith('browser_')) : null;
@@ -561,41 +638,69 @@ export async function runTool(rt: Runtime, call: ToolCall, callId: string | null
     editStep(rt, st.id, { status: 'denied', detail: d.reason });
     return { content: `Not allowed: ${d.reason}`, isError: true };
   }
+  // What goes out is looked at (round 19, outbound.ts). A card number, a bank account, an ID number, a password
+  // or a key in a step that reaches outside, or a step that touches what the person said is off limits, is
+  // theirs to see: never the second check, a standing permission or "similar actions". In a mission it is set aside.
+  let draftNow: Draft | null = null;
+  try {
+    draftNow = t.draft?.(args, ctx) || null;
+  } catch {
+    draftNow = null;
+  }
+  const outText = outgoingText(args, draftNow);
+  const found = reachesOutside(t) && !helper ? sensitive(outText) : [];
+  const limits = mine && !helper ? offLimitsOf(rt.job.user_id) : [];
+  const offHit = limits.length ? offLimitsHit(limits, `${preview}\n${place ? `${place.label.en} ${place.value}` : ''}\n${outText}`) : null;
+  // A tool's own rule for a step that is always the person's (ToolDef.holds): a file other programs run by themselves.
+  let heldHere: { en: string; ar: string } | null = null;
+  try {
+    heldHere = !helper && t.holds ? t.holds(args, ctx) : null;
+  } catch {
+    heldHere = null;
+  }
+  const heldForPerson = found.length > 0 || !!offHit || !!heldHere;
+  if (heldForPerson) {
+    const en = found.length ? `This would send ${outWords(found)} outside, so it is yours to look at first.` : offHit ? `This touches something you said is off limits: “${offHit}”.` : heldHere!.en;
+    const arText = found.length ? `سيُرسل هذا ${outWords(found, 'ar')} إلى الخارج، لذا تراه أنت أولًا.` : offHit ? `يمسّ هذا شيئًا قلت إنه خارج الحدود: «${offHit}».` : heldHere!.ar;
+    d = { decision: 'approve' as const, reason: en };
+    own = { en, ar: arText };
+    via = 'person';
+  }
   // Outside text in this conversation (a page, a message, a connector, a request from an outside agent): no
   // standing permission counts here for a step that needs an OK, neither "Always allow" nor "similar actions"
   // approved before the text was read, and the card says why (stage 13).
   const outsideFrom = d.decision === 'approve' && !helper ? outsideSources(rt.job.thread_id, rt.job.id) : [];
   const tainted = outsideFrom.length > 0;
   let edits: DraftEdits = {};
+  // What answered for this step, for the record (round 19): the request's id, the second check's, or a standing yes.
+  let basis: { approvalId?: string; review?: string; allowedBy?: 'always' | 'similar' } = {};
+  let shownAt: string | null = null;
   if (d.decision === 'approve') {
     // A letter or message is shown in full on the card, and what the person approves is what is sent.
-    let draft: Draft | null = null;
-    try {
-      draft = t.draft?.(args, ctx) || null;
-    } catch {
-      draft = null;
-    }
+    const draft: Draft | null = draftNow;
     // Approved before a restart: the person is not asked twice for the same action.
     const earlier = reuse ? S.listApprovals("status = 'approved' AND step_id = ?", st.id)[0] : undefined;
     // "Always allow" counts only where the person who chose it is the one who would be asked, and never
     // against an organisation rule that asks every time.
     // A workflow's run is never covered by its owner's standing permissions: the owner did not ask for this step.
-    const allowedAlways = !orgAsks && rt.job.origin !== 'routine' && (!!t.remember || !!place) && mine && isAlwaysAllowed(rt.job.user_id, t.name, place);
+    const allowedAlways = !orgAsks && !classAsk && rt.job.origin !== 'routine' && (!!t.remember || !!place) && mine && isAlwaysAllowed(rt.job.user_id, t.name, place);
     // Outside text stops every standing permission: the person's own "Always allow", a row "Free" on this Mac
     // turns on, and one for a place. The one exception is a tool that claims it (ToolDef.afterOutside), and
     // then only where the permission is for the very place this call touches.
     const strict = tainted && !(t.afterOutside === 'place' && allowedInPlaceOnly(rt.job.user_id, t.name, place));
-    const always = allowedAlways && !strict;
+    const always = allowedAlways && !strict && !heldForPerson;
     // Why the person is asked although they allowed it, in both languages: the card's own line.
     let voided: { en: string; ar: string } | null = null;
-    if (allowedAlways && strict)
+    if (allowedAlways && strict && !heldForPerson)
       voided = {
         en: `This conversation read outside text (${sourcesText(outsideFrom)}), so Sullam asks before this even though you allowed it always.`,
         ar: `قرأت هذه المحادثة نصًا من الخارج (${sourcesText(outsideFrom)})، لذا يسألك سُلّم قبل هذا مع أنك سمحت به دائمًا.`,
       };
     // "Similar actions" covers a step only while the work has read nothing from outside since it was approved.
     const stamp = outsideStamp(rt.job.id);
-    const similarOn = rt.autoApprove.has(t.name) && !t.asks && !orgAsks;
+    // Nor ever a send or anything else that reaches outside (similarCovers), nor a step held for the person (round 19),
+    // nor a step whose conversation is above what the place is cleared for.
+    const similarOn = rt.autoApprove.has(t.name) && similarCovers(t) && !orgAsks && !heldForPerson && !classAsk;
     const since = similarAt.get(rt)?.get(t.name);
     const similar = similarOn && (since === undefined ? !tainted : since === stamp);
     if (similarOn && !similar) {
@@ -607,10 +712,10 @@ export async function runTool(rt: Runtime, call: ToolCall, callId: string | null
     }
     // Asked after outside text with no permission set aside: the card still says what was read, so the person
     // weighs the step knowing where the request may have come from.
-    if (!voided && tainted && !(own && own.en === d.reason) && !/read outside text/.test(d.reason))
+    if (!voided && tainted && !(own && own.en === d.reason && !classAsk) && !/read outside text/.test(d.reason))
       voided = {
         en: `This conversation read outside text (${sourcesText(outsideFrom)}), so this step waits for your OK. ${d.reason}`,
-        ar: `قرأت هذه المحادثة نصًا من الخارج (${sourcesText(outsideFrom)})، لذا تنتظر هذه الخطوة موافقتك.`,
+        ar: `قرأت هذه المحادثة نصًا من الخارج (${sourcesText(outsideFrom)})، لذا تنتظر هذه الخطوة موافقتك.${classAsk && own ? ` ${own.ar}` : ''}`,
       };
     if (voided) d = { ...d, reason: voided.en };
     // A tool that decides per call (ToolDef.asks) is asked each time: "similar actions" does not cover a second agent.
@@ -619,15 +724,19 @@ export async function runTool(rt: Runtime, call: ToolCall, callId: string | null
     let reason = d.reason;
     if (similar) {
       editStep(rt, st.id, { detail: 'Approved earlier for similar actions in this job' });
+      basis = { allowedBy: 'similar' };
       ask = false;
     } else if (always) {
       editStep(rt, st.id, { detail: place && !isAlwaysAllowed(rt.job.user_id, t.name) ? `Allowed always ${place.label.en}` : 'Allowed always' });
+      basis = { allowedBy: 'always' };
       ask = false;
     } else if (earlier) {
       edits = earlier.edited || {};
       editStep(rt, st.id, { status: 'running', detail: `Approved by ${getUserById(earlier.decided_by || '')?.name || 'you'} before the restart` });
       ctx.personApproved = true;
       ctx.approvedBy = earlier.decided_by || null;
+      basis = { approvalId: earlier.id };
+      shownAt = earlier.created_at;
       ask = false;
     } else if (via === 'check' && reuse && allowedBefore(st.id)) {
       editStep(rt, st.id, { status: 'running', detail: 'Allowed by the second check before the restart' });
@@ -636,7 +745,7 @@ export async function runTool(rt: Runtime, call: ToolCall, callId: string | null
     } else if (via === 'check') {
       // "Act and report": the second check decides in the person's place (server/agent/reviewer.ts).
       editStep(rt, st.id, { status: 'running', detail: 'The second check is looking at this step' });
-      const v = await secondCheck(rt, { stepId: st.id, tool: t, args, preview: preview || t.title.en, why: d.reason, place, draft, from: outsideFrom, ...(mission ? { terms: termsLines(mission.terms) } : {}) });
+      const v = await secondCheck(rt, { stepId: st.id, tool: t, args, preview: preview || t.title.en, why: d.reason, place, draft, from: outsideFrom, ...(limits.length ? { offLimits: limits } : {}), ...(mission ? { terms: termsLines(mission.terms) } : {}) });
       if (v.decision === 'deny') {
         editStep(rt, st.id, { status: 'denied', detail: `Refused by the second check${v.reason ? `: ${v.reason}` : ''}`, result: { summary: null, data: { review: v.id } } });
         return { content: refusedText(v.reason), isError: true };
@@ -644,20 +753,41 @@ export async function runTool(rt: Runtime, call: ToolCall, callId: string | null
       if (v.decision === 'allow') {
         editStep(rt, st.id, { status: 'running', detail: v.overruled ? 'Allowed by you after the second check refused it' : `Allowed by the second check${v.reason ? `: ${v.reason}` : ''}` });
         ctx.reviewed = true;
+        basis = { review: v.id };
         ask = false;
         if (mission && outKind === 'send') countSent(mission);
       } else reason = `The second check leaves this to you${v.reason ? `: ${v.reason}` : '.'}`;
     }
     // A mission at "Act and report" does not wait for the person: the step is written down for them and the
     // work goes on (server/agent/missions.ts).
+    // A step only the person may do (paying): no OK lets Sullam do it (round 19).
+    const theirs = t.personDoes?.(args) || null;
     if (ask && mission && checked) {
       const site = typeof args?.site === 'string' ? args.site : place?.kind === 'site' ? place.value : null;
       parkFor(mission, { what: preview || t.title.en, why: reason, site, jobId: rt.job.id });
       editStep(rt, st.id, { status: 'denied', detail: `Left for you: ${reason}` });
       return { content: parkedText(reason), isError: true };
     }
+    if (theirs && ask && !t.takeOver?.can(rt.job.id)) {
+      // No window to hand it over in: the step is refused, with where the person can do it themselves.
+      const where = typeof args?.site === 'string' && args.site ? args.site : place?.kind === 'site' ? place.value : 'the website';
+      editStep(rt, st.id, { status: 'denied', detail: `Left for you: ${theirs}` });
+      return { content: `Not done: ${theirs} Sullam cannot show its window here. Tell the person to open ${where} and do this step themselves; carry on with the rest.`, isError: true };
+    }
+    if (theirs && !ask) {
+      // Nothing above may answer for it (an earlier yes, a standing permission): it is the person's.
+      editStep(rt, st.id, { status: 'denied', detail: `Left for you: ${theirs}` });
+      return { content: `Not done: ${theirs} Ask them to do it themselves.`, isError: true };
+    }
     if (ask) {
-      const res = await requestApproval(rt, st.id, t, args, preview || t.title.en, reason, approverFor(rt, t), draft, own && own.en === reason ? own.ar : voided && voided.en === reason ? voided.ar : null);
+      const undo = (() => {
+        try {
+          return t.undo?.(args) ?? (reachesOutside(t) ? 'no' : null);
+        } catch {
+          return null;
+        }
+      })();
+      const res = await requestApproval(rt, st.id, t, args, preview || t.title.en, theirs ? `${reason} ${theirs}` : reason, approverFor(rt, t), draft, own && own.en === reason ? own.ar : voided && voided.en === reason ? voided.ar : null, { undo, found, offLimits: offHit });
       const by = getUserById(res.by)?.name || res.by;
       if (res.lapsed) {
         editStep(rt, st.id, { status: 'denied', detail: `Nobody answered within ${res.lapsed} hours` });
@@ -666,11 +796,24 @@ export async function runTool(rt: Runtime, call: ToolCall, callId: string | null
       if (res.status === 'taken' && t.takeOver) {
         takenBy = by;
         editStep(rt, st.id, { status: 'running', detail: `${by} is doing this step themselves` });
+      } else if (theirs) {
+        // Approve is refused for such a step; anything else is not done.
+        editStep(rt, st.id, { status: 'denied', detail: `Left for you: ${theirs}` });
+        return { content: `Not done: ${theirs} ${res.status === 'rejected' ? `${by} declined it.` : 'Ask them to do it themselves.'}`, isError: true };
+      } else if (res.status === 'approved' && emergencyOn()) {
+        // The stop went on between the yes and this step: it holds the step like any other.
+        editStep(rt, st.id, { status: 'denied', detail: 'Emergency stop is on. Only reading what Sullam holds is allowed.' });
+        return { content: 'Not done: the emergency stop went on before this step could run. Do not try it again; tell the person what was not done.', isError: true };
       } else if (res.status !== 'approved') {
         editStep(rt, st.id, { status: 'denied', detail: `Rejected by ${by}${res.note ? `: ${res.note}` : ''}` });
         return { content: `${by} rejected this action${res.note ? ` with the note: "${res.note}"` : ''}. Do not try it again; tell the person what was not done.`, isError: true };
+      } else if (!stillFor(undefined, rt.user)) {
+        // The person this work is for left, or had their roles or clearance changed, while the step waited: it is
+        // not done with the rights they had when the work began.
+        editStep(rt, st.id, { status: 'denied', detail: 'Not done: the access of the person this work is for changed while it waited.' });
+        return { content: 'Not done: the access of the person this work is for changed while this step waited for approval. Do not try it again; tell them to start the work again if it is still needed.', isError: true };
       }
-      if (res.applySimilar && !t.asks) {
+      if (res.applySimilar && similarCovers(t)) {
         rt.autoApprove.add(t.name);
         // Tied to what the work has read by now; a later reading from outside ends it.
         similarAt.set(rt, (similarAt.get(rt) || new Map()).set(t.name, outsideStamp(rt.job.id)));
@@ -680,8 +823,26 @@ export async function runTool(rt: Runtime, call: ToolCall, callId: string | null
       editStep(rt, st.id, { status: 'running', detail: changed.length ? `Approved by ${by} · edited ${changedWords(changed)}` : `Approved by ${by}` });
       ctx.personApproved = res.status === 'approved';
       ctx.approvedBy = res.status === 'approved' ? res.by : null;
+      basis = { approvalId: res.approvalId };
+      shownAt = res.shownAt;
     }
     if (draft) ctx.approved = { draft: withEdits(draft, edits), edited: Object.keys(edits).length > 0 };
+    // Looked at again before it runs (round 19): a card shown more than ten minutes ago may describe what has
+    // changed since (a newer message in the thread a reply answers). Then the step is not done, and the person
+    // is told why.
+    if (ctx.personApproved && t.recheck && shownAt && Date.now() - Date.parse(shownAt) > RECHECK_AFTER_MS) {
+      let moved: string | null = null;
+      try {
+        moved = await t.recheck(args, ctx, shownAt);
+      } catch {
+        moved = null;
+      }
+      if (moved) {
+        editStep(rt, st.id, { status: 'denied', detail: `Not done: the situation changed. ${moved}` });
+        ledger({ actor: rt.job.user_id, actorType: 'agent', action: 'tool.rechecked', subject: t.name, deskId: rt.job.desk_id, jobId: rt.job.id, summary: `Not done, the situation changed since the OK: ${preview || t.title.en} (${moved})`, data: { tool: t.name, ...basis } });
+        return { content: `Not done: the situation changed since the person approved this. ${moved} Do not do it now; tell the person what changed and offer to prepare it again.`, isError: true };
+      }
+    }
   }
 
   let res: ToolResult;
@@ -715,7 +876,7 @@ export async function runTool(rt: Runtime, call: ToolCall, callId: string | null
       deskId: rt.job.desk_id,
       jobId: rt.job.id,
       summary: `Sullam for ${rt.user.name}: ${preview || t.title.en}${res.summary ? ` (${res.summary})` : ''}`,
-      data: { tool: t.name, risk: t.risk, args, ...(Object.keys(edits).length ? { editedByPerson: Object.keys(edits) } : {}), ...(ctx.reviewed ? { secondCheck: true } : {}) },
+      data: { tool: t.name, risk: t.risk, args, ...basis, ...(Object.keys(edits).length ? { editedByPerson: Object.keys(edits) } : {}), ...(ctx.reviewed ? { secondCheck: true } : {}) },
     });
   }
   // Text from outside (the web, a connector, the person's apps) is remembered for this conversation.
@@ -727,5 +888,8 @@ export async function runTool(rt: Runtime, call: ToolCall, callId: string | null
   return { ...res, cites };
 }
 
+
+/** How old a card may be before an approved step is looked at again (ToolDef.recheck). */
+export const RECHECK_AFTER_MS = 10 * 60_000;
 
 export const lapsedText = (h: number) => `Nobody answered within ${h} hours, so this was not done. Do not try it again; say in your report what was left undone.`;

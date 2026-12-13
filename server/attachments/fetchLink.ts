@@ -138,7 +138,11 @@ async function readCapped(stream: Readable, encoding: string | undefined) {
   return Buffer.concat(parts);
 }
 
-export async function fetchLink(raw: string, outer?: AbortSignal): Promise<Fetched> {
+/**
+ * hop: asked before each redirect is followed, with where it leads and where it came from; it throws to
+ * refuse (read_page after outside text, server/web/tools.ts).
+ */
+export async function fetchLink(raw: string, outer?: AbortSignal, o: { hop?: (next: URL, from: URL) => void } = {}): Promise<Fetched> {
   let u = checkLink(raw);
   const ac = new AbortController();
   const timer = setTimeout(() => ac.abort(), TIMEOUT_MS);
@@ -159,7 +163,9 @@ export async function fetchLink(raw: string, outer?: AbortSignal): Promise<Fetch
       if (res.status >= 300 && res.status < 400 && res.headers.location) {
         res.body.resume();
         if (hop === MAX_REDIRECTS) throw new LinkError('The link redirects too many times.', 508);
-        u = checkLink(new URL(res.headers.location, u).href);
+        const next = checkLink(new URL(res.headers.location, u).href);
+        o.hop?.(next, u);
+        u = next;
         continue;
       }
       if (res.status === 401 || res.status === 403) {

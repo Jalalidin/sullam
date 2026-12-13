@@ -10,7 +10,7 @@
 import { bootKit } from './kit.mts';
 
 const k = await bootKit();
-const { registerTool, getTool, listTools } = await import('../server/agent/tools.ts');
+const { registerTool, unregisterTools, getTool, listTools } = await import('../server/agent/tools.ts');
 const { startJob } = await import('../server/agent/api.ts');
 const { outsideSources, markOutside } = await import('../server/agent/outside.ts');
 const { alwaysAllowed, alwaysKey, isAlwaysAllowed, setAlwaysAllowed, adoptGrants, grantTool } = await import('../server/agent/always.ts');
@@ -134,13 +134,17 @@ const nameA = localToolName(getServer(a.id)!, 'update_contact');
 k.check('a connector’s tool carries its server’s identity for "Always allow"', getTool(nameA)?.grant === grantFor(a, 'update_contact') && alwaysKey(nameA) === `mcp:${a.id}:update_contact`, { name: nameA, grant: getTool(nameA)?.grant });
 setAlwaysAllowed(ME, alwaysKey(nameA), true);
 k.check('…and is allowed under it', isAlwaysAllowed(ME, nameA) && grantTool(`mcp:${a.id}:update_contact`)?.name === nameA);
-// Another server comes to have that name (the first one removed, a second added under the same name).
+// Another server's tool cannot take that name while the first holds it.
 const taken = getTool(nameA)!;
+k.check('another server’s tool does not take over the name', registerTool({ ...taken, grant: 'mcp:ms_other:update_contact', moduleId: 'mcp:ms_other' }) === false && getTool(nameA)?.grant === taken.grant);
+// Another server comes to have that name (the first one removed, a second added under the same name).
+unregisterTools((t) => t.name === nameA);
 registerTool({ ...taken, grant: 'mcp:ms_other:update_contact', moduleId: 'mcp:ms_other' });
 k.check('another server’s tool with the same name is not covered by it', !isAlwaysAllowed(ME, nameA), { list: alwaysAllowed(ME) });
 setAlwaysAllowed(ME, nameA, true);
 k.check('…nor by a permission kept under the bare name', !isAlwaysAllowed(ME, nameA));
 setAlwaysAllowed(ME, nameA, false);
+unregisterTools((t) => t.name === nameA);
 registerTool(taken);
 // Settings shows it under the tool's name, and "Ask every time" on that name takes it away.
 const shownList = (await k.as(ME, 'GET', '/api/always')).tools as any[];

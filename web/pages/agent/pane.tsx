@@ -29,14 +29,14 @@ interface PageData {
   agentCap?: { min: number; max: number };
   makeAgents?: 'ask' | 'free';
   goals: Goal[];
-  reach: { telegram: Telegram | null; blocked?: string | null };
+  reach: { telegram: Telegram | null; blocked?: string | null; why?: 'off' | 'closed' | null };
   templates: Template[];
 }
 interface Entry {
   id: string;
   kind: 'did' | 'promise' | 'open' | 'note';
   text: string;
-  status: 'open' | 'closed';
+  status: 'open' | 'closed' | 'pending';
   due_at: string | null;
   thread_id: string | null;
   created_at: string;
@@ -136,7 +136,7 @@ export function AgentPane({ a, threadId, part, onClose }: { a: AgentBrief; threa
                 <LongWorkCard agents={d.agents} />
               </div>
               <div className={cx('agp-part', part === 'phone' && 'asked')}>
-                <PhoneCard telegram={d.reach.telegram} blocked={d.reach.blocked} onChange={reload} />
+                <PhoneCard telegram={d.reach.telegram} blocked={d.reach.blocked} why={d.reach.why} onChange={reload} />
               </div>
               <div className={cx('agp-part', part === 'agents' && 'asked')}>
                 <Rules d={d} onChange={reload} />
@@ -199,6 +199,10 @@ function Level() {
           {t('What always stays your decision', 'ما يبقى قرارك دائمًا')}
         </Link>
       )}
+      {/* The decision log (round 19): what was told, what was kept back, and why. */}
+      <Link to="/settings/reach" className="tiny agp-more">
+        {t('What Sullam told you, and what it kept', 'ما أبلغك به سُلّم، وما احتفظ به')}
+      </Link>
     </section>
   );
 }
@@ -236,19 +240,43 @@ function Journal({ a }: { a: AgentBrief }) {
   });
   const entries = j.data?.entries || [];
   const open = entries.filter((e) => e.status === 'open');
+  const waiting = entries.filter((e) => e.status === 'pending');
   const did = entries.filter((e) => e.kind === 'did').slice(0, 4);
-  const close = async (id: string) => {
+  const act = async (id: string, what: 'close' | 'keep' | 'drop') => {
     try {
-      await api(`resident/journal/${id}/close`, { body: {} });
+      await api(`resident/journal/${id}/${what}`, { body: {} });
       j.reload(true);
     } catch (e) {
       toastError(e);
     }
   };
+  const close = (id: string) => act(id, 'close');
   return (
     <section className="agp-sec">
       <h3>{t('What it remembers', 'ما يتذكره')}</h3>
       {!entries.length && <p className="tiny muted">{t('Nothing yet. After each piece of work it notes what it did, and keeps what it promised until it is done.', 'لا شيء بعد. بعد كل عمل يدوّن ما أنجزه، ويحتفظ بما وعد به حتى يُنجز.')}</p>}
+      {waiting.length > 0 && (
+        <p className="tiny muted">
+          {t(
+            'Written while it was reading something from outside, so it does not use these until you keep them.',
+            'كُتبت بينما كان يقرأ شيئًا من الخارج، لذا لا يستخدمها حتى تحتفظ بها.',
+          )}
+        </p>
+      )}
+      {waiting.map((e) => (
+        <div key={e.id} className="agp-entry">
+          <span className="tiny agp-entry-kind">{t(...KIND[e.kind])}</span>
+          <span className="small grow" dir="auto">
+            {e.text}
+          </span>
+          <button className="btn sm ghost" onClick={() => void act(e.id, 'keep')}>
+            {t('Keep', 'احتفظ')}
+          </button>
+          <button className="btn sm ghost" onClick={() => void act(e.id, 'drop')}>
+            {t('Drop', 'احذف')}
+          </button>
+        </div>
+      ))}
       {open.map((e) => (
         <div key={e.id} className="agp-entry">
           <span className="tiny agp-entry-kind">{t(...KIND[e.kind])}</span>

@@ -70,6 +70,11 @@ export interface ToolResult {
    * list is worked out again before the next model turn.
    */
   retool?: boolean;
+  /**
+   * An error whose text is the outside source's own words (a server's error message, a system's error
+   * answer): it counts as outside text like a result does, so the conversation is marked (outside.ts).
+   */
+  fromSource?: boolean;
 }
 
 /** A place a tool call touches: what it touches (`value`) and what "Always allow" there would cover (`scope`). */
@@ -85,6 +90,12 @@ export interface Place {
 export type Reason = string | { en: string; ar: string };
 
 export interface ToolDef {
+  /**
+   * A step that is the person's to look at every time it applies, whatever they allowed always: no standing
+   * permission, "similar actions" or second check covers it (a change to a file other programs run by
+   * themselves, server/folders/tools.ts). Returns the reason the card shows, or null.
+   */
+  holds?: (args: any, ctx: ToolContext) => { en: string; ar: string } | null;
   name: string; // snake_case, unique, e.g. search_knowledge or crm_account_create
   title: { en: string; ar?: string }; // plain words for the step log
   description: string; // for the model
@@ -134,6 +145,14 @@ export interface ToolDef {
    * leaves Sullam (a simulated system).
    */
   sends?: (args: any) => { values: string[]; to: { en: string; ar: string }; tools: string } | null;
+  /**
+   * The most sensitive class the party this call reaches may receive (an outside MCP server, a live
+   * connected system, a mail account Sullam writes to), and its name. Work more sensitive than that is
+   * refused before anything is sent; work above Internal and within it asks every time, whatever was
+   * allowed before (server/agent/toolrun.ts). `change` says how that can change, when an administrator
+   * cannot. Null when nothing leaves Sullam.
+   */
+  ceiling?: (args: any, user: { id: string }) => { max: DataClass; to: { en: string; ar: string }; change?: string } | null;
   moduleId?: string;
   /**
    * Whether this workspace has what the tool works on. A tool that answers false is left out of every
@@ -194,13 +213,45 @@ export interface ToolDef {
    * person and returns what the tool would have returned.
    */
   takeOver?: { can(jobId: string): boolean; run(args: any, ctx: ToolContext): Promise<ToolResult> };
+  /**
+   * A step only the person may do, even with their OK (round 19: paying). When it gives a reason, the card
+   * offers "I'll do it myself" or Decline, never Approve; an approval is refused; with no window to hand it
+   * over, the step is refused with the address; in a mission it is set aside for the person.
+   */
+  personDoes?: (args: any) => string | null;
+  /**
+   * Whether this step can be put back once done (round 19), said on the approval card: yes (the person can
+   * put it back, as with a file change), partly, or no. Left out, a step that reaches outside is "no" and
+   * anything else says nothing.
+   */
+  undo?: (args: any) => 'yes' | 'partly' | 'no' | null;
+  /**
+   * Looked at again just before an approved step runs, when the card was shown more than ten minutes earlier
+   * (round 19): a reason means the situation changed since (a newer message in the thread a reply answers),
+   * so the step is not done and the person is told why. `since` is when the card was shown.
+   */
+  recheck?: (args: any, ctx: ToolContext, since: string) => Promise<string | null>;
   handler: (args: any, ctx: ToolContext) => Promise<ToolResult>;
 }
 
 const tools = new Map<string, ToolDef>();
 
-export function registerTool(def: ToolDef) {
+/** Who a tool belongs to: Sullam itself, a module, or one tool of one connection. */
+const ownerOf = (t: ToolDef) => `${t.source}|${t.moduleId ?? ''}|${t.grant ?? ''}`;
+
+/**
+ * Adds a tool, or replaces its own earlier definition. A name another owner's tool already has is not
+ * taken over: that would hand calls (and anything allowed for the name) to a different server or module.
+ * Returns false then, and the caller says so.
+ */
+export function registerTool(def: ToolDef): boolean {
+  const had = tools.get(def.name);
+  if (had && ownerOf(had) !== ownerOf(def)) {
+    console.warn(`[tools] ${def.name} already belongs to ${had.moduleId || had.source}; ${def.moduleId || def.source} did not take it over.`);
+    return false;
+  }
   tools.set(def.name, def);
+  return true;
 }
 export function unregisterTools(predicate: (t: ToolDef) => boolean) {
   for (const [k, t] of tools) if (predicate(t)) tools.delete(k);

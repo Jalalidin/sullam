@@ -97,7 +97,10 @@ rules draft it on this server.
 Steps include checks, field changes, notes, letters, waits, reminders, agent work, webhooks and
 **sign-offs**: one approver, everyone, or one after another, with a deadline and an escalation
 contact. Any step can run "only when" a condition holds (for example, over AED 5,000). Running
-cases stay on the version they started with.
+cases stay on the version they started with. A sign-off covers the figures its approver saw: the
+fields on the card and those its condition reads (the record's amounts when the card shows none).
+If one of them is changed afterwards by anyone but the workflow itself, the earlier sign-offs are
+void, the record and the Ledger say what changed and who changed it, and the sign-off starts again.
 
 ## Assistants (always on)
 
@@ -110,7 +113,9 @@ anything.
   person hands it work there, and what it does on its own (a goal, a watch, the phone, a hand-over)
   shows there live, then as its report. A check that found nothing leaves no trace. The assistant's
   name at the top opens its details beside the conversation: how it acts, its goals, its browser
-  while it works, its journal and its files. Sullam's own details also hold reminders, long work,
+  while it works, its journal and its files. A journal line written after its work read outside
+  text waits there for the person's Keep or Drop, and no run reads it until it is kept. Sullam's
+  own details also hold reminders, long work,
   the phone and the rules for adding assistants. The "+" beside "Assistants" adds a helper with a
   name, its one job and a picture; its conversation opens with a one-line greeting.
 - **Chat and Work (desktop app only).** Two tabs under Sullam's name at the top of the sidebar.
@@ -125,17 +130,49 @@ anything.
 - **Goals.** A standing instruction with a schedule (by hand, every few hours, daily, weekdays,
   weekly) or a watch: a shared folder, or a read-only connector tool such as an inbox or a
   calendar. A watch starts work only when something is new, and the work gets only the new items.
-  Starters: a morning brief, new mail, new files in a folder.
+  Starters: a morning brief, new mail, new files in a folder. What a watch finds is kept and counted
+  (the same item seen forty times is one item), so nothing is lost while Sullam is paused, busy or
+  restarting.
+- **Sorting what a watch finds (round 19).** On a goal with "Sort what it finds first" (on for new
+  watch goals), each new item is sorted before work starts: **Can't wait** starts at once and reaches
+  out, **Today** gets a draft ready and reports as usual, **Can wait** is one line in the morning
+  brief, **Set aside** is counted. Code holds the floors: only one of the person's own "tell me more"
+  rules, or a time Sullam can read from the item's own fields within three hours, makes something
+  Can't wait; words such as "URGENT" are only content. A time within twelve hours is at least Today,
+  whatever a "tell me less" rule says. If the sorting answer cannot be read, everything stays Today.
+  The rules are the person's own words, on Settings → Reaching you or said in a chat
+  (`set_attention_rule`); one offered by work that read outside text waits for Apply. People who had
+  watches before round 19 start with sorting only noting what it would do.
+- **The morning brief and one follow-up.** The brief (07:30 unless changed) says how many things need
+  the person today, each with its reason and "A draft waits for your OK", then what can wait, "Checked
+  and quiet: …", "Set aside: N", what could not be read, and yesterday's own work. Something already
+  told during the night reads "Told you at 01:05". A quiet day stays in Updates. An item for today
+  still unopened four waking hours after the brief reaches out once more.
+- **Learning in the open.** Things told carry Useful / Not useful (the bell and Telegram); opening one
+  counts as opened, and a day unread as ignored. Five alike from one sender offer a rule that changes
+  nothing until the person taps Apply. A weekly review in Updates (Friday 16:00 unless changed) says
+  what was told and how useful, what was set aside, what was asked and how it ended, and the rules on
+  offer. Settings → Reaching you shows the history with its reasons, and an assistant answers "why
+  didn't you tell me about …?" from it (`attention_log`).
 - **Router, workers, watchdog.** Every start (schedule, watch, phone, "Run now", a task handed
   over from the box) becomes a ticket with a frozen brief. At most two run at once per person, each
   in its own background task. Every minute the watchdog stops work that runs over its time, makes no
   progress for 12 minutes or repeats the same step, and starts work cut off by a restart once more.
 - **Needs you.** An assistant's approvals and questions are cards in its conversation, answered there; a
-  run that did not finish offers Try again and Set aside on its own line.
+  run that did not finish offers Try again and Set aside on its own line. A card says what will
+  happen and whether it can be undone, why now (the person's request, or the goal and what its watch
+  found) and what the work read before it. A step that would send a card number, a bank account, an
+  ID number, a password or a key outside always waits for the person, at any level, and so does a step
+  that touches one of their own "off limits" lines (Settings → Tools and access, changed at the Mac
+  only). A reply approved more than ten minutes earlier is not sent if the sender wrote again since.
 - **Reach on the phone.** The person makes their own Telegram bot, pastes its token and sends the
-  pairing code. Reports arrive there; approvals come with Approve and Decline buttons; a message to
-  the bot is answered and kept in a "Telegram" chat; `/status`, `/pause` and `/resume` work.
-  Sending anything outside still asks, wherever the answer comes from.
+  pairing code. Reports arrive there; approvals come with Approve and Decline buttons and show the
+  message or the input first (anything too long to read there, or hidden by "Hide details", can only
+  be declined there); a message to the bot is answered and kept in a "Telegram" chat; `/status`,
+  `/pause` and `/resume` work. Sending anything outside still asks, wherever the answer comes from.
+- **Quiet hours.** Nothing reaches out in the person's quiet hours except what they asked for in the
+  last 30 minutes and an item their own rule marked "even at night" raised to Can't wait with a
+  checked time. Requests for an OK and questions wait for the morning.
 
 ## Proactive Sullam
 
@@ -146,7 +183,8 @@ rung and reports (`do`).
 
 - **Morning briefing.** Every weekday at 07:30 each person gets "Needs your OK", "Done for you" and
   "For your information", plus a heartbeat line. Only high-severity findings may interrupt between
-  briefings, never during quiet hours (20:00–07:00) and at most three times a day.
+  briefings, never during the person's own quiet hours (Settings → Reaching you, 22:00–07:00 unless
+  they change it) and at most as many times a day as an administrator sets (three to start with).
 - **One-tap answers.** Approve, Always do this, Discuss, Not now and Never for this. Every answer
   goes to the ledger.
 - **Guard.** Every step Sullam takes on its own passes the emergency stop, the master switch, the
@@ -193,9 +231,20 @@ rail). It is small on purpose: one sentence per note, read at the start of every
 - **Shared notes.** In a team installation an administrator keeps notes and a brief that every
   conversation reads ("We close the books on the 25th"). Personal notes are never visible to
   anyone else.
+- **Sensitive details.** A note about health, religion or belief, ethnic origin, political views,
+  sexual life or biometrics is not saved, from a conversation, the Memory page, "About you" or the
+  memory review, unless the person turns that kind on under Sensitive details on the Memory page;
+  such a note then shows a lock with its kind. ID and passport numbers, visa or immigration status
+  and criminal records are never kept.
+- **Nobody present.** A workflow step whose answer reaches other people (on a record, written into
+  one, or sent on by a later step to anyone but its owner) reads only the shared notes, never its
+  owner's own notes, brief or conversations, and saves nothing. A task a person scheduled for
+  themselves reads their memory, but a note it saves waits under To review, and it forgets nothing.
 - **Limits.** Passwords, keys and card numbers are refused. The Ledger records that a note was
-  saved, changed or removed, never what it says. Memory can be paused; paused memory is neither
-  read nor written. With a connected model the review is written by that model and every proposed
+  saved, changed or removed, never what it says. Notes, briefs, an agent's name, instructions and
+  journal, and a desk's rules reach the model as plain text: anything in them that reads as a tag or
+  as a role ("system:") is written so it cannot start or end a part of Sullam's instructions. Memory
+  can be paused; paused memory is neither read nor written. With a connected model the review is written by that model and every proposed
   note must quote the conversation; offline, a built-in reviewer does the same job by comparison.
 
 Memory is separate from **lessons**: a lesson changes how a desk decides and needs testing and two
@@ -273,8 +322,8 @@ and how to grow this into a vector database.
   when you start it (Internal, Confidential or Secret, never above your own clearance) and shown
   beside its name: only models allowed that class hear it, write its notes and answer in it. If
   none is set up, Sullam says so and you can write the notes yourself. The class can be raised from
-  the meeting page, never lowered; the activity record notes starting, raising and a refused model
-  by class, never what was said. When it
+  the meeting page, never lowered; the activity record notes starting, raising, the notes being
+  written and a refused model by class and by where the model runs, never what was said. When it
   ends Sullam writes a summary, decisions and action items with who and when. Everything is
   editable, a line of the transcript included, and the meeting stays a conversation you can keep
   asking in. Only the words are kept, never the sound. Computer sound uses the system's sharing
@@ -329,6 +378,9 @@ and how to grow this into a vector database.
   recordings and text, cited like any source. It saves, changes or moves files there only when you
   approve each change, after showing the text before and after, and keeps the earlier version. Key
   and password folders, system folders and Sullam's own data are never opened.
+  A change to a file that other programs run by themselves (a folder's `.envrc`, an editor's tasks,
+  git and CI hooks, `package.json`, Python's start-up files, login items) always shows a card, even
+  with "Always allow" for file changes.
 - **Files.** Ask for a Word document, an Excel workbook (with formulas), a web page, a drawing, or a
   Markdown, CSV or JSON file and Sullam makes it in the conversation. The file shows under the answer:
   **Open** previews it (a web page or drawing runs in a closed frame), **Save as…** keeps a copy, and
@@ -348,7 +400,7 @@ and how to grow this into a vector database.
   keys), lists its tools with a risk level, asks before any tool that is not marked as only reading,
   and stops it after 10 minutes unused. **Always allow** lasts only while what it was given for holds:
   when an administrator raises a connector's risk, or lowers your roles or clearance, Sullam takes it
-  back and asks again, and a tool that sends outside asks every time.
+  back and asks again, and a tool that sends outside asks every time, so its card does not offer it.
 - **Long conversations and old chats.** A long conversation is summarised as it grows, so early
   facts stay known without resending everything. ⌘K finds a conversation by the words in it, and
   Sullam can search your earlier chats itself and link to them.
@@ -392,8 +444,16 @@ is the first of the two ways in; the second, building a new system on Sullam as 
 
 1. **Connect** (Admin → Connected systems → Connect a system). Give the address of the system's API
    description (OpenAPI 3 or Swagger 2, as a link or pasted text). Sullam lists the operations it
-   found, sorted into "can read" and "can prepare changes" by HTTP method, and the administrator
-   switches on only the ones Sullam may use. The key is stored encrypted on this server and is never
+   found, each with what it is taken to do (reads, changes data, reaches people outside) and why: a
+   GET reads unless its name says it changes something (cancel, delete, approve, send, pay…), any
+   other method changes. The administrator can change that for each operation, now or later on the
+   connection, and each change is written to the Ledger with the old and new value. A description
+   may mark an operation with `x-sullam-risk: read | write | external`. It may always make an
+   operation stricter; a description the administrator pasted may also make it looser, but one
+   fetched from a link only suggests that, and the operation counts as a change until the
+   administrator accepts it. "May only read" keeps every operation that changes off, and Sullam
+   gets no tool for it until it is lifted. The administrator switches on only the operations Sullam
+   may use. The key is stored encrypted on this server and is never
    shown to a model. It is only ever sent to the address it was typed for (scheme, host and port).
    Connecting a description with the same name again replaces the connection only after the
    administrator confirms it, with the address it has now shown beside the new one; if the address
@@ -456,6 +516,23 @@ whole path (connect, ask, act with approval, schedule, embed, disconnect) agains
 - **MCP server and client.** Sullam can call tools on outside MCP servers and, in the desktop app
   (or with `SULLAM_MCP_LOCAL=1` or `mcp.local: true`), on connectors that run on the same computer. It also exposes its
   own tools to other agents (Bearer token).
+  - Each connector, and each live connected system, is **cleared for** a data class: Internal unless an
+    administrator chooses Public or Confidential (Settings → Integrations, Settings → Connected
+    systems). Secret material never leaves through an integration. In work above that class its tools,
+    its document reader and the system's operations are refused before anything is sent, and the
+    Ledger keeps the refusal. In Confidential work with a connector cleared for Confidential, Sullam
+    asks every time, names the class on the card, and offers no "Always allow". A live call for a
+    record above what the system is cleared for is held, whoever or whatever asks for it, and a
+    workflow's web call holds any record above Internal by the same rule. A draft Sullam writes into
+    a mail account signed in inside Sullam carries Internal material at most; Mail on the Mac is the
+    person's own app.
+  - What a connector says about its tools is kept as it was when the connector was first connected:
+    each tool's name, description, input and marks. When the connector later lists a tool that is
+    new, or no longer as it was, Sullam does not offer that tool until an administrator approves it
+    under Settings → Integrations. The page shows what changed and flags words that read as
+    instructions to the agent. Approving a changed tool takes back the "Always allow" people gave the
+    old one. A declined tool stays off until the connector changes it again, and the Ledger keeps
+    each step.
 - **A2A server.** Sullam publishes an agent card so other agent systems can hand it work. That work
   runs as a job for the token's owner, and is never passed on to another outside agent. It belongs to
   the token that sent it: a `contextId` is accepted only for a conversation that token started (any
@@ -472,7 +549,10 @@ same permission, data-class and approval checks.
 ## Security model
 
 - Roles and clearances decide what each person sees. The agent never sees more than the person it
-  works for.
+  works for. When an administrator lowers someone's clearance, their own conversations, meetings,
+  work and made files above it close to them too: listed by class alone ("A Secret conversation"),
+  not found by search, not opened, continued or copied. An administrator cleared to it can still
+  read it.
 - Each piece of work has a data class, and only models approved for it are used. Sullam raises it
   by itself when it sees personal data: an Emirates ID, Saudi ID or iqama, passport, IBAN or card
   number (each only with its check digit right), a list of many people's contacts in what you send,
@@ -481,11 +561,19 @@ same permission, data-class and approval checks.
   the work stops and says why, and nothing is sent. A pack can tune this (`docs/PACK_FORMAT.md`, What
   raises the data class).
 - Risky actions, such as sending, paying or deleting, always stop for an approval card. The
-  approver sees a preview and the evidence first.
-- API keys and client secrets are encrypted at rest. The browser only ever sees the last four
-  characters.
+  approver sees a preview and the evidence first. Only the person the card is assigned to (or
+  someone in the role or desk it names) can answer it, and only the person whose work it is
+  answers its questions. An administrator sees that a card waits and for whom, not what it would
+  do, and can stop the work.
+- API keys, client secrets and custom header values are encrypted at rest. The browser only
+  ever sees the last four characters of a key, and only the names of headers.
 - The ledger is hash-chained, and auditors can verify it.
-- **Admin → Emergency stop** stops every agent from changing anything, at once. **Admin → Reset
+- **Admin → Emergency stop** stops every agent from changing anything, at once. While it is on,
+  Sullam reads only what it holds and what is on this computer (the Library, records, memory, earlier
+  chats, shared folders, the person's own apps on this Mac); the web, Sullam's browser, connected apps,
+  live systems and outside agents are not reached. A card that was
+  already waiting cannot be approved while the stop is on (it can still be declined); once the stop
+  is released it can be approved as before. **Admin → Reset
   demo** restores the original pack before a new demo.
 - Every page carries a strict content policy, and every answer says no sniffing, no framing and no
   referrer outside. Cookies are `Secure` when the public address is https, and expired sessions

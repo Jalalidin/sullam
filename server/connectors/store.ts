@@ -1,5 +1,6 @@
 // Connected-system definitions (seeded from the pack) and a log of every call made to them.
-import { registerMigration, all, get, run, now, uid, J, P } from '../db.ts';
+import { registerMigration, all, get, run, now, uid, J, P, getSetting, setSetting } from '../db.ts';
+import { DATA_CLASSES, type DataClass } from '../config.ts';
 import { normalizeConnector, type ConnectorDef } from './types.ts';
 
 registerMigration(
@@ -25,7 +26,7 @@ export function listConnectors(): ConnectorDef[] {
     cache = new Map();
     for (const r of all<any>('SELECT id, def_json FROM connector_defs ORDER BY id'))
       try {
-        cache.set(r.id, normalizeConnector(P(r.def_json)));
+        cache.set(r.id, withCeiling(normalizeConnector(P(r.def_json))));
       } catch (e) {
         console.warn('[connectors] unusable definition', r.id, (e as Error).message);
       }
@@ -33,6 +34,18 @@ export function listConnectors(): ConnectorDef[] {
   return [...cache.values()];
 }
 export const getConnector = (id: string) => listConnectors().find((c) => c.id === id);
+
+// What an administrator set as the most sensitive class each system may receive. Kept apart from the
+// definition, so it holds for a pack's systems too and stays when the pack is loaded again.
+const CEILINGS = 'connector_ceilings';
+function withCeiling(def: ConnectorDef): ConnectorDef {
+  const set = getSetting<Record<string, DataClass>>(CEILINGS, {})?.[def.id];
+  return set && DATA_CLASSES.includes(set) ? { ...def, maxClass: set } : def;
+}
+export function setConnectorCeiling(id: string, maxClass: DataClass) {
+  setSetting(CEILINGS, { ...(getSetting<Record<string, DataClass>>(CEILINGS, {}) || {}), [id]: maxClass });
+  cache = null;
+}
 /** The definition as it was saved (a pack's file, or what an administrator connected). */
 export const rawConnector = (id: string): any | null => P(get<any>('SELECT def_json FROM connector_defs WHERE id = ?', id)?.def_json) || null;
 export function deleteConnector(id: string) {

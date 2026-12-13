@@ -5,6 +5,7 @@ import { registerMigration, all, get, run, now, uid, J, P, getSetting, setSettin
 import { seal, unseal, classRank, type DataClass } from '../config.ts';
 import type { Alias, Connection, ProviderAdapter, ProviderKind, Residency } from './types.ts';
 import { scrubUserinfo } from './http.ts';
+import { openHeaders, sealHeaders, sealStoredHeaders } from '../sealed-headers.ts';
 
 registerMigration(
   '010_models',
@@ -31,6 +32,8 @@ CREATE INDEX connections_owner ON connections(owner);
 CREATE INDEX aliases_owner ON aliases(owner);
 `,
 );
+// Header values carry keys: kept sealed like the API key (#131).
+registerMigration('seal_headers_connections', () => sealStoredHeaders('connections'));
 
 /** Personal connections may never receive more than this. */
 export const PERSONAL_CEILING: DataClass = 'internal';
@@ -62,7 +65,7 @@ function toConnection(r: any, withKey = true): Connection & { status?: any; hasK
     baseUrl: r.base_url ? scrubUserinfo(r.base_url) : r.base_url,
     apiKey: withKey ? unseal(r.api_key_sealed) : null,
     hasKey: !!r.api_key_sealed,
-    headers: P(r.headers_json, null),
+    headers: openHeaders(r.headers_json, null),
     residency: r.residency,
     maxClass: r.max_class,
     enabled: !!r.enabled,
@@ -104,7 +107,7 @@ export function saveConnection(c: Partial<Connection> & { kind: ProviderKind; na
       c.name,
       c.baseUrl ? scrubUserinfo(c.baseUrl) : null,
       sealed,
-      J(c.headers ?? null),
+      sealHeaders(c.headers ?? null),
       c.residency || existing.residency,
       maxClass,
       c.enabled === false ? 0 : 1,
@@ -120,7 +123,7 @@ export function saveConnection(c: Partial<Connection> & { kind: ProviderKind; na
       c.name,
       c.baseUrl ? scrubUserinfo(c.baseUrl) : null,
       sealed,
-      J(c.headers ?? null),
+      sealHeaders(c.headers ?? null),
       c.residency || 'global-cloud',
       maxClass,
       c.enabled === false ? 0 : 1,

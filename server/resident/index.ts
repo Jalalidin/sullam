@@ -24,12 +24,12 @@ import { startReminding, stopReminding } from './remind.ts';
 import { startLongWork, stopLongWork } from './long.ts';
 import { startUpkeep, stopUpkeep } from './upkeep.ts';
 import { setReachRule } from '../notify.ts';
-import { awakeDeadline, decide, startReach, stopReach } from './reach.ts';
+import { awakeDeadline, judge, startReach, stopReach } from './reach.ts';
 import { setLapseClock, startLapses, stopLapses } from '../agent/harness.ts';
 import { getPrefs } from './prefs.ts';
 
-// Every notification asks the one rule whether it reaches out now, later, or stays in the bell.
-setReachRule(decide);
+// Every notification asks the one rule whether it reaches out now, later, or stays in the bell, and why.
+setReachRule(judge);
 // A request from work nobody watches waits the person's chosen hours, outside quiet hours.
 setLapseClock({
   hours: (userId) => getPrefs(userId).lapseHours,

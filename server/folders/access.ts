@@ -113,6 +113,21 @@ const guardedText = (g: NonNullable<ReturnType<typeof unguarded>>) =>
     ? `macOS does not let Sullam into ${g.en}. The person can allow it in System Settings → Privacy & Security → Files and Folders → Sullam, or share a folder there with + → Add a folder.`
     : `Sullam has not been let into ${g.en} yet: macOS asks the first time. The person presses Check folders in Settings → Tools and access at the Mac, or shares a folder there with + → Add a folder.`;
 
+/**
+ * Files that other programs run by themselves, without the person choosing to run them: a shell's start-up
+ * files, a folder's environment (direnv), an editor's tasks and settings, git and CI hooks, a package's install
+ * scripts, Python's start-up files, and the Mac's login items. A change to one is always the person's to look
+ * at (server/folders/tools.ts, ToolDef.holds).
+ */
+const AUTO_RUN_NAME = /^(\.bashrc|\.bash_profile|\.bash_login|\.bash_logout|\.profile|\.zshrc|\.zshenv|\.zprofile|\.zlogin|\.zlogout|\.envrc|package\.json|\.yarnrc|\.yarnrc\.yml|\.pre-commit-config\.ya?ml|\.gitlab-ci\.yml|sitecustomize\.py|usercustomize\.py|conftest\.py|.+\.pth|.+\.command)$/i;
+const AUTO_RUN_DIRS = [['.vscode'], ['.husky'], ['.github', 'workflows'], ['.circleci'], ['launchagents'], ['launchdaemons'], ['.config', 'fish'], ['.config', 'autostart']];
+export function autoRuns(p: string): boolean {
+  const segs = p.split(/[\\/]+/).filter(Boolean).map((x) => x.toLowerCase());
+  if (AUTO_RUN_NAME.test(segs[segs.length - 1] || '')) return true;
+  const dirs = segs.slice(0, -1);
+  return AUTO_RUN_DIRS.some((d) => dirs.some((_, i) => d.every((x, j) => dirs[i + j] === x)));
+}
+
 /** Why nothing may be changed at this path, or null: inside a .git folder, an app, or Sullam's own code. */
 function unchangeable(abs: string) {
   const segs = abs.split(path.sep);

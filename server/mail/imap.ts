@@ -165,7 +165,13 @@ export function parseImapRef(ref: string, owner: string): { account: MailAccount
   return { account, box, uid };
 }
 
-const nameOf = (a: { name?: string; address?: string } | undefined) => (a ? (a.name ? `${a.name} <${a.address}>` : a.address || '') : '');
+// A display name is the sender's own text: its angle brackets and quotes are taken out, so the address in
+// brackets is always the one the message came from or went to.
+const nameOf = (a: { name?: string; address?: string } | undefined) => {
+  if (!a) return '';
+  const name = String(a.name || '').replace(/[<>"]/g, ' ').replace(/\s+/g, ' ').trim();
+  return name ? `${name} <${a.address}>` : a.address || '';
+};
 function headerOf(a: MailAccount, box: string, m: any): Header {
   const flags: Set<string> = m.flags instanceof Set ? m.flags : new Set(m.flags || []);
   return {
@@ -250,8 +256,10 @@ export function imapRead(ref: string, owner: string): Promise<Message & { messag
       if (!m?.source) throw new Error('That message is no longer there.');
       const mail = extractEml(Buffer.from(m.source));
       const list = (s: string | null) => (s || '').split(/,\s*/).map((x) => x.trim()).filter(Boolean);
+      // Recipients from the parsed envelope where the server gives it (a display name may hold a comma or an address).
+      const people = (e: any[] | undefined, s: string | null) => (Array.isArray(e) && e.length ? e.map(nameOf).filter(Boolean) : list(s));
       const h = headerOf(r.account, r.box, m);
-      return { ...h, to: list(mail.to), cc: list(mail.cc), text: mail.body, attachments: mail.attachments, sensitivity: mail.sensitivity, messageId: m.envelope?.messageId, references: threadOf(Buffer.from(m.source)).join(' ') || m.envelope?.inReplyTo };
+      return { ...h, to: people(m.envelope?.to, mail.to), cc: people(m.envelope?.cc, mail.cc), text: mail.body, attachments: mail.attachments, sensitivity: mail.sensitivity, messageId: m.envelope?.messageId, references: threadOf(Buffer.from(m.source)).join(' ') || m.envelope?.inReplyTo };
     } finally {
       lock.release();
     }

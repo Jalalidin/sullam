@@ -10,6 +10,7 @@ import { blockedText, macFor } from '../mac/access.ts';
 import { change, compose, headers, mailRunning, parseRef, plainText, readMessage, reply, type Change, type Header, type Message } from './apple.ts';
 import { mailMark, sensitiveSettings, subjectMark } from '../sensitive.ts';
 import { imapChange, imapDraft, imapHeaders, imapRead, imapSearch, imapSend, listAccounts, parseImapRef, type MailAccount } from './imap.ts';
+import { mailAddress } from '../agent/addresses.ts';
 
 // Two ways to mail: the Mac's Mail app (refs m_…) and accounts signed in inside Sullam (refs i_…).
 const apple = (userId: string) => macFor(userId, 'mail');
@@ -51,7 +52,8 @@ function addresses(v: unknown): string[] | null {
     .map((x) => x.match(/<([^>]+)>/)?.[1] || x);
   return parts.every((x) => EMAIL.test(x)) ? parts.slice(0, 30) : null;
 }
-const addrOf = (from: string) => (from.match(/<([^>]+)>/)?.[1] || from).trim().toLowerCase();
+// Who a message came from: the address itself, never one written in the display name (addresses.ts).
+const addrOf = mailAddress;
 const line = (h: Header) => `- ${h.unread ? '[unread] ' : ''}${h.flagged ? '[flagged] ' : ''}${h.date ? day(h.date) : '?'} · ${clip(h.from, 60)} · ${clip(h.subject, 120)} · ${h.account} (ref ${h.ref})`;
 /** A watch never starts Mail; a person's request does (Mail starts in the background). */
 const asWatch = (ctx: any) => !ctx.jobId && !ctx.threadId;
@@ -157,6 +159,17 @@ export function registerMailTools() {
       description: 'Prepares a new message, or a reply (reply_to: a ref), for the person to check and send themselves: in an account signed in inside Sullam it goes to that account\'s Drafts (on the iPhone too); otherwise it opens in Mail on the Mac. Nothing is sent.',
       parameters: { type: 'object', properties: { to: { type: 'string', description: 'Addresses, separated by commas.' }, cc: { type: 'string' }, subject: { type: 'string' }, body: { type: 'string' }, reply_to: { type: 'string' }, reply_all: { type: 'boolean' }, account: { type: 'string' } }, required: ['body'] },
       risk: 'draft',
+      // A draft in an account signed in inside Sullam is written to that mail server: like any outside
+      // party, it gets Internal material at most (server/agent/toolrun.ts). Mail on the Mac is the person's own app.
+      ceiling: (a, user) => {
+        let acct: MailAccount | null = null;
+        try {
+          acct = a?.reply_to ? (isImap(a.reply_to) ? parseImapRef(String(a.reply_to), user.id).account : null) : sender(user.id, a?.account ? String(a.account) : undefined);
+        } catch {
+          acct = null;
+        }
+        return acct ? { max: 'internal', to: { en: `the mail account ${acct.address}`, ar: `حساب البريد ${acct.address}` }, change: 'they can write the message themselves' } : null;
+      },
       preview: (a) => (a?.reply_to ? 'Open a reply in Mail for you to send' : `Open a message to ${clip(String(a?.to || ''), 60)} in Mail for you to send`),
       gate,
       run: async (a, ctx) => {
@@ -199,6 +212,24 @@ export function registerMailTools() {
       },
       preview: (a) => `${a?.reply_to ? 'Send a reply' : 'Send an email'} to ${clip(String(a?.to || ''), 80)}`,
       draft: (a) => sendDraft(a),
+      // A reply approved more than ten minutes ago is looked at again first (round 19): if the sender wrote
+      // again since the card was shown, the reply may no longer fit, so it is not sent.
+      recheck: async (a, ctx, since) => {
+        if (!a?.reply_to) return null;
+        const ref = String(a.reply_to);
+        const after = Date.parse(since);
+        if (isImap(ref)) {
+          const r = parseImapRef(ref, ctx.user.id);
+          const orig = await imapRead(ref, ctx.user.id);
+          const from = addrOf(orig.from);
+          const newer = (await imapSearch(r.account, { from, sinceDays: 3 }, 20)).filter((h) => h.ref !== ref && Date.parse(h.date) > after);
+          return newer.length ? `${orig.from} wrote again (“${clip(newer[0].subject, 80)}”) after this reply was shown to the person.` : null;
+        }
+        const orig = await readMessage(ref);
+        const from = addrOf(orig.from);
+        const newer = (await headers({ account: orig.account, box: orig.box, perAccount: 40 })).filter((h) => h.ref !== ref && addrOf(h.from) === from && Date.parse(h.date) > after);
+        return newer.length ? `${orig.from} wrote again (“${clip(newer[0].subject, 80)}”) after this reply was shown to the person.` : null;
+      },
       gate,
       run: async (a, ctx) => {
         // What the person approved, with their edits; never the model's own arguments.
