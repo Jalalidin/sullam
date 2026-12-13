@@ -60,6 +60,11 @@ function builtins(policy: ExposurePolicy): ExposedTool[] {
             ? { desk: { type: 'string', enum: desks.map((d) => d.id), description: 'Optional desk to work at: ' + desks.map((d) => `${d.id} (${d.name.en})`).join(', ') + '.' } }
             : {}),
           wait_seconds: { type: 'integer', minimum: 0, maximum: 50, description: 'How long to wait for the answer (default 20). 0 returns at once with the job id.' },
+          request_id: {
+            type: 'string',
+            maxLength: 200,
+            description: 'Optional id of your choosing for this request. Sending the same request_id again within 24 hours returns the job it started instead of starting another; with other words it is refused.',
+          },
         },
         required: ['prompt'],
       },
@@ -199,11 +204,24 @@ async function callTool(auth: TokenAuth, name: string, args: any, policy: Exposu
     if (emergencyOn()) return textResult('Emergency stop is on in Sullam. No new agent work can start.', true);
     const wait = Math.min(50, Math.max(0, Number.isFinite(Number(args.wait_seconds)) ? Number(args.wait_seconds) : 20));
     try {
-      const r = await handOff({ user, prompt: String(args.prompt ?? ''), title: typeof args.title === 'string' ? args.title : undefined, deskId: args.desk || null, origin: 'mcp', tokenName: auth.token.name, tokenId: auth.token.id, waitMs: wait * 1000 });
+      const r = await handOff({
+        user,
+        prompt: String(args.prompt ?? ''),
+        title: typeof args.title === 'string' ? args.title : undefined,
+        deskId: args.desk || null,
+        origin: 'mcp',
+        tokenName: auth.token.name,
+        tokenId: auth.token.id,
+        waitMs: wait * 1000,
+        requestKey: args.request_id,
+        requestKeyName: 'request_id',
+      });
       const v = ownJob(r.jobId, user, auth.token.id);
-      audit(auth, name, 'allow', `${agentOf(auth)} handed a task to Sullam as ${user.name}.`, { jobId: r.jobId });
-      if (!v) return textResult(`Started job ${r.jobId}. Open in Sullam: ${r.link}`, false, { jobId: r.jobId, threadId: r.threadId, status: r.status, link: r.link });
-      return textResult(jobText(v), v.status === 'failed', jobData(v));
+      if (r.repeat) audit(auth, name, 'allow', `${agentOf(auth)} sent the same request again (request_id ${r.requestKey}); no new work was started.`, { jobId: r.jobId, repeatOf: r.jobId });
+      else audit(auth, name, 'allow', `${agentOf(auth)} handed a task to Sullam as ${user.name}.`, { jobId: r.jobId });
+      const again = r.repeat ? 'This request was already sent with this request_id; this is the job it started. ' : '';
+      if (!v) return textResult(`${again}Started job ${r.jobId}. Open in Sullam: ${r.link}`, false, { jobId: r.jobId, threadId: r.threadId, status: r.status, link: r.link });
+      return textResult(`${again}${jobText(v)}`, v.status === 'failed', jobData(v));
     } catch (e) {
       if (e instanceof HandoffError) return textResult(e.message, true);
       throw e;
