@@ -482,7 +482,7 @@ export async function runTool(rt: Runtime, call: ToolCall, callId: string | null
   // What the party a call reaches is cleared for (ToolDef.ceiling: an outside MCP server, a live connected
   // system). Work more sensitive than that stays in Sullam: refused before anything is sent, and the Ledger
   // says so. Above Internal and within it, the person is asked every time; nothing they allowed before covers it.
-  const ceil = t.ceiling?.() || null;
+  const ceil = t.ceiling?.(args, rt.user) || null;
   const here = ceil ? highestClass([rt.dataClass, rt.job.thread_id ? S.threadClass(rt.job.thread_id) : null]) : 'internal';
   if (ceil && classRank(here) > classRank(ceil.max)) {
     const c = CLASS_NAMES[here];
@@ -493,7 +493,7 @@ export async function runTool(rt: Runtime, call: ToolCall, callId: string | null
     };
     editStep(rt, st.id, { status: 'denied', detail: why.en, result: { summary: why, data: { class: here, ceiling: ceil.max } } });
     ledger({ actor: rt.job.user_id, actorType: 'agent', action: 'tool.class_refused', subject: t.name, jobId: rt.job.id, summary: `Sullam for ${rt.user.name} did not use ${t.title.en}: ${why.en}`, data: { tool: t.name, class: here, ceiling: ceil.max } });
-    return { content: `Not allowed: ${why.en} Do not try it another way. Tell the person: they can start a new chat without that material, or an administrator can clear ${ceil.to.en} for ${c.en} material.`, isError: true };
+    return { content: `Not allowed: ${why.en} Do not try it another way. Tell the person: they can start a new chat without that material, or ${ceil.change || `an administrator can clear ${ceil.to.en} for ${c.en} material`}.`, isError: true };
   }
   const classAsk =
     ceil && classRank(here) > classRank('internal')

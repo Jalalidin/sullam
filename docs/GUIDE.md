@@ -450,7 +450,10 @@ whole path (connect, ask, act with approval, schedule, embed, disconnect) agains
     its document reader and the system's operations are refused before anything is sent, and the
     Ledger keeps the refusal. In Confidential work with a connector cleared for Confidential, Sullam
     asks every time, names the class on the card, and offers no "Always allow". A live call for a
-    record above what the system is cleared for is held, whoever or whatever asks for it.
+    record above what the system is cleared for is held, whoever or whatever asks for it, and a
+    workflow's web call holds any record above Internal by the same rule. A draft Sullam writes into
+    a mail account signed in inside Sullam carries Internal material at most; Mail on the Mac is the
+    person's own app.
 - **A2A server.** Sullam publishes an agent card so other agent systems can hand it work. That work
   runs as a job for the token's owner, and is never passed on to another outside agent. It belongs to
   the token that sent it: a `contextId` is accepted only for a conversation that token started (any

@@ -234,6 +234,31 @@ k.check('another person cannot read it by its reference', !!stranger.isError, st
 
 const d1 = await run('mail_draft', { to: 'sara@example.ae', subject: 'Saturday', body: 'Yes, 4 pm.', account: 'me@gmail.example' });
 k.check('a draft goes to the account’s Drafts, where the iPhone shows it', !d1.isError && appended.some((a) => a.path === 'Drafts' && a.flags.includes('\\Draft') && /Yes, 4 pm\./.test(a.raw)), d1.content);
+
+// A draft in a signed-in account is written to its mail server: Internal material at most, as for any
+// outside party. In Confidential or Secret work it is refused before anything is written; Mail on the Mac,
+// the person's own app, still opens one.
+{
+  const { registerTool } = await import('../server/agent/tools.ts');
+  for (const c of ['confidential', 'secret'] as const)
+    registerTool({ name: `mk_read_${c}`, title: { en: `Read a ${c} file` }, description: 'test', parameters: { type: 'object', properties: {} }, risk: 'read', source: 'core', outside: false, handler: async (_a: any, ctx: any) => (ctx.touchClass(c), { content: 'Project Falcon, 7.7M.' }) } as any);
+  const draftIn = (tag: string, cls: 'internal' | 'confidential' | 'secret', args: any) => {
+    k.script(tag, [...(cls === 'internal' ? [] : [{ name: `mk_read_${cls}`, arguments: {} }]), { name: 'call_tool', arguments: { name: 'mail_draft', arguments: args } }]);
+    return k.chat(ADMIN, `[K:${tag}] Draft it to Sara`, () => ({ decision: 'approve' }));
+  };
+  const before = appended.length;
+  const inGmail = { to: 'sara@example.ae', subject: 'Figures', body: 'Project Falcon, 7.7M.', account: 'me@gmail.example' };
+  const iw = await draftIn('mdint', 'internal', inGmail);
+  k.check('in Internal work, a draft goes to the signed-in account’s Drafts', appended.length === before + 1, iw.steps.map((x: any) => [x.tool, x.status]));
+  for (const cls of ['confidential', 'secret'] as const) {
+    const n = appended.length;
+    const w = await draftIn(`md${cls}`, cls, inGmail);
+    const st = w.steps.find((x: any) => x.tool === 'mail_draft');
+    k.check(`in ${cls} work, a draft in the signed-in account is refused and nothing is written there`, st?.status === 'denied' && /the mail account me@gmail\.example is cleared only for Internal/.test(st?.detail || '') && appended.length === n, { step: st && [st.status, st.detail], appended: appended.length - n });
+  }
+  const mac = await draftIn('mdmac', 'confidential', { to: 'sara@example.ae', subject: 'Figures', body: 'Project Falcon, 7.7M.' });
+  k.check('…while Mail on the Mac still opens one', mac.steps.some((x: any) => x.tool === 'mail_draft' && x.status === 'done'), mac.steps.map((x: any) => [x.tool, x.status]));
+}
 k.script('isend', [{ name: 'call_tool', arguments: { name: 'mail_send', arguments: { to: 'sara@example.ae', body: 'Beach works.', reply_to: IM.imapRef(IM.listAccounts(ADMIN)[0].id, 'INBOX', 8) } } }]);
 await k.chat(ADMIN, '[K:isend] Reply to Sara', () => ({ decision: 'approve', edits: { body: 'Beach works. See you at 4.' } }));
 const sm = smtpSent.at(-1);

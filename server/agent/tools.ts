@@ -128,11 +128,12 @@ export interface ToolDef {
   address?: (args: any) => string | null;
   /**
    * The most sensitive class the party this call reaches may receive (an outside MCP server, a live
-   * connected system), and its name. Work more sensitive than that is refused before anything is sent;
-   * work above Internal and within it asks every time, whatever was allowed before (server/agent/toolrun.ts).
-   * Null when nothing leaves Sullam.
+   * connected system, a mail account Sullam writes to), and its name. Work more sensitive than that is
+   * refused before anything is sent; work above Internal and within it asks every time, whatever was
+   * allowed before (server/agent/toolrun.ts). `change` says how that can change, when an administrator
+   * cannot. Null when nothing leaves Sullam.
    */
-  ceiling?: () => { max: DataClass; to: { en: string; ar: string } } | null;
+  ceiling?: (args: any, user: { id: string }) => { max: DataClass; to: { en: string; ar: string }; change?: string } | null;
   moduleId?: string;
   /**
    * Whether this workspace has what the tool works on. A tool that answers false is left out of every

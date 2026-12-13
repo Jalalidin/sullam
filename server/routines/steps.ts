@@ -5,7 +5,7 @@ import { record as ledger } from '../ledger.ts';
 import { notify, resolveTargets } from '../notify.ts';
 import { getSetting, all } from '../db.ts';
 import { getUserById } from '../auth.ts';
-import { canSee } from '../policy.ts';
+import { canSee, recordHeld } from '../policy.ts';
 import type { User } from '../policy.ts';
 import { classRank } from '../config.ts';
 import { startJob, type StartedJob } from '../agent/api.ts';
@@ -925,7 +925,8 @@ export async function executeStep(s: Step, ctx: StepCtx): Promise<StepOutcome> {
       if (!def || !op) throw new StepError(`“${s.connector} · ${s.operation}” is not a connected system here.`, 'النظام المطلوب غير مرتبط في هذا التثبيت.');
       const name = (l: Lang) => `${L(def.name, l)} · ${L(op.name, l)}`;
       const sim = { en: def.mode === 'simulate' ? ' (simulated)' : '', ar: def.mode === 'simulate' ? ' (محاكاة)' : '' };
-      if (ctx.dry) return would(`Would call ${name('en')}${sim.en}${rec ? ` for ${rec.title}` : ''}`, `ستستدعي ${name('ar')}${sim.ar}${rec ? ` لـ ${rec.title}` : ''}`);
+      const held = def.mode === 'live' && rec ? recordHeld(rec.classification, def.maxClass, def.name) : null;
+      if (ctx.dry) return would(`Would call ${name('en')}${sim.en}${rec ? ` for ${rec.title}` : ''}${held ? ' (it would be held)' : ''}`, `ستستدعي ${name('ar')}${sim.ar}${rec ? ` لـ ${rec.title}` : ''}${held ? ' (وسيُحجز الطلب)' : ''}`, held ? { detail: held } : undefined);
       let res: Awaited<ReturnType<typeof callOperation>>;
       try {
         const vars = { ...ctx.vars, ...(rec?.data || {}), title: rec?.title, record_id: rec?.id, today: localToday() };
@@ -956,10 +957,10 @@ export async function executeStep(s: Step, ctx: StepCtx): Promise<StepOutcome> {
       const allowed = getSetting<boolean>('routines.webhooks.allowEgress', false);
       const host = eg.host || s.url || '';
       const preview = { subject: `${method} ${s.url}`, to: host, body };
-      let why: Bi | null = null;
-      if (rec && classRank(rec.classification) >= classRank('confidential')) why = { en: `${rec.classification[0].toUpperCase() + rec.classification.slice(1)} records never leave through web calls.`, ar: 'لا تُرسل السجلات السرية أو المقيدة عبر استدعاءات الويب.' };
-      else if (!allowed) why = { en: 'Outbound web calls are turned off for workflows on this installation, so the request was only recorded.', ar: 'استدعاءات الويب الصادرة متوقفة للإجراءات في هذا التثبيت، لذا سُجّل الطلب فقط.' };
-      else if (!eg.ok) why = { en: eg.reason, ar: 'العنوان خارج نطاق الشبكة المسموح به لهذا التثبيت.' };
+      // The same rule as a connected system (server/policy.ts): a workflow's web call carries Internal at most.
+      let why: Bi | null = rec ? recordHeld(rec.classification, 'internal', { en: 'web calls', ar: 'استدعاءات الويب' }) : null;
+      if (!why && !allowed) why = { en: 'Outbound web calls are turned off for workflows on this installation, so the request was only recorded.', ar: 'استدعاءات الويب الصادرة متوقفة للإجراءات في هذا التثبيت، لذا سُجّل الطلب فقط.' };
+      else if (!why && !eg.ok) why = { en: eg.reason, ar: 'العنوان خارج نطاق الشبكة المسموح به لهذا التثبيت.' };
       if (ctx.dry) return would(`Would send ${method} to ${host}${why ? ' (it would be held)' : ''}`, `سترسل ${method} إلى ${host}${why ? ' (وسيُحجز الطلب)' : ''}`, { preview, detail: why });
       if (why) {
         log(ctx, 'routine.webhook_held', `held a ${method} to ${host}: ${why.en}`, { url: s.url, method, request: payload });

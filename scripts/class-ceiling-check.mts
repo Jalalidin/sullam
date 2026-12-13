@@ -134,8 +134,10 @@ const arStep = s1.step(NOTE)?.result?.summary;
 check('the refusal is in English and Arabic', /Secret/.test(arStep?.en || '') && /[؀-ۿ]/.test(arStep?.ar || ''), arStep);
 
 // ---- 3. Confidential, at the default: refused -----------------------------------------------------------
-const c1 = await runAt('conf', 'confidential', [{ name: NOTE, arguments: { note: 'Project Falcon.' } }, { name: SEARCH, arguments: { q: 'Falcon' } }]);
+const m00 = mcpSeen.length;
+const c1 = await runAt('conf', 'confidential', [{ name: NOTE, arguments: { note: 'Project Falcon.' } }, { name: READ, arguments: { uri: 'docs://handbook' } }, { name: SEARCH, arguments: { q: 'Falcon' } }]);
 check('in Confidential work, a server cleared for Internal is refused', c1.step(NOTE)?.status === 'denied' && /holds Confidential material/.test(c1.step(NOTE)?.detail || ''), c1.step(NOTE));
+check('…and so is its document reader', c1.step(READ)?.status === 'denied' && mcpSeen.length === m00, { step: c1.step(READ), sent: mcpSeen.slice(m00) });
 check('…and so is a system cleared for Internal', c1.step(SEARCH)?.status === 'denied', c1.step(SEARCH));
 
 // ---- 4. Raised to Confidential: asked every time ----------------------------------------------------------
@@ -175,12 +177,36 @@ const app = get<{ id: string; title: string }>("SELECT id, title FROM records WH
 run("UPDATE records SET classification = 'confidential' WHERE id = ?", app.id);
 const s4 = sysSeen.length;
 const test = await raw(ADMIN, 'POST', `/api/connectors/records_hub/push_application/test`, { record: app.id });
-check('a live call for a Confidential record to a system cleared for Internal is held', test.status === 403 && /^Held: /.test(test.body?.error || '') && /cleared only for Internal/.test(test.body?.error || '') && /[؀-ۿ]/.test(test.body?.error_ar || ''), test.body);
+check('a live call for a Confidential record to a system cleared for Internal is held', test.status === 403 && /^Held: /.test(test.body?.error || '') && /Confidential records never leave through Records Hub\. The most sensitive material allowed there is Internal\./.test(test.body?.error || '') && /[؀-ۿ]/.test(test.body?.error_ar || ''), test.body);
 check('…nothing reached the system, and the Ledger says why', sysSeen.length === s4 && !!get("SELECT 1 AS x FROM ledger WHERE action = 'system.held' AND subject = ?", app.id), sysSeen.slice(s4));
 const viaAgent = await runAt('push', 'internal', [{ name: PUSH, arguments: { record: app.id } }], 'approve');
 check('the same when Sullam is asked to send it', /Held: /.test(JSON.stringify(viaAgent.r.outs || viaAgent.step(PUSH))) && sysSeen.length === s4, viaAgent.step(PUSH));
+
+// ---- 7. A workflow: its web call and its system call hold a record by the same rule -----------------------
+const Rt = await import('../server/routines/store.ts');
+const E = await import('../server/routines/engine.ts');
+const flow = Rt.insertRoutine({ id: `rt_cc_${Date.now()}`, name: { en: 'Send the application on', ar: 'إرسال الطلب' }, desk_id: null, owner: ADMIN, status: 'live', trigger: { type: 'manual' }, check: [], steps: [{ id: 'hook', type: 'webhook', url: `${sysBase}/hook`, method: 'POST' }, { id: 'push', type: 'call_system', connector: 'records_hub', operation: 'push_application' }], faces: [], source: 'user', published_by: ADMIN, published_at: new Date().toISOString() } as any);
+const runFlow = async (mode: 'live' | 'dry') => (await (await E.startRun(Rt.getRoutine(flow.id)!, { trigger: { type: 'manual', by: ADMIN }, recordId: app.id, mode })).done) as any;
+const s5 = sysSeen.length;
+const dry = await runFlow('dry');
+check('a dry run says the system call would be held', /would be held/.test(dry.steps?.[1]?.summary?.en || '') && sysSeen.length === s5, dry.steps?.map((x: any) => x.summary?.en));
+const wf = await runFlow('live');
+const [hook, push] = wf.steps || [];
+const rule = (to: string) => new RegExp(`Confidential records never leave through ${to}\\. The most sensitive material allowed there is Internal\\.`);
+check('in a workflow, the web call and the system call hold a Confidential record by one rule, and the run log says why', hook?.status === 'skipped' && rule('web calls').test(hook?.detail?.en || '') && push?.status === 'failed' && rule('Records Hub').test(push?.summary?.en || '') && /[؀-ۿ]/.test(push?.summary?.ar || ''), { hook: hook && [hook.status, hook.detail?.en], push: push && [push.status, push.summary?.en] });
+check('…and nothing reached the system', sysSeen.length === s5, sysSeen.slice(s5));
+const hubUp = await as(ADMIN, 'PUT', '/api/connectors/records_hub/ceiling', { maxClass: 'confidential' });
+check('an administrator clears the system for Confidential, and the Ledger records it', hubUp.connector?.maxClass === 'confidential' && !!get("SELECT 1 AS x FROM ledger WHERE action = 'system.ceiling_changed' AND subject = 'records_hub'"), hubUp.connector?.maxClass);
+const wf2 = await runFlow('live');
+check('then the system call sends the Confidential record, and the web call still holds it', wf2.steps?.[1]?.status === 'done' && sysSeen.length === s5 + 1 && wf2.steps?.[0]?.status === 'skipped', { steps: wf2.steps?.map((x: any) => [x.status, x.summary?.en]), sent: sysSeen.slice(s5) });
+run("UPDATE records SET classification = 'secret' WHERE id = ?", app.id);
+const wf3 = await runFlow('live');
+check('a Secret record is still held', wf3.steps?.[1]?.status === 'failed' && /Secret records never leave through Records Hub/.test(wf3.steps?.[1]?.summary?.en || '') && sysSeen.length === s5 + 1, wf3.steps?.map((x: any) => [x.status, x.summary?.en]));
+await as(ADMIN, 'PUT', '/api/connectors/records_hub/ceiling', { maxClass: 'internal' });
+
 run("UPDATE records SET classification = 'internal' WHERE id = ?", app.id);
+const s6 = sysSeen.length;
 const ok = await raw(ADMIN, 'POST', `/api/connectors/records_hub/push_application/test`, { record: app.id });
-check('an Internal record goes through', ok.status === 200 && sysSeen.length === s4 + 1, { status: ok.status, sent: sysSeen.slice(s4) });
+check('an Internal record goes through', ok.status === 200 && sysSeen.length === s6 + 1, { status: ok.status, sent: sysSeen.slice(s6) });
 
 k.done('class-ceiling-check');

@@ -6,11 +6,11 @@ import { plainError } from '../errors.ts';
 import { getRecord, listRecords, type RecordRow } from '../records.ts';
 import { getUserById } from '../auth.ts';
 import { record as ledger } from '../ledger.ts';
-import { canSee, CLASS_NAMES, type User } from '../policy.ts';
+import { canSee, recordHeld, type User } from '../policy.ts';
 import { actorBy, canWrite, createRecordAs, entityFor, resolveRecord, updateRecordAs, ValidationError, type Actor } from '../modules/registry.ts';
 import { localToday } from '../modules/compute.ts';
 import crypto from 'node:crypto';
-import { classRank, unseal, type DataClass } from '../config.ts';
+import { unseal } from '../config.ts';
 import { assertEgress, EgressError } from '../integrations/egress.ts';
 import { callsFor, getConnector, insertCall, nextSeq } from './store.ts';
 import type { Bi } from '../modules/manifest.ts';
@@ -212,16 +212,11 @@ export async function callOperation(a: Actor, connectorId: string, opId: string,
   const rec = recordFor(a, op, args.record);
   // A record more sensitive than the system is cleared for stays in Sullam, whoever asks (a person, a
   // workflow, Sullam), as a web call holds a Confidential record. Nothing is sent; the Ledger says why.
-  if (def.mode === 'live' && rec && classRank(rec.classification) > classRank(def.maxClass)) {
-    const c = CLASS_NAMES[rec.classification as DataClass] || CLASS_NAMES.secret;
-    const m = CLASS_NAMES[def.maxClass];
+  const held = def.mode === 'live' && rec ? recordHeld(rec.classification, def.maxClass, def.name) : null;
+  if (held && rec) {
     const { by, byType } = actorBy(a);
-    ledger({ actor: by, actorType: byType, action: 'system.held', subject: rec.id, jobId: a.jobId, summary: `${whoName(a)} asked to call ${def.name.en} · ${op.name.en} for ${rec.title}, which is ${c.en}; ${def.name.en} is cleared only for ${m.en}, so nothing was sent.`, data: { connector: def.id, operation: op.id, class: rec.classification, ceiling: def.maxClass } });
-    throw new ConnectorError(
-      `Held: ${rec.title} is ${c.en}, and ${def.name.en} is cleared only for ${m.en} material or lower. ${c.en} records never go to a system that is not cleared for them; an administrator can change what ${def.name.en} is cleared for.`,
-      403,
-      `محجوز: ${rec.title} مصنّف «${c.ar}»، و${def.name.ar || def.name.en} مسموح له بمواد «${m.ar}» أو أقل فقط. لا تُرسل السجلات «${c.ar}» إلى نظام غير مسموح له بها، ويمكن للمسؤول تغيير ذلك.`,
-    );
+    ledger({ actor: by, actorType: byType, action: 'system.held', subject: rec.id, jobId: a.jobId, summary: `${whoName(a)} asked to call ${def.name.en} · ${op.name.en} for ${rec.title}; nothing was sent. ${held.en}`, data: { connector: def.id, operation: op.id, class: rec.classification, ceiling: def.maxClass } });
+    throw new ConnectorError(`Held: ${rec.title} was not sent. ${held.en} An administrator can change what ${def.name.en} is cleared for.`, 403, `محجوز: لم يُرسل ${rec.title}. ${held.ar} ويمكن للمسؤول تغيير ما هو مسموح لـ${def.name.ar || def.name.en}.`);
   }
   const seq = nextSeq(def.id);
   const email = String((a.user as any).email || '');

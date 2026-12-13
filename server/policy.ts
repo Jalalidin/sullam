@@ -70,6 +70,21 @@ export const CLASS_NAMES: Record<DataClass, { en: string; ar: string }> = {
   secret: { en: 'Secret', ar: 'سري للغاية' },
 };
 
+/**
+ * The one rule for a record leaving Sullam: a record more sensitive than where it would go stays here.
+ * A workflow's web call carries Internal at most; a live connected system carries what an administrator
+ * cleared it for. Returns why it is held (English and Arabic), or null when it may go. A class Sullam does
+ * not know is treated as Secret.
+ */
+export function recordHeld(classification: DataClass | string | null | undefined, max: DataClass, through: { en: string; ar?: string }): { en: string; ar: string } | null {
+  const c: DataClass = classification && classification in CLASS_NAMES ? (classification as DataClass) : classification ? 'secret' : 'internal';
+  if (classRank(c) <= classRank(max)) return null;
+  return {
+    en: `${CLASS_NAMES[c].en} records never leave through ${through.en}. The most sensitive material allowed there is ${CLASS_NAMES[max].en}.`,
+    ar: `لا تغادر السجلات المصنّفة «${CLASS_NAMES[c].ar}» عبر ${through.ar || through.en}. أعلى تصنيف مسموح به هناك هو «${CLASS_NAMES[max].ar}».`,
+  };
+}
+
 export function canSee(user: User, classification: DataClass | string, acl: string[] | null | undefined): boolean {
   if (classRank(classification as DataClass) > classRank(user.clearance)) return false;
   if (!acl || acl.length === 0) return true;
