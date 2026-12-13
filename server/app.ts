@@ -10,7 +10,7 @@ import { examples } from './workspace.ts';
 import { subscribe, topicAllowed, topicView, registerTopicGuard } from './events.ts';
 import { config, APP_VERSION } from './config.ts';
 import { get, getSetting, setSetting, uid } from './db.ts';
-import { listLedger, verifyChain, record } from './ledger.ts';
+import { fullCheck, listLedger, verifyChain, record } from './ledger.ts';
 import { can, canSee, ROLE_INFO, RUNG_LABEL } from './policy.ts';
 import { searchAll } from './search.ts';
 import { listNotifications, unreadCount, markRead } from './notify.ts';
@@ -311,7 +311,11 @@ api.get('/ledger', requireUser, (c) => {
   });
   return c.json({ entries: named, scope: all ? 'all' : 'mine', canExport: can(u, 'ledger.export') || can(u, 'admin') });
 });
-api.get('/ledger/verify', requireUser, (c) => c.json(verifyChain()));
+// Checking the whole record is for those who read it all; `full` checks from the first entry (one check at a time).
+api.get('/ledger/verify', requireUser, async (c) => {
+  if (!readsAll(c.get('user'))) return c.json({ error: 'Only auditors and administrators check the whole activity record.', error_ar: 'التحقق من سجل النشاط كاملًا للمدققين والمسؤولين فقط.' }, 403);
+  return c.json(c.req.query('full') ? await fullCheck() : verifyChain());
+});
 
 // Only settings meant for every signed-in person are readable here; the rest go through admin routes.
 const PUBLIC_SETTINGS = new Set(['branding', 'terms', 'emergency_stop', 'sso_public', 'models_policy']);
