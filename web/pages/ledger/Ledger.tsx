@@ -3,7 +3,7 @@ import { api, useApi, useEvents } from '../../lib/api.ts';
 import { useI18n } from '../../lib/i18n.tsx';
 import { setQuery, type Route } from '../../lib/router.tsx';
 import { openJob } from '../../shell/panel.ts';
-import { cx, Icon, Avatar, Badge, Empty, Loading, LoadError, PageHead, Spinner, Mark, CopyButton, toast } from '../../ui/index.tsx';
+import { cx, Cls, Icon, Avatar, Badge, Empty, Loading, LoadError, PageHead, Spinner, Mark, CopyButton, toast } from '../../ui/index.tsx';
 import { useSession } from '../../lib/session.tsx';
 import { actionLabel } from '../../lib/ledger-labels.ts';
 
@@ -21,6 +21,8 @@ interface Entry {
   summary: string;
   /** A job line's work, while it is still there (job lines name the work by its kind). */
   job_title?: string | null;
+  /** About something above the reader's clearance: shown as a plain line with its class (data.dataClass). */
+  withheld?: boolean;
   data: any;
   prev_hash: string;
   hash: string;
@@ -303,6 +305,12 @@ export function LedgerPage({ route }: { route: Route }) {
                       <span className="ledger-main">
                         <span className="ledger-summary" dir="auto">
                           {e.summary}
+                          {e.withheld && (
+                            <>
+                              {' '}
+                              <Cls c={e.data?.dataClass} always />
+                            </>
+                          )}
                           {e.job_title && (
                             <>
                               {' · '}
@@ -348,7 +356,15 @@ export function LedgerPage({ route }: { route: Route }) {
                           <dt>{t('Previous', 'السابقة')}</dt>
                           <dd className="mono ledger-hash muted">{e.prev_hash}</dd>
                         </dl>
-                        {e.data && Object.keys(e.data).length > 0 && (
+                        {e.withheld && (
+                          <p className="muted small">
+                            {t(
+                              'What this entry names is above your clearance, so only its kind and class are shown. Someone cleared to it sees it in full.',
+                              'ما يذكره هذا القيد فوق مستوى اطلاعك، فلا يظهر إلا نوعه وتصنيفه. ويراه كاملًا من يغطي اطلاعه تصنيفه.',
+                            )}
+                          </p>
+                        )}
+                        {e.data && Object.keys(e.data).length > 0 && !e.withheld && (
                           <Details data={e.data} />
                         )}
                         <div className="row wrap">
