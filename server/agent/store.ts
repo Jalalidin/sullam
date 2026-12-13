@@ -584,6 +584,9 @@ export function deleteThread(id: string, keepWork: boolean, opts: { skipFts?: bo
   // Notices about the work quote it (the start of an answer). The record of kept work is in Activity, not the bell.
   const noticed = [...removed, ...touched];
   if (noticed.length) run(`DELETE FROM notifications WHERE json_extract(data_json, '$.jobId') IN (${noticed.map(() => '?').join(',')})`, ...noticed);
+  // A question the work could not answer from the Library (server/kb/gaps.ts) quotes its search: it goes with the
+  // conversation, from the list people who look after the Library read.
+  if (noticed.length) run(`DELETE FROM kb_gaps WHERE job_id IN (${noticed.map(() => '?').join(',')})`, ...noticed);
   // Where the work read outside text, and the addresses it saw: all of it, except rows under a conversation
   // a branch still reads (a helper's rows have no conversation, so no branch reads them).
   for (const t of ['outside_marks', 'known_addresses']) {
