@@ -638,6 +638,12 @@ function AliasForm({ alias, preset, conns, aliases, onSaved }: { alias?: AliasVi
   const [model, setModel] = useState(start.model || '');
   const conn = conns.find((c) => c.id === connectionId);
   const [maxClass, setMaxClass] = useState<DataClass>(start.maxClass || conn?.maxClass || 'internal');
+  // Up to what the connection allows, and no higher than the clearance of whoever sets it.
+  const mine = (useSession().me?.user?.clearance || 'secret') as DataClass;
+  const connTop = conn?.maxClass || 'secret';
+  const aboveMine = classRank(connTop) > classRank(mine);
+  const top = aboveMine ? mine : connTop;
+  const shown = classRank(maxClass) > classRank(top) ? top : maxClass;
   const [fallback, setFallback] = useState(start.fallbackAliasId || '');
   const [isDefault, setIsDefault] = useState(!!start.isDefault);
   const [saving, setSaving] = useState(false);
@@ -652,7 +658,7 @@ function AliasForm({ alias, preset, conns, aliases, onSaved }: { alias?: AliasVi
     setSaving(true);
     setErr('');
     try {
-      const body = { name, purpose, connectionId, model, maxClass, fallbackAliasId: fallback || null, isDefault };
+      const body = { name, purpose, connectionId, model, maxClass: shown, fallbackAliasId: fallback || null, isDefault };
       if (alias) await api(`models/aliases/${alias.id}`, { method: 'PATCH', body });
       else await api('models/aliases', { body });
       toast(t('Saved.', 'تم الحفظ.'), { tone: 'ok' });
@@ -702,8 +708,8 @@ function AliasForm({ alias, preset, conns, aliases, onSaved }: { alias?: AliasVi
       </div>
       <div className="field">
         <span className="label">{t('Most sensitive data it may receive', 'أعلى فئة بيانات يجوز أن يتلقاها')}</span>
-        <ClassPicker value={maxClass} onChange={setMaxClass} ceiling={conn?.maxClass || 'secret'} ceilingWhy={t('Above what this connection allows.', 'أعلى مما يسمح به هذا الاتصال.')} />
-        <span className="hint">{tx(CLASS_TEXT[maxClass].text)}</span>
+        <ClassPicker value={shown} onChange={setMaxClass} ceiling={top} ceilingWhy={aboveMine ? t('Above your own clearance.', 'أعلى من مستوى اطلاعكم.') : t('Above what this connection allows.', 'أعلى مما يسمح به هذا الاتصال.')} />
+        <span className="hint">{tx(CLASS_TEXT[shown].text)}</span>
       </div>
       <label className="field">
         <span className="label">{t('If this model is unavailable, use', 'إذا تعذّر هذا النموذج، استخدم')}</span>
