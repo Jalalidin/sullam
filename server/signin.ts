@@ -73,8 +73,13 @@ export function passwordProblem(pw: any, u?: { email?: string; name?: string }):
   return null;
 }
 
-export async function setPassword(userId: string, pw: string, by: string, mustChange = false) {
+/**
+ * Sets a person's password. Hashing takes a moment; `before`, when given, is asked right before the write and
+ * may throw, so a check made before the wait is made again after it and nothing is written when it fails.
+ */
+export async function setPassword(userId: string, pw: string, by: string, mustChange = false, before?: () => void) {
   const hash = await hashPassword(pw);
+  before?.();
   run(
     'INSERT INTO user_secrets (user_id, password_hash, set_at, set_by, must_change) VALUES (?,?,?,?,?) ON CONFLICT(user_id) DO UPDATE SET password_hash = excluded.password_hash, set_at = excluded.set_at, set_by = excluded.set_by, must_change = excluded.must_change',
     userId,
