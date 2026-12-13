@@ -8,7 +8,7 @@ import { listLedger, record, verifyChain } from '../ledger.ts';
 import { alwaysAllowed, isAlwaysAllowed, ladderView, LADDER, orgRules, orgRulesRev, rungOf, setAlwaysAllowed, setLadder, setOrgRules, setOrgRulesIf, type LadderId, type OrgRule, MAC_ACTING } from './always.ts';
 import { listGrants } from '../folders/store.ts';
 import { startJob } from './api.ts';
-import { BusyError, canViewJob, decideApproval, jobBrief, jobSettled, stopJob, isLive, mayDecide, noteTap, partialText, partialThought, partialTurn, placeOf, queueFor, sendQueuedNow, suggestNext, withdrawQueued } from './harness.ts';
+import { BusyError, canViewJob, decideApproval, jobAccess, jobBrief, jobSettled, noteJobViewed, stopJob, isLive, mayDecide, noteTap, partialText, partialThought, partialTurn, placeOf, queueFor, sendQueuedNow, suggestNext, withdrawQueued } from './harness.ts';
 import { activitySummary, myApprovals } from './attention.ts';
 import * as S from './store.ts';
 import { listEvents, viewOf } from './transcript.ts';
@@ -497,11 +497,24 @@ function jobDetail(u: any, j: S.JobRow) {
   };
 }
 
-router.get('/jobs/:id', (c) => {
+/**
+ * A piece of work, for reading. Its owner always; anyone else only with a reason to see it and clearance for
+ * what it read (jobAccess), and that reading is written to the activity record. Otherwise the answer to send.
+ */
+function readJob(c: any, id: string | undefined): { job: S.JobRow; res?: undefined } | { job?: undefined; res: Response } {
   const u = c.get('user');
-  const j = S.getJob(c.req.param('id'));
-  if (!j || !canViewJob(u, j)) return c.json({ error: 'Job not found' }, 404);
-  return c.json(jobDetail(u, j));
+  const j = id ? S.getJob(id) : undefined;
+  const access = j ? jobAccess(u, j) : null;
+  if (!j || !access) return { res: c.json({ error: 'Job not found' }, 404) };
+  if (access === 'class') return { res: c.json({ error: u.locale === 'ar' ? 'مستوى اطلاعك لا يغطي ما قرأه هذا العمل.' : 'Your clearance does not cover what this work read.' }, 403) };
+  if (access === 'view') noteJobViewed(u, j);
+  return { job: j };
+}
+
+router.get('/jobs/:id', (c) => {
+  const r = readJob(c, c.req.param('id'));
+  if (r.res) return r.res;
+  return c.json(jobDetail(c.get('user'), r.job));
 });
 
 // The person's device timed the wait from the tap on Send to the first words; kept with the job for Proof.
@@ -523,10 +536,12 @@ router.post('/jobs/:id/stop', (c) => {
 // administrator or auditor only with clearance for the job's data class, and the viewing is recorded.
 router.get('/jobs/:id/transcript', (c) => {
   const u = c.get('user');
-  const j = S.getJob(c.req.param('id'));
-  if (!j || !canViewJob(u, j)) return c.json({ error: 'Job not found' }, 404);
+  const r = readJob(c, c.req.param('id'));
+  if (r.res) return r.res;
+  const j = r.job;
   if (j.user_id !== u.id) {
-    if (!(can(u, 'admin') || can(u, 'ledger.read')) || classRank((j.data_class as DataClass) || 'internal') > classRank(u.clearance)) return c.json({ error: 'Your clearance does not cover what this work read.' }, 403);
+    // The desk's people and an approver see the work and its proof, not what the model was shown.
+    if (!(can(u, 'admin') || can(u, 'ledger.read'))) return c.json({ error: u.locale === 'ar' ? 'يقرأ ما عُرض على النموذج صاحب العمل، أو مسؤول أو مدقق.' : 'What the model was shown is read by the owner of the work, an administrator or an auditor.' }, 403);
     record({ actor: u.id, actorType: 'user', action: 'transcript.viewed', subject: j.id, jobId: j.id, summary: `${u.name} read what the model was shown in "${j.title}"` });
   }
   const events = listEvents(j.id);
@@ -534,9 +549,9 @@ router.get('/jobs/:id/transcript', (c) => {
 });
 
 router.get('/jobs/:id/proof', (c) => {
-  const u = c.get('user');
-  const j = S.getJob(c.req.param('id'));
-  if (!j || !canViewJob(u, j)) return c.json({ error: 'Job not found' }, 404);
+  const r = readJob(c, c.req.param('id'));
+  if (r.res) return r.res;
+  const j = r.job;
   const md = proofMarkdown(j);
   if (c.req.query('format') === 'md') {
     c.header('Content-Type', 'text/markdown; charset=utf-8');
@@ -619,7 +634,13 @@ export function proofMarkdown(j: S.JobRow) {
 router.get('/approvals', (c) => {
   const u = c.get('user');
   const status = c.req.query('status') || 'pending';
-  const rows = c.req.query('mine') === '1' || !can(u, 'admin') ? (status === 'pending' ? myApprovals(u) : S.listApprovals('status = ?', status).filter((a) => principals(u).includes(a.assignee))) : S.listApprovals('status = ?', status);
+  const mine = (a: S.ApprovalRow) => principals(u).includes(a.assignee);
+  // An administrator sees everyone's; of other people's work, only steps of work their clearance covers.
+  const others = (a: S.ApprovalRow) => {
+    const j = S.getJob(a.job_id);
+    return !!j && canViewJob(u, j);
+  };
+  const rows = c.req.query('mine') === '1' || !can(u, 'admin') ? (status === 'pending' ? myApprovals(u) : S.listApprovals('status = ?', status).filter(mine)) : S.listApprovals('status = ?', status).filter((a) => mine(a) || others(a));
   return c.json({ approvals: rows.map((a) => ({ ...a, canDecide: a.status === 'pending' && mayDecide(u, a), remember: offerAlways(u.id, a), place: offerPlace(u, a), assigneeName: assigneeName(a.assignee), job: (() => { const j = S.getJob(a.job_id); return j ? jobBrief(j) : null; })() })) });
 });
 
@@ -712,8 +733,8 @@ router.get('/reviews', (c) => {
   const u = c.get('user');
   const jobId = c.req.query('job');
   if (!jobId) return c.json({ reviews: reviewsOf(u.id, Number(c.req.query('limit')) || 100) });
-  const job = S.getJob(jobId);
-  if (!job || !canViewJob(u, job)) return c.json({ error: 'Not found' }, 404);
+  const r = readJob(c, jobId);
+  if (r.res) return r.res;
   return c.json({ reviews: reviewsOfJob(jobId) });
 });
 // "Do it anyway": the person allows one step the second check refused. At the computer only (server/phone/door.ts).

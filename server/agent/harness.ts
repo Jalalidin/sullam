@@ -39,6 +39,7 @@ import { halt } from './decisions.ts';
 import { checkDone, repairNote } from './donecheck.ts';
 import { foldThread, handoffNote, keepVersion, sideContext, threadHistory, titleThread } from './upkeep.ts';
 import { clip, cutText, estimateTokens, isArabicChar, workName, WorkName } from './text.ts';
+import { className, cleared, viewedOnce } from './clearance.ts';
 // Parts moved to their own files (stage 9E); importers of harness.ts keep their names.
 export { answerQuestion, decideApproval, haltJob, lapse, mayDecide, placeOf, startLapses, stopJob, stopLapses } from './decisions.ts';
 export { cleanNext, cleanTitle, suggestNext, titleThread } from './upkeep.ts';
@@ -2064,13 +2065,30 @@ export async function runStructuredJob(
 }
 
 // ---- visibility -------------------------------------------------------------------------------------
-export function canViewJob(user: User, job: S.JobRow): boolean {
-  if (job.user_id === user.id || can(user, 'admin') || can(user, 'ledger.read')) return true;
+/**
+ * Who may see a piece of work.
+ *   own    it is theirs.
+ *   view   it is someone else's, they have a reason to see it (an administrator, an auditor, the desk's
+ *          people, whoever must approve a step of it) and their clearance covers what it read.
+ *   class  the same people when their clearance does not cover it: nothing of it is shown, whatever their
+ *          role or seat.
+ *   null   everyone else.
+ * Job detail, proof of work, the lists, search and the live stream all ask here (server/agent/clearance.ts).
+ */
+export function jobAccess(user: User, job: S.JobRow): 'own' | 'view' | 'class' | null {
+  if (job.user_id === user.id) return 'own';
   // A helper is part of the work that asked for it: whoever may see that work may see the helper.
   if (job.origin === 'helper' && job.parent_job_id) {
     const parent = S.getJob(job.parent_job_id);
-    return !!parent && parent.origin !== 'helper' && canViewJob(user, parent);
+    const above = parent && parent.origin !== 'helper' ? jobAccess(user, parent) : null;
+    return !above ? null : above === 'class' || !cleared(user, job.data_class) ? 'class' : 'view';
   }
+  if (!hasPart(user, job)) return null;
+  return cleared(user, job.data_class) ? 'view' : 'class';
+}
+/** A reason to see work that is not one's own, before clearance is asked. */
+function hasPart(user: User, job: S.JobRow): boolean {
+  if (can(user, 'admin') || can(user, 'ledger.read')) return true;
   const mine = principals(user);
   if (S.listApprovals('job_id = ?', job.id).some((a) => mine.includes(a.assignee))) return true;
   if (job.desk_id) {
@@ -2079,6 +2097,20 @@ export function canViewJob(user: User, job: S.JobRow): boolean {
   }
   return false;
 }
+export function canViewJob(user: User, job: S.JobRow): boolean {
+  const a = jobAccess(user, job);
+  return a === 'own' || a === 'view';
+}
+/**
+ * Someone other than its owner opened a piece of work (its detail, its proof, its live stream): written to
+ * the activity record once for that person, that work and that day. The line names the work by its kind and
+ * its class, never by its title.
+ */
+export function noteJobViewed(user: User, job: S.JobRow) {
+  if (job.user_id === user.id) return;
+  viewedOnce({ user, action: 'job.viewed', subject: job.id, jobId: job.id, deskId: job.desk_id, summary: `${user.name} opened ${otherWork(job)} of ${getUserById(job.user_id)?.name || 'another person'} (${className(job.data_class)})`, data: { dataClass: job.data_class, origin: job.origin } });
+}
+const otherWork = (job: S.JobRow) => (job.origin === 'helper' ? 'a helper’s part of the work' : job.origin === 'desk' ? 'desk work' : job.origin === 'routine' ? 'a workflow’s run' : job.origin === 'agent' ? 'an assistant’s task' : 'work');
 
 // ---- carrying on after a restart --------------------------------------------------------------------
 let planned: { job: S.JobRow; saved: SavedState }[] | null = null;
