@@ -94,7 +94,7 @@ export interface SullamConfig {
   readonly embedModel: string | null;
   /** Text recognition or speech-to-text switched off regardless of Admin (SULLAM_OCR=off, SULLAM_SPEECH=off). */
   reading: { readonly ocrOff: boolean; readonly speechOff: boolean };
-  /** Largest file upload accepted, in MB (SULLAM_MAX_UPLOAD_MB): any number 0 or more, fractions too. Anything else gives 200 and a warning. */
+  /** Ceiling for any one upload, in MB (SULLAM_MAX_UPLOAD_MB): any number 0 or more, fractions too. Anything else gives 200 and a warning. Each upload route has its own smaller limit, which this lowers but never raises (server/app.ts). */
   maxUploadMb: number;
   /** Largest ChatGPT or Claude export one chat import reads, in MB, the unzipped conversations file included (SULLAM_MAX_CHAT_IMPORT_MB): same rules as maxUploadMb; 50 unless set. */
   maxChatImportMb: number;

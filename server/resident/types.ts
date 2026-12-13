@@ -99,6 +99,8 @@ export interface GoalRow {
   tools: string[] | null; // allow-list; null = every tool the person has
   max_minutes: number;
   quiet: number; // 1 = say nothing when there is nothing to report
+  /** 1 = what its watch finds is sorted first (sort.ts): only what matters starts work. On for new watch goals. */
+  sorted: number;
   status: GoalStatus;
   version: number; // goes up on every change; tickets keep the version they were made from
   created_at: string;
@@ -114,6 +116,12 @@ export interface Mandate {
   title: string;
   why: string; // what started this ticket
   found?: string; // what the watcher found, for the worker to read
+  /** The found items (resident_events) this ticket works on. */
+  events?: string[];
+  /** The highest level sorting gave them (sort.ts), when sorting is on for the goal. */
+  level?: 'now' | 'today';
+  /** One of them came under a loud rule of the person's marked "even at night", with a checked time. */
+  night?: boolean;
   rung: Rung;
   tools: string[] | null;
   maxMinutes: number;

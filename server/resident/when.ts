@@ -1,9 +1,47 @@
 // When a goal runs, as a croner pattern in this computer's own time zone, and in words.
+import fs from 'node:fs';
 import { Cron } from 'croner';
 import { workingWeek } from '../calendar.ts';
 import type { Bi, When } from './types.ts';
 
-export const TIME_ZONE = Intl.DateTimeFormat().resolvedOptions().timeZone || 'UTC';
+// ---- the computer's time zone ----------------------------------------------------------------------------
+// Read again while Sullam runs (round 19): a Mac taken to another country changes zone, and quiet hours,
+// the morning brief and every schedule follow it. A zone given in TZ (as the checks do) always wins.
+let ownTz = false;
+function zoneNow(): string {
+  if (!process.env.TZ || ownTz) {
+    try {
+      // macOS and Linux keep the system's zone as a link: /var/db/timezone/zoneinfo/Asia/Dubai.
+      const m = /zoneinfo\/(.+)$/.exec(fs.readlinkSync('/etc/localtime'));
+      if (m && m[1] && !m[1].startsWith('posix/') && isZone(m[1])) return m[1];
+    } catch {
+      /* not a link here */
+    }
+  }
+  return Intl.DateTimeFormat().resolvedOptions().timeZone || 'UTC';
+}
+const isZone = (tz: string) => {
+  try {
+    new Intl.DateTimeFormat('en-US', { timeZone: tz });
+    return true;
+  } catch {
+    return false;
+  }
+};
+/** The time zone in use now. A live binding: modules that import it see a change. */
+export let TIME_ZONE = zoneNow();
+/** Looks at the computer's zone again; true when it changed (the caller rebuilds the schedules). */
+export function refreshTimeZone(): boolean {
+  const tz = zoneNow();
+  if (tz === TIME_ZONE) return false;
+  TIME_ZONE = tz;
+  // Dates written with local methods follow too. Node starts over with its zone when TZ is set.
+  if (!process.env.TZ || ownTz) {
+    ownTz = true;
+    process.env.TZ = tz;
+  }
+  return true;
+}
 const HOURS = [1, 2, 3, 4, 6, 12];
 const DAYS: Bi[] = [
   { en: 'Sunday', ar: 'الأحد' },
