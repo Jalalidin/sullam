@@ -8,18 +8,33 @@ import os from 'node:os';
 import path from 'node:path';
 import { spawn } from 'node:child_process';
 
-const PORT = 4477;
 const KEY = 'check-only-key';
-const BASE = `http://localhost:${PORT}`;
 const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'sullam-systems-'));
 process.env.SULLAM_DATA_DIR = dir;
 process.env.SULLAM_PACK_DIR ??= 'packs/demo-municipal';
 process.env.SULLAM_DEMO_FAST ??= '1';
-process.env.SULLAM_EMBED_ORIGINS = BASE;
 
-const child = spawn(process.execPath, ['practice/leasing-system.mjs'], { env: { ...process.env, LEASING_PORT: String(PORT), LEASING_API_KEY: KEY }, stdio: 'ignore' });
+// The practice system takes a port the system gives it (LEASING_PORT=0) and names it on its first
+// line, so two runs of this check at once never meet on one fixed port (#984).
+const child = spawn(process.execPath, ['practice/leasing-system.mjs'], { env: { ...process.env, LEASING_PORT: '0', LEASING_API_KEY: KEY }, stdio: ['ignore', 'pipe', 'ignore'] });
 const stop = () => child.kill();
 process.on('exit', stop);
+const BASE = await new Promise<string>((resolve, reject) => {
+  let out = '';
+  const timer = setTimeout(() => reject(new Error(`the practice system said no address within 20 s: ${JSON.stringify(out)}`)), 20_000);
+  child.stdout.setEncoding('utf8');
+  child.stdout.on('data', (d: string) => {
+    out += d;
+    const m = /http:\/\/localhost:(\d+)/.exec(out);
+    if (m) {
+      clearTimeout(timer);
+      child.stdout.resume(); // keep reading, so its later lines never fill the pipe
+      resolve(`http://localhost:${m[1]}`);
+    }
+  });
+  child.on('exit', (code) => reject(new Error(`the practice system stopped (exit ${code}) before it listened: ${JSON.stringify(out)}`)));
+});
+process.env.SULLAM_EMBED_ORIGINS = BASE;
 for (let i = 0; i < 100; i++) {
   if (await fetch(`${BASE}/api/openapi.json`).then((r) => r.ok, () => false)) break;
   await new Promise((r) => setTimeout(r, 50));
