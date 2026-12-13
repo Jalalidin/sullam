@@ -99,6 +99,7 @@ const STEPS: Step[] = [
   check('system-risk-check'),
   check('outbound-read-check'),
   check('error-outside-check'),
+  check('reply-limit-check'),
   check('stop-approval-check'),
   check('assignee-decides-check'),
   check('stop-reads-check'),

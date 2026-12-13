@@ -4,7 +4,7 @@ import crypto from 'node:crypto';
 import { registerMigration, all, get, run, now, uid, J, P } from '../db.ts';
 import { openHeaders, sealHeaders, sealStoredHeaders } from '../sealed-headers.ts';
 import { classRank, DATA_CLASSES, seal, unseal, type DataClass } from '../config.ts';
-import { getActiveUser } from '../auth.ts';
+import { getActiveUser, tokenLive } from '../auth.ts';
 import { getKv, setKv } from '../admin/store.ts';
 import type { Risk, Rung, User } from '../policy.ts';
 
@@ -77,7 +77,7 @@ export function tokenAuth(header: string | undefined | null, scope: string | str
   const m = /^Bearer\s+(\S+)$/i.exec(header || '');
   if (!m) return null;
   const row = get<any>('SELECT * FROM api_tokens WHERE token_hash = ?', hash(m[1]));
-  if (!row) return null;
+  if (!row || !tokenLive(row)) return null;
   const scopes = P<string[]>(row.scopes_json, []);
   const want = Array.isArray(scope) ? scope : [scope];
   if (!scopes.includes('*') && !want.some((s) => scopes.includes(s))) return null;
