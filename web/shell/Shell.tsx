@@ -162,10 +162,14 @@ export function Shell() {
       if (me?.door === 'phone') void import('../lib/push.ts').then((m) => m.closeShown(ev.data?.id ?? null)).catch(() => {});
       return;
     }
-    if (ev.type !== 'notification' && ev.type !== 'notification.push') return;
     const n = ev.data || {};
     // The one rule (server/resident/reach.ts) said it reaches out now, or something that waited goes out now.
-    if (desktop && (ev.type === 'notification.push' || n.push === true)) desktop.notify({ id: n.id, title: n.title, body: n.body, href: typeof n.href === 'string' ? n.href.replace(/^#/, '') : undefined });
+    // The banner shows the words the server chose for it (resident/outside.ts): with "Hide details", or for
+    // Confidential work, only what kind of thing it is.
+    if (ev.type === 'notification.banner') {
+      if (desktop) desktop.notify({ id: n.id, title: n.title, body: n.body, href: typeof n.href === 'string' ? n.href.replace(/^#/, '') : undefined });
+      return;
+    }
     if (ev.type === 'notification' && (n.kind === 'reminder' || n.kind === 'brief') && document.hasFocus()) toast(`${n.title}: ${String(n.body || '').split('\n')[0]}`);
   });
   const hidden = drawer || sideCollapsed;

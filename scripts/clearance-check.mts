@@ -332,6 +332,42 @@ const open = async (user: string, topics: string) => {
   }
 }
 
+// ---- a desk's reviews, edits, lessons and letters ------------------------------------------------------------
+{
+  const { createRecord } = await import('../server/records.ts');
+  const Desk = await import('../server/desks/store.ts');
+  const person = (id: string, roles: string[], groups: string[], clearance: string) => upsertUser({ id, name: `Check ${id.slice(2)}`, email: `${id}@check.example`, roles, groups, clearance: clearance as any, source: 'local' }).id;
+  const adminLow = person('u_desk_admin', ['admin'], [], 'internal');
+  const auditLow = person('u_desk_audit_low', ['auditor'], [], 'internal');
+  const OMAR = 'u_omar'; // auditor, Confidential, not on the Licensing desk
+  const MARK = 'Saffron Courtyard Bakery';
+  const rec = createRecord({ module: 'inquiries', entity: 'inquiry', data: { ref: 'INQ-DESK-0001', subject: `Permit for ${MARK}` }, classification: 'confidential' }, { by: NOURA, silent: true } as any);
+  const rv = Desk.insertReview({ desk_id: 'licensing', task_id: 'new-licence-review', kind: 'reply', assignee: `user:${NOURA}`, letter_en: `Dear applicant of ${MARK}`, ref: 'INQ-DESK-0001', record_id: rec.id });
+  const plain = Desk.insertReview({ desk_id: 'licensing', task_id: 'new-licence-review', kind: 'reply', assignee: `user:${NOURA}`, letter_en: 'Dear applicant', ref: 'INQ-DESK-0002' });
+  const lesson = Desk.insertLesson({ desk_id: 'licensing', task_id: 'new-licence-review', key: 'check-desk-lesson', text: { en: 'Name the permit clause', ar: 'اذكر بند التصريح' }, status: 'approving' } as any);
+  Desk.insertSignal({ desk_id: 'licensing', task_id: 'new-licence-review', by: NOURA, kind: 'edit', before: `Dear applicant of ${MARK}`, after: `Dear owner of ${MARK}`, review_id: rv.id, lesson_id: lesson.id });
+  const page = async (u: string) => JSON.stringify((await raw(u, 'GET', '/api/desks/licensing')).body || {});
+  for (const [who, u] of [['an administrator', adminLow], ['an auditor', auditLow]] as const) {
+    const text = await page(u);
+    check(`${who} cleared for Internal is not shown a review, an edit or a letter about a Confidential record on the desk page`, !text.includes(MARK) && !text.includes(rv.id), text.slice(0, 200));
+    check(`… but still the desk’s other reviews (${who})`, text.includes(plain.id));
+    const open = await raw(u, 'GET', `/api/reviews/${rv.id}`);
+    check(`… and cannot open that review (${who})`, open.status === 403 && !JSON.stringify(open.body).includes(MARK), open);
+    const l = JSON.stringify((await raw(u, 'GET', `/api/lessons/${lesson.id}`)).body || {});
+    check(`… nor read the edit behind a lesson (${who})`, !l.includes(MARK), l.slice(0, 200));
+  }
+  const omar = await raw(OMAR, 'GET', `/api/reviews/${rv.id}`);
+  check('an auditor cleared for it, not on the desk, opens it', omar.status === 200 && JSON.stringify(omar.body).includes(MARK), omar.status);
+  const seen = all<any>("SELECT * FROM ledger WHERE action = 'desk.review.viewed' AND subject = ?", rv.id);
+  check('… and that reading is written to the activity record, by class and not by name', seen.length === 1 && seen[0].actor === OMAR && /Confidential/.test(seen[0].summary) && !seen[0].summary.includes(MARK), seen);
+  const noura = await raw(NOURA, 'GET', `/api/reviews/${rv.id}`);
+  check('a desk member cleared for it opens it, with nothing written', noura.status === 200 && all<any>("SELECT 1 FROM ledger WHERE action = 'desk.review.viewed' AND subject = ? AND actor = ?", rv.id, NOURA).length === 0);
+  // #352: accepting many at once names nothing of a review the person may not open.
+  const bulk = await raw(SARA, 'POST', '/api/reviews/bulk-accept', { ids: [rv.id, plain.id] });
+  const skipped = bulk.body?.skipped || [];
+  check('accepting reviews of another desk at once names no reference or person', bulk.status === 200 && skipped.length === 2 && skipped.every((x: any) => x.ref === null && x.reason === 'Not found') && !JSON.stringify(bulk.body).includes('INQ-DESK'), bulk.body);
+}
+
 // ---- questions the Library could not answer ------------------------------------------------------------------
 {
   const { addGap } = await import('../server/kb/gaps.ts');

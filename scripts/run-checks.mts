@@ -90,6 +90,7 @@ const STEPS: Step[] = [
   check('systems-check'),
   check('systems-reconnect-check'),
   check('reach-check'),
+  check('notice-words-check'),
   check('usage-check'),
   check('voice-check'),
   check('voice-egress-check'),
