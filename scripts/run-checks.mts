@@ -118,6 +118,7 @@ const STEPS: Step[] = [
   check('project-check'),
   check('backup-check'),
   check('import-check'),
+  check('ocr-check'),
   check('secret-key-check'),
   check('crash-check'),
   check('phone-desktop-check', { env: {} }),
