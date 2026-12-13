@@ -11,6 +11,7 @@ import { knownAddress } from '../agent/addresses.ts';
 import { outsideSources } from '../agent/outside.ts';
 import { attachToThread, threadAttachments } from '../attachments/store.ts';
 import { webSearch, webSettings, WebSearchError } from './search.ts';
+import { record } from '../ledger.ts';
 import { quickRead } from './read.ts';
 import { RECENCY, type Recency } from '../providers/websearch.ts';
 
@@ -45,6 +46,22 @@ function confidentialHere(ctx: ToolContext): string | null {
 
 const fail = (content: string, en: string, ar: string) => ({ content, isError: true, summary: en, data: { summary: { en, ar } } });
 
+/**
+ * Every search that went out is in the Ledger: the words, the engine that received them and the class of the work,
+ * so an administrator can see what went to a search provider.
+ */
+function searched(ctx: ToolContext, words: string, site: string | null | undefined, engine: string) {
+  record({
+    actor: 'sullam',
+    actorType: 'agent',
+    action: 'web.searched',
+    subject: 'web_search',
+    jobId: ctx.jobId || undefined,
+    summary: `Sullam searched the web for ${ctx.user.name} with ${engine}: “${clip(words, 200)}”${site ? ` on ${site}` : ''}`,
+    data: { words, engine, site: site || null, dataClass: jobDataClass(ctx) },
+  });
+}
+
 export function registerWebTools() {
   registerTool({
     name: 'web_search',
@@ -66,6 +83,8 @@ export function registerWebTools() {
     source: 'core',
     available: () => webSettings().enabled,
     guard: (_args, ctx) => confidentialHere(ctx),
+    // What leaves: after outside text, words from what Sullam read here wait for the person (server/agent/toolrun.ts).
+    words: (a) => String(a?.query || ''),
     preview: (a) => `Search the web for "${String(a?.query || '').slice(0, 120)}"${siteOf(a?.site) ? ` on ${siteOf(a.site)}` : ''}`,
     handler: async (args, ctx) => {
       const query = String(args?.query || '')
@@ -80,6 +99,8 @@ export function registerWebTools() {
       try {
         r = await webSearch(ctx.user, query, { count, site, recency, signal: ctx.signal }, jobModel(ctx));
       } catch (e) {
+        // Words tried on an engine left Sullam even when the search failed.
+        if (e instanceof WebSearchError && e.tried.length) searched(ctx, query, site, e.tried.map((t) => t.split(':')[0]).join(', '));
         if (e instanceof WebSearchError)
           return e.code === 'none'
             ? fail(e.message, 'No web search set up: connect a model that can search, or add a search key in Settings → Tools and access', 'لم يُعدّ البحث في الويب: اربط نموذجًا يمكنه البحث، أو أضف مفتاح بحث من الإعدادات ← الأدوات والصلاحيات')
@@ -88,6 +109,8 @@ export function registerWebTools() {
               : fail(e.message, `Web search did not work: ${clip(e.tried[e.tried.length - 1] || e.message, 160)}`, `تعذّر البحث في الويب: ${clip(e.tried[e.tried.length - 1] || e.message, 160)}`);
         throw e;
       }
+      // A search answered from the last ten minutes sent nothing again.
+      if (!r.cached) searched(ctx, query, site, r.engine.en);
       if (!r.hits.length)
         return {
           content: `No web results for "${query}"${site ? ` on ${site}` : ''}. Try other or fewer words.`,
