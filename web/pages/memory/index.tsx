@@ -31,6 +31,8 @@ interface Note {
   status?: 'active' | 'pending' | 'retired';
   /** What this note replaced, when a fact changed. */
   replaces?: string | null;
+  /** The sensitive kinds it is about, kept because the person turned them on (issue 72). */
+  special?: SpecialKind[];
 }
 interface Src {
   threadId: string;
@@ -60,8 +62,19 @@ interface Review {
   ended_at: string | null;
 }
 type ReviewMode = 'review' | 'auto' | 'off';
+/** Kinds memory keeps only when the person turns them on (server/memory/special.ts). */
+type SpecialKind = 'health' | 'belief' | 'ethnicity' | 'politics' | 'sexuality' | 'biometric';
+const SPECIAL: Record<SpecialKind, { en: string; ar: string }> = {
+  health: { en: 'Health', ar: 'الحالة الصحية' },
+  belief: { en: 'Religion or belief', ar: 'الدين أو المعتقد' },
+  ethnicity: { en: 'Ethnic origin', ar: 'الأصل العرقي' },
+  politics: { en: 'Political views or union membership', ar: 'الآراء السياسية أو العضوية النقابية' },
+  sexuality: { en: 'Sexual orientation or sex life', ar: 'التوجه الجنسي أو الحياة الجنسية' },
+  biometric: { en: 'Biometric or genetic data', ar: 'البيانات الحيوية أو الوراثية' },
+};
+const SPECIAL_KINDS = Object.keys(SPECIAL) as SpecialKind[];
 interface Resp {
-  prefs: { enabled: boolean; dream: ReviewMode };
+  prefs: { enabled: boolean; dream: ReviewMode; special?: SpecialKind[] };
   brief: string;
   notes: Note[];
   agents?: { id: string; name: string; isDefault: boolean }[];
@@ -121,6 +134,15 @@ function MemoryPage() {
       () => api('memory/prefs', { method: 'PUT', body: { enabled } }),
       enabled ? t('Memory is on.', 'الذاكرة مفعّلة.') : t('Memory is paused. Nothing is read or added until you switch it back on.', 'الذاكرة متوقفة مؤقتًا. لا يُقرأ منها ولا يُضاف إليها حتى تعيد تفعيلها.'),
     );
+
+  const setSpecial = (k: SpecialKind, on: boolean) => {
+    const was = d?.prefs.special || [];
+    const special = on ? [...was, k] : was.filter((x) => x !== k);
+    return call(
+      () => api('memory/prefs', { method: 'PUT', body: { special } }),
+      on ? t('Notes about this are kept from now on, and marked.', 'تُحفظ الملاحظات عن ذلك من الآن، وتُعلَّم.') : t('Nothing new about this is kept. Notes already kept stay until you forget them.', 'لن يُحفظ شيء جديد عن ذلك، وتبقى الملاحظات المحفوظة حتى تحذفها.'),
+    );
+  };
 
   const counts = useMemo(() => {
     const c: Record<string, number> = { all: d?.notes.length || 0 };
@@ -277,10 +299,29 @@ function MemoryPage() {
                   <Icon name="shield-check" size={16} />
                   <span>
                     <b>{t('Yours to control', 'تحت تصرّفك')}</b>
-                    {t('Passwords, keys and card numbers are refused. Forgetting a note removes it for good.', 'تُرفض كلمات المرور والمفاتيح وأرقام البطاقات. حذف الملاحظة يزيلها نهائيًا.')}
+                    {t('Passwords, keys, card and ID numbers are refused, and health and other sensitive details wait until you turn them on. Forgetting a note removes it for good.', 'تُرفض كلمات المرور والمفاتيح وأرقام البطاقات والهويات، ولا تُحفظ المعلومات الصحية وغيرها من المعلومات الحساسة إلا إذا فعّلتها. حذف الملاحظة يزيلها نهائيًا.')}
                   </span>
                 </li>
               </ul>
+            </section>
+
+            <section className="mem-card">
+              <h3>{t('Sensitive details', 'المعلومات الحساسة')}</h3>
+              <p className="small muted mem-lead">{t('Memory keeps nothing about these unless you turn them on. A note kept this way is marked.', 'لا تحفظ الذاكرة شيئًا عن هذه إلا إذا فعّلتها، وتُعلَّم كل ملاحظة تُحفظ بهذه الطريقة.')}</p>
+              <ul className="mem-special-list">
+                {SPECIAL_KINDS.map((k) => {
+                  const on = !!d.prefs.special?.includes(k);
+                  return (
+                    <li key={k}>
+                      <label className={cx('mem-special-row', on && 'on')}>
+                        <Switch on={on} onChange={(v) => setSpecial(k, v)} label={t(SPECIAL[k].en, SPECIAL[k].ar)} disabled={!d.prefs.enabled} />
+                        <span>{t(SPECIAL[k].en, SPECIAL[k].ar)}</span>
+                      </label>
+                    </li>
+                  );
+                })}
+              </ul>
+              <p className="tiny muted mem-mode">{t('ID and passport numbers, visa or immigration status and criminal records are never kept.', 'لا تُحفظ أبدًا أرقام الهوية أو جواز السفر، ولا التأشيرة أو وضع الإقامة، ولا السوابق الجنائية.')}</p>
             </section>
 
             <section className="mem-card">
@@ -510,6 +551,15 @@ function NoteRow({ note, index, limit, canEdit, onChanged }: { note: Note; index
           )}
           <i />
           <RelTime at={note.updated_at} />
+          {!!note.special?.length && (
+            <>
+              <i />
+              <span className="mem-special" title={t('Kept because you turned this kind of detail on under Sensitive details.', 'حُفظت لأنك فعّلت هذا النوع من المعلومات تحت «المعلومات الحساسة».')}>
+                <Icon name="lock" size={12} />
+                {note.special.map((k) => t(SPECIAL[k].en, SPECIAL[k].ar)).join(t(', ', '، '))}
+              </span>
+            </>
+          )}
           {note.replaces && (
             <button
               className="mem-src"
