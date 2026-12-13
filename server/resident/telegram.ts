@@ -25,7 +25,7 @@ import { changed } from './store.ts';
 import { defaultAgent, journalBrief, listAgents } from './agents.ts';
 import { CLASS_AR, className } from '../agent/clearance.ts';
 import type { DataClass } from '../config.ts';
-import { chatCeiling, fixedLine, outside, workClass, workMayGo, type Outside } from './outside.ts';
+import { chatApps, chatCeiling, fixedLine, outside, workClass, workMayGo, type Outside } from './outside.ts';
 
 const API = () => (process.env.SULLAM_TELEGRAM_API || 'https://api.telegram.org').replace(/\/+$/, '');
 const POLL_SECONDS = () => Math.max(0, Number(process.env.SULLAM_TELEGRAM_POLL_SECONDS ?? 25));
@@ -72,8 +72,16 @@ export class ReachError extends Error {
 // decides whether it may be called at all, so a closed network makes no call to it.
 const CLOSED_EN = 'Sullam is set to call only addresses inside your network, so Telegram cannot be used here.';
 const CLOSED_AR = 'سُلّم مضبوط على ألا يتصل إلا بعناوين داخل شبكتك، لذلك لا يمكن استخدام تيليجرام هنا.';
-/** Why Telegram cannot be used on this installation, in the person's language; null when it can. */
-export const reachBlocked = (userId: string): string | null => (egressCheck(API()).ok ? null : T(userId, CLOSED_EN, CLOSED_AR));
+const OFF_EN = 'Chat apps are turned off for everyone here, so Telegram cannot be used.';
+const OFF_AR = 'تطبيقات المحادثة متوقفة للجميع هنا، لذلك لا يمكن استخدام تيليجرام.';
+/** Why Telegram cannot be used here: chat apps turned off for everyone, or a closed network; null when it can. */
+export type Blocked = 'off' | 'closed';
+export const blockedWhy = (): Blocked | null => (chatApps() === 'off' ? 'off' : egressCheck(API()).ok ? null : 'closed');
+/** The same, in the person's language. A page writes it in the language it is shown in, from `why`. */
+export const reachBlocked = (userId: string): string | null => {
+  const why = blockedWhy();
+  return why === 'off' ? T(userId, OFF_EN, OFF_AR) : why === 'closed' ? T(userId, CLOSED_EN, CLOSED_AR) : null;
+};
 
 // Telegram's servers fetch the first address in a message to draw a preview of it. Sullam's messages carry
 // answers and reports, so no message it sends or changes asks for one.
@@ -81,6 +89,8 @@ const NO_PREVIEW = { link_preview_options: { is_disabled: true } };
 const CARRIES_TEXT = new Set(['sendMessage', 'editMessageText']);
 
 async function call<T = any>(token: string, method: string, body: Record<string, unknown> = {}, signal?: AbortSignal): Promise<T> {
+  // With chat apps turned off for everyone, nothing at all is sent to Telegram.
+  if (chatApps() === 'off') throw new ReachError(403, OFF_EN);
   let res: Response;
   try {
     res = await egressFetch(`${API()}/bot${token}/${method}`, { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify(CARRIES_TEXT.has(method) ? { ...body, ...NO_PREVIEW } : body), signal, redirect: 'error' });
@@ -97,7 +107,8 @@ async function call<T = any>(token: string, method: string, body: Record<string,
 export function reachView(userId: string) {
   const s = load(userId);
   const blocked = reachBlocked(userId);
-  if (!s) return { telegram: null, blocked };
+  const why = blockedWhy();
+  if (!s) return { telegram: null, blocked, why };
   const pairing = s.pair && Date.parse(s.pair.until) > Date.now() ? s.pair : null;
   return {
     telegram: {
@@ -112,6 +123,7 @@ export function reachView(userId: string) {
       listening: pollers.has(userId),
     },
     blocked,
+    why,
   };
 }
 
@@ -382,7 +394,7 @@ export function startPoller(userId: string) {
   const s = load(userId);
   if (!s || !unseal(s.token)) return;
   // On a closed network a bot connected earlier is not listened to; it is still there if the rule changes.
-  if (!egressCheck(API()).ok) return;
+  if (reachBlocked(userId)) return;
   const p: Poller = { abort: new AbortController(), unsubscribe: watchReads(userId) };
   pollers.set(userId, p);
   void loop(userId, p);
@@ -436,7 +448,7 @@ async function loop(userId: string, p: Poller) {
     } catch (e) {
       if (p.abort.signal.aborted) break;
       // The outbound rule refused the call: stop listening instead of trying again and again.
-      if (e instanceof ReachError && e.status === 403 && !egressCheck(API()).ok) {
+      if (e instanceof ReachError && e.status === 403 && reachBlocked(userId)) {
         stopPoller(userId);
         changed(userId);
         break;

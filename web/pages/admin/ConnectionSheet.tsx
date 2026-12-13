@@ -1,7 +1,7 @@
 // "Connect a model": pick a provider (or a ready preset such as Ollama or Azure in UAE North), then
 // say where it runs and the most sensitive data it may receive, test it before saving, and give its
 // first model a name people will see. Also used to edit a saved connection.
-import { errorText } from '../../lib/errors.ts';
+import { ApiError, errorText } from '../../lib/errors.ts';
 import { useMemo, useState } from 'react';
 import { api } from '../../lib/api.ts';
 import { useI18n } from '../../lib/i18n.tsx';
@@ -96,25 +96,33 @@ function ConnectionForm({ catalog: cat, existing, onSaved, only, kind }: { catal
   const [testing, setTesting] = useState(false);
   const [saving, setSaving] = useState(false);
   const [err, setErr] = useState('');
+  // A connection may take work up to the clearance of whoever sets it up, no higher (as with people).
+  const mine = (useSession().me?.user?.clearance || 'secret') as DataClass;
+  // An address Sullam cannot place on this server or inside the network, for a model said to run there: typed to confirm.
+  const [outside, setOutside] = useState<{ host: string; typed: string } | null>(null);
 
   if (!d) return <ProviderPicker cat={cat} only={only} onPick={(x) => setD(x)} />;
 
   const p = cat.providers.find((x) => x.kind === d.kind)!;
   const preset = cat.presets.find((x) => x.id === d.presetId);
   const keyMode = preset?.key || p.key;
-  const ceiling = cat.ceilings[d.residency];
+  const placeCeiling = cat.ceilings[d.residency];
+  const aboveMine = classRank(placeCeiling) > classRank(mine);
+  const ceiling = aboveMine ? mine : placeCeiling;
+  const maxClass = classRank(d.maxClass) > classRank(ceiling) ? ceiling : d.maxClass;
   const set = (patch: Partial<Draft>) => {
     setD({ ...d, ...patch });
     setTest(null);
     setErr('');
+    setOutside(null);
   };
   const setExtra = (k: string, v: string) => set({ extra: { ...d.extra, [k]: v } });
   const setResidency = (r: Residency) => {
-    const c = cat.ceilings[r];
+    const c = classRank(cat.ceilings[r]) > classRank(mine) ? mine : cat.ceilings[r];
     set({ residency: r, maxClass: classRank(d.maxClass) > classRank(c) ? c : d.maxClass });
   };
   const modelFor = () => d.model.trim() || (d.kind === 'azure-openai' ? String(d.extra.deployment || '') : '');
-  const wire = () => ({ id: existing?.id, kind: d.kind, name: d.name.trim(), baseUrl: d.baseUrl.trim(), apiKey: d.apiKey.trim() || undefined, residency: d.residency, maxClass: d.maxClass, extra: d.extra });
+  const wire = () => ({ id: existing?.id, kind: d.kind, name: d.name.trim(), baseUrl: d.baseUrl.trim(), apiKey: d.apiKey.trim() || undefined, residency: d.residency, maxClass, extra: d.extra, ...(outside?.typed.trim() ? { confirmAddress: outside.typed.trim() } : {}) });
 
   const runTest = async () => {
     setTesting(true);
@@ -143,11 +151,14 @@ function ConnectionForm({ catalog: cat, existing, onSaved, only, kind }: { catal
       onSaved();
       closeSheet();
     } catch (e) {
+      // Said to run here, at an address Sullam cannot place here: the server asks for the address to be typed.
+      if (e instanceof ApiError && typeof e.data?.confirmAddress === 'string') setOutside({ host: e.data.confirmAddress, typed: outside?.typed || '' });
       setErr(errorText(e));
     } finally {
       setSaving(false);
     }
   };
+  const unconfirmed = !!outside && outside.typed.trim().toLowerCase() !== outside.host;
 
   const needsUrl = p.baseUrlRequired && !d.baseUrl.trim();
   const needsKey = !existing && keyMode === 'required' && !d.apiKey.trim();
@@ -255,13 +266,13 @@ function ConnectionForm({ catalog: cat, existing, onSaved, only, kind }: { catal
       <div className="field">
         <span className="label">{t('Most sensitive data it may receive', 'أعلى فئة بيانات يجوز أن يتلقاها')}</span>
         <ClassPicker
-          value={d.maxClass}
+          value={maxClass}
           onChange={(c) => set({ maxClass: c })}
           ceiling={ceiling}
-          ceilingWhy={t(`Not allowed for "${tx(cat.residency[d.residency].label)}".`, `غير مسموح لـ "${tx(cat.residency[d.residency].label)}".`)}
+          ceilingWhy={aboveMine ? t('Above your own clearance.', 'أعلى من مستوى اطلاعكم.') : t(`Not allowed for "${tx(cat.residency[d.residency].label)}".`, `غير مسموح لـ "${tx(cat.residency[d.residency].label)}".`)}
         />
         <span className="hint">
-          {tx(CLASS_TEXT[d.maxClass].text)} {d.maxClass !== 'public' && t('Everything below it is allowed too.', 'وكل ما دونها مسموح أيضًا.')}
+          {tx(CLASS_TEXT[maxClass].text)} {maxClass !== 'public' && t('Everything below it is allowed too.', 'وكل ما دونها مسموح أيضًا.')}
         </span>
       </div>
 
@@ -309,6 +320,12 @@ function ConnectionForm({ catalog: cat, existing, onSaved, only, kind }: { catal
           <span className="grow">{err}</span>
         </div>
       )}
+      {outside && (
+        <label className="field">
+          <span className="label">{t(`Type ${outside.host} to confirm where it runs`, `اكتبوا ${outside.host} لتأكيد مكان عمله`)}</span>
+          <input className="input mono" dir="ltr" value={outside.typed} onChange={(e) => setOutside({ ...outside, typed: e.target.value })} placeholder={outside.host} spellCheck={false} autoComplete="off" />
+        </label>
+      )}
 
       <div className="row wrap sheet-foot">
         <button className="btn" onClick={runTest} disabled={testing || needsUrl || needsKey || !!missingField}>
@@ -319,7 +336,7 @@ function ConnectionForm({ catalog: cat, existing, onSaved, only, kind }: { catal
         <button className="btn ghost" onClick={closeSheet}>
           {t('Cancel', 'إلغاء')}
         </button>
-        <button className="btn primary" onClick={save} disabled={saving || !d.name.trim() || needsUrl || needsKey || !!missingField}>
+        <button className="btn primary" onClick={save} disabled={saving || unconfirmed || !d.name.trim() || needsUrl || needsKey || !!missingField}>
           {saving && <Spinner />}
           {existing ? t('Save', 'حفظ') : t('Connect', 'ربط')}
         </button>
