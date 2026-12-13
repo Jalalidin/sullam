@@ -205,6 +205,7 @@ proactiveRouter.post(
       error: r.error || null,
       created: r.created || 0,
       looked: res?.looked || 0,
+      cut: res?.cut || null,
       found: (res?.found || []).map((x) => ({ subject: x.subject, title: x.title, severity: x.severity, recordId: x.recordId || null })),
       quiet: (res?.quiet || []).slice(0, 60),
       check: checkView(P(c, 'id')),
