@@ -95,7 +95,10 @@ Code: `reading.ts` (settings and what is installed), `ocr.ts`, `transcribe.ts`, 
   (`library.reading.*`). `SULLAM_OCR=off` or `SULLAM_SPEECH=off` (`reading.ocr: off`,
   `reading.speech: off` in the config file) switch an engine off regardless.
 - **Limits.** Office files are refused before unpacking if they declare or turn out to hold more
-  than 10,000 parts or 300 MB. PDF images above 40 megapixels are skipped. Big PDFs are read one
+  than 10,000 parts or 300 MB, or more than 64 MB of the text a reader holds whole (an Excel sheet
+  does not count: only its first rows are read). A Word file with more than 2 MB of text is read
+  paragraph by paragraph rather than by the converter, and a picture in it is kept as its
+  description. PDF images above 40 megapixels are skipped. Big PDFs are read one
   page at a time.
 
 ## Optional local models (never downloaded)

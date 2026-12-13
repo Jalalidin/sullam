@@ -3,7 +3,7 @@
 import { registerTool, unregisterTools } from '../agent/tools.ts';
 import { entityFor } from '../modules/registry.ts';
 import { callOperation, ConnectorError } from './engine.ts';
-import { listConnectors } from './store.ts';
+import { getConnector, listConnectors } from './store.ts';
 
 export const toolName = (c: string, o: string) => `system_${c}_${o}`;
 
@@ -29,6 +29,18 @@ export function registerConnectorTools() {
         },
         risk: op.risk,
         source: 'system',
+        // What the model fills in goes to a live system: after outside text, a value it was not sent or shown
+        // before in this conversation waits for the person. A choice from the system's own list does not.
+        sends: (args) =>
+          getConnector(def.id)?.mode !== 'live'
+            ? null
+            : {
+                values: op.params
+                  .filter((p) => args?.[p.id] != null && args[p.id] !== '' && typeof args[p.id] !== 'boolean' && !p.enum?.includes(args[p.id]))
+                  .map((p) => (typeof args[p.id] === 'object' ? JSON.stringify(args[p.id]) : String(args[p.id]))),
+                to: { en: def.name.en, ar: def.name.ar || def.name.en },
+                tools: toolName(def.id, ''),
+              },
         preview: (args) => {
           const given = op.params.filter((p) => args?.[p.id] != null && args[p.id] !== '').map((p) => `${p.id.replace(/_/g, ' ')}: ${typeof args[p.id] === 'object' ? JSON.stringify(args[p.id]) : args[p.id]}`);
           return `Call ${def.name.en} to ${op.name.en.toLowerCase()}${args?.record ? ` for ${args.record}` : ''}${def.mode === 'simulate' ? ' (simulated)' : ''}${given.length && def.source === 'user' ? ` (${given.join(', ').slice(0, 240)})` : ''}.`;

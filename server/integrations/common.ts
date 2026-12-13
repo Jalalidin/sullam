@@ -1,7 +1,7 @@
 // Shared by the MCP endpoint and the A2A endpoint: pack desks, public links and the
 // "hand work to Sullam's agent" path that both protocols use.
 import { config, classRank, type DataClass } from '../config.ts';
-import { get, getSetting } from '../db.ts';
+import { all, get, getSetting } from '../db.ts';
 import { loadPack } from '../seed/pack.ts';
 import { startJob } from '../agent/api.ts';
 import { threadDataClasses } from '../agent/store.ts';
@@ -101,6 +101,59 @@ export function ownJob(jobId: string, user: User, tokenId: string): JobView | nu
 }
 
 export class HandoffError extends Error {}
+
+/** The A2A states a task list may be narrowed to, as Sullam's job statuses (anything else is working). */
+const STATES: Record<string, string[] | 'working'> = {
+  completed: ['done'],
+  failed: ['failed'],
+  canceled: ['stopped'],
+  submitted: ['queued'],
+  working: 'working',
+};
+
+/**
+ * One page of the work this token handed in over one protocol, newest first: an outside agent finds a task
+ * again. `after` is the page token Sullam gave with the previous page; an unknown one is refused.
+ */
+export function tokenJobs(user: User, tokenId: string, origin: 'mcp' | 'a2a', o: { contextId?: string | null; state?: string | null; size: number; after?: string | null }) {
+  const where = ["user_id = ?", 'origin = ?', "json_extract(mandate_json, '$.token') = ?"];
+  const args: any[] = [user.id, origin, tokenId];
+  if (o.contextId) where.push('thread_id = ?'), args.push(o.contextId);
+  const st = o.state ? STATES[o.state.toLowerCase().replace(/^task_state_/, '').replace('cancelled', 'canceled')] : undefined;
+  if (o.state && !st) throw new HandoffError(`Unknown status "${o.state.slice(0, 40)}".`);
+  if (st === 'working') where.push("status NOT IN ('done','failed','stopped','queued')");
+  else if (st) where.push(`status IN (${st.map(() => '?').join(',')})`), args.push(...st);
+  let total = 0;
+  let rows: { id: string; created_at: string; rowid: number }[] = [];
+  try {
+    total = get<{ n: number }>(`SELECT COUNT(*) AS n FROM jobs WHERE ${where.join(' AND ')}`, ...args)?.n || 0;
+    const page = [...where];
+    const pageArgs = [...args];
+    if (o.after) {
+      let at: [string, number];
+      try {
+        at = JSON.parse(Buffer.from(o.after, 'base64url').toString('utf8'));
+        if (typeof at?.[0] !== 'string' || !Number.isInteger(at?.[1])) throw new Error('bad');
+      } catch {
+        throw new HandoffError('Unknown pageToken: send the nextPageToken Sullam gave, or none for the first page.');
+      }
+      page.push('(created_at < ? OR (created_at = ? AND rowid < ?))');
+      pageArgs.push(at[0], at[0], at[1]);
+    }
+    rows = all<any>(`SELECT id, created_at, rowid FROM jobs WHERE ${page.join(' AND ')} ORDER BY created_at DESC, rowid DESC LIMIT ?`, ...pageArgs, o.size + 1);
+  } catch (e) {
+    if (e instanceof HandoffError || !/no such table/i.test(String((e as Error)?.message))) throw e;
+    return { jobs: [] as JobView[], total: 0, next: '' }; // the agent feature is not installed
+  }
+  const more = rows.length > o.size;
+  const shown = rows.slice(0, o.size);
+  const last = shown[shown.length - 1];
+  return {
+    jobs: shown.map((r) => ownJob(r.id, user, tokenId)).filter((v): v is JobView => !!v),
+    total,
+    next: more && last ? Buffer.from(JSON.stringify([last.created_at, last.rowid])).toString('base64url') : '',
+  };
+}
 
 /** True when this token started the conversation (its first work), so the outside agent may continue it. */
 export function ownThread(threadId: string | null | undefined, user: User, tokenId: string): boolean {

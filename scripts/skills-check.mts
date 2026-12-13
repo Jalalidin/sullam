@@ -116,6 +116,28 @@ const refusals = {
 };
 check('refused: a path outside the folder, a link, more than 40 files, more than 2 MB, a key in a file, no SKILL.md, not a zip', Object.values(refusals).every((r) => r.status === 400), Object.fromEntries(Object.entries(refusals).map(([k, r]) => [k, r.data.error || r.data.errors])));
 check('nothing of a refused zip was kept', !K.listSkills().some((s) => ['x1', 'linky', 'many', 'big', 'keyed'].includes(s.slug)));
+
+// A zip that unpacks to far more than its skills may hold is refused while it is unpacked: quickly, and without
+// the server holding what it unpacks to, whether its headers say how big it is or claim it is small.
+{
+  const { buildZip } = await import('./fixtures.mts');
+  for (const lie of [false, true]) {
+    const bomb = await buildZip([{ name: 'bomb/SKILL.md', body: ['---\nname: bomb\ndescription: d\n---\nb\n'] }, { name: 'bomb/assets/blob.bin', body: [[Buffer.alloc(1024 * 1024), 256]], lie }]);
+    const before = process.memoryUsage().rss;
+    let peak = before;
+    const watch = setInterval(() => (peak = Math.max(peak, process.memoryUsage().rss)), 5);
+    const started = performance.now();
+    const r = await upload(NOURA, 'bomb.zip', bomb);
+    const ms = Math.round(performance.now() - started);
+    clearInterval(watch);
+    const grewMb = Math.round((Math.max(peak, process.memoryUsage().rss) - before) / 1024 / 1024);
+    check(
+      `a ${Math.round(bomb.length / 1024)} KB zip that unpacks to 256 MB (${lie ? 'its headers claim 1 KB' : 'its headers say so'}) is refused within 1 s, and memory grows by under 50 MB`,
+      r.status === 400 && /unpacks to more than 20 MB/.test(r.data.error) && ms < 1000 && grewMb < 50 && !K.listSkills().some((s) => s.slug === 'bomb'),
+      { status: r.status, error: r.data.error, ms, grewMb },
+    );
+  }
+}
 check('only an admin can import for the organisation', (await upload(NOURA, 'h.zip', await zipOf({ 'org-one/SKILL.md': '---\nname: org-one\ndescription: d\n---\nbody text\n' }), true)).status === 403);
 const orgImp = await upload(ADMIN, 'h.zip', await zipOf({ 'org-one/SKILL.md': '---\nname: org-one\ndescription: For everyone.\n---\nbody text\n' }), true);
 check('an admin imports for the organisation, still switched off', orgImp.status === 200 && orgImp.data.imported[0]?.source === 'org' && !orgImp.data.imported[0]?.enabled);
