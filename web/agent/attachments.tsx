@@ -695,7 +695,7 @@ function LowerClass({ a, to, onDone }: { a: AttachmentBrief; to: DataClass; onDo
   };
   return (
     <div className="att-file col">
-      <div className="small row wrap" style={{ gap: 6 }}>
+      <div className="small row wrap gap-4">
         <span>{t('Made from work marked', 'أُنشئ من عمل مصنّف')}</span>
         <Cls c={a.inherited || a.classification} always />
         <Icon name="arrow-right" size={12} />
