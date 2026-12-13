@@ -4,7 +4,7 @@ import type { Context, MiddlewareHandler } from 'hono';
 import { getCookie, setCookie, deleteCookie } from 'hono/cookie';
 import crypto from 'node:crypto';
 import { config, isLoopbackName, DATA_CLASSES, type DataClass } from './config.ts';
-import { all, get, run, now, uid, hydrate, J, getSetting, setSetting } from './db.ts';
+import { all, get, run, now, uid, hydrate, J, getSetting, setSetting, registerMigration } from './db.ts';
 import { can, type User } from './policy.ts';
 
 // door: how the request reached the desktop app's server (see server/phone/door.ts); unset on a team server.
@@ -48,12 +48,19 @@ export function getUserById(id: string): User | undefined {
 }
 
 // ---- who is still here, and who may act on whom ----------------------------------------------
-// A removed person's row stays, so past work keeps a name (getUserById still finds it). Anything that lets
-// a person in, or acts for them, asks for the active person instead: a new way in cannot then forget to.
-/** False for a person who was removed. */
-export const isActive = (row: { source?: string | null } | null | undefined) => !!row && row.source !== 'removed';
+// A removed person's row stays, so past work keeps a name (getUserById still finds it). So does a person an
+// administrator switched off (#414): they keep their roles and can be switched on again. Anything that lets a
+// person in, or acts for them, asks for the active person instead: a new way in cannot then forget to.
+registerMigration('236_user_disabled', 'ALTER TABLE users ADD COLUMN disabled_at TEXT; ALTER TABLE users ADD COLUMN disabled_by TEXT;');
 
-/** The person, unless they were removed. For sign-in, tokens, phones, notifications and work done in their name. */
+/** False for a person who was removed or is switched off. */
+export const isActive = (row: { source?: string | null; disabled_at?: string | null } | null | undefined) => !!row && row.source !== 'removed' && !row.disabled_at;
+
+/** Platform administrators who can still sign in, leaving one person out: the last one may not be taken away. */
+export const otherActiveAdmins = (exceptId: string) =>
+  all<{ id: string }>("SELECT id FROM users WHERE id != ? AND roles_json LIKE '%\"admin\"%' AND source != 'removed' AND disabled_at IS NULL", exceptId).length;
+
+/** The person, unless they were removed or switched off. For sign-in, tokens, phones, notifications and work done in their name. */
 export function getActiveUser(id: string): User | undefined {
   const row = get<any>('SELECT * FROM users WHERE id = ?', id);
   return isActive(row) ? toUser(row) : undefined;
@@ -135,6 +142,8 @@ function warnSecureOverHttp(c: Context) {
 }
 
 export function createSession(c: Context, userId: string, via = 'demo', deviceId?: string) {
+  // Every way in checks first and says why in its own words; this is the last guard, for a way in that forgot.
+  if (!getActiveUser(userId)) throw new Error('This account cannot sign in.');
   const id = crypto.randomBytes(24).toString('base64url');
   const phone = c.get('door') === 'phone';
   const seconds = phone ? PHONE_SESSION_HOURS * 3600 : 7 * 24 * 3600;
@@ -217,7 +226,7 @@ function userFromToken(header?: string | null): User | undefined {
   const scopes: string[] = JSON.parse(t.scopes_json || '[]');
   if (!scopes.includes('api') && !scopes.includes('*')) return undefined;
   run('UPDATE api_tokens SET last_used = ? WHERE id = ?', now(), t.id);
-  return getUserById(t.user_id);
+  return getActiveUser(t.user_id);
 }
 
 /** Resolves the user from the session cookie or an API token. Does not reject. */
@@ -252,7 +261,7 @@ export const loadUser: MiddlewareHandler<AppEnv> = async (c, next) => {
         putSessionCookie(c, sid, Math.max(1, Math.floor((Date.parse(s.expires_at) - Date.now()) / 1000)), !!s.device_id);
         deleteCookie(c, OLD_COOKIE, { path: '/' });
       }
-      user = getUserById(s.user_id);
+      user = getActiveUser(s.user_id);
       c.set('session', sid);
       if (s.device_id) c.set('device', s.device_id);
       if (user && !NOT_USE.has(c.req.path)) markSeen(user.id);

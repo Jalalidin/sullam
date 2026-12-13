@@ -53,6 +53,8 @@ interface IdentityView {
   roles: { id: string; en: string; ar: string }[];
   ssoUsers: number;
   lastSignIn: { at: string; summary: string } | null;
+  /** Sent when saving closed password sign-in: how to get back in if the provider stops answering (issue 415). */
+  recovery?: { en: string; ar: string };
 }
 
 const same = (a: any, b: any) => JSON.stringify(a) === JSON.stringify(b);
@@ -106,6 +108,7 @@ export function Identity() {
       setForm(r.config);
       setSecret('');
       toast(t('Sign-in settings saved.', 'حُفظت إعدادات تسجيل الدخول.'), { tone: 'ok' });
+      if (r.recovery) toast(t(r.recovery.en, r.recovery.ar), { ms: 12000 });
     } catch (e) {
       setErr(errorText(e));
     } finally {
