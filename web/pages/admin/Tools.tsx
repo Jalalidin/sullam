@@ -899,7 +899,7 @@ function WebCard({ d, onChange }: { d: WebView; onChange: (d: WebView) => void }
           )}
 
           <div className="row gap-12">
-            <div className="col gap-4 grow">
+            <div className="field grow">
               <span className="label">{t('Search words only from what people type', 'كلمات البحث مما يكتبه الناس فقط')}</span>
               <span className="hint">
                 {t(
