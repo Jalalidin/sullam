@@ -13,6 +13,7 @@ import { localToday } from '../modules/compute.ts';
 import { deleteFile, saveFile } from '../modules/store.ts';
 import { ImportFileError, parseFile, type ParsedLine } from './parse.ts';
 import { dropStalePreviews, getImport, getRun, importsFor, insertRun, markCommitted, recentRuns } from './store.ts';
+import { createdWorkflows } from '../routines/store.ts';
 import type { ImportDef, LineStatus, MatchRule } from './types.ts';
 
 /** A refusal, in English (the message) and Arabic; details are the rows behind it, in both languages too. */
@@ -206,6 +207,8 @@ export async function preview(user: User, importId: string, file: { name: string
     preview: def.preview,
     amount: def.amount || null,
     typeField: def.typeField || null,
+    // What confirming starts: by default nothing, since the lines are past records (issue 787).
+    workflows: { run: def.runWorkflows, list: createdWorkflows(def.module, def.entity) },
     lines: parsed.lines.slice(0, 1000).map((l, i) => ({ n: l.n, data: l.data, type: l.type, ...outcomes[i] })),
   };
 }
@@ -253,7 +256,7 @@ export function commit(user: User, runId: string) {
   // returned on the same statement goes straight to its final state.
   const changes = new Map<string, { set: Record<string, any>; notes: string[] }>();
   for (const w of writes) {
-    const rec = createRecord({ module: def.module, entity: def.entity, data: w.data }, { by: user.id, byType: 'user', note });
+    const rec = createRecord({ module: def.module, entity: def.entity, data: w.data }, { by: user.id, byType: 'user', note, noWorkflows: !def.runWorkflows });
     created.push(rec);
     if (w.o.status === 'matched' && w.o.target && w.rule) {
       const vars = { ...w.line.data, line: { title: rec.title, file: r.file_name } };
@@ -279,8 +282,8 @@ export function commit(user: User, runId: string) {
     actorType: 'user',
     action: 'import.committed',
     subject: r.id,
-    summary: `${user.name} imported ${created.length} ${e.plural.en.toLowerCase()} from ${r.file_name}: ${counts.matched} matched, ${counts.unmatched} waiting for a match, ${counts.skipped} not to match${counts.duplicate ? `, ${counts.duplicate} already imported` : ''}.`,
-    data: { import: def.id, file: r.file_name, fileId: r.file_id, counts, updated: [...new Set(updated)].length },
+    summary: `${user.name} imported ${created.length} ${e.plural.en.toLowerCase()} from ${r.file_name}: ${counts.matched} matched, ${counts.unmatched} waiting for a match, ${counts.skipped} not to match${counts.duplicate ? `, ${counts.duplicate} already imported` : ''}.${def.runWorkflows ? '' : ' They are past records: no workflow was started for them.'}`,
+    data: { import: def.id, file: r.file_name, fileId: r.file_id, counts, updated: [...new Set(updated)].length, workflows: def.runWorkflows },
   });
   return { runId: r.id, counts, created: created.length, updated: [...new Set(updated)].length, list: `/apps/${def.module}/${def.entity}` };
 }
