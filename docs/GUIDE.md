@@ -551,7 +551,10 @@ same permission, data-class and approval checks.
 - API keys and client secrets are encrypted at rest. The browser only ever sees the last four
   characters.
 - The ledger is hash-chained, and auditors can verify it.
-- **Admin → Emergency stop** stops every agent from changing anything, at once. A card that was
+- **Admin → Emergency stop** stops every agent from changing anything, at once. While it is on,
+  Sullam reads only what it holds and what is on this computer (the Library, records, memory, earlier
+  chats, shared folders, the person's own apps on this Mac); the web, Sullam's browser, connected apps,
+  live systems and outside agents are not reached. A card that was
   already waiting cannot be approved while the stop is on (it can still be declined); once the stop
   is released it can be approved as before. **Admin → Reset
   demo** restores the original pack before a new demo.

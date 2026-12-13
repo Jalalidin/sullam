@@ -96,7 +96,40 @@ export interface ToolDecisionInput {
   risk: Risk;
   rung: Rung;
   alwaysApprove?: boolean;
+  /** Whether the tool may run while the emergency stop is on (stopAllows); without it, only a read may. */
+  duringStop?: boolean;
 }
+
+/**
+ * What may run while the emergency stop is on: reading what Sullam holds and what is on this computer, named
+ * here or by where it reads. A tool that is not on this list is refused during the stop, whatever its risk
+ * says, until someone adds it here. Left out on purpose: the web and Sullam's browser, a connected app's
+ * tools and document reader, a live system's reads and outside agents (each sends what the model chose to
+ * another party), and tools labelled read that save or start something (an attention rule, helpers,
+ * offering work).
+ */
+export const STOP_READS = new Set([
+  'update_plan',
+  'ask_person',
+  'search_chats',
+  'read_chat',
+  'lookup_record',
+  'search_agent_work',
+  'my_agenda',
+  'attention_log',
+  'list_agents',
+  'recall_memory',
+  'load_skill',
+  'read_skill_file',
+  'list_folder',
+  'find_files',
+  'read_file',
+  'command_check',
+  'command_stop',
+]);
+/** Where a tool reads, for the stop: the Library and attachments, the organisation's records, the person's own apps on this Mac. */
+const STOP_SOURCES = new Set(['knowledge', 'module', 'personal']);
+export const stopAllows = (t: { name: string; risk: Risk; source?: string }) => t.risk === 'read' && (STOP_READS.has(t.name) || STOP_SOURCES.has(String(t.source || '')));
 
 /** Whether the emergency stop is on: only reading runs, and nothing that was waiting can be approved. */
 export const emergencyOn = () => !!getSetting<{ active: boolean }>('emergency_stop', { active: false })?.active;
@@ -108,8 +141,8 @@ export const STOP_HOLDS = {
 };
 
 /** The Trust Ladder, enforced. */
-export function decide({ risk, rung, alwaysApprove }: ToolDecisionInput): { decision: Decision; reason: string } {
-  if (emergencyOn() && risk !== 'read') return { decision: 'deny', reason: 'Emergency stop is on. Only reading is allowed.' };
+export function decide({ risk, rung, alwaysApprove, duringStop }: ToolDecisionInput): { decision: Decision; reason: string } {
+  if (emergencyOn() && !(duringStop ?? risk === 'read')) return { decision: 'deny', reason: 'Emergency stop is on. Only reading what Sullam holds is allowed.' };
   if (risk === 'read') return { decision: 'allow', reason: 'Reading is allowed at every rung.' };
   if (risk === 'own') return { decision: 'allow', reason: 'This only saves or starts something inside Sullam itself.' };
   if (rung === 'watch') return { decision: 'deny', reason: 'At Watch the agent only observes.' };
