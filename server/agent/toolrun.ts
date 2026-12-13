@@ -26,6 +26,8 @@ import { HELPER_NEVER, lapseClock, unattended, askedNow, StopError, DeadError, t
 
 // ---- tools ------------------------------------------------------------------------------------------
 /** A person's memory, their other conversations, their agents' work and their skills stay out of work an outside agent handed over. */
+/** The person's own memory and earlier conversations: not offered to work whose answer reaches other people (#834). */
+export const OWN_MEMORY_TOOLS = new Set(['remember', 'recall_memory', 'forget_memory', 'search_chats', 'read_chat', 'search_agent_work', 'agent_journal']);
 export const MEMORY_TOOLS = new Set(['save_progress', 'remember', 'recall_memory', 'forget_memory', 'search_chats', 'read_chat', 'search_agent_work', 'agent_journal', 'my_agenda', 'set_reminder', 'list_agents', 'create_agent', 'hand_to_agent', 'change_agent', 'load_skill', 'read_skill_file', 'propose_skill']);
 /** Ways of working, not actions: offered even when the work names which tools it may use (stage 4B). */
 export const SKILL_TOOLS = new Set(['load_skill', 'read_skill_file']);
@@ -108,7 +110,11 @@ export function toolsFor(rt: Runtime): ToolDef[] {
   // never in unattended work, from the phone, or in a confidential conversation.
   const screen = rt.job.origin === 'chat' && !!rt.job.mandate?.atMac && classRank((rt.job.data_class || 'internal') as DataClass) < classRank('confidential');
   const chat = rt.job.origin === 'chat' && !!rt.job.mandate?.chat;
-  return listTools((t) => (t.name !== OFFER_WORK || chat) && (!chat || chatTool(t)) && (t.name !== 'read_attachment' || attached) && (!t.name.startsWith('screen_') || screen) && (t.name !== 'ask_helpers' || !spoken) && (t.name !== 'save_progress' || long) && (t.name !== 'start_mission' || (!long && rt.job.origin === 'chat' && !rt.job.parent_job_id)) && usable(t) && !offDesk(t) && !(relayed && (t.source === 'agent' || t.source === 'personal' || MEMORY_TOOLS.has(t.name))) && (!allow?.length || allow.includes(t.name) || mandateFree(t.name))).sort((a, b) =>
+  // Work whose answer reaches other people neither reads nor changes the person's own memory or conversations
+  // (#834); and no workflow run forgets a note, since nobody is in the conversation to ask for it.
+  const forOthers = !!rt.job.mandate?.forOthers;
+  const ownMemory = (t: ToolDef) => (forOthers && OWN_MEMORY_TOOLS.has(t.name)) || (rt.job.origin === 'routine' && t.name === 'forget_memory');
+  return listTools((t) => !ownMemory(t) && (t.name !== OFFER_WORK || chat) && (!chat || chatTool(t)) && (t.name !== 'read_attachment' || attached) && (!t.name.startsWith('screen_') || screen) && (t.name !== 'ask_helpers' || !spoken) && (t.name !== 'save_progress' || long) && (t.name !== 'start_mission' || (!long && rt.job.origin === 'chat' && !rt.job.parent_job_id)) && usable(t) && !offDesk(t) && !(relayed && (t.source === 'agent' || t.source === 'personal' || MEMORY_TOOLS.has(t.name))) && (!allow?.length || allow.includes(t.name) || mandateFree(t.name))).sort((a, b) =>
     a.name < b.name ? -1 : a.name > b.name ? 1 : 0,
   );
 }

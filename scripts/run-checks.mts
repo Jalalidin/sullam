@@ -84,6 +84,7 @@ const STEPS: Step[] = [
   check('tool-names-check'),
   check('class-ceiling-check'),
   check('memory-check'),
+  check('memory-privacy-check'),
   check('chats-check'),
   check('stream-check'),
   check('skills-check'),

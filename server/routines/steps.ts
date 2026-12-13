@@ -456,6 +456,18 @@ export function builtInDigest(def: RoutineDef, user: User): { en: string; ar: st
   return { en, ar, count: recs.length, records: oldest.map((r) => ({ id: r.id, title: r.title })) };
 }
 
+/**
+ * Whether what an "Ask Sullam" step writes can reach anyone but the workflow's owner: it is kept on a record, the run
+ * is on one, or another step can act on it or tell someone else. Then the step reads only the notes shared with
+ * everyone, never the owner's own memory or earlier conversations (#834). A task a person scheduled for themselves
+ * (ask, then tell the owner, as schedule_task makes it) still reads theirs.
+ */
+export function reachesOthers(def: Pick<RoutineDef, 'owner' | 'steps'>, s: Step, onRecord: boolean): boolean {
+  if (onRecord || s.write_to) return true;
+  const toOwner = (to?: string) => !to || to === 'owner' || to === def.owner;
+  return def.steps.some((o) => o !== s && !(o.type === 'wait' || (o.type === 'run_agent' && !o.write_to) || ((o.type === 'notify' || o.type === 'remind') && toOwner(o.to))));
+}
+
 function promptFor(s: Step, rec: RecordRow | null, ent: EntityDef | undefined) {
   if (!rec) return s.prompt || '';
   const facts = Object.entries(rec.data)
@@ -806,6 +818,7 @@ export async function executeStep(s: Step, ctx: StepCtx): Promise<StepOutcome> {
           mandate: {
             rung: 'suggest',
             maxMinutes: 10,
+            ...(reachesOthers(ctx.def, s, !!rec) ? { forOthers: true } : {}),
             note: s.may_change ? `Workflow “${ctx.def.name.en}”: each change waits for approval.` : `Workflow “${ctx.def.name.en}”: answer only; the workflow saves the result.`,
             ...(s.may_change ? {} : { tools: listTools((t) => t.risk === 'read').map((t) => t.name) }),
           },
