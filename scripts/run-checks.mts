@@ -69,6 +69,7 @@ const STEPS: Step[] = [
   check('agent-check'),
   check('act-check'),
   check('standing-check'),
+  check('handed-check'),
   check('mission-check'),
   check('ready-check'),
   check('resident-check'),

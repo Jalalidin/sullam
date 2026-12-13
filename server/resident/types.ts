@@ -124,6 +124,8 @@ export interface Mandate {
   long?: { id: string; part: number };
   /** Handed over by another agent: the conversation its report goes back to, and who handed it. */
   from?: { threadId: string; agent: string };
+  /** What the conversation that handed it over had read from outside: the work starts marked with it. */
+  outside?: string[];
 }
 
 export type TicketSource = 'goal' | 'watch' | 'phone' | 'manual' | 'long';
