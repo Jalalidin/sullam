@@ -4,7 +4,7 @@ import { markOutside, outsideOf, outsideSources, outsideStamp } from './outside.
 import { ask } from '../providers/router.ts';
 import type { ToolCall, ToolSpec } from '../providers/types.ts';
 import { listTools, getTool, type ToolDef, type ToolContext, type Citation, type ToolResult, type Place } from './tools.ts';
-import { decide, can, emergencyOn, CLASS_NAMES, type Rung } from '../policy.ts';
+import { decide, can, emergencyOn, stopAllows, CLASS_NAMES, type Rung } from '../policy.ts';
 import { highestClass } from './clearance.ts';
 import { classRank, config, type DataClass } from '../config.ts';
 import { publish } from '../events.ts';
@@ -554,7 +554,7 @@ export async function runTool(rt: Runtime, call: ToolCall, callId: string | null
   let d =
     t.risk === 'read' && mine && !helper && asksFirst(rt.job.user_id, t.name) && !isAlwaysAllowed(rt.job.user_id, t.name, place)
       ? { decision: 'approve' as const, reason: 'You asked Sullam to ask before it uses the web.' }
-      : decide({ risk: t.risk, rung, alwaysApprove: t.alwaysApprove });
+      : decide({ risk: t.risk, rung, alwaysApprove: t.alwaysApprove, duringStop: stopAllows(t) });
   // A tool that decides per call whether to ask (ToolDef.asks): never against a refusal above.
   // Its reason in both languages is kept only while nothing below replaces it (checked against d.reason).
   let own: { en: string; ar: string } | null = null;
@@ -795,7 +795,7 @@ export async function runTool(rt: Runtime, call: ToolCall, callId: string | null
         return { content: `Not done: ${theirs} ${res.status === 'rejected' ? `${by} declined it.` : 'Ask them to do it themselves.'}`, isError: true };
       } else if (res.status === 'approved' && emergencyOn()) {
         // The stop went on between the yes and this step: it holds the step like any other.
-        editStep(rt, st.id, { status: 'denied', detail: 'Emergency stop is on. Only reading is allowed.' });
+        editStep(rt, st.id, { status: 'denied', detail: 'Emergency stop is on. Only reading what Sullam holds is allowed.' });
         return { content: 'Not done: the emergency stop went on before this step could run. Do not try it again; tell the person what was not done.', isError: true };
       } else if (res.status !== 'approved') {
         editStep(rt, st.id, { status: 'denied', detail: `Rejected by ${by}${res.note ? `: ${res.note}` : ''}` });
