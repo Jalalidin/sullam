@@ -9,7 +9,9 @@ import { api, useApi, useEvents } from '../../lib/api.ts';
 import { useI18n } from '../../lib/i18n.tsx';
 import { navigate } from '../../lib/router.tsx';
 import { useSession } from '../../lib/session.tsx';
-import { Badge, Empty, ErrorNote, Field, Icon, Modal, PageHead, RelTime, Seg, Spinner, Switch, confirmDialog, cx, tabArrows, toast, toastError } from '../../ui/index.tsx';
+import { Badge, Cls, Empty, ErrorNote, Field, Icon, Modal, PageHead, RelTime, Seg, Spinner, Switch, confirmDialog, cx, tabArrows, toast, toastError } from '../../ui/index.tsx';
+import { ClassPick } from '../../ui/class-pick.tsx';
+import type { DataClass } from '../../lib/types.ts';
 
 type Kind = 'preference' | 'fact' | 'instruction' | 'insight' | 'note';
 type Scope = 'personal' | 'shared';
@@ -33,6 +35,8 @@ interface Note {
   replaces?: string | null;
   /** The sensitive kinds it is about, kept because the person turned them on (issue 72). */
   special?: SpecialKind[];
+  /** Read only in work at this class or above: the class of the work it came from, or the one the person gave it. */
+  dataClass?: DataClass;
 }
 interface Src {
   threadId: string;
@@ -424,12 +428,13 @@ function Brief({ text, limit, scope, readOnly, onSaved }: { text: string; limit:
 function AddNote({ scope, limit, empty, onAdded }: { scope: Scope; limit: number; empty?: boolean; onAdded: () => void }) {
   const { t } = useI18n();
   const [v, setV] = useState('');
+  const [cls, setCls] = useState<DataClass>('internal');
   const [busy, setBusy] = useState(false);
   const add = async () => {
     if (v.trim().length < 3 || busy) return;
     setBusy(true);
     try {
-      await api('memory/notes', { body: { text: v, scope } });
+      await api('memory/notes', { body: { text: v, scope, dataClass: cls } });
       setV('');
       onAdded();
     } catch (e) {
@@ -461,6 +466,7 @@ function AddNote({ scope, limit, empty, onAdded }: { scope: Scope; limit: number
           placeholder={scope === 'shared' ? t('Add a note everyone’s conversations should know…', 'أضف ملاحظة تعرفها محادثات الجميع…') : t('Add something Sullam should remember…', 'أضف شيئًا يتذكّره سُلّم…')}
           aria-label={t('New note', 'ملاحظة جديدة')}
         />
+        <ClassPick value={cls} onChange={setCls} disabled={busy} hint={t('Only work at this class or above reads the note.', 'لا يقرأ الملاحظة إلا عمل بهذا التصنيف أو أعلى.')} />
         <button className="btn sm" type="submit" disabled={busy || v.trim().length < 3}>
           {busy ? <Spinner /> : t('Add', 'إضافة')}
         </button>
@@ -538,6 +544,11 @@ function NoteRow({ note, index, limit, canEdit, onChanged }: { note: Note; index
         )}
         <div className="mem-meta">
           <span>{t(k.en, k.ar)}</span>
+          {canEdit ? (
+            <ClassPick value={note.dataClass || 'internal'} onChange={(c) => c !== (note.dataClass || 'internal') && patch({ dataClass: c })} disabled={busy} hint={t('Only work at this class or above reads the note.', 'لا يقرأ الملاحظة إلا عمل بهذا التصنيف أو أعلى.')} />
+          ) : (
+            <Cls c={note.dataClass} />
+          )}
           <i />
           {note.source === 'person' ? (
             <span>{t('Added by you', 'أضفتها أنت')}</span>
@@ -636,6 +647,7 @@ function ToReview({ notes, onChanged }: { notes: Note[]; onChanged: () => void }
               </p>
               <div className="mem-meta">
                 <span>{n.proposedBy === 'after-work' ? t('Sullam learned this from your work', 'تعلّمها سُلّم من عملك') : n.proposedBy && n.agent === null && n.proposedBy !== 'Sullam' ? t(`${n.proposedBy} proposes this`, `يقترحها ${n.proposedBy}`) : t('Written after outside content was read', 'كُتبت بعد قراءة محتوى خارجي')}</span>
+                <Cls c={n.dataClass} />
                 {n.thread && (
                   <>
                     <i />

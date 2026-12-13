@@ -677,6 +677,88 @@ check('a review cannot run while memory is paused', /switched off/.test(await fa
   Desk.saveDeskRules(desk.id, desk.rules);
 }
 
+// 12. A note keeps the class of the work it came from. It is read only in work at that class or above and only by
+// someone whose clearance covers it; the person sees each note's class on the Memory page and can change it there.
+{
+  const KHALID = 'u_khalid'; // cleared to Confidential
+  const { raiseThreadClass } = await import('../server/agent/store.ts');
+  const { getMemory, MEMORY_CLASS_BACKFILL } = await import('../server/memory/store.ts');
+  const { getUserById } = await import('../server/auth.ts');
+  /** Asks in an existing conversation and waits for the answer. */
+  const askIn = async (user: string, threadId: string, prompt: string) => {
+    const c = await as(user, 'POST', '/api/chat', { threadId, prompt });
+    for (let i = 0; i < 600; i++) {
+      const d = await as(user, 'GET', `/api/jobs/${c.jobId}`);
+      if (['done', 'failed', 'stopped', 'waiting'].includes(d.job.status)) break;
+      await sleep(30);
+    }
+    const th = await as(user, 'GET', `/api/threads/${threadId}`);
+    return String([...th.messages].reverse().find((m: any) => m.role === 'assistant')?.content || '');
+  };
+  const SECRETISH = 'the Harbour Gate tender closes on 4 March';
+  const start = await ask(KHALID, 'Hello there.');
+  raiseThreadClass(start.threadId, 'confidential');
+  await askIn(KHALID, start.threadId, `Remember that ${SECRETISH}.`);
+  const held = await as(KHALID, 'GET', '/api/memory');
+  const waiting = (held.pending as any[]).find((n) => n.text.includes('Harbour Gate'));
+  check('a note from Confidential work waits for the person under To review, marked Confidential', waiting?.dataClass === 'confidential' && !(held.notes as any[]).some((n) => n.text.includes('Harbour Gate')), held.pending);
+  check('… and is read nowhere while it waits', !memoryBlock(KHALID, 'tender', null, null, { dataClass: 'confidential', clearance: 'confidential' })?.includes('Harbour Gate'));
+  await as(KHALID, 'POST', `/api/memory/notes/${waiting.id}/accept`, {});
+  const kept = ((await as(KHALID, 'GET', '/api/memory')).notes as any[]).find((n) => n.text.includes('Harbour Gate'));
+  check('once kept, it is Confidential, and the Memory page says so', kept?.dataClass === 'confidential', kept);
+  const k = getUserById(KHALID)!;
+  const at = (dataClass: string, clearance: string = k.clearance) => memoryBlock(KHALID, 'tender', null, null, { dataClass: dataClass as any, clearance }) || '';
+  check('it is not read into Internal work', !at('internal').includes('Harbour Gate') && at('internal').includes('<memory>'), at('internal'));
+  check('… and is read into Confidential work', at('confidential').includes('Harbour Gate'));
+  check('… but not for someone whose clearance does not cover it, even in work at its class', !at('confidential', 'internal').includes('Harbour Gate'));
+  const recalledLow = (await ask(KHALID, 'What do you remember about me?')).answer;
+  check('looking in memory from Internal work leaves it out and says a note is kept at a higher class', !recalledLow.includes('Harbour Gate') && /1 more note is kept at a higher class/.test(recalledLow), recalledLow);
+  const recalledHigh = await askIn(KHALID, start.threadId, 'What do you remember about me?');
+  check('… and from Confidential work lists it', recalledHigh.includes('Harbour Gate'), recalledHigh);
+  // Internal work saying the same thing does not learn the Confidential note is there: it saves its own.
+  const again = (await ask(KHALID, `Remember that ${SECRETISH}.`)).answer;
+  check('Internal work saving the same words is not told a Confidential note holds them', !/already in memory/i.test(again), again);
+  const both = ((await as(KHALID, 'GET', '/api/memory')).notes as any[]).filter((n) => n.text.includes('Harbour Gate'));
+  check('… so it keeps an Internal note of its own', both.map((n) => n.dataClass).sort().join() === 'confidential,internal', both);
+  await as(KHALID, 'DELETE', `/api/memory/notes/${both.find((n) => n.dataClass === 'internal').id}`);
+
+  // The Memory page: a class is chosen within the person's clearance, and a change of class is written down.
+  check('a note cannot be added above the person’s clearance', /403/.test(await fails(() => as(KHALID, 'POST', '/api/memory/notes', { text: 'The vault code changes monthly.', dataClass: 'secret' }))));
+  check('… nor with a class that does not exist', /400/.test(await fails(() => as(KHALID, 'POST', '/api/memory/notes', { text: 'The vault code changes monthly.', dataClass: 'top' }))));
+  const added = (await as(KHALID, 'POST', '/api/memory/notes', { text: 'Board papers go out on Thursdays.', dataClass: 'confidential' })).note;
+  check('a note added on the Memory page takes the class chosen', added.dataClass === 'confidential' && getMemory(added.id)?.data_class === 'confidential', added);
+  check('… and Internal when none is chosen', (await as(KHALID, 'POST', '/api/memory/notes', { text: 'Prefers the morning for calls.' })).note.dataClass === 'internal');
+  const lowered = (await as(KHALID, 'PATCH', `/api/memory/notes/${added.id}`, { dataClass: 'internal' })).note;
+  check('the person can change a note’s class', lowered.dataClass === 'internal' && at('internal').includes('Board papers'), lowered);
+  check('… never above their clearance', /403/.test(await fails(() => as(KHALID, 'PATCH', `/api/memory/notes/${added.id}`, { dataClass: 'secret' }))));
+  const cls = ((await as(ADMIN, 'GET', '/api/ledger?limit=200')).entries as any[]).filter((e) => e.action === 'memory.classified');
+  check('a change of class is in the Ledger, from and to, without what the note says', cls.length === 1 && cls[0].data?.from === 'confidential' && cls[0].data?.to === 'internal' && !JSON.stringify(cls[0]).includes('Board papers'), cls);
+
+  // Clearance lowered: notes above it are neither listed nor changed, and are kept.
+  check('(Khalid is cleared to Internal for this part)', (await as(ADMIN, 'PATCH', `/api/admin/users/${KHALID}`, { clearance: 'internal' })).user?.clearance === 'internal' || getUserById(KHALID)?.clearance === 'internal');
+  const seenLow = await as(KHALID, 'GET', '/api/memory');
+  check('a person cleared lower no longer sees their notes above it', !JSON.stringify(seenLow).includes('Harbour Gate') && JSON.stringify(seenLow).includes('Board papers'));
+  check('… nor can change or forget them', /404/.test(await fails(() => as(KHALID, 'PATCH', `/api/memory/notes/${kept.id}`, { text: 'Changed.' }))) && /404/.test(await fails(() => as(KHALID, 'DELETE', `/api/memory/notes/${kept.id}`))));
+  check('… and they are kept', getMemory(kept.id)?.status === 'active');
+  const recalledDown = (await ask(KHALID, 'What do you remember about me?')).answer;
+  check('… nor recalled, and nothing hints that a note is kept above their clearance', !recalledDown.includes('Harbour Gate') && !/higher class/.test(recalledDown), recalledDown);
+  check('… nor read into their work at any class', !at('confidential', 'internal').includes('Harbour Gate') && !at('secret', 'internal').includes('Harbour Gate'));
+  await as(ADMIN, 'PATCH', `/api/admin/users/${KHALID}`, { clearance: 'confidential' });
+
+  // Notes kept before classes take the highest class of the work and the conversation they came from.
+  const { DatabaseSync } = await import('node:sqlite');
+  const d = new DatabaseSync(':memory:');
+  d.exec(`CREATE TABLE memories (id TEXT, kind TEXT, job_id TEXT, thread_id TEXT, data_class TEXT NOT NULL DEFAULT 'internal');
+    CREATE TABLE jobs (id TEXT, thread_id TEXT, data_class TEXT);
+    CREATE TABLE threads (id TEXT, data_class TEXT);
+    INSERT INTO threads VALUES ('t1', 'confidential'), ('t2', NULL), ('t3', 'internal');
+    INSERT INTO jobs VALUES ('j1', 't2', 'secret'), ('j2', 't3', 'internal'), ('j3', 't3', 'confidential'), ('j4', NULL, 'public');
+    INSERT INTO memories (id, kind, job_id, thread_id) VALUES ('a', 'fact', NULL, 't1'), ('b', 'fact', 'j1', 't2'), ('c', 'fact', 'j2', 't3'), ('d', 'note', NULL, NULL), ('e', 'brief', 'j1', 't2'), ('f', 'note', 'j4', NULL);`);
+  d.exec(MEMORY_CLASS_BACKFILL);
+  const got = Object.fromEntries((d.prepare('SELECT id, data_class FROM memories ORDER BY id').all() as any[]).map((r) => [r.id, r.data_class]));
+  check('notes kept before take the highest class of their work and conversation, Internal when neither is known', JSON.stringify(got) === JSON.stringify({ a: 'confidential', b: 'secret', c: 'confidential', d: 'internal', e: 'internal', f: 'internal' }), got);
+}
+
 const led = (await as(ADMIN, 'GET', '/api/ledger?limit=200')).entries || (await as(ADMIN, 'GET', '/api/ledger?limit=200')).rows || [];
 const mem = led.filter((e: any) => String(e.action).startsWith('memory.'));
 check('saving, reviewing and forgetting are in the Ledger', ['memory.saved', 'memory.review.applied', 'memory.forgotten', 'memory.switched'].every((a) => mem.some((e: any) => e.action === a)), [...new Set(mem.map((e: any) => e.action))]);

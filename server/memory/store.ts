@@ -14,6 +14,8 @@ import crypto from 'node:crypto';
 import { registerMigration, all, get, run, uid, now, getSetting, setSetting } from '../db.ts';
 import { byMeaningOn, rankByMeaning, type MemoryHint } from './meaning.ts';
 import { plainForPrompt } from '../agent/text.ts';
+import { classRank, type DataClass } from '../config.ts';
+import { asClass, highestClass, ownCleared } from '../agent/clearance.ts';
 
 registerMigration(
   '130_memory',
@@ -57,6 +59,21 @@ CREATE TABLE memory_vectors (memory_id TEXT NOT NULL, model TEXT NOT NULL, mark 
 `,
 );
 
+// A note's class: the class of the work that saved it, or the class the person gave it. It is read only in
+// work at that class or above, and only by someone whose clearance covers it. Notes kept before are given
+// the highest class of the work and the conversation they came from (Internal when neither is known).
+const RANK_SQL = (col: string) => `CASE ${col} WHEN 'secret' THEN 3 WHEN 'confidential' THEN 2 WHEN 'internal' THEN 1 WHEN 'public' THEN 0 ELSE -1 END`;
+/** Gives each note kept before classes the highest class of the work and the conversation it came from. */
+export const MEMORY_CLASS_BACKFILL = `UPDATE memories SET data_class = COALESCE((
+  SELECT c FROM (
+    SELECT data_class AS c, ${RANK_SQL('data_class')} AS r FROM jobs WHERE jobs.id = memories.job_id
+    UNION ALL SELECT data_class, ${RANK_SQL('data_class')} FROM jobs WHERE memories.thread_id IS NOT NULL AND jobs.thread_id = memories.thread_id
+    UNION ALL SELECT data_class, ${RANK_SQL('data_class')} FROM threads WHERE threads.id = memories.thread_id
+  ) WHERE r >= 1 ORDER BY r DESC LIMIT 1
+), 'internal') WHERE kind <> 'brief';
+`;
+registerMigration('322_memory_class', `ALTER TABLE memories ADD COLUMN data_class TEXT NOT NULL DEFAULT 'internal';\n${MEMORY_CLASS_BACKFILL}`);
+
 export const KINDS = ['preference', 'fact', 'instruction', 'insight', 'note'] as const;
 export type Kind = (typeof KINDS)[number];
 export type Scope = 'personal' | 'shared';
@@ -77,6 +94,8 @@ export interface Memory {
   thread_id: string | null;
   job_id: string | null;
   quote: string | null;
+  /** The class of what it came from: read only in work at that class or above (noteReadable). */
+  data_class: string;
   /** pending: written where it must wait for the person (outside content was read, or another agent proposed it). */
   status: 'active' | 'retired' | 'pending';
   pinned: number;
@@ -157,12 +176,14 @@ export function insertNote(n: {
   proposedBy?: string | null;
   /** The note this one supersedes: it is set aside and kept as history. */
   replaces?: string | null;
+  /** The class of the work it came from, or the one the person gave it: Internal unless said. */
+  dataClass?: DataClass | string | null;
 }) {
   const id = uid('mem_');
   const at = n.at || now();
   const scope = n.scope || 'personal';
   run(
-    'INSERT INTO memories (id, owner, scope, kind, text, source, thread_id, job_id, quote, status, dream_id, agent_id, replaces, proposed_by, created_at, updated_at) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)',
+    'INSERT INTO memories (id, owner, scope, kind, text, source, thread_id, job_id, quote, status, dream_id, agent_id, replaces, proposed_by, data_class, created_at, updated_at) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)',
     id,
     ownerOf(n.userId, scope),
     scope,
@@ -177,6 +198,7 @@ export function insertNote(n: {
     n.agentId || null,
     n.replaces || null,
     n.proposedBy || null,
+    highestClass([n.dataClass]),
     at,
     at,
   );
@@ -286,9 +308,10 @@ function scrubReviews(owner: string, marks: Set<string>) {
 /** The person wrote it again themselves: it is wanted after all. */
 export const unforget = (owner: string, text: string) => run('DELETE FROM memory_forgotten WHERE owner = ? AND mark = ?', owner, markOf(text));
 
-export function updateNote(id: string, patch: { text?: string; kind?: Kind; pinned?: boolean }) {
+export function updateNote(id: string, patch: { text?: string; kind?: Kind; pinned?: boolean; dataClass?: DataClass }) {
   const m = getMemory(id);
   if (!m) return null;
+  if (patch.dataClass) run('UPDATE memories SET data_class = ? WHERE id = ?', patch.dataClass, id);
   const text = patch.text != null ? tidy(patch.text) : m.text;
   const kind = patch.kind || m.kind;
   // Only a change of wording counts as "said again": pinning a note must not make it look newer than what was said since.
@@ -519,6 +542,21 @@ export function notesToRank(userId: string, agentId?: string | null): Memory[] {
   return fits ? [] : [...shared, ...mine, ...own];
 }
 
+/** A note's class (Internal when unknown). */
+export const noteClass = (m: Pick<Memory, 'data_class'>): DataClass => asClass(m.data_class || 'internal');
+/**
+ * Whether work at class `at`, for someone whose clearance is `clearance`, may read a note: the note's class is
+ * no higher than the work's, and the person's clearance covers it (as for their own conversations, ownCleared).
+ */
+export const noteReadable = (m: Pick<Memory, 'data_class'>, at: DataClass, clearance: DataClass | string) => classRank(noteClass(m)) <= classRank(at) && ownCleared({ clearance: clearance as DataClass }, noteClass(m));
+export interface MemoryReadOpts {
+  sharedOnly?: boolean;
+  unattended?: boolean;
+  /** The class of the work memory is read into: notes above it are left out. Internal when not said. */
+  dataClass?: DataClass;
+  /** The person's clearance: notes above it are left out. Internal when not said. */
+  clearance?: DataClass | string;
+}
 /**
  * The part of memory read before every conversation: the brief, then the notes, shared ones first,
  * within a fixed budget: the newest, or those that match the request when not all of them fit.
@@ -529,11 +567,13 @@ export function notesToRank(userId: string, agentId?: string | null): Memory[] {
  * reads only what an administrator shares with everyone, never the person's own brief and notes (#834).
  * unattended: a scheduled run with nobody in the conversation; what it saves waits for review and it forgets nothing.
  */
-export function memoryBlock(userId: string, request?: string, agent?: { id: string; name: string } | null, hint?: MemoryHint | null, opts: { sharedOnly?: boolean; unattended?: boolean } = {}): string | null {
+export function memoryBlock(userId: string, request?: string, agent?: { id: string; name: string } | null, hint?: MemoryHint | null, opts: MemoryReadOpts = {}): string | null {
   if (!getPrefs(userId).enabled) return null;
   const sharedOnly = !!opts.sharedOnly;
-  const shared = listNotes(userId, 'shared');
-  const mine = sharedOnly ? [] : listNotes(userId, 'personal');
+  // Only notes this work may read: at or below its class, and within the person's clearance.
+  const ok = (m: Memory) => noteReadable(m, opts.dataClass || 'internal', opts.clearance || 'internal');
+  const shared = listNotes(userId, 'shared').filter(ok);
+  const mine = sharedOnly ? [] : listNotes(userId, 'personal').filter(ok);
   const brief = sharedOnly ? '' : getBrief(userId)?.text || '';
   const sharedBrief = getBrief(userId, 'shared')?.text || '';
   const lines: string[] = [];
@@ -563,7 +603,7 @@ export function memoryBlock(userId: string, request?: string, agent?: { id: stri
   // by what is known about the person. No other agent's notes are ever read here.
   if (agent && !sharedOnly) {
     room = LIMITS.agentBlockChars;
-    const own = take(forRequest(listAgentNotes(userId, agent.id), LIMITS.agentBlockNotes, room, request, hint), LIMITS.agentBlockNotes);
+    const own = take(forRequest(listAgentNotes(userId, agent.id).filter(ok), LIMITS.agentBlockNotes, room, request, hint), LIMITS.agentBlockNotes);
     if (own.length) lines.push(`Your own notes as ${plainForPrompt(agent.name).replace(/[<>]/g, '')} (what you learned doing your job; no other agent reads them):`, ...own, '');
     handled ||= own.length > 0;
   }
