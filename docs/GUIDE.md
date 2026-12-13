@@ -106,7 +106,9 @@ anything.
   person hands it work there, and what it does on its own (a goal, a watch, the phone, a hand-over)
   shows there live, then as its report. A check that found nothing leaves no trace. The assistant's
   name at the top opens its details beside the conversation: how it acts, its goals, its browser
-  while it works, its journal and its files. Sullam's own details also hold reminders, long work,
+  while it works, its journal and its files. A journal line written after its work read outside
+  text waits there for the person's Keep or Drop, and no run reads it until it is kept. Sullam's
+  own details also hold reminders, long work,
   the phone and the rules for adding assistants. The "+" beside "Assistants" adds a helper with a
   name, its one job and a picture; its conversation opens with a one-line greeting.
 - **Chat and Work (desktop app only).** Two tabs under Sullam's name at the top of the sidebar.

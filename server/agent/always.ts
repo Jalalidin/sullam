@@ -145,6 +145,16 @@ export const orgRules = (): OrgRule[] => {
 export const setOrgRules = (rules: OrgRule[]) => setSetting(POLICY, rules);
 /** The rules' revision: sent back with a change so one made meanwhile by someone else is not overwritten. */
 export const orgRulesRev = () => settingRev(POLICY);
+
+/**
+ * A rule the organisation set for one tool by a name that can change (a connector tool's name follows its
+ * server's display name) moves to what the tool is: `from` maps such names to the identity to keep.
+ */
+export function moveOrgRules(from: Record<string, string>) {
+  const rules = orgRules();
+  if (!rules.some((r) => from[r.tool] && from[r.tool] !== r.tool)) return;
+  setOrgRules(rules.map((r) => (from[r.tool] ? { ...r, tool: from[r.tool] } : r)));
+}
 /** Saves the rules unless they changed since `rev`; false when they did. */
 export const setOrgRulesIf = (rules: OrgRule[], rev: string) => setSettingIf(POLICY, rules, rev);
 

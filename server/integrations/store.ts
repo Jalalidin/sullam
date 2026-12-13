@@ -122,6 +122,8 @@ export interface McpServerStatus {
   resources?: boolean;
   /** It asked to be signed in to (OAuth); an admin signs in from Settings. */
   signIn?: 'needed';
+  /** Its tools that were not added because another tool already has the name Sullam would give them. */
+  refused?: string[];
 }
 
 export type McpTransport = 'http' | 'stdio';
