@@ -13,7 +13,7 @@ import { Head } from './shared.tsx';
 interface ReachState {
   prefs: { quiet: { on: boolean; from: string; to: string }; dailyCap: number; lapseHours: number; hideDetails: boolean };
   today: { sent: number; cap: number; held: number; quietNow: boolean };
-  channels: { mac: boolean; telegram: { bot: string; paired: boolean; forward: boolean } | null; phones?: number };
+  channels: { mac: boolean; telegram: { bot: string; paired: boolean; forward: boolean } | null; telegramBlocked?: string | null; phones?: number };
 }
 
 const LAPSE = [4, 12, 24, 0];
@@ -119,11 +119,13 @@ export function Reach() {
             <Icon name="send" size={18} className="muted" />
             <div className="set-txt">
               <b>Telegram</b>
-              <span>{tg?.paired ? (tg.forward ? t(`On, through @${tg.bot}.`, `مفعّل عبر ‎@${tg.bot}.`) : t(`Paired with @${tg.bot}, but not sending.`, `مقترن بـ ‎@${tg.bot} لكنه لا يرسل.`)) : t('Not set up.', 'غير مُعدّ.')}</span>
+              <span>{d.channels.telegramBlocked ? t('Not available: this installation only calls addresses inside its own network.', 'غير متاح: هذا التثبيت لا يتصل إلا بعناوين داخل شبكته.') : tg?.paired ? (tg.forward ? t(`On, through @${tg.bot}.`, `مفعّل عبر ‎@${tg.bot}.`) : t(`Paired with @${tg.bot}, but not sending.`, `مقترن بـ ‎@${tg.bot} لكنه لا يرسل.`)) : t('Not set up.', 'غير مُعدّ.')}</span>
             </div>
-            <Link to="/agent?tab=phone" className="btn sm">
-              {tg?.paired ? t('Change', 'تغيير') : t('Set up', 'إعداد')}
-            </Link>
+            {(!d.channels.telegramBlocked || tg) && (
+              <Link to="/agent?tab=phone" className="btn sm">
+                {tg?.paired || d.channels.telegramBlocked ? t('Change', 'تغيير') : t('Set up', 'إعداد')}
+              </Link>
+            )}
           </div>
         </section>
       </div>

@@ -260,6 +260,48 @@ registerAdapter({
   check('a waiting time out of range is refused', bad.status === 400);
 }
 
+// 7. What goes to Telegram asks for no link preview, and a closed network makes no call to Telegram.
+{
+  check('every message sent to Telegram turns link previews off', sent.length > 5 && sent.every((s) => s.link_preview_options?.is_disabled === true), sent.filter((s) => s.link_preview_options?.is_disabled !== true).length);
+  check('every message changed there does too', edits.length > 0 && edits.every((e) => e.link_preview_options?.is_disabled === true), edits.filter((e) => e.link_preview_options?.is_disabled !== true).length);
+
+  const { config } = await import('../server/config.ts');
+  const { reachView, startPoller, sendToPhone } = await import('../server/resident/telegram.ts');
+  const standIn = process.env.SULLAM_TELEGRAM_API!;
+  const outside: string[] = [];
+  const realFetch = globalThis.fetch;
+  globalThis.fetch = (async (url: any, init: any) => {
+    if (/telegram\.org/.test(String(url))) {
+      outside.push(String(url).replace(/bot[^/]+/, 'bot…'));
+      return new Response(JSON.stringify({ ok: true, result: { id: 1, username: 'x', first_name: 'x' } }), { headers: { 'content-type': 'application/json' } });
+    }
+    return realFetch(url, init);
+  }) as any;
+  // The real address, as on an installation that sets none of its own, and the rule for a closed network.
+  delete process.env.SULLAM_TELEGRAM_API;
+  (config as any).egress = 'local-only';
+  await until(() => reachView(ME).telegram?.listening === false, 'listening to stop on a closed network');
+  const view = (await raw(ME, 'GET', '/api/resident/reach')).body;
+  check('on a closed network a connected bot is no longer listened to, and the page is told why', view.telegram?.listening === false && /inside its own network|داخل شبكته/.test(view.blocked || ''), view);
+  const st = (await raw(ME, 'GET', '/api/resident/reach/state')).body;
+  check('Settings → Reaching you is told too', /inside its own network|داخل شبكته/.test(st.channels.telegramBlocked || ''), st.channels);
+  const other = await raw('u_khalid', 'POST', '/api/resident/reach/telegram', { token: TOKEN });
+  check('connecting a bot is refused with that reason, not as a lost connection', other.status === 403 && /inside its own network/.test(other.body?.error || ''), other);
+  const before = sent.length;
+  const went = await sendToPhone(ME, 'A line that must stay here.').catch((e) => (e as Error).message);
+  startPoller(ME);
+  await sleep(150);
+  check('nothing is sent to it, and listening does not start again', typeof went !== 'number' && sent.length === before && reachView(ME).telegram?.listening === false, { went, sent: sent.length - before });
+  check('no request left for Telegram at all', outside.length === 0, outside);
+  // The rule opened again (or the host listed): the same bot is listened to as before.
+  (config as any).egress = 'open';
+  process.env.SULLAM_TELEGRAM_API = standIn;
+  startPoller(ME);
+  const back = (await raw(ME, 'GET', '/api/resident/reach')).body;
+  check('with the rule open again the bot is listened to as before', back.telegram?.listening === true && back.blocked === null, back);
+  globalThis.fetch = realFetch;
+}
+
 tg.close();
 console.log(failures ? `\n${failures} reach check(s) failed` : '\nAll reach checks passed');
 process.exit(failures ? 1 : 0);

@@ -7,6 +7,7 @@ import crypto from 'node:crypto';
 import { getSetting, setSetting } from '../db.ts';
 import { seal, unseal } from '../config.ts';
 import { getUserById } from '../auth.ts';
+import { EgressError, egressCheck, egressFetch } from '../integrations/egress.ts';
 import { subscribe } from '../events.ts';
 import { record } from '../ledger.ts';
 import { startJob } from '../agent/api.ts';
@@ -64,8 +65,26 @@ export class ReachError extends Error {
   }
 }
 
+// Telegram is an outside service like any other: the installation's outbound rule (integrations/egress.ts)
+// decides whether it may be called at all, so a closed network makes no call to it.
+const CLOSED_EN = 'This installation only calls addresses inside its own network, so Telegram cannot be used here.';
+const CLOSED_AR = 'هذا التثبيت لا يتصل إلا بعناوين داخل شبكته، لذلك لا يمكن استخدام تيليجرام هنا.';
+/** Why Telegram cannot be used on this installation, in the person's language; null when it can. */
+export const reachBlocked = (userId: string): string | null => (egressCheck(API()).ok ? null : T(userId, CLOSED_EN, CLOSED_AR));
+
+// Telegram's servers fetch the first address in a message to draw a preview of it. Sullam's messages carry
+// answers and reports, so no message it sends or changes asks for one.
+const NO_PREVIEW = { link_preview_options: { is_disabled: true } };
+const CARRIES_TEXT = new Set(['sendMessage', 'editMessageText']);
+
 async function call<T = any>(token: string, method: string, body: Record<string, unknown> = {}, signal?: AbortSignal): Promise<T> {
-  const res = await fetch(`${API()}/bot${token}/${method}`, { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify(body), signal });
+  let res: Response;
+  try {
+    res = await egressFetch(`${API()}/bot${token}/${method}`, { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify(CARRIES_TEXT.has(method) ? { ...body, ...NO_PREVIEW } : body), signal, redirect: 'error' });
+  } catch (e) {
+    if (e instanceof EgressError) throw new ReachError(403, CLOSED_EN);
+    throw e;
+  }
   const j: any = await res.json().catch(() => ({}));
   if (!j.ok) throw new ReachError(res.status === 401 ? 400 : 502, res.status === 401 ? 'Telegram did not accept that token' : `Telegram: ${j.description || res.status}`);
   return j.result as T;
@@ -74,7 +93,8 @@ async function call<T = any>(token: string, method: string, body: Record<string,
 /** What the page shows. Never the token. */
 export function reachView(userId: string) {
   const s = load(userId);
-  if (!s) return { telegram: null };
+  const blocked = reachBlocked(userId);
+  if (!s) return { telegram: null, blocked };
   const pairing = s.pair && Date.parse(s.pair.until) > Date.now() ? s.pair : null;
   return {
     telegram: {
@@ -88,6 +108,7 @@ export function reachView(userId: string) {
       connectedAt: s.connectedAt,
       listening: pollers.has(userId),
     },
+    blocked,
   };
 }
 
@@ -96,6 +117,8 @@ const newCode = () => String(crypto.randomInt(100000, 1000000));
 /** Checks the token with Telegram, seals it and starts listening for the pairing code. */
 export async function connectTelegram(userId: string, raw: string) {
   const token = String(raw || '').trim();
+  const closed = reachBlocked(userId);
+  if (closed) throw new ReachError(403, closed);
   if (!TOKEN.test(token)) throw new ReachError(400, T(userId, 'That does not look like a bot token. It looks like 123456789:ABC…', 'لا يبدو هذا رمز بوت. شكله هكذا: 123456789:ABC…'));
   const me = await call<{ id: number; username: string; first_name: string }>(token, 'getMe').catch((e) => {
     throw e instanceof ReachError && e.status === 400 ? new ReachError(400, T(userId, 'Telegram did not accept that token', 'لم يقبل تيليجرام هذا الرمز')) : e;
@@ -290,6 +313,8 @@ export function startPoller(userId: string) {
   if (pollers.has(userId)) return;
   const s = load(userId);
   if (!s || !unseal(s.token)) return;
+  // On a closed network a bot connected earlier is not listened to; it is still there if the rule changes.
+  if (!egressCheck(API()).ok) return;
   const p: Poller = { abort: new AbortController(), unsubscribe: watchReads(userId) };
   pollers.set(userId, p);
   void loop(userId, p);
@@ -340,6 +365,12 @@ async function loop(userId: string, p: Poller) {
       if (!POLL_SECONDS()) await nap(300, p.abort.signal);
     } catch (e) {
       if (p.abort.signal.aborted) break;
+      // The outbound rule refused the call: stop listening instead of trying again and again.
+      if (e instanceof ReachError && e.status === 403 && !egressCheck(API()).ok) {
+        stopPoller(userId);
+        changed(userId);
+        break;
+      }
       const was = troubles.get(userId);
       troubles.set(userId, { n: (was?.n || 0) + 1, since: was?.since || new Date().toISOString(), message: (e as Error).message });
       console.warn('[agent] telegram', (e as Error).message);
