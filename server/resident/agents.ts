@@ -39,7 +39,7 @@ ALTER TABLE resident_agents ADD COLUMN made_in TEXT;
 );
 
 /** What one journal keeps: open items are capped so a run's brief stays short; old records make room. */
-export const JOURNAL = { open: 40, kept: 300, text: 400, briefOpen: 15, briefDid: 10, briefChars: 1500 };
+export const JOURNAL = { open: 40, pending: 20, kept: 300, text: 400, briefOpen: 15, briefDid: 10, briefChars: 1500 };
 export const DEFAULT_NAME = 'Sullam';
 
 const agent = (r: any): AgentRow | undefined => (r ? { ...hydrate<any>(r), tools: r.tools_json ? JSON.parse(r.tools_json) : null } : undefined);
@@ -162,10 +162,17 @@ export const listEntries = (agentId: string, limit = 60) => all('SELECT * FROM r
 
 const clip = (s: string, n: number) => (s.length > n ? `${s.slice(0, n - 1)}…` : s);
 
-export function addEntry(p: { userId: string; agentId: string; kind: JournalKind; text: string; ticketId?: string | null; threadId?: string | null; dueAt?: string | null }): JournalRow {
+export const countPending = (agentId: string) => get<{ n: number }>("SELECT COUNT(*) AS n FROM resident_journal WHERE agent_id = ? AND status = 'pending'", agentId)?.n ?? 0;
+
+/**
+ * Adds a line to an agent's journal. `pending`: the work that wrote it read outside text, so the line waits
+ * for the person (Keep or Drop on the agent's page) and no run sees it until then, as a memory note does.
+ */
+export function addEntry(p: { userId: string; agentId: string; kind: JournalKind; text: string; ticketId?: string | null; threadId?: string | null; dueAt?: string | null; pending?: boolean }): JournalRow {
   const text = clip(p.text.replace(/\s+/g, ' ').trim(), JOURNAL.text);
   const open = p.kind !== 'did';
-  if (open && countOpen(p.agentId) >= JOURNAL.open) throw new AgentError(`The journal has ${JOURNAL.open} open items. Close some first.`);
+  if (p.pending && countPending(p.agentId) >= JOURNAL.pending) throw new AgentError(`${JOURNAL.pending} lines already wait for the person in this journal. Tell them to look at the assistant's page.`);
+  if (open && !p.pending && countOpen(p.agentId) >= JOURNAL.open) throw new AgentError(`The journal has ${JOURNAL.open} open items. Close some first.`);
   const id = uid('jr_');
   const at = now();
   run(
@@ -178,9 +185,9 @@ export function addEntry(p: { userId: string; agentId: string; kind: JournalKind
     p.ticketId ?? null,
     p.threadId ?? null,
     p.dueAt ?? null,
-    open ? 'open' : 'closed',
+    p.pending ? 'pending' : open ? 'open' : 'closed',
     at,
-    open ? null : at,
+    open || p.pending ? null : at,
   );
   // Records of finished work are kept to a fixed number per agent; open items are never dropped.
   run(
@@ -191,6 +198,25 @@ export function addEntry(p: { userId: string; agentId: string; kind: JournalKind
   );
   changed(p.userId);
   return getEntry(id)!;
+}
+
+/** The person keeps a waiting line: it becomes an open item (or a note) that the next run reads. */
+export function keepEntry(id: string) {
+  const e = getEntry(id);
+  if (!e || e.status !== 'pending') return undefined;
+  if (countOpen(e.agent_id) >= JOURNAL.open) throw new AgentError(`The journal has ${JOURNAL.open} open items. Close some first.`);
+  run("UPDATE resident_journal SET status = 'open' WHERE id = ?", id);
+  changed(e.user_id);
+  return getEntry(id);
+}
+
+/** The person drops a waiting line. */
+export function dropEntry(id: string) {
+  const e = getEntry(id);
+  if (!e || e.status !== 'pending') return false;
+  run('DELETE FROM resident_journal WHERE id = ?', id);
+  changed(e.user_id);
+  return true;
 }
 
 export function closeEntry(id: string) {

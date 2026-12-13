@@ -19,7 +19,7 @@ import { CHAT_APPS, chatApps, type ChatApps } from './outside.ts';
 import { setSetting } from '../db.ts';
 import { isActive, listUsers } from '../auth.ts';
 import { TEMPLATES } from './templates.ts';
-import { AgentError, agentCap, archiveAgent, closeEntry, defaultAgent, getAgent, getEntry, insertAgent, listAgents, listEntries, listRoster, pauseAgent, updateAgent } from './agents.ts';
+import { AgentError, agentCap, archiveAgent, closeEntry, defaultAgent, dropEntry, getAgent, getEntry, keepEntry, insertAgent, listAgents, listEntries, listRoster, pauseAgent, updateAgent } from './agents.ts';
 import { agentView, entryView } from './status.ts';
 import { agentChat, renameAgentChat, runSetAside } from './agent-chat.ts';
 import { availableFor } from '../providers/service.ts';
@@ -405,6 +405,24 @@ residentRouter.post('/journal/:id/close', (c) => {
   const e = getEntry(c.req.param('id'));
   if (!e || e.user_id !== c.get('user').id) return c.json({ error: 'Not found' }, 404);
   closeEntry(e.id);
+  return c.json({ ok: true });
+});
+
+/** A line written after outside reading waits for the person: Keep makes it part of the journal, Drop removes it. */
+residentRouter.post('/journal/:id/keep', (c) => {
+  const e = getEntry(c.req.param('id'));
+  if (!e || e.user_id !== c.get('user').id || e.status !== 'pending') return c.json({ error: 'Not found' }, 404);
+  try {
+    keepEntry(e.id);
+  } catch (err) {
+    if (err instanceof AgentError) return c.json({ error: err.message }, 400);
+    throw err;
+  }
+  return c.json({ ok: true });
+});
+residentRouter.post('/journal/:id/drop', (c) => {
+  const e = getEntry(c.req.param('id'));
+  if (!e || e.user_id !== c.get('user').id || !dropEntry(e.id)) return c.json({ error: 'Not found' }, 404);
   return c.json({ ok: true });
 });
 
