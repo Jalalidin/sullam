@@ -196,7 +196,9 @@ rung and reports (`do`).
   locked; the subject and text (English and Arabic) can change. What the person approves is exactly
   what is queued. Save draft keeps the change for later, and Discard cancels the letter. Each edit is
   noted on the record and in the Ledger, and an edit to a desk's draft is kept as a signal the desk
-  learns from.
+  learns from. A letter keeps the class of what it was written from: its card, the desk's outbox and
+  the record's messages show the highest of its record's class and its work's, so a letter about a
+  Confidential record is marked Confidential wherever it waits.
 - **Tuning.** When people keep dismissing an alert, Admin → Proactivity suggests a new threshold
   for an administrator to apply. Grants can be reviewed and revoked there too.
 - **Initiative levels.** Off (answers only when asked), Suggest (every step it would take becomes
@@ -415,7 +417,8 @@ and how to grow this into a vector database.
   Markdown, CSV or JSON file and Sullam makes it in the conversation. The file shows under the answer:
   **Open** previews it (a web page or drawing runs in a closed frame), **Save as…** keeps a copy, and
   in the desktop app Sullam can save it into a shared folder once you approve. It never replaces a
-  file that is already there.
+  file that is already there. A file takes the class of the work that made it, and its Library copy
+  keeps that class.
 - **Working things out with code.** For totals, statistics, a chart or a cleaned-up table, Sullam
   writes a short Python or JavaScript program and runs it on your computer in a closed box: no
   internet, it sees only its own folder, and it stops after a minute unless it asks for longer. It

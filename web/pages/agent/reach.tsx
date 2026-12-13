@@ -10,8 +10,13 @@ export interface Telegram {
   name: string;
   paired: boolean;
   chatName: string | null;
+  /** The Telegram username of whoever sent the code, and when. */
+  chatUsername?: string | null;
+  pairedAt?: string | null;
   pairCode: string | null;
   pairUntil: string | null;
+  /** Set when the code was cancelled after too many wrong ones. */
+  pairCancelled?: string | null;
   forward: boolean;
   connectedAt: string;
   listening: boolean;
@@ -116,6 +121,11 @@ export function PhoneCard({ telegram, blocked, why, onChange }: { telegram: Tele
                   {t('The code works until', 'يعمل الرمز حتى')} <RelTime at={telegram.pairUntil} />
                 </p>
               </>
+            ) : telegram.pairCancelled ? (
+              <p className="small ag2-err">
+                <Icon name="triangle-alert" size={12} />
+                {t('The code was cancelled after five wrong codes were sent to the bot. Ask for a new one to pair.', 'أُلغي الرمز بعد إرسال خمسة رموز خاطئة إلى البوت. اطلب رمزًا جديدًا للربط.')}
+              </p>
             ) : (
               <p className="small muted">{t('The code ran out.', 'انتهت صلاحية الرمز.')}</p>
             )}
@@ -135,6 +145,21 @@ export function PhoneCard({ telegram, blocked, why, onChange }: { telegram: Tele
             <b>
               {t(`Connected to ${telegram.chatName || 'your chat'} through`, `متصل بـ${telegram.chatName || 'محادثتك'} عبر`)} <Ltr>@{telegram.bot}</Ltr>
             </b>
+            {(telegram.chatUsername || telegram.pairedAt) && (
+              <p className="small muted">
+                {telegram.chatUsername && (
+                  <>
+                    {t('Telegram account', 'حساب تيليجرام')} <Ltr>@{telegram.chatUsername}</Ltr>
+                  </>
+                )}
+                {telegram.chatUsername && telegram.pairedAt && ' · '}
+                {telegram.pairedAt && (
+                  <>
+                    {t('paired', 'رُبط')} <RelTime at={telegram.pairedAt} />
+                  </>
+                )}
+              </p>
+            )}
             {!telegram.listening && (
               <p className="tiny ag2-err">
                 <Icon name="triangle-alert" size={12} />

@@ -405,7 +405,10 @@ export async function requestApproval(rt: Runtime, stepId: string, t: Pick<ToolD
     ...(extra.found?.length ? { found: { en: outWords(extra.found), ar: outWords(extra.found, 'ar') } } : {}),
     ...(extra.offLimits ? { offLimits: extra.offLimits } : {}),
   };
-  const ap = held || S.insertApproval({ job_id: rt.job.id, step_id: stepId, tool: t.name, args, preview, risk: t.risk, reason, reason_ar: reasonAr, assignee, desk_id: rt.job.desk_id, draft, why, undo: extra.undo ?? null });
+  // The card is marked with the class of what it asks about: the work's, raised to that of the record a letter was
+  // written from (Draft.dataClass).
+  const dataClass = highestClass([rt.dataClass, draft?.dataClass]);
+  const ap = held || S.insertApproval({ job_id: rt.job.id, step_id: stepId, tool: t.name, args, preview, risk: t.risk, reason, reason_ar: reasonAr, assignee, desk_id: rt.job.desk_id, draft, why, undo: extra.undo ?? null, data_class: dataClass });
   const who = ap.assignee === `user:${rt.job.user_id}` ? 'you' : personName(ap.assignee);
   editStep(rt, stepId, { status: 'waiting', detail: `Waiting for ${who} to approve` });
   setJob(rt, { status: 'waiting' });

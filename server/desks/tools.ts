@@ -146,6 +146,8 @@ export function registerDeskTools() {
         to: to ? String(to) : null,
         subject,
         subject_ar: subjectAr,
+        // The letter is about the record: its card is marked at least the record's class.
+        dataClass: rec?.classification || null,
         body: rv.letter_en || rv.letter_ar || '',
         body_ar: rv.letter_en ? rv.letter_ar || null : null,
         editable: rv.letter_en && rv.letter_ar ? ['body', 'body_ar'] : ['body'],

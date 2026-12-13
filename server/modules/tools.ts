@@ -360,7 +360,7 @@ function registerCustomTool(m: Manifest, t: ActionDef) {
       if (!r || !canSee(ctx.user, r.classification, r.acl)) return null;
       const body = String(args?.[param] || args?.letter || args?.reply || args?.message || (draftField ? r.data[draftField] || '' : '')).trim();
       if (!body) return null;
-      return { to: recipient(r, args?.to), subject: `${t.title.en}: ${r.title}`, body, editable: ['subject', 'body'] };
+      return { to: recipient(r, args?.to), subject: `${t.title.en}: ${r.title}`, body, dataClass: r.classification, editable: ['subject', 'body'] };
     },
     handler: async (args, ctx) => {
       const r = resolveRecord(args?.id, scope);

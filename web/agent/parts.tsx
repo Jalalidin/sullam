@@ -602,7 +602,7 @@ export function ApprovalCard({ a, onDone }: { a: Approval; onDone?: () => void }
         <b className="grow">{label}</b>
         <Badge tone={a.risk === 'external' ? 'danger' : 'outline'}>{riskLabel(a.risk, t, a.tool, personal)}</Badge>
       </div>
-      {/* One sentence: what will happen if this is approved, and whether it can be undone. */}
+      {/* One sentence: what will happen if this is approved, whether it can be undone, and the class of what it is about. */}
       <div className="ag-preview" dir="auto">
         {sentence}
         {undo && (
@@ -610,6 +610,12 @@ export function ApprovalCard({ a, onDone }: { a: Approval; onDone?: () => void }
             {' · '}
             {undo}
           </span>
+        )}
+        {a.data_class && (
+          <>
+            {' '}
+            <Cls c={a.data_class} />
+          </>
         )}
       </div>
       {/* Why this is asked now, and what the work read before it (round 19). */}

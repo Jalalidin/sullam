@@ -834,6 +834,27 @@ check('a review cannot run while memory is paused', /switched off/.test(await fa
   check('… and its Ledger line carries the class it was asked at', led1?.data?.dataClass === 'internal' && /left out/.test(led1?.summary || ''), led1);
   if (r1.open?.status === 'review') await as(REV, 'POST', `/api/memory/dreams/${r1.open.id}/discard`, {});
 
+  // The overnight review keeps to the same rule as the one the person starts.
+  {
+    const { startDream } = await import('../server/memory/dream.ts');
+    const { getUserById } = await import('../server/auth.ts');
+    sql('UPDATE threads SET updated_at = ? WHERE id IN (?, ?)', when(), plain.id, conf.id);
+    sent.length = 0;
+    const started = startDream(getUserById(REV)!, { trigger: 'nightly' }) as any;
+    let night: any = null;
+    for (let i = 0; i < 400; i++) {
+      night = ((await as(REV, 'GET', '/api/memory')).dreams as any[]).find((x) => x.id === started?.id);
+      if (night && night.status !== 'running') break;
+      await sleep(25);
+    }
+    check(
+      'the overnight review too sends no Confidential conversation or note to the Internal model, and counts what it left out',
+      night?.trigger === 'nightly' && sent.length > 0 && sent.every((x) => x.where === 'global-cloud' && !x.body.includes('Kestrel Quay') && !x.body.includes('Heron Wharf')) && night?.read?.above >= 1 && night?.read?.dataClass === 'internal',
+      { started: started?.error || started?.id, status: night?.status, read: night?.read, sent: sent.map((x) => x.where) },
+    );
+    if (night?.status === 'review') await as(REV, 'POST', `/api/memory/dreams/${night.id}/discard`, {});
+  }
+
   // An organisation's model on this computer, allowed Confidential (a person's own account never is).
   const box = saveConnection({ kind: 'anthropic', name: 'Reviewer on-box', baseUrl: 'http://127.0.0.1:9', residency: 'on-box', maxClass: 'confidential', enabled: true, apiKey: 'test-key-not-real' } as any);
   const boxModel = saveAlias({ name: 'Reviewer on-box model', purpose: 'agent', connectionId: box.id, model: 'claude-sonnet-5-5', maxClass: 'confidential' } as any);
