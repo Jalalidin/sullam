@@ -8,9 +8,9 @@ import { navigate } from '../lib/router.tsx';
 import { useExamples, useSession } from '../lib/session.tsx';
 import { refreshSummary } from '../lib/summary.ts';
 import { canPickFolder, shareFolder } from '../lib/folders.ts';
-import type { SearchHit } from '../lib/types.ts';
+import type { DataClass, SearchHit } from '../lib/types.ts';
 import { openJob } from '../shell/panel.ts';
-import { cx, Icon, Kbd, Modal, Spinner, toast, toastError } from '../ui/index.tsx';
+import { cx, Cls, Icon, Kbd, Modal, Spinner, toast, toastError } from '../ui/index.tsx';
 
 export type Effort = 'none' | 'minimal' | 'low' | 'medium' | 'high' | 'xhigh' | 'max';
 export type EffortFamily = 'anthropic' | 'openai' | 'xai' | 'gemini' | 'generic';
@@ -465,7 +465,7 @@ interface PlusSkill {
   icon: string;
   name: Bi;
 }
-type Sub = 'skills' | 'desk' | 'more' | null;
+type Sub = 'skills' | 'desk' | 'more' | 'sensitive' | null;
 export function PlusMenu({
   up,
   full,
@@ -480,6 +480,8 @@ export function PlusMenu({
   web,
   onWeb,
   onFiles,
+  sensitive,
+  onSensitive,
   onPhoto,
   onLibrary,
   onVoice,
@@ -506,6 +508,9 @@ export function PlusMenu({
   web: boolean | null;
   onWeb: (on: boolean) => void;
   onFiles: () => void;
+  /** Classes a file may be marked as before it is chosen, so it is read only by engines allowed that class. */
+  sensitive?: DataClass[];
+  onSensitive?: (c: DataClass) => void;
   onPhoto: () => void;
   onLibrary: () => void;
   /** Record a voice note: a recording attached to the message. (The microphone button dictates instead.) */
@@ -573,6 +578,25 @@ export function PlusMenu({
       {open && (
         <div className={cx('pm-pop', up ? 'up' : 'down')} role="menu">
           {item('paperclip', t('Add files and photos', 'إضافة ملفات وصور'), onFiles, { disabled: full, kbd: mac ? '⌘U' : 'Ctrl U', title: fullTitle })}
+          {!!sensitive?.length &&
+            !full &&
+            onSensitive &&
+            parent(
+              'sensitive',
+              'shield',
+              t('Add a sensitive file', 'إضافة ملف حساس'),
+              <>
+                {sensitive.map((c) => (
+                  <button key={c} type="button" role="menuitem" className="pm-row" onClick={act(() => onSensitive(c))}>
+                    <Icon name="lock" size={16} />
+                    <span className="pm-label">
+                      <Cls c={c} always />
+                    </span>
+                  </button>
+                ))}
+                <div className="pm-empty">{t('Only models allowed that class read it, its text included.', 'لا تقرؤه، ونصه كذلك، إلا النماذج المسموح لها بهذا التصنيف.')}</div>
+              </>,
+            )}
           {touch && item('camera', t('Take a photo', 'التقاط صورة'), onPhoto, { disabled: full, title: fullTitle })}
           {item('library-big', t('Add from Library', 'إضافة من المكتبة'), onLibrary, { disabled: full, title: fullTitle })}
           {item('audio-lines', t('Record a voice note', 'تسجيل ملاحظة صوتية'), onVoice, { disabled: full, title: fullTitle })}

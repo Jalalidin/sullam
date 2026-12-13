@@ -14,7 +14,7 @@ import type { DataClass } from '../config.ts';
 import { HASH_MODEL, hashEmbed, toBlob } from './embed.ts';
 import { indexText, plain, slug } from './text.ts';
 import { docById, ensureCollection, invalidate, MD_KINDS, TABLE_KINDS, type DocRow, type Kind } from './store.ts';
-import { extractEml, extractOdt, extractPptx, extractRtf, extractXlsx, htmlToMarkdown, looksLikeText, srtToVtt, zip } from './formats.ts';
+import { extractDocx, extractEml, extractOdt, extractPptx, extractRtf, extractXlsx, htmlToMarkdown, looksLikeText, openZip, srtToVtt } from './formats.ts';
 import { imageCoverage, ocrEnabled, pageImages, recognize, type OcrResult } from './ocr.ts';
 import { readingSettings } from './reading.ts';
 import { speechEnabled, toVtt, transcribe } from './transcribe.ts';
@@ -419,12 +419,22 @@ function pdfChunks(text: string[], lang: string | null | undefined, ocrPages: Se
 
 // ---- Word ---------------------------------------------------------------------------------
 
+/**
+ * The most XML a Word file may hold for the converter to read it. The converter builds the whole document in
+ * memory, about 100 to 180 times the size of its XML (measured with mammoth 1.x), so a longer file is read
+ * paragraph by paragraph instead (extractDocx), and one past the limit for every Office file is not opened.
+ */
+export const WORD_CONVERT_MAX = 2 * 1024 * 1024;
+
 async function parseDocx(buf: Buffer, lang?: string | null): Promise<ChunkIn[]> {
-  await zip(buf); // size and part checks before mammoth unpacks it
-  const mammoth: any = await import('mammoth');
-  const conv = mammoth.convertToMarkdown || mammoth.default?.convertToMarkdown;
-  const res = await conv({ buffer: buf });
+  const { z, xml } = await openZip(buf); // what it really expands to, before anything is read
+  if (xml > WORD_CONVERT_MAX) return parseMarkdown(await extractDocx(z), lang);
+  const mod: any = await import('mammoth');
+  const mammoth = mod.convertToMarkdown ? mod : mod.default;
+  // A picture is kept as its description. Its bytes are not read: the converter would write each one into the text.
+  const res = await mammoth.convertToMarkdown({ buffer: buf }, { convertImage: mammoth.images.imgElement(() => ({ src: '' })) });
   const md = String(res.value || '')
+    .replace(/!\[((?:\\.|[^\]\\])*)\]\(\)/g, '$1')
     .replace(/\\([\\`*_{}[\]()#+\-.!])/g, '$1')
     .replace(/__(.+?)__/g, '**$1**');
   return parseMarkdown(md, lang);

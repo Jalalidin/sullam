@@ -20,6 +20,7 @@ const LAPSE = [4, 12, 24, 0];
 
 export function Reach() {
   const { t, num } = useI18n();
+  const personal = useSession().me?.workspace?.kind === 'personal';
   const q = useApi<ReachState>('resident/reach/state');
   const d = q.data;
   const save = async (patch: Record<string, unknown>) => {
@@ -99,10 +100,14 @@ export function Reach() {
           </div>
           <div className="set-row">
             <div className="set-txt">
-              <b>{t('Hide details on the lock screen', 'إخفاء التفاصيل على شاشة القفل')}</b>
-              <span>{t('A fixed line (“Needs your OK”, “A report is ready”) instead of what it says.', 'سطر ثابت («يحتاج موافقتك»، «تقرير جاهز») بدلًا من محتواه.')}</span>
+              <b>{t('Hide details outside Sullam', 'إخفاء التفاصيل خارج سُلّم')}</b>
+              <span>
+                {personal
+                  ? t('On the lock screen, the Mac’s banner and Telegram: a fixed line (“Needs your OK”, “A report is ready”) instead of what it says. Sensitive work always shows only that line.', 'على شاشة القفل وإشعار Mac وتيليجرام: سطر ثابت («يحتاج موافقتك»، «تقرير جاهز») بدلًا من محتواه. العمل الحساس لا يظهر منه إلا هذا السطر دائمًا.')
+                  : t('On the lock screen, the Mac’s banner and Telegram: a fixed line (“Needs your OK”, “A report is ready”) instead of what it says. Work that is Confidential or above always shows only that line.', 'على شاشة القفل وإشعار Mac وتيليجرام: سطر ثابت («يحتاج موافقتك»، «تقرير جاهز») بدلًا من محتواه. العمل المصنّف «سرية» أو أعلى لا يظهر منه إلا هذا السطر دائمًا.')}
+              </span>
             </div>
-            <Switch on={p.hideDetails} onChange={(v) => void save({ hideDetails: v })} label={t('Hide details on the lock screen', 'إخفاء التفاصيل على شاشة القفل')} />
+            <Switch on={p.hideDetails} onChange={(v) => void save({ hideDetails: v })} label={t('Hide details outside Sullam', 'إخفاء التفاصيل خارج سُلّم')} />
           </div>
         </section>
 

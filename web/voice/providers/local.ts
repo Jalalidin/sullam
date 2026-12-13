@@ -313,7 +313,7 @@ export function startLocal(ctx: CallCtx): Engine {
       if (failures >= 3) ctx.fail('failed', message);
       else ctx.set({ note: message });
     },
-  });
+  }, () => ctx.get().threadId);
 
   player.onIdle = null;
   ctx.set({ status: 'listening' });

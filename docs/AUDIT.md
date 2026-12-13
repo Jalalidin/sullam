@@ -122,7 +122,7 @@ Status words: **open**, **fixed** (with the place), **kept** (left as it is, wit
 | Agent routes | Every goal, ticket, journal, agent, reminder, card and long-work route checks that it belongs to the person asking; storage routes are for administrators only | `server/resident/routes.ts`; security review of 0.5.0, 17 Nov |
 | Noticing | Reads only the person's own messages (this one and the one before), never answers, files or pages; skipped for background work and while memory is under pressure | `noticeJob`, `server/resident/notice.ts` |
 | Apple Calendar | `osascript` runs without a shell (`execFile`, one `-e` per line); every value is a quoted AppleScript string with backslashes, quotes and line breaks escaped; checks use a stand-in, so no permission box appears | `server/resident/calendar.ts` |
-| Telegram | The token is checked for its shape and with Telegram, then sealed; pairing takes a 6-digit code (from `crypto.randomInt`, valid 10 minutes) sent from a private chat; messages and button presses from any other chat are ignored | `server/resident/telegram.ts` |
+| Telegram | The token is checked for its shape and with Telegram, then sealed; pairing takes a 6-digit code (from `crypto.randomInt`, valid 10 minutes) sent from a private chat; messages and button presses from any other chat are ignored; what is sent follows the same rule as the phone's lock screen and the Mac's banner (with "Hide details" or for Confidential work and above, only what kind of thing it is; such a request is approved in Sullam, not from the chat), and each message is written in the activity record with its class | `server/resident/telegram.ts`, `server/resident/outside.ts` |
 
 ## Measurements
 
