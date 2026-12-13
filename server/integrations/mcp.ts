@@ -10,7 +10,7 @@ import { decide, RUNG_LABEL, stopAllows, type Decision, type Risk, type User } f
 import { getTool, listTools, type Citation, type ToolDef, type ToolResult } from '../agent/tools.ts';
 import { record } from '../ledger.ts';
 import { getPolicy, tokenAuth, type ExposurePolicy, type TokenAuth } from './store.ts';
-import { PROMPT_LIMIT, emergencyOn, handOff, HandoffError, insideFailure, internalError, isFinal, ownJob, packDesks, publicBase, tenantName, type JobView } from './common.ts';
+import { PROMPT_LIMIT, emergencyOn, handOff, HandoffError, insideFailure, internalError, isFinal, originOk, ownJob, packDesks, publicBase, tenantName, type JobView } from './common.ts';
 
 /** Newest first. 2026-07-28 is stateless (version in every request); 2025-11-25 uses initialize. */
 export const MCP_VERSIONS = ['2026-07-28', '2025-11-25'] as const;
@@ -298,18 +298,6 @@ async function callTool(auth: TokenAuth, name: string, args: any, policy: Exposu
 
 const rpcErr = (id: any, code: number, message: string, data?: any) => ({ jsonrpc: '2.0' as const, id: id ?? null, error: { code, message, ...(data !== undefined ? { data } : {}) } });
 
-/** Browsers may only call /mcp from Sullam's own origin (DNS-rebinding guard from the MCP spec). */
-function originOk(c: Context) {
-  const origin = c.req.header('origin');
-  if (!origin) return true;
-  try {
-    const o = new URL(origin).origin;
-    return o === new URL(publicBase()).origin || o === new URL(c.req.url).origin;
-  } catch {
-    return false;
-  }
-}
-
 function instructions(user: User, policy: ExposurePolicy) {
   return (
     `Sullam for ${tenantName()}. Tools run as ${user.name}, with ${user.name}'s access, at the ${RUNG_LABEL[policy.rung].en} rung. ` +
@@ -322,7 +310,7 @@ export function mcpRoutes() {
   const r = new Hono<AppEnv>();
 
   r.post('/', async (c) => {
-    if (!originOk(c)) return c.json(rpcErr(null, -32600, 'This origin may not call Sullam.'), 403);
+    if (!originOk(c.req.header('origin'), c.req.url)) return c.json(rpcErr(null, -32600, 'This origin may not call Sullam.'), 403);
     const auth = tokenAuth(c.req.header('authorization'), 'mcp');
     if (!auth) {
       c.header('WWW-Authenticate', 'Bearer realm="sullam", error="invalid_token", error_description="Use a Sullam API token with the mcp scope."');
