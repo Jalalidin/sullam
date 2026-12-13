@@ -86,6 +86,7 @@ const STEPS: Step[] = [
   check('engine-check'),
   check('calendar-check'),
   check('systems-check'),
+  check('systems-reconnect-check'),
   check('reach-check'),
   check('usage-check'),
   check('voice-check'),

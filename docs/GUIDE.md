@@ -376,7 +376,10 @@ is the first of the two ways in; the second, building a new system on Sullam as 
    description (OpenAPI 3 or Swagger 2, as a link or pasted text). Sullam lists the operations it
    found, sorted into "can read" and "can prepare changes" by HTTP method, and the administrator
    switches on only the ones Sullam may use. The key is stored encrypted on this server and is never
-   shown to a model.
+   shown to a model. It is only ever sent to the address it was typed for (scheme, host and port).
+   Connecting a description with the same name again replaces the connection only after the
+   administrator confirms it, with the address it has now shown beside the new one; if the address
+   changes, the key is asked for again, and the Ledger entry lists the old and the new address.
 2. **Ask.** People ask in plain words and Sullam answers from the live system, with each call in
    the Ledger under the person's name.
 3. **Act.** An operation that changes data waits for a person's approval until that kind of work

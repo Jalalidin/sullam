@@ -70,7 +70,8 @@ export interface ConnectorDef {
   icon: string;
   mode: 'simulate' | 'live';
   baseUrl?: string;
-  auth: { type: (typeof AUTH_TYPES)[number]; secret?: string; sealed?: string; user?: string; header?: string };
+  /** sealedFor: the address (scheme, host and port) a typed key belongs to; the key is sent nowhere else. */
+  auth: { type: (typeof AUTH_TYPES)[number]; secret?: string; sealed?: string; sealedFor?: string; user?: string; header?: string };
   headers?: Record<string, string>; // sent with every call ({{user.login}}, {{user.id}}, {{uuid}})
   envelope?: Envelope;
   source: 'pack' | 'user'; // user: an administrator connected it from its API description
@@ -81,6 +82,16 @@ export interface ConnectorDef {
   inbound: InboundDef[];
   inboundSecret?: string; // env var holding the key outside systems send in x-sullam-key
   runAs?: string; // persona whose authority received messages use
+}
+
+/** The scheme, host and port of an address ("https://erp.example:8443"); null when it is not an address. */
+export function originOf(url?: string | null): string | null {
+  try {
+    const o = url ? new URL(url).origin : null;
+    return o && o !== 'null' ? o : null;
+  } catch {
+    return null;
+  }
 }
 
 const bi = (v: any, fb = ''): Bi => (v == null ? { en: fb } : typeof v === 'string' ? { en: v } : { en: String(v.en ?? fb), ...(v.ar ? { ar: String(v.ar) } : {}) });
@@ -191,7 +202,7 @@ export function normalizeConnector(raw: any): ConnectorDef {
     icon: String(raw.icon || 'plug'),
     mode,
     ...(raw.base_url ? { baseUrl: String(raw.base_url).replace(/\/+$/, '') } : {}),
-    auth: { type: AUTH_TYPES.includes(at.type) ? at.type : 'none', ...(at.secret ? { secret: String(at.secret) } : {}), ...(at.sealed ? { sealed: String(at.sealed) } : {}), ...(at.user ? { user: String(at.user) } : {}), ...(at.header ? { header: String(at.header) } : {}) },
+    auth: { type: AUTH_TYPES.includes(at.type) ? at.type : 'none', ...(at.secret ? { secret: String(at.secret) } : {}), ...(at.sealed ? { sealed: String(at.sealed) } : {}), ...(at.sealed && at.sealed_for ? { sealedFor: String(at.sealed_for) } : {}), ...(at.user ? { user: String(at.user) } : {}), ...(at.header ? { header: String(at.header) } : {}) },
     ...(strMap(raw.headers) ? { headers: strMap(raw.headers) } : {}),
     ...(raw.envelope && typeof raw.envelope === 'object' ? { envelope: { ...(raw.envelope.ok ? { ok: String(raw.envelope.ok) } : {}), ...(raw.envelope.data ? { data: String(raw.envelope.data) } : {}), ...(raw.envelope.message ? { message: String(raw.envelope.message) } : {}) } } : {}),
     source: raw.source === 'user' ? 'user' : 'pack',
