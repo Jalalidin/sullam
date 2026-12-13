@@ -50,6 +50,12 @@ function toRoutine(r: any): RoutineDef {
 export function listRoutineRows(): RoutineDef[] {
   return all('SELECT * FROM routines ORDER BY created_at').map(toRoutine);
 }
+/** Live workflows that start when a record of this list is created (what an import's preview names). */
+export function createdWorkflows(module: string, entity: string): Pick<RoutineDef, 'id' | 'name'>[] {
+  return listRoutineRows()
+    .filter((d) => d.status === 'live' && d.trigger.type === 'event' && d.trigger.module === module && d.trigger.entity === entity && (d.trigger.on || 'created') === 'created')
+    .map((d) => ({ id: d.id, name: d.name }));
+}
 export function getRoutine(id: string): RoutineDef | undefined {
   const r = get('SELECT * FROM routines WHERE id = ?', id);
   return r ? toRoutine(r) : undefined;

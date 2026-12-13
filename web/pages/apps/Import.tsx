@@ -40,6 +40,8 @@ interface Preview {
   file: string;
   counts: Record<string, number>;
   lines: Line[];
+  /** Workflows that start when a record of this list is created; run is false for past records (the default). */
+  workflows?: { run: boolean; list: { id: string; name: Bi }[] };
 }
 
 export const LINE_STATUS: Record<Status, { en: string; ar: string; tone: 'ok' | 'attention' | 'info' | undefined; icon: string }> = {
@@ -129,6 +131,18 @@ function ImportFlow({ def, ent, onDone }: { def: ImportDefView; ent: EntityDef; 
   const cols = def.preview.map((id) => field(ent, id)).filter(Boolean) as EntityDef['fields'];
   const lines = useMemo(() => (pv ? pv.lines.filter((l) => !filter || l.status === filter || (filter === 'matched' && l.status === 'matched_by_hand')) : []), [pv, filter]);
   const toImport = pv ? pv.counts.total - (pv.counts.duplicate || 0) : 0;
+  const wf = pv?.workflows;
+  const wfNames = (wf?.list || []).map((w) => (lang === 'ar' ? `«${tx(w.name)}»` : `“${tx(w.name)}”`)).join(lang === 'ar' ? '، ' : ', ');
+  const wfLine = !wf
+    ? ''
+    : !wf.list.length
+      ? t('No workflows will run.', 'لن يبدأ أي سير عمل.')
+      : wf.run
+        ? t(
+            wf.list.length === 1 ? `This workflow starts for each new line: ${wfNames}.` : `These workflows start for each new line: ${wfNames}.`,
+            wf.list.length === 1 ? `يبدأ سير العمل هذا لكل بند جديد: ${wfNames}.` : `تبدأ مسارات العمل هذه لكل بند جديد: ${wfNames}.`,
+          )
+        : t(`No workflows will run: these lines are kept as past records, so ${wfNames} will not start.`, `لن يبدأ أي سير عمل، فهذه البنود تُحفظ سجلاتٍ سابقة ولن يبدأ ${wfNames}.`);
   // Two lines can match the same record (a cheque deposited and returned on one statement).
   const willUpdate = pv ? new Set(pv.lines.filter((l) => l.status === 'matched' && l.target).map((l) => l.target!.id)).size : 0;
   const listHref = (status: string) => {
@@ -320,6 +334,12 @@ function ImportFlow({ def, ent, onDone }: { def: ImportDefView; ent: EntityDef; 
               willUpdate === pv.counts.matched
                 ? `سيُحدَّث ${num(willUpdate)} سجلًا، وكل تغيير محفوظ في سجل التغييرات وسجل التدقيق.`
                 : `طوبق ${num(pv.counts.matched)} بندًا وسيُحدَّث ${num(willUpdate)} سجلًا، وكل تغيير محفوظ في سجل التغييرات وسجل التدقيق.`,
+            )}
+            {wfLine && (
+              <span className="imp-wf" data-run={wf?.run && wf.list.length ? 'yes' : 'no'}>
+                <Icon name={wf?.run && wf.list.length ? 'workflow' : 'circle-pause'} size={13} />
+                {wfLine}
+              </span>
             )}
           </span>
           <button className="btn primary" onClick={save} disabled={!!busy || toImport <= 0}>

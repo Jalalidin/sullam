@@ -412,6 +412,9 @@ a.dash-bar-row:hover { background: var(--surface-2); }
 .imp-error { display: flex; gap: 10px; padding: 10px 12px; border-radius: var(--r-s); background: var(--danger-soft); color: var(--danger); font-size: var(--fs-body); }
 .imp-error ul { margin: 6px 0 0; padding-inline-start: 18px; }
 .imp-foot { display: flex; align-items: center; gap: 12px; flex-wrap: wrap; padding-top: 12px; border-top: 1px solid var(--line); }
+.imp-wf { display: flex; align-items: flex-start; gap: 6px; margin-top: 4px; }
+.imp-wf svg { flex: none; margin-top: 2px; }
+.imp-wf[data-run='yes'] { color: var(--ink); }
 .imp-done { display: grid; justify-items: center; gap: 10px; text-align: center; padding: 36px 12px; }
 .imp-done h4 { margin: 0; font-family: var(--display); letter-spacing: var(--display-track); font-size: var(--fs-title); }
 .imp-done-mark { display: grid; place-items: center; inline-size: 48px; block-size: 48px; border-radius: 50%; background: var(--ok-soft); color: var(--ok); animation: pop 180ms var(--ease) both; }
