@@ -45,6 +45,11 @@ jobs:
           node-version-file: .nvmrc
           cache: npm
       - run: npm ci
+      # Each dependency that would run code when installed is decided in package.json's allowScripts (#585):
+      # all are denied today, and none is needed. A new one, or a new version that adds a script, fails here
+      # until someone has looked at it and approved or denied it (npm install-scripts approve|deny <name>).
+      - name: Install scripts are all decided
+        run: npm install-scripts ls | tee /dev/stderr | grep -q '^No packages with unreviewed install scripts'
       # Known high or critical advisories in what the server runs fail here, unless scripts/audit-allow.json
       # explains one (#69). Asks the registry's advisory database, so it is a step of its own.
       - name: Known vulnerabilities
@@ -83,6 +88,11 @@ jobs:
           node-version-file: .nvmrc
           cache: npm
       - run: npm ci
+      # Each dependency that would run code when installed is decided in package.json's allowScripts (#585):
+      # all are denied today, and none is needed. A new one, or a new version that adds a script, fails here
+      # until someone has looked at it and approved or denied it (npm install-scripts approve|deny <name>).
+      - name: Install scripts are all decided
+        run: npm install-scripts ls | tee /dev/stderr | grep -q '^No packages with unreviewed install scripts'
       # Every check marked mac in scripts/run-checks.mts: a new one is picked up without a change here.
       - name: Mac-only checks
         run: node --import tsx scripts/run-checks.mts --log check-output.log --mac
