@@ -7,6 +7,8 @@ import { pickPassages, relevant, searchForThread, searchImages, passageText, typ
 import { matchWindow } from './text.ts';
 import { readDocument } from './api.ts';
 import { addGap } from './gaps.ts';
+import { getJob, threadClass } from '../agent/store.ts';
+import { highestClass } from '../agent/clearance.ts';
 import { isPersonal } from '../workspace.ts';
 import { docTitle, docs, userMaySee, versionLabel } from './store.ts';
 
@@ -95,7 +97,9 @@ export function registerKnowledgeTools() {
       const picked = pickPassages(matching, k);
       r.hits = picked.hits;
       if (!r.hits.length) {
-        addGap({ question: query, userId: ctx.user.id, deskId: ctx.deskId, jobId: ctx.jobId, note: 'The agent found no source that answers this.' });
+        // The search words can quote what the work has read: the gap keeps that work's class (gaps.ts).
+        const dataClass = highestClass([ctx.jobId ? getJob(ctx.jobId)?.data_class : null, ctx.threadId ? threadClass(ctx.threadId) : null]);
+        addGap({ question: query, userId: ctx.user.id, deskId: ctx.deskId, jobId: ctx.jobId, dataClass, note: 'The agent found no source that answers this.' });
         // One person on their own has no library owner to tell: the question is kept on the Library's
         // list all the same, and the answer just says nothing was found.
         if (isPersonal())
