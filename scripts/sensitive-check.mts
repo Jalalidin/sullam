@@ -122,7 +122,17 @@ check('an IBAN typed with Arabic-Indic digits raises it too', m3.job.data_class 
 // Later in the same conversation the earlier message is still there, so the next piece of work starts raised as well.
 script('m4', []);
 const m4 = await chat(ADMIN, '[K:m4] And what about the second form?', undefined, { threadId: m1.threadId });
-check('a later message in that conversation is handled at Confidential from the start', m4.job.data_class === 'confidential' && /^Earlier in this conversation there is an Emirates ID number/.test(stepsOf(m4, 'class')[0]?.detail || ''), stepsOf(m4, 'class'));
+check('a later message in that conversation is handled at Confidential from its first model call', m4.job.data_class === 'confidential' && /^Confidential data in context/.test(stepsOf(m4, 'model')[0]?.detail || ''), m4.steps.map((s: any) => `${s.kind}: ${s.detail}`));
+// A conversation whose earlier message was never classed (written before this check existed, say): what it holds still counts.
+const S = await import('../server/agent/store.ts');
+const old = S.createThread(ADMIN, 'Visa form');
+const oldJob = S.insertJob({ user_id: ADMIN, thread_id: old.id, title: 'Visa form', prompt: 'Visa form', origin: 'chat', rung: 'draft', data_class: 'internal' } as any);
+S.addMessage({ threadId: old.id, role: 'user', content: `Fill the form. My Emirates ID is ${EID_SHOWN}.`, jobId: oldJob.id });
+S.addMessage({ threadId: old.id, role: 'assistant', content: 'Done.', jobId: oldJob.id });
+script('m5', []);
+const m5 = await chat(ADMIN, '[K:m5] And the second form?', undefined, { threadId: old.id });
+const c5 = stepsOf(m5, 'class')[0];
+check('…and so does an earlier message in a conversation that was never raised', m5.job.data_class === 'confidential' && /^Earlier in this conversation there is an Emirates ID number/.test(c5?.detail || '') && c5.seq < (stepsOf(m5, 'model')[0]?.seq ?? 0), m5.steps.map((s: any) => `${s.seq}:${s.kind}: ${s.detail}`));
 
 // ---- what a tool brings back ---------------------------------------------------------------------------
 const allow = await k.raw(ADMIN, 'POST', '/api/mac/allow', { kind: 'mail' });
