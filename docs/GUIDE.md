@@ -361,7 +361,9 @@ filling the box.
   fetches have size and time limits.
 - **Privacy.** Only the person who added an attachment can open it. Each attachment carries a
   classification (people cannot mark above their own clearance), and a confidential attachment
-  moves the whole job to the models allowed for confidential data. Adding, reclassifying and
+  moves the whole job to the models allowed for confidential data. The conversation keeps that
+  class: its next messages, work handed from it to another assistant and a mission started from
+  it all start there, and its reports coming back keep it there. Adding, reclassifying and
   filing attachments are written to the ledger, and the proof pack lists what was attached.
 - **Keeping it.** **Add to the Library** files an attachment as a document, for the person only or
   for everyone, in the file's own language.

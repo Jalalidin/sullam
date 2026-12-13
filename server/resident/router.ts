@@ -7,6 +7,8 @@ import { getInitiative } from '../initiative.ts';
 import { stopActive } from '../proactive/guard.ts';
 import { record } from '../ledger.ts';
 import type { Rung } from '../policy.ts';
+import { classRank, type DataClass } from '../config.ts';
+import { highestClass } from '../agent/clearance.ts';
 import * as R from './store.ts';
 import { agentFor, mandateAgent } from './agents.ts';
 import { work } from './worker.ts';
@@ -53,6 +55,8 @@ export interface Submit {
   long?: { id: string; part: number };
   /** Handed over by another agent (agent-tools.ts): where the report goes back to. */
   from?: { threadId: string; agent: string };
+  /** The class of the work that handed it over: its work starts at least there. */
+  dataClass?: DataClass;
   /** What the conversation that handed it over had read from outside. */
   outside?: string[];
 }
@@ -102,8 +106,15 @@ function mandateFor(s: Submit): Mandate {
     agent,
     ...(s.long ? { long: s.long } : {}),
     ...(s.from ? { from: s.from } : {}),
+    // Handed over from sensitive work, or a part of a mission started in a sensitive chat: it starts there too.
+    ...(highest(s.dataClass, lw?.mission?.dataClass) ? { dataClass: highest(s.dataClass, lw?.mission?.dataClass)! } : {}),
     ...(s.outside?.length ? { outside: s.outside } : {}),
   };
+}
+/** The higher of two classes, when either is above Internal; nothing otherwise (the work's own default). */
+function highest(a?: DataClass, b?: DataClass): DataClass | undefined {
+  const c = highestClass([a, b]);
+  return classRank(c) > classRank('internal') ? c : undefined;
 }
 
 /** Runs a goal now, at the person's request. */
