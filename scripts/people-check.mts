@@ -780,4 +780,16 @@ const has = (u: { id: string }) => ({
   run('DELETE FROM sessions WHERE id = ?', sessionKey(before));
 }
 
+// ---- a sign-in that arrived over https gets a Secure cookie (#199) ---------------------------------------------
+{
+  const cookieOf = async (url: string, headers: Record<string, string> = {}) => {
+    const r = await k.app.fetch(new Request(url, { method: 'POST', headers: { 'content-type': 'application/json', ...headers }, body: JSON.stringify({ userId: 'u_sara' }) }));
+    return r.headers.get('set-cookie') || '';
+  };
+  const direct = await cookieOf('https://sullam.example.test/api/auth/demo');
+  const proxied = await cookieOf('http://127.0.0.1/api/auth/demo', { 'x-forwarded-proto': 'https' });
+  const plain = await cookieOf('http://127.0.0.1/api/auth/demo');
+  check('a sign-in over https, straight or through a proxy that says so, gets a Secure cookie; one over plain http does not', /;\s*Secure/i.test(direct) && /;\s*Secure/i.test(proxied) && /sullam_session=/.test(plain) && !/;\s*Secure/i.test(plain), { direct, proxied, plain });
+}
+
 k.done('people-check');
