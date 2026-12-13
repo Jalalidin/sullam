@@ -550,7 +550,10 @@ same permission, data-class and approval checks.
   the work stops and says why, and nothing is sent. A pack can tune this (`docs/PACK_FORMAT.md`, What
   raises the data class).
 - Risky actions, such as sending, paying or deleting, always stop for an approval card. The
-  approver sees a preview and the evidence first.
+  approver sees a preview and the evidence first. Only the person the card is assigned to (or
+  someone in the role or desk it names) can answer it, and only the person whose work it is
+  answers its questions. An administrator sees that a card waits and for whom, not what it would
+  do, and can stop the work.
 - API keys, client secrets and custom header values are encrypted at rest. The browser only
   ever sees the last four characters of a key, and only the names of headers.
 - The ledger is hash-chained, and auditors can verify it.

@@ -23,15 +23,26 @@ export function mayGrant(job: { id: string; thread_id?: string | null }, toolNam
   return kind === 'place' && getTool(toolName)?.afterOutside === 'place';
 }
 
-export function mayDecide(user: User, ap: S.ApprovalRow) {
-  return principals(user).includes(ap.assignee) || ap.assignee === user.id || can(user, 'admin');
+/**
+ * Whether this person is the one a card is assigned to: themselves, or a role or desk they are in. Only they
+ * answer it (#246). Being an administrator is not enough: what runs in someone's work, with their access, is
+ * approved by them or by whoever the work assigned. An administrator can still stop the work (stopJob).
+ */
+export function isAssignee(user: User, ap: Pick<S.ApprovalRow, 'assignee'>) {
+  return principals(user).includes(ap.assignee) || ap.assignee === user.id;
+}
+export const mayDecide = (user: User, ap: S.ApprovalRow) => isAssignee(user, ap);
+
+/** A card as someone it is not assigned to sees it in a list: that it waits, for whom and in which work, never what it would do. */
+export function waitingOnly<T extends S.ApprovalRow>(ap: T): T {
+  return { ...ap, args: null, preview: '', reason: '', reason_ar: null, draft: null, edited: null, note: null };
 }
 
 export function decideApproval(user: User, id: string, decision: 'approve' | 'reject' | 'takeover', note?: string, applySimilar = false, rawEdits?: unknown, always: boolean | 'place' = false) {
   const ap = S.getApproval(id);
   if (!ap) return { error: 'No such approval', status: 404 as const };
   if (ap.status !== 'pending') return { error: `This was already ${ap.status}.`, status: 409 as const };
-  if (!mayDecide(user, ap)) return { error: 'This approval is assigned to someone else.', status: 403 as const };
+  if (!mayDecide(user, ap)) return { error: 'This approval is assigned to someone else. Only they can answer it.', ar: 'هذه الموافقة مسندة إلى شخص آخر، ولا يجيب عنها غيره.', status: 403 as const };
   // A card that was waiting when the emergency stop went on is held with everything else until it is released.
   if (decision === 'approve' && emergencyOn()) return { error: STOP_HOLDS.en, ar: STOP_HOLDS.ar, status: 409 as const };
   // Edits only count on an approval, only on a letter the card showed, and only on the fields it let the person change.
@@ -105,11 +116,10 @@ export function answerQuestion(user: User, id: string, answer: string, applySimi
   if (!q) return { error: 'No such question', status: 404 as const };
   if (q.status !== 'pending' && q.status !== 'assumed') return { error: `This was already ${q.status}.`, status: 409 as const };
   const job = S.getJob(q.job_id);
-  if (!job || (job.user_id !== user.id && !can(user, 'admin'))) return { error: 'Only the person who started this work can answer.', status: 403 as const };
+  if (!job || job.user_id !== user.id) return { error: 'Only the person who started this work can answer.', ar: 'لا يجيب إلا من بدأ هذا العمل.', status: 403 as const };
   // Sullam went on with the recommended answer (harness.ts: askPerson); the person answers after all.
   // Their answer is kept, and whoever called tells the work when it differs (routes.ts).
   if (q.status === 'assumed') {
-    if (job.user_id !== user.id) return { error: 'Only the person who started this work can answer.', status: 403 as const };
     const row = S.answerQuestionRow(id, 'answered', answer, user.id);
     publish(`job:${q.job_id}`, 'question.answered', row);
     if (job.thread_id) publish(`thread:${job.thread_id}`, 'question.answered', row);
