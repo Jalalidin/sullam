@@ -132,9 +132,10 @@ modulesRouter.post('/draft', async (c) => {
   const user = c.get('user');
   const body = await c.req.json().catch(() => ({}));
   try {
-    // Drafted only by a model allowed the brief's class (briefClass).
-    const d = await draftManifest(String(body.prompt || ''), briefClass(user, body.dataClass, String(body.prompt || '')));
-    const id = saveDraft(String(body.prompt || ''), d.manifest, { model: d.model, samples: d.samples, notes: d.notes, preset: d.preset }, user.id);
+    // Drafted only by a model allowed the brief's class (briefClass), which the draft keeps for its activity line.
+    const dataClass = briefClass(user, body.dataClass, String(body.prompt || ''));
+    const d = await draftManifest(String(body.prompt || ''), dataClass);
+    const id = saveDraft(String(body.prompt || ''), d.manifest, { model: d.model, samples: d.samples, notes: d.notes, preset: d.preset, dataClass }, user.id);
     return c.json({ draftId: id, manifest: d.manifest, model: d.model, notes: d.notes, samples: Object.fromEntries(Object.entries(d.samples).map(([k, v]) => [k, v.length])), tools: toolNamesFor(d.manifest) });
   } catch (e) {
     return fail(c, e, e instanceof BriefClassError ? e.status : 400);
@@ -162,7 +163,8 @@ modulesRouter.post('/drafts/:id/install', requirePerm('modules.install'), async 
       action: 'module.created',
       subject: row.id,
       summary: `${user.name} created the ${manifest.name.en} app from a description (drafted by ${model?.name || 'built-in rules'}).`,
-      data: { draftId: draft.id, prompt: draft.prompt, model, entities: manifest.entities.map((e) => e.id) },
+      // The line keeps the brief, so it is read at the brief's class (ledger-view.ts); a draft saved before has none.
+      data: { draftId: draft.id, prompt: draft.prompt, model, entities: manifest.entities.map((e) => e.id), ...(draft.model?.dataClass ? { dataClass: draft.model.dataClass } : {}) },
     });
     const r = install(row.id, user, (m) => seedInstall(m, user.id));
     return c.json({ module: summary(r.row, user), seeded: r.seeded });
