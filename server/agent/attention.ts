@@ -5,6 +5,7 @@ import { principals } from '../policy.ts';
 import { unreadCount } from '../notify.ts';
 import { getUserById } from '../auth.ts';
 import * as S from './store.ts';
+import { clearedForCard } from './decisions.ts';
 import { canManageGaps, openGapCount } from '../kb/gaps.ts';
 
 export interface AttentionItem {
@@ -48,7 +49,8 @@ function jobHref(jobId: string, viewer: User) {
 
 export function needsYou(user: User): AttentionItem[] {
   const items: AttentionItem[] = [];
-  for (const a of myApprovals(user)) {
+  // A card on work above the person's clearance is not theirs to act on: it waits for someone cleared for it.
+  for (const a of myApprovals(user).filter((x) => clearedForCard(user, x))) {
     const j = S.getJob(a.job_id);
     const u = j ? getUserById(j.user_id) : undefined;
     const by = u?.name;

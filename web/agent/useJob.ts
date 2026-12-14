@@ -43,6 +43,8 @@ export interface Approval {
   decided_at: string | null;
   note: string | null;
   canDecide?: boolean;
+  /** Set when the card is assigned to this person but their clearance does not cover the work: why its details are not shown. */
+  below?: { en: string; ar: string } | null;
   /** The person may do this step themselves in Sullam's browser window (stage 9A). */
   canTakeOver?: boolean;
   /** The card may offer "Always allow" (a tool such as run_code, asked of the person whose work it is). */

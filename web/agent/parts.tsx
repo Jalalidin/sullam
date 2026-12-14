@@ -696,8 +696,8 @@ export function ApprovalCard({ a, onDone }: { a: Approval; onDone?: () => void }
       )}
       {pending && !a.canDecide && (
         <div className="ag-waiting">
-          <Icon name="user-round-check" size={14} />
-          {t(`Waiting for ${a.assigneeName || a.assignee}`, `بانتظار ${a.assigneeName || a.assignee}`)} · {rel(a.created_at)}
+          <Icon name={a.below ? 'shield' : 'user-round-check'} size={14} />
+          {a.below ? t(a.below.en, a.below.ar) : t(`Waiting for ${a.assigneeName || a.assignee}`, `بانتظار ${a.assigneeName || a.assignee}`)} · {rel(a.created_at)}
         </div>
       )}
       {mine && (
