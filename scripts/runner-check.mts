@@ -3,7 +3,7 @@
 // polite stop is made to stop; one that ends in time is left alone; and nothing a check started outlives it.
 // It runs scripts/fixtures/hang-check.mjs with limits of a second or two, so it takes a few seconds. Last, the
 // runner's --log file: every check's whole output, kept for a failing run; and --mac with --list, which CI's Mac
-// job leans on.
+// job leans on. Then what a check prints, read whole; SIGHUP; and the longest time limit.
 // Usage: node --import tsx scripts/runner-check.mts
 import fs from 'node:fs';
 import os from 'node:os';
@@ -177,6 +177,31 @@ if (!onWindows) {
       .split('\n')
       .forEach((line, i) => constant.test(line) && found.push(`scripts/${f}:${i + 1}`));
   check('no check in scripts/ passes on a constant true: a check that cannot run here prints a SKIP line instead', !found.length, found);
+}
+
+// 10. What a check prints is read whole, the runner cleans up when its terminal closes, and a time limit too
+// long for a timer is refused (#570).
+{
+  const split = await runChild(['-e', "process.stdout.write(Buffer.from([0xd9])); setTimeout(() => process.stdout.write(Buffer.from([0x85, 0xd8, 0xb1, 0x0a])), 100)"], { cwd: ROOT, env: process.env, limitMs: 10_000 });
+  check('an Arabic letter whose bytes come in two reads is read whole, never as U+FFFD', split.out === 'مر\n', JSON.stringify(split.out));
+}
+if (!onWindows) {
+  const { spawn } = await import('node:child_process');
+  const tmp = fs.mkdtempSync(path.join(dir, 'hup-'));
+  const p = spawn(process.execPath, ['--import', 'tsx', path.join(ROOT, 'scripts/run-checks.mts'), '--only', 'agent-check'], { cwd: ROOT, env: { ...process.env, TMPDIR: tmp }, stdio: 'ignore' });
+  const left = () => fs.readdirSync(tmp).filter((f) => f.startsWith('sullam-run-'));
+  for (let i = 0; i < 400 && !left().length; i++) await new Promise((r) => setTimeout(r, 25));
+  const had = left().length;
+  await new Promise((r) => setTimeout(r, 500));
+  const code = await new Promise<number | null>((resolve) => (p.on('exit', (c) => resolve(c)), p.kill('SIGHUP')));
+  check('the runner sent SIGHUP (its terminal closed) stops, with 129, and leaves no scratch folder', had === 1 && code === 129 && !left().length, { had, code, left: left() });
+}
+{
+  const limited = (min: string) => runChild(['--import', 'tsx', path.join(ROOT, 'scripts/run-checks.mts'), '--only', 'check-colors'], { cwd: ROOT, env: { ...process.env, SULLAM_CHECK_TIMEOUT_MIN: min }, limitMs: 120_000 });
+  const over = await limited('40000');
+  check('a time limit longer than a timer can wait is refused, saying the most it can be', over.code === 2 && /at most 35791 minutes/.test(over.out), over.out.slice(-300));
+  const most = await limited('35791');
+  check('…and the most it can be is taken, so a check is not stopped as it starts', most.code === 0 && /ok\s+check-colors/.test(most.out), most.out.slice(-300));
 }
 
 fs.rmSync(dir, { recursive: true, force: true });

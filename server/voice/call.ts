@@ -217,7 +217,9 @@ function systemVoices(): Promise<SystemVoice[]> {
   return new Promise((resolve) => {
     let out = '';
     const p = spawn(SAY, ['-v', '?'], { stdio: ['ignore', 'pipe', 'ignore'] });
-    p.stdout.on('data', (d) => (out += d));
+    // Each voice's line ends with a sample in its language, Arabic too: read as UTF-8 across reads (#570).
+    p.stdout.setEncoding('utf8');
+    p.stdout.on('data', (d: string) => (out += d));
     p.on('error', () => resolve((voices = [])));
     p.on('close', () => {
       const seen = new Set<string>();
