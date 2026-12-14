@@ -36,7 +36,7 @@ import { spawn } from 'node:child_process';
 import fs from 'node:fs';
 import path from 'node:path';
 import { Hono } from 'hono';
-import { requireUser, type AppEnv, getUserById } from '../auth.ts';
+import { freshBody, requireUser, type AppEnv, getUserById } from '../auth.ts';
 import { classRank, config, type DataClass } from '../config.ts';
 import { getSetting, setSetting, uid } from '../db.ts';
 import { publish } from '../events.ts';
@@ -683,7 +683,7 @@ callRouter.get('/', async (c) => {
 callRouter.put('/', async (c) => {
   const u = c.get('user');
   if (!can(u, 'admin')) return c.json({ error: 'Only an administrator can change this.' }, 403);
-  const b = await c.req.json().catch(() => ({}));
+  const b = await freshBody(c);
   const cur = voiceSettings();
   const str = (v: unknown, max: number, fallback: string) => (typeof v === 'string' ? v.trim().slice(0, max) : fallback);
   const next: VoiceSettings = {

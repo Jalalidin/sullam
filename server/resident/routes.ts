@@ -2,7 +2,7 @@
 // tickets and phone link.
 import { plainError } from '../errors.ts';
 import { Hono, type Context } from 'hono';
-import { requireUser, type AppEnv } from '../auth.ts';
+import { freshBody, requireUser, type AppEnv } from '../auth.ts';
 import { stopJob } from '../agent/harness.ts';
 import { approvalView } from '../agent/routes.ts';
 import * as A from '../agent/store.ts';
@@ -464,7 +464,7 @@ const CHAT_APPS_SAID: Record<ChatApps, string> = { off: 'off', internal: 'allowe
 residentRouter.put('/reach/chat-apps', async (c) => {
   const u = c.get('user');
   if (!can(u, 'admin')) return c.json({ error: 'Only an administrator can change this.' }, 403);
-  const value = String((await body(c)).value || '') as ChatApps;
+  const value = String((await freshBody(c)).value || '') as ChatApps;
   if (!CHAT_APPS.includes(value)) return c.json({ error: 'Choose off, internal or confidential.' }, 400);
   const was = chatApps();
   if (value === was) return c.json({ chatApps: value });

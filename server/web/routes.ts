@@ -4,7 +4,7 @@
 //                       and whether search words come only from what people type
 //   POST /api/web/test  run one small search and say which engine answered
 import { Hono } from 'hono';
-import { requireUser, type AppEnv } from '../auth.ts';
+import { freshBody, requireUser, type AppEnv } from '../auth.ts';
 import { seal } from '../config.ts';
 import { record } from '../ledger.ts';
 import { can } from '../policy.ts';
@@ -22,7 +22,7 @@ webRouter.get('/', (c) => {
 webRouter.put('/', async (c) => {
   const u = c.get('user');
   if (!can(u, 'admin')) return c.json({ error: 'Only an administrator can change web search.' }, 403);
-  const b = (await c.req.json().catch(() => ({}))) as any;
+  const b = (await freshBody(c)) as any;
   const cur = webSettings();
   const next: WebSettings = { ...cur };
   const changed: string[] = [];
@@ -67,7 +67,7 @@ webRouter.put('/', async (c) => {
 
 webRouter.post('/test', async (c) => {
   const u = c.get('user');
-  const b = (await c.req.json().catch(() => ({}))) as any;
+  const b = (await freshBody(c)) as any;
   const query = String(b.query || 'weather forecast today').slice(0, 200);
   const t0 = Date.now();
   try {

@@ -13,7 +13,7 @@ import { keptFor, keptView, listKept, stopAllKept, stopKept } from './running.ts
 import { execFile } from 'node:child_process';
 import fs from 'node:fs';
 import { Hono } from 'hono';
-import { requireUser, type AppEnv } from '../auth.ts';
+import { freshBody, requireUser, type AppEnv } from '../auth.ts';
 import { getJob, getStep, updateStep } from '../agent/store.ts';
 import { record } from '../ledger.ts';
 import { isPersonal } from '../workspace.ts';
@@ -202,7 +202,7 @@ macRouter.post('/allow', async (c) => {
 
 macRouter.put('/access', async (c) => {
   const u = c.get('user');
-  const b = (await c.req.json().catch(() => ({}))) as any;
+  const b = (await freshBody(c)) as any;
   if (!isKind(b?.kind) || typeof b?.on !== 'boolean') return c.json({ error: 'Send { kind, on }.' }, 400);
   if (b.on && !mayConnect(u)) return c.json({ error: 'An administrator connects the apps on this Mac.' }, 403);
   const r = setOn(u.id, b.kind, b.on);

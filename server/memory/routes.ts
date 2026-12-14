@@ -2,7 +2,7 @@
 // off, and runs, accepts, discards or undoes a memory review. Administrators also keep the shared
 // notes everyone's conversations read. Note text never goes into the ledger; the fact of a change does.
 import { Hono, type Context } from 'hono';
-import { requireUser, type AppEnv } from '../auth.ts';
+import { freshBody, requireUser, type AppEnv } from '../auth.ts';
 import { get, getSetting } from '../db.ts';
 import { publish } from '../events.ts';
 import { record as ledger } from '../ledger.ts';
@@ -17,7 +17,8 @@ import { CLASS_AR, asClass, className, ownCleared } from '../agent/clearance.ts'
 export const memoryRouter = new Hono<AppEnv>();
 memoryRouter.use('*', requireUser);
 
-const body = async (c: Context<AppEnv>) => (await c.req.json().catch(() => ({}))) as any;
+/** The body, and then the person acting asked about again (freshBody): a change acts on who they are when it arrives. */
+const body = async (c: Context<AppEnv>) => (await freshBody(c)) as any;
 const scopeOf = (v: unknown): Scope => (v === 'shared' ? 'shared' : 'personal');
 const mayEdit = (u: User, m: Pick<Memory, 'owner' | 'scope'>) => (m.scope === 'shared' ? can(u, 'admin') : m.owner === u.id);
 const changed = (u: User, scope: Scope) => publish(scope === 'shared' ? 'memory' : `user:${u.id}`, 'memory.changed', { scope });

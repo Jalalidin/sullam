@@ -5,7 +5,7 @@ import { plainError } from '../errors.ts';
 import fs from 'node:fs';
 import { Hono } from 'hono';
 import type { Feature } from '../feature.ts';
-import type { AppEnv } from '../auth.ts';
+import { freshBody, type AppEnv } from '../auth.ts';
 import { can } from '../policy.ts';
 import { record } from '../ledger.ts';
 import { browserWhere, getDriver, stopDriver } from './driver.ts';
@@ -28,7 +28,7 @@ function routes() {
   r.put('/settings', async (c) => {
     const u = c.get('user');
     if (!can(u, 'admin')) return c.json({ error: 'Only an administrator can change Sullam’s browser.' }, 403);
-    const b = await c.req.json().catch(() => ({}));
+    const b = await freshBody(c);
     if (!['off', 'read', 'act'].includes(b?.mode)) return c.json({ error: 'mode must be off, read or act.' }, 400);
     const before = chosenMode();
     setBrowserMode(b.mode as BrowserMode);
@@ -42,7 +42,7 @@ function routes() {
   r.put('/prepare-only', async (c) => {
     const u = c.get('user');
     if (!can(u, 'admin')) return c.json({ error: 'Only an administrator can change Sullam’s browser.' }, 403);
-    const b = await c.req.json().catch(() => ({}));
+    const b = await freshBody(c);
     if (!Array.isArray(b?.sites) || b.sites.length > 100) return c.json({ error: 'sites must be a list of sites.' }, 400);
     const bad = b.sites.find((x: unknown) => !siteOf(x));
     if (bad !== undefined) return c.json({ error: `${String(bad).slice(0, 80)} is not a site, like example.com.` }, 400);
@@ -80,7 +80,7 @@ function routes() {
   // computer only (server/phone/door.ts).
   r.post('/window', async (c) => {
     const u = c.get('user');
-    const b = await c.req.json().catch(() => ({}));
+    const b = await freshBody(c);
     const where = browserWhere();
     if (browserMode() === 'off') return c.json({ error: 'Sullam’s browser is switched off.' }, 400);
     if (!where.ok || !where.canShow) return c.json({ error: where.why || 'There is no window to show on this computer.' }, 400);
