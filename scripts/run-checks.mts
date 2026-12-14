@@ -144,6 +144,7 @@ const STEPS: Step[] = [
   check('web-check'),
   check('address-check', { env: {} }),
   check('invisible-check', { env: {} }),
+  check('hidden-labels-check'),
   check('link-check'),
   check('answer-look-check'),
   check('stored-file-check'),
