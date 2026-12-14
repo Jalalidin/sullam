@@ -23,6 +23,19 @@ export const importedLabel = (from: string, t: T) => t(`Imported from ${importSo
 export const chatsChanged = () => window.dispatchEvent(new Event('sullam:threads'));
 
 /** Archive: out of the list, nothing lost, found again under Archived. No question asked; Undo is offered. */
+/** Puts an archived conversation back in the person's list. */
+export async function restoreChat(c: ChatRef, t: T): Promise<boolean> {
+  try {
+    await api(`threads/${c.id}`, { method: 'PATCH', body: { archived: false } });
+  } catch (e) {
+    toastError(e);
+    return false;
+  }
+  chatsChanged();
+  toast(t('Back in your chats', 'عادت إلى محادثاتك'));
+  return true;
+}
+
 export async function archiveChat(c: ChatRef, t: T): Promise<boolean> {
   try {
     await api(`threads/${c.id}`, { method: 'PATCH', body: { archived: true } });
@@ -84,22 +97,29 @@ export function ArchivedChats({ open, onClose, personal }: { open: boolean; onCl
   const { data, error, reload } = useApi<{ threads: ArchivedItem[] }>(open ? 'threads?archived=1&limit=300' : null);
   const [q, setQ] = useState('');
   const [busy, setBusy] = useState<string | null>(null);
+  // What was said in them is searched too, not only their names (#779).
+  const [said, setSaid] = useState<{ q: string; ids: Set<string> } | null>(null);
   useEffect(() => {
     if (open) setQ('');
   }, [open]);
-  const list = useMemo(() => (data?.threads || []).filter((c) => !q || c.title.toLowerCase().includes(q.toLowerCase())), [data, q]);
+  useEffect(() => {
+    const term = q.trim();
+    if (term.length < 2) return void setSaid(null);
+    const id = setTimeout(() => {
+      api<{ hits: { id: string }[] }>(`threads/search?archived=only&q=${encodeURIComponent(term)}`)
+        .then((r) => setSaid({ q: term, ids: new Set(r.hits.map((h) => h.id)) }))
+        .catch(() => {});
+    }, 220);
+    return () => clearTimeout(id);
+  }, [q]);
+  const list = useMemo(
+    () => (data?.threads || []).filter((c) => !q || c.title.toLowerCase().includes(q.toLowerCase()) || (said?.q === q.trim() && said.ids.has(c.id))),
+    [data, q, said],
+  );
   const restore = async (c: ArchivedItem) => {
     setBusy(c.id);
-    try {
-      await api(`threads/${c.id}`, { method: 'PATCH', body: { archived: false } });
-      chatsChanged();
-      await reload(true);
-      toast(t('Back in your chats', 'عادت إلى محادثاتك'));
-    } catch (e) {
-      toastError(e);
-    } finally {
-      setBusy(null);
-    }
+    if (await restoreChat(c, t)) await reload(true);
+    setBusy(null);
   };
   const remove = async (c: ArchivedItem) => {
     if (await deleteChat(c, t, personal)) await reload(true);
@@ -107,11 +127,11 @@ export function ArchivedChats({ open, onClose, personal }: { open: boolean; onCl
   return (
     <Modal open={open} onClose={onClose} title={t('Archived chats', 'المحادثات المؤرشفة')} icon={<Icon name="archive" />}>
       <div className="arch">
-        {(data?.threads.length || 0) > 8 && <input className="input" placeholder={t('Find by name', 'ابحث بالاسم')} aria-label={t('Find by name', 'ابحث بالاسم')} value={q} onChange={(e) => setQ(e.target.value)} />}
+        {(data?.threads.length || 0) > 8 && <input className="input" placeholder={t('Find by name or by what was said', 'ابحث بالاسم أو بما قيل')} aria-label={t('Find by name or by what was said', 'ابحث بالاسم أو بما قيل')} value={q} onChange={(e) => setQ(e.target.value)} />}
         {!data && !error && <Loading lines={3} />}
         {error && !data && <LoadError error={error} onRetry={reload} />}
         {data && !data.threads.length && <p className="muted small arch-empty">{t('Nothing is archived. A conversation you archive leaves your list and waits here.', 'لا شيء مؤرشف. المحادثة التي تؤرشفها تغادر قائمتك وتنتظر هنا.')}</p>}
-        {data && !!data.threads.length && !list.length && <p className="muted small arch-empty">{t('No archived chat has that name.', 'لا توجد محادثة مؤرشفة بهذا الاسم.')}</p>}
+        {data && !!data.threads.length && !list.length && <p className="muted small arch-empty">{t('No archived chat has that name or those words.', 'لا توجد محادثة مؤرشفة بهذا الاسم أو بهذه الكلمات.')}</p>}
         <ul className="arch-list">
           {list.map((c) => (
             <li key={c.id} className="arch-row">
