@@ -12,7 +12,7 @@ const { all, get, run } = await import('../server/db.ts');
 const EMAIL = 'hala.nasser.quill@cedar.example';
 const OLDER = 'h.nasser.older@cedar.example';
 const app = { ref: 'ER-0001', kind: 'new', business_name: 'Cedar Bakery', business_name_ar: 'مخبز الأرز', activity: 'cafe', applicant_name: 'Hala Nasser', applicant_email: OLDER, submitted_at: '2026-12-10', status: 'in_review' };
-const made = await raw('u_khalid', 'POST', '/api/modules/licensing/application/records', { data: app });
+const made = await Promise.resolve(k.app.fetch(new Request('http://x/api/modules/licensing/application/records', { method: 'POST', headers: { cookie: await k.login('u_khalid'), 'content-type': 'application/json', 'idempotency-key': 'erase-check-1' }, body: JSON.stringify({ data: app }) }))).then(async (r) => ({ status: r.status, body: (await r.json()) as any }));
 const id = made.body?.record?.id as string;
 await raw('u_khalid', 'PATCH', `/api/records/${id}`, { patch: { applicant_email: EMAIL } });
 await raw('u_khalid', 'POST', `/api/records/${id}/notes`, { body: `Called the applicant; she asked us to write to ${EMAIL} rather than ${OLDER}.` });
@@ -23,7 +23,7 @@ const said = (v: string) => ({
   outbox: all<any>('SELECT 1 FROM record_outbox WHERE record_id = ? AND (instr(to_addr, ?) > 0 OR instr(body, ?) > 0)', id, v, v).length,
   record: all<any>('SELECT 1 FROM records WHERE id = ? AND (instr(data_json, ?) > 0 OR instr(search_text, ?) > 0)', id, v, v).length,
 });
-check('the value is in the record, its history, a note and a message before', !!id && said(EMAIL).history > 0 && said(OLDER).history > 0 && said(EMAIL).notes === 1 && said(EMAIL).outbox === 1 && said(EMAIL).record === 1, { id, email: said(EMAIL), older: said(OLDER) });
+check('the value is in the record, its history, a note and a message before', !!id && all<any>('SELECT 1 FROM record_create_keys WHERE record_id = ?', id).length === 1 && said(EMAIL).history > 0 && said(OLDER).history > 0 && said(EMAIL).notes === 1 && said(EMAIL).outbox === 1 && said(EMAIL).record === 1, { id, email: said(EMAIL), older: said(OLDER) });
 
 // 1. One field's value.
 const officer = await raw('u_khalid', 'POST', `/api/records/${id}/erase-field`, { field: 'applicant_email', reason: 'Erasure request' });
@@ -35,6 +35,7 @@ const version = (get<any>('SELECT version FROM records WHERE id = ?', id) as any
 const done = await raw('u_aisha', 'POST', `/api/records/${id}/erase-field`, { field: 'applicant_email', reason: 'Erasure request DP-0412' });
 const now = { email: said(EMAIL), older: said(OLDER) };
 check('the administrator erases it: gone from the record, every line of its history, its notes and its messages', done.status === 200 && Object.values(now.email).every((n) => n === 0) && Object.values(now.older).every((n) => n === 0), { status: done.status, now });
+check('the key it was made with, which keeps a hash of what was sent, is gone too', all<any>('SELECT 1 FROM record_create_keys WHERE record_id = ?', id).length === 0);
 const rec = (await raw('u_khalid', 'GET', `/api/records/${id}`)).body?.record;
 check('the record is still there without it, one version on, and the rest of it is kept', rec?.data?.applicant_email === undefined && rec?.data?.applicant_name === 'Hala Nasser' && rec?.version === version + 1, rec?.data);
 const notes = all<any>('SELECT body FROM record_notes WHERE record_id = ?', id).map((n) => n.body);

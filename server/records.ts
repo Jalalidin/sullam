@@ -381,6 +381,7 @@ export function deleteRecord(id: string, meta: WriteMeta) {
  * values the field ever held, so what was written about the record elsewhere can be cleared of them too.
  */
 export function eraseRecordRows(id: string) {
+  run('DELETE FROM record_create_keys WHERE record_id = ?', id);
   run('DELETE FROM record_history WHERE record_id = ?', id);
   run('DELETE FROM records WHERE id = ?', id);
 }
@@ -403,6 +404,8 @@ export function eraseFieldValue(id: string, field: string, by: string): { values
     }
     if (hit) run('UPDATE record_history SET change_json = ? WHERE id = ?', J(ch), r.id);
   }
+  // A create key keeps a hash of what was sent, the erased value included: it goes too, so a retry makes a new record.
+  run('DELETE FROM record_create_keys WHERE record_id = ?', id);
   const data = { ...cur.data };
   delete data[field];
   // A title made from the erased field is not kept: the record is then named by its id.
