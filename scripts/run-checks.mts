@@ -165,6 +165,8 @@ const STEPS: Step[] = [
   check('letters-check'),
   check('document-copies-check'),
   check('records-check'),
+  // An update on a database a release wrote, not only a fresh install (#554).
+  check('upgrade-check'),
   check('ocr-check'),
   check('secret-key-check'),
   check('sealed-headers-check'),
