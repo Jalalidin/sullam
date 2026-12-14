@@ -511,6 +511,15 @@ const open = async (user: string, topics: string) => {
   check('a workflow brief marked Secret is drafted only by a model allowed Secret', secretFlow.r.status === 200 && secretFlow.onbox && !secretFlow.cloud, [secretFlow.r.status, secretFlow.cloud, secretFlow.onbox]);
   const secretApp = await sent(() => app(AISHA, `An app to track ${MARK} cases with a reference and a status.`, 'secret'));
   check('an app brief marked Secret is drafted only by a model allowed Secret', secretApp.r.status === 200 && secretApp.onbox && !secretApp.cloud, [secretApp.r.status, secretApp.cloud, secretApp.onbox]);
+  // The activity line for the app made from it keeps the brief, so it keeps the brief's class too: a reader below
+  // that sees that an app was made, not from what.
+  const made = await raw(AISHA, 'POST', `/api/modules/drafts/${secretApp.r.body?.draftId}/install`, {});
+  const madeLine = all<{ seq: number }>("SELECT seq FROM ledger WHERE action = 'module.created' ORDER BY seq DESC LIMIT 1")[0];
+  const seen = async (who: string) => (((await raw(who, 'GET', '/api/ledger?limit=100')).body?.entries || []) as any[]).find((e) => e.seq === madeLine?.seq);
+  const lowMade = await seen('u_audit_low');
+  check('an app made from a Secret brief: an auditor cleared to Internal sees its activity line withheld, without the brief', made.status === 200 && !!lowMade && lowMade.withheld === true && !JSON.stringify(lowMade).includes(MARK), { status: made.status, lowMade });
+  const fullMade = await seen(AISHA);
+  check('… while the administrator cleared to Secret reads the brief on it', !!fullMade && !fullMade.withheld && JSON.stringify(fullMade).includes(MARK), fullMade && { withheld: fullMade.withheld });
   // Personal data in the brief raises it, as in a typed message (an account number with its check digits right).
   const personal = await sent(() => workflow(AISHA, `When a refund for ${MARK} is approved, tell me and pay it to AE239990001234567890123.`));
   check('a brief holding personal data is not sent to a model allowed only Internal', personal.r.status === 200 && !personal.cloud, [personal.r.status, personal.cloud, personal.onbox]);
