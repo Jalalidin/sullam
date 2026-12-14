@@ -17,6 +17,7 @@ import { plainForPrompt } from '../agent/text.ts';
 import { scrubWords } from '../agent/scrub.ts';
 import { classRank, type DataClass } from '../config.ts';
 import { asClass, highestClass, ownCleared } from '../agent/clearance.ts';
+import { onRestoreCarry } from '../restore-carry.ts';
 
 registerMigration(
   '130_memory',
@@ -311,6 +312,28 @@ function scrubReviews(owner: string, marks: Set<string>) {
     if (hit) run('UPDATE memory_dreams SET changes_json = ? WHERE id = ?', JSON.stringify(changes), r.id);
   }
 }
+/**
+ * After a restore of an older backup: a note forgotten since stays forgotten. The fingerprints the replaced database
+ * kept come back, and a note here that one of them names is forgotten again, with its words in the work that copied
+ * it (forgetNote).
+ */
+onRestoreCarry((kept) => {
+  let marks: { owner: string; mark: string; at: string }[] = [];
+  try {
+    marks = kept.prepare('SELECT owner, mark, at FROM memory_forgotten').all() as typeof marks;
+  } catch {
+    return {}; // a copy from before forgetting kept fingerprints
+  }
+  const have = new Set(all<{ owner: string; mark: string }>('SELECT owner, mark FROM memory_forgotten').map((r) => `${r.owner}|${r.mark}`));
+  const fresh = marks.filter((r) => !have.has(`${r.owner}|${r.mark}`));
+  if (!fresh.length) return {};
+  const wanted = new Set(fresh.map((r) => `${r.owner}|${r.mark}`));
+  let forgotten = 0;
+  for (const n of all<{ id: string; owner: string; text: string }>("SELECT id, owner, text FROM memories WHERE kind != 'brief'"))
+    if (wanted.has(`${n.owner}|${markOf(n.text)}`) && forgetNote(n.id)) forgotten++;
+  for (const r of fresh) run('INSERT OR IGNORE INTO memory_forgotten (owner, mark, at) VALUES (?,?,?)', r.owner, r.mark, r.at);
+  return { forgotten };
+});
 /** The person wrote it again themselves: it is wanted after all. */
 export const unforget = (owner: string, text: string) => run('DELETE FROM memory_forgotten WHERE owner = ? AND mark = ?', owner, markOf(text));
 

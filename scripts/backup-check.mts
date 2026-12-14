@@ -34,6 +34,9 @@ async function afterRestoreState() {
     yousef: get<any>("SELECT disabled_at FROM users WHERE id = 'u_yousef'")?.disabled_at ?? null,
     khalid: get<any>("SELECT clearance FROM users WHERE id = 'u_khalid'")?.clearance ?? null,
     stop: !!getSetting<any>('emergency_stop', { active: false })?.active,
+    // A memory note forgotten since the backup: its words, and whether its fingerprint is kept.
+    forgottenLeft: (get<any>('SELECT COUNT(*) AS n FROM memories WHERE text LIKE ?', '%teal-oryx%')?.n as number) ?? -1,
+    forgottenMarks: (get<any>('SELECT COUNT(*) AS n FROM memory_forgotten WHERE owner = ?', 'u_noura')?.n as number) ?? -1,
     data: JSON.parse(row?.data_json || 'null'),
     summary: (get<any>("SELECT summary FROM ledger WHERE action = 'backup.restored'")?.summary as string) || '',
     told: all<any>("SELECT user_id FROM notifications WHERE title = 'Sullam was restored from a backup'").map((r) => r.user_id),
@@ -294,7 +297,11 @@ const keptToken = newApiToken(ME, 'A program kept', ['api']).id;
 D.run("INSERT INTO user_secrets (user_id, password_hash, set_at, set_by) VALUES (?, 'scrypt$1$1$1$OLD$OLD', ?, ?) ON CONFLICT(user_id) DO UPDATE SET password_hash = excluded.password_hash", ME, D.now(), ME);
 Rt.insertRoutine({ id: ids.routine, name: { en: 'Weekly reminder', ar: 'تذكير أسبوعي' }, desk_id: null, owner: ADMIN, status: 'live', trigger: { type: 'webhook' }, check: [], steps: [], faces: [], source: 'user', published_by: ADMIN, published_at: D.now() } as any);
 Rt.rotateHookToken(ids.routine);
+// A memory note in the backup, forgotten after it.
+const Mem = await import('../server/memory/store.ts');
+const remembered = Mem.insertNote({ userId: ME, kind: 'fact', text: 'My car is a teal-oryx hatchback', source: 'user' } as any);
 const newest = (await as(ADMIN, 'POST', '/api/admin/backups')).backup.name as string;
+Mem.forgetNote(remembered.id);
 await as(ME, 'PATCH', `/api/threads/${thread.threadId}`, { title: 'Renamed after the backup' });
 // Taken away since the backup.
 D.run('DELETE FROM api_tokens WHERE id = ?', ids.oldToken);
@@ -332,6 +339,7 @@ check('a password changed since the backup: the new one stays, the old one does 
 check('a person removed since the backup stays removed, with nothing to sign in with', r?.leaver?.source === 'removed' && r.leaver.roles_json === '[]', r?.leaver);
 check('a person switched off since the backup stays switched off', !!r?.yousef, r?.yousef);
 check('an emergency stop that was on stays on', r?.stop === true, r?.stop);
+check('a memory note forgotten since the backup stays forgotten, and the record says so', r?.forgottenLeft === 0 && r.forgottenMarks >= 1 && /Still forgotten: 1 memory note\./.test(r.summary), { left: r?.forgottenLeft, marks: r?.forgottenMarks, summary: r?.summary });
 // The record says what was rolled back and undone; every administrator is told.
 const rb = r?.data?.rolledBack;
 check('the record counts the entries rolled back and names the replaced record\'s last entry', rb?.count > 0 && rb.head?.seq > 0 && /^[0-9a-f]{16,}$/.test(rb.head?.hash || '') && !!rb.entries?.some((e: any) => e.action === 'identity.user.removed') && /rolled back/.test(r.summary), { rb: rb && { ...rb, entries: rb.entries.length }, summary: r?.summary });

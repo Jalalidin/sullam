@@ -340,7 +340,7 @@ export function noteRestore() {
     after = afterRestore(keep ? path.join(backupDir(), keep) : '');
   } catch (e) {
     console.error('[sullam] after the restore, what was taken away since the backup could not all be kept away:', (e as Error).message);
-    after = { carried: { sessions: 0, tokens: 0, phones: 0, subscriptions: 0, telegram: 0, passwords: 0, webAddresses: 0, removed: [], disabled: [], emergencyStop: false }, rolledBack: null, undone: [], unread: true };
+    after = { carried: { sessions: 0, tokens: 0, phones: 0, subscriptions: 0, telegram: 0, passwords: 0, webAddresses: 0, removed: [], disabled: [], emergencyStop: false, forgotten: 0 }, rolledBack: null, undone: [], unread: true };
   }
   const words = restoreWords(after);
   record({
