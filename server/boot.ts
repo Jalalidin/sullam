@@ -70,6 +70,19 @@ CREATE INDEX IF NOT EXISTS notifications_recent ON notifications(user_id, create
 `,
 );
 
+// Opening a record reads its ledger entries by subject; its approvals and questions are found by step; a record
+// list is read newest first (issues 24 and 575). Without these each was a scan that grew with the installation.
+registerMigration(
+  '329_record_page_indexes',
+  `
+CREATE INDEX IF NOT EXISTS ledger_subject ON ledger(subject, job_id);
+CREATE INDEX IF NOT EXISTS approvals_step ON approvals(step_id);
+CREATE INDEX IF NOT EXISTS questions_step ON questions(step_id);
+CREATE INDEX IF NOT EXISTS records_list_updated ON records(module, entity, updated_at, id);
+CREATE INDEX IF NOT EXISTS records_list_created ON records(module, entity, created_at, id);
+`,
+);
+
 // Order matters for seeding: models → admin → modules → knowledge → agent → desks → routines → proactive.
 export const features: Feature[] = [backup, models, admin, modules, knowledge, agent, attachments, skills, memory, desks, routines, proactive, integrations, agents, accounts, imports, reviews, connectors, documents, voice, meetings, web, folders, mac, mail, create, code, projects, resident, phone, push, usage, browser];
 setFeatures(features);
