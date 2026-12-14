@@ -146,6 +146,27 @@ END;
 `,
 );
 
+// The search over what was said keeps whose each message is (issue 647), so a search matches among the person's
+// own messages and ranks only those: before, it matched everyone's and picked the person's out afterwards, which cost
+// 100 ms for a common word at a year's use. The owner is a token of its own (o + the id in hex, ownerToken), so no
+// word said can be mistaken for it. Rebuilt once from what is there.
+registerMigration(
+  '333_message_search_owner',
+  `
+DROP TRIGGER IF EXISTS messages_fts_add;
+DROP TABLE IF EXISTS messages_fts;
+CREATE VIRTUAL TABLE messages_fts USING fts5(content, message_id UNINDEXED, thread_id UNINDEXED, owner, tokenize='unicode61 remove_diacritics 2');
+INSERT INTO messages_fts (content, message_id, thread_id, owner) SELECT m.content, m.id, m.thread_id, 'o' || lower(hex(t.user_id)) FROM messages m JOIN threads t ON t.id = m.thread_id WHERE m.content IS NOT NULL AND m.content != '';
+CREATE TRIGGER messages_fts_add AFTER INSERT ON messages WHEN new.content IS NOT NULL AND new.content != '' BEGIN
+  INSERT INTO messages_fts (content, message_id, thread_id, owner) VALUES (new.content, new.id, new.thread_id, (SELECT 'o' || lower(hex(user_id)) FROM threads WHERE id = new.thread_id));
+END;
+`,
+);
+// Work that waits on a person's approval, found by who must approve it (workScopeSql, issue 71).
+registerMigration('334_approval_assignee', 'CREATE INDEX IF NOT EXISTS approvals_assignee ON approvals(assignee, job_id);');
+/** How the search over what was said names a message's owner: as SQL's 'o' || lower(hex(user_id)) does. */
+export const ownerToken = (userId: string) => 'o' + Buffer.from(userId, 'utf8').toString('hex');
+
 // A conversation can sit in one of its owner's projects (server/projects). Branches and side chats take their parent's.
 registerMigration('100_thread_project', 'ALTER TABLE threads ADD COLUMN project_id TEXT; CREATE INDEX threads_project ON threads(project_id, updated_at);');
 
@@ -785,7 +806,7 @@ export function setMessageText(id: string, content: string, meta: MessageRow['me
   if (!m) return undefined;
   run('UPDATE messages SET content = ?, meta_json = ?, created_at = ? WHERE id = ?', content, meta ? J(meta) : null, at ?? m.created_at, id);
   run('DELETE FROM messages_fts WHERE message_id = ?', id);
-  if (content) run('INSERT INTO messages_fts (content, message_id, thread_id) VALUES (?, ?, ?)', content, id, m.thread_id);
+  if (content) run("INSERT INTO messages_fts (content, message_id, thread_id, owner) VALUES (?, ?, ?, (SELECT 'o' || lower(hex(user_id)) FROM threads WHERE id = ?))", content, id, m.thread_id, m.thread_id);
   touchThread(m.thread_id);
   return getMessage(id);
 }
@@ -925,7 +946,7 @@ export function searchMessages(userId: string, query: string, opts: { limit?: nu
          JOIN messages m ON m.id = messages_fts.message_id
          JOIN threads t ON t.id = messages_fts.thread_id
          WHERE messages_fts MATCH ? AND t.user_id = ? AND t.archived = 0 AND t.kind != 'side' AND t.id != ?
-         ORDER BY bm25(messages_fts) LIMIT 80`,
+         ORDER BY bm25(messages_fts, 1, 0, 0, 0) LIMIT 80`,
         match,
         userId,
         opts.exceptThread || '',
@@ -934,8 +955,10 @@ export function searchMessages(userId: string, query: string, opts: { limit?: nu
       return []; // a query the index cannot read finds nothing
     }
   };
-  let rows = find(terms.join(' '));
-  if (!rows.length && terms.length > 1) rows = find(terms.join(' OR '));
+  // Matched among the person's own messages only, so only those are ranked; t.user_id below still decides.
+  const own = `owner : "${ownerToken(userId)}" AND `;
+  let rows = find(`${own}(${terms.join(' ')})`);
+  if (!rows.length && terms.length > 1) rows = find(`${own}(${terms.join(' OR ')})`);
   const byThread = new Map<string, ChatHit>();
   for (const r of rows) {
     let hit = byThread.get(r.thread_id);
