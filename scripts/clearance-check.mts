@@ -573,6 +573,15 @@ const open = async (user: string, topics: string) => {
     const low = (await list(LOW_AUDIT)).find((e) => e.seq === line?.seq);
     check('… and a reader below the record’s class sees that a Confidential record changed, not which', !!low && low.withheld && /changed a Confidential record/.test(low.summary) && !JSON.stringify(low).includes(REC), low);
     check('… while a reader cleared to it sees which', (await list(AISHA)).some((e) => e.action === 'record.updated' && !e.withheld && e.subject === rec.id && e.summary.includes(`INQ-${REC}`)));
+    // A record kept to some people: a reader cleared to its class but not on its list sees that it changed, not which.
+    const KEPT = 'heronquay';
+    const kept = createRecord({ module: 'inquiries', entity: 'inquiry', classification: 'internal', acl: [`user:${AISHA}`], data: { ref: `INQ-${KEPT}`, subject: 'A question kept to one person' } }, { by: AISHA, silent: true } as any);
+    updateRecordAs({ kind: 'user', user: getUserById(AISHA)! }, kept.id, { subject: 'Still kept to one person' });
+    const keptLine = all<any>("SELECT seq FROM ledger WHERE action = 'record.updated' AND subject = ? ORDER BY seq DESC LIMIT 1", kept.id)[0];
+    const off = (await list('u_omar')).find((e) => e.seq === keptLine?.seq);
+    check('a reader cleared to a record but not on its access list sees that an Internal record changed, not which', !!off && off.withheld && /changed an Internal record/.test(off.summary) && !JSON.stringify(off).includes(KEPT), off);
+    check('… and a search of the record by its title finds nothing for them', !(await list('u_omar', `&q=${KEPT}`)).length);
+    check('… while someone on the list sees which', (await list(AISHA)).some((e) => e.seq === keptLine?.seq && !e.withheld && e.summary.includes(`INQ-${KEPT}`)));
   }
   const full = await list(AISHA);
   check('an administrator cleared to Secret reads those entries in full', ['library.document.added', 'job.started', 'file.made'].every((a) => full.some((e) => e.action === a && !e.withheld && JSON.stringify(e).includes(MARK))));
