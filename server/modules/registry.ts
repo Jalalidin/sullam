@@ -496,6 +496,9 @@ export function addNoteAs(a: Actor, recordId: string, body: string, bodyAr?: str
   const cur = getRecord(recordId);
   if (!cur) throw new Error('Record not found.');
   if (!canSee(a.user, cur.classification, cur.acl)) throw new Error(`${a.user.name} cannot open this record.`);
+  // A note is a change to the working record that everyone who opens it reads: it needs write access, as an edit
+  // does, so an auditor (who reads everything and changes nothing) cannot leave one (issue 534).
+  if (!canWrite(a.user, cur.classification, cur.acl)) throw new Error('Your role can read this record but not add notes to it.');
   const text = String(body || '').trim();
   if (!text) throw new Error('The note is empty.');
   const meta = writeMeta(a);
