@@ -103,6 +103,36 @@ ALTER TABLE jobs ADD COLUMN parent_call TEXT;
 CREATE INDEX jobs_parent ON jobs(parent_job_id);`,
 );
 
+// Where a job's title or request contains a piece of text, as LIKE '%text%' would find it, without reading every
+// job (issue 24: a record page looked for the work that mentions it with a scan of the whole jobs table). Trigrams
+// make a quoted phrase match any run of characters, case aside. The index keeps no text of its own (contentless),
+// and its row numbers are its own (job_text_rows), so a backup made with VACUUM INTO, which may renumber the jobs
+// table, still lines up. Triggers keep it in step however a job is written, trimmed or deleted. A row leaves it
+// with the 'delete' command and the values it was indexed with, and secure-delete is on, so a deleted or trimmed
+// request leaves nothing of itself in the index's pages (a plain delete would leave its trigrams until a merge).
+registerMigration(
+  '332_job_text_index',
+  `
+CREATE TABLE IF NOT EXISTS job_text_rows (n INTEGER PRIMARY KEY, job_id TEXT NOT NULL UNIQUE);
+CREATE VIRTUAL TABLE IF NOT EXISTS job_text USING fts5(title, prompt, content='', tokenize='trigram');
+INSERT INTO job_text (job_text, rank) VALUES ('secure-delete', 1);
+INSERT OR IGNORE INTO job_text_rows (job_id) SELECT id FROM jobs ORDER BY created_at;
+INSERT INTO job_text (rowid, title, prompt) SELECT r.n, j.title, j.prompt FROM job_text_rows r JOIN jobs j ON j.id = r.job_id;
+CREATE TRIGGER IF NOT EXISTS job_text_add AFTER INSERT ON jobs BEGIN
+  INSERT OR IGNORE INTO job_text_rows (job_id) VALUES (new.id);
+  INSERT INTO job_text (rowid, title, prompt) VALUES ((SELECT n FROM job_text_rows WHERE job_id = new.id), new.title, new.prompt);
+END;
+CREATE TRIGGER IF NOT EXISTS job_text_change AFTER UPDATE OF title, prompt ON jobs BEGIN
+  INSERT INTO job_text (job_text, rowid, title, prompt) VALUES ('delete', (SELECT n FROM job_text_rows WHERE job_id = old.id), old.title, old.prompt);
+  INSERT INTO job_text (rowid, title, prompt) VALUES ((SELECT n FROM job_text_rows WHERE job_id = new.id), new.title, new.prompt);
+END;
+CREATE TRIGGER IF NOT EXISTS job_text_drop AFTER DELETE ON jobs BEGIN
+  INSERT INTO job_text (job_text, rowid, title, prompt) VALUES ('delete', (SELECT n FROM job_text_rows WHERE job_id = old.id), old.title, old.prompt);
+  DELETE FROM job_text_rows WHERE job_id = old.id;
+END;
+`,
+);
+
 // Full-text index over what was said, so an earlier conversation can be found by its content.
 // Its own table (not tied to row numbers): results are joined back to messages and threads.
 registerMigration(
@@ -935,6 +965,21 @@ export function getJobState<T = any>(jobId: string): T | null {
 export const dropJobState = (jobId: string) => run('DELETE FROM job_state WHERE job_id = ?', jobId);
 
 // ---- jobs --------------------------------------------------------------------------------
+/**
+ * The jobs whose title or request contains any of these pieces of text (case aside), newest first, from the trigram
+ * index rather than a scan (issue 24). Pieces shorter than three characters cannot be looked up this way and are
+ * skipped. Who may open each job is the caller's to decide.
+ */
+export function jobsMentioning(pieces: string[], limit: number): string[] {
+  const phrases = [...new Set(pieces.map((p) => p.trim()).filter((p) => [...p].length >= 3))].map((p) => `"${p.replace(/"/g, '""')}"`);
+  if (!phrases.length) return [];
+  return all<{ id: string }>(
+    'SELECT j.id FROM job_text t JOIN job_text_rows r ON r.n = t.rowid JOIN jobs j ON j.id = r.job_id WHERE job_text MATCH ? ORDER BY j.created_at DESC LIMIT ?',
+    phrases.join(' OR '),
+    limit,
+  ).map((r) => r.id);
+}
+
 export function insertJob(j: Partial<JobRow> & { user_id: string; title: string; prompt: string; origin: string; rung: string }): JobRow {
   const id = j.id || uid('job_');
   run(
