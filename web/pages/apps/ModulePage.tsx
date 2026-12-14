@@ -72,7 +72,7 @@ function Filters({ ent, route }: { ent: EntityDef; route: Route }) {
             {f.type === 'user'
               ? people.list.map((p) => (
                   <option key={p.id} value={p.id}>
-                    {people.name(p.id)}
+                    {people.label(p.id)}
                   </option>
                 ))
               : (f.options || []).map((o) => (

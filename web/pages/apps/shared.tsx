@@ -162,7 +162,8 @@ export function useModules() {
 }
 
 // People (for user/person fields). Loaded once and shared.
-type Person = { id: string; name: string; name_ar: string | null; title: string | null; title_ar: string | null };
+// `email` comes only for someone whose name reads the same as another person's, to tell the two apart.
+type Person = { id: string; name: string; name_ar: string | null; title: string | null; title_ar: string | null; email?: string };
 let peopleCache: Person[] | null = null;
 let peopleLoad: Promise<Person[]> | null = null;
 export function usePeople() {
@@ -180,7 +181,11 @@ export function usePeople() {
     const p = list?.find((x) => x.id === id);
     return p ? (lang === 'ar' ? p.name_ar || p.name : p.name) : id;
   };
-  return { list: list || [], name };
+  /** The email of someone whose name reads the same as another person's, or ''. */
+  const email = (id: string | null | undefined) => (id ? list?.find((x) => x.id === id)?.email || '' : '');
+  /** The name as a person is picked: with their email when someone else's name reads the same. */
+  const label = (id: string | null | undefined) => (email(id) ? `${name(id)} · ${email(id)}` : name(id));
+  return { list: list || [], name, label, email };
 }
 
 export const SOURCE_TEXT: Record<string, { en: string; ar: string; icon: string }> = {
