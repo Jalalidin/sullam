@@ -1,0 +1,101 @@
+{
+  "_about": "Floors for the code that decides access, approvals, sign-in and data writes (#551): the percentage of lines and of branches the core checks must run in each file. Set a little under CI's Linux run; raise with node --import tsx scripts/coverage.mts --raise after a run under c8 (npm run coverage). Lower one only when code is removed, and say why in the pull request.",
+  "files": {
+    "server/policy.ts": {
+      "lines": 92,
+      "branches": 89
+    },
+    "server/agent/decisions.ts": {
+      "lines": 87,
+      "branches": 79
+    },
+    "server/agent/harness.ts": {
+      "lines": 91,
+      "branches": 79
+    },
+    "server/agent/toolrun.ts": {
+      "lines": 92,
+      "branches": 84
+    },
+    "server/ledger.ts": {
+      "lines": 95,
+      "branches": 88
+    },
+    "server/backup.ts": {
+      "lines": 90,
+      "branches": 62
+    },
+    "server/integrations/egress.ts": {
+      "lines": 94,
+      "branches": 90
+    },
+    "server/attachments/fetchLink.ts": {
+      "lines": 90,
+      "branches": 57
+    },
+    "server/signin.ts": {
+      "lines": 89,
+      "branches": 80
+    },
+    "server/auth.ts": {
+      "lines": 96,
+      "branches": 89
+    },
+    "server/admin/routes.ts": {
+      "lines": 85,
+      "branches": 72
+    },
+    "server/admin/identity.ts": {
+      "lines": 94,
+      "branches": 73
+    },
+    "server/records.ts": {
+      "lines": 92,
+      "branches": 78
+    },
+    "server/modules/routes.ts": {
+      "lines": 80,
+      "branches": 64
+    },
+    "server/modules/registry.ts": {
+      "lines": 96,
+      "branches": 66
+    },
+    "server/routines/routes.ts": {
+      "lines": 85,
+      "branches": 63
+    },
+    "server/routines/engine.ts": {
+      "lines": 89,
+      "branches": 72
+    },
+    "server/routines/store.ts": {
+      "lines": 96,
+      "branches": 70
+    },
+    "server/desks/engine.ts": {
+      "lines": 76,
+      "branches": 62
+    },
+    "server/kb/routes.ts": {
+      "lines": 83,
+      "branches": 61
+    },
+    "server/connectors/routes.ts": {
+      "lines": 93,
+      "branches": 74
+    },
+    "server/providers/router.ts": {
+      "lines": 91,
+      "branches": 86
+    },
+    "server/providers/store.ts": {
+      "lines": 94,
+      "branches": 85
+    },
+    "server/files.ts": {
+      "lines": 97,
+      "branches": 63
+    }
+  }
+}

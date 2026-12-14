@@ -5,7 +5,7 @@ import { nameProblem } from '../invisible.ts';
 import { record as ledger } from '../ledger.ts';
 import { publish } from '../events.ts';
 import { canSee, principals, type User } from '../policy.ts';
-import { createRecord, updateRecord, getRecord, getRecordFor, setEntityMeta, countRecords, type RecordRow } from '../records.ts';
+import { createRecord, updateRecord, getRecord, getRecordFor, setEntityMeta, countRecords, VersionConflict, type RecordRow } from '../records.ts';
 import { normalizeManifest, getEntity, getField, formatValue, optionOf, pick, isAutomatic, type Bi, type Manifest, type EntityDef, type FieldDef } from './manifest.ts';
 import { enableDerivedFields } from './derive.ts';
 import { matches } from './dashboard-def.ts';
@@ -148,9 +148,18 @@ export function namer(lang: 'en' | 'ar' = 'en') {
 }
 
 // ---- record helpers ---------------------------------------------------------------------------
+/** The field a record shows as its name beside the reference, in the reader's language, the other when that one is empty (issue 588). */
+export function subtitleFieldFor(e: EntityDef, r: { data: Record<string, any> }, lang: 'en' | 'ar' = 'en') {
+  if (!e.subtitleField || !e.subtitleFieldAr) return e.subtitleField;
+  const has = (id: string) => r.data[id] != null && String(r.data[id]).trim() !== '';
+  const [first, other] = lang === 'ar' ? [e.subtitleFieldAr, e.subtitleField] : [e.subtitleField, e.subtitleFieldAr];
+  return has(first) || !has(other) ? first : other;
+}
+
 export function subtitleOf(e: EntityDef, r: RecordRow, lang: 'en' | 'ar' = 'en') {
   if (!e.subtitleField) return '';
-  return formatValue(getField(e, e.subtitleField), r.data[e.subtitleField], lang, namer(lang));
+  const id = subtitleFieldFor(e, r, lang)!;
+  return formatValue(getField(e, id), r.data[id], lang, namer(lang));
 }
 export function statusLabel(e: EntityDef, r: RecordRow, lang: 'en' | 'ar' = 'en') {
   if (!e.statusField) return '';
@@ -184,9 +193,47 @@ export interface FieldError {
   record?: { id: string; title: string };
 }
 
+/** Today in the organisation's time (Dubai), as a date field holds it. */
+const today = () => new Intl.DateTimeFormat('en-CA', { timeZone: 'Asia/Dubai', year: 'numeric', month: '2-digit', day: '2-digit' }).format(new Date());
+
+/** A text field without its own maxLength takes this many characters; a long text field this many. */
+const TEXT_MAX = 500;
+const LONGTEXT_MAX = 50_000;
+
+/** A value outside the limits its field sets (issue 755): a number's range, a date's earliest and latest day, a text's length. */
+function limitError(f: FieldDef, v: any): { en: string; ar: string } | null {
+  const en = f.label.en;
+  const ar = f.label.ar || f.label.en;
+  if (typeof v === 'number') {
+    if (typeof f.min === 'number' && v < f.min) return { en: `${en} cannot be less than ${f.min}.`, ar: `لا يمكن أن تقل قيمة «${ar}» عن ${f.min}.` };
+    if (typeof f.max === 'number' && v > f.max) return { en: `${en} cannot be more than ${f.max}.`, ar: `لا يمكن أن تزيد قيمة «${ar}» على ${f.max}.` };
+    return null;
+  }
+  if (f.type === 'date' && typeof v === 'string') {
+    const lo = f.min === 'today' ? today() : f.min;
+    const hi = f.max === 'today' ? today() : f.max;
+    if (typeof lo === 'string' && v < lo) return f.min === 'today' ? { en: `${en} cannot be in the past.`, ar: `لا يمكن أن يكون «${ar}» في الماضي.` } : { en: `${en} cannot be before ${lo}.`, ar: `لا يمكن أن يكون «${ar}» قبل ${lo}.` };
+    if (typeof hi === 'string' && v > hi) return f.max === 'today' ? { en: `${en} cannot be in the future.`, ar: `لا يمكن أن يكون «${ar}» في المستقبل.` } : { en: `${en} cannot be after ${hi}.`, ar: `لا يمكن أن يكون «${ar}» بعد ${hi}.` };
+    return null;
+  }
+  if (typeof v === 'string') {
+    const max = f.maxLength ?? (f.type === 'text' ? TEXT_MAX : f.type === 'longtext' ? LONGTEXT_MAX : undefined);
+    const n = [...v].length;
+    if (max && n > max) return { en: `${en} is too long: ${n} characters, at most ${max}.`, ar: `«${ar}» أطول مما يجب: ${n} حرفًا، والحد ${max}.` };
+  }
+  return null;
+}
+
 function coerce(module: string, f: FieldDef, v: any): { value?: any; error?: Omit<FieldError, 'field'> } {
+  const r = coerceType(module, f, v);
+  const over = r.value != null && !r.error ? limitError(f, r.value) : null;
+  return over ? { error: over } : r;
+}
+
+function coerceType(module: string, f: FieldDef, v: any): { value?: any; error?: Omit<FieldError, 'field'> } {
   if (v === undefined) return {};
-  if (v === null || v === '') return { value: null };
+  // Only spaces is no value: a required field is then missing, not filled with blanks (issue 755).
+  if (v === null || v === '' || (typeof v === 'string' && !v.trim())) return { value: null };
   const bad = (en: string, ar: string) => ({ error: { en, ar } });
   switch (f.type) {
     case 'number':
@@ -209,15 +256,18 @@ function coerce(module: string, f: FieldDef, v: any): { value?: any; error?: Omi
       const list = Array.isArray(v) ? v : String(v).split(',');
       const out: string[] = [];
       for (const x of list) {
-        const r = coerce(module, { ...f, type: 'select' }, x);
+        const r = coerceType(module, { ...f, type: 'select' }, x);
         if (r.error) return r;
         if (r.value) out.push(r.value);
       }
       return { value: out };
     }
     case 'date': {
-      const s = String(v).slice(0, 10);
-      return /^\d{4}-\d{2}-\d{2}$/.test(s) && !Number.isNaN(Date.parse(s)) ? { value: s } : bad(`${f.label.en} must be a date (YYYY-MM-DD).`, `يجب أن تكون قيمة «${f.label.ar || f.label.en}» تاريخًا.`);
+      const s = String(v).trim().slice(0, 10);
+      if (!/^\d{4}-\d{2}-\d{2}$/.test(s) || Number.isNaN(Date.parse(s))) return bad(`${f.label.en} must be a date (YYYY-MM-DD).`, `يجب أن تكون قيمة «${f.label.ar || f.label.en}» تاريخًا.`);
+      // 2026-02-31 parses as 3 March: a day the calendar does not have is refused, not moved (issue 755).
+      if (new Date(`${s}T00:00:00Z`).toISOString().slice(0, 10) !== s) return bad(`${f.label.en}: ${s} is not a day on the calendar.`, `«${f.label.ar || f.label.en}»: ${s} ليس يومًا في التقويم.`);
+      return { value: s };
     }
     case 'datetime':
       return Number.isNaN(Date.parse(String(v))) ? bad(`${f.label.en} must be a date and time.`, `يجب أن تكون قيمة «${f.label.ar || f.label.en}» تاريخًا ووقتًا.`) : { value: String(v) };
@@ -246,7 +296,11 @@ function coerce(module: string, f: FieldDef, v: any): { value?: any; error?: Omi
   }
 }
 
-export function validate(module: string, e: EntityDef, input: Record<string, any>, partial: boolean) {
+/**
+ * Checks and converts what a person, a workflow, an import or the assistant writes to a record. `cur` is the record's
+ * data before a partial change, so a date that may not come before another is checked against the value it keeps.
+ */
+export function validate(module: string, e: EntityDef, input: Record<string, any>, partial: boolean, cur?: Record<string, any>) {
   const data: Record<string, any> = {};
   const errors: FieldError[] = [];
   for (const [k, v] of Object.entries(input || {})) {
@@ -262,6 +316,16 @@ export function validate(module: string, e: EntityDef, input: Record<string, any
     // A value that was given and refused already has its message; "is required" after it would say it twice (issue 790).
     if (f.required && missing && (!partial || f.id in data) && !errors.some((x) => x.field === f.id))
       errors.push({ field: f.id, en: `${f.label.en} is required.`, ar: `حقل «${f.label.ar || f.label.en}» مطلوب.` });
+  }
+  // A date that cannot come before another (a lease ending before the application), on the values the record will hold.
+  const after = { ...(cur || {}), ...data };
+  for (const f of e.fields) {
+    const other = f.after ? getField(e, f.after) : undefined;
+    if (!other || !(f.id in data || other.id in data) || errors.some((x) => x.field === f.id || x.field === other.id)) continue;
+    const a = after[f.id];
+    const b = after[other.id];
+    if (typeof a === 'string' && typeof b === 'string' && a < b)
+      errors.push({ field: f.id in data ? f.id : other.id, en: `${f.label.en} (${a}) cannot be before ${other.label.en} (${b}).`, ar: `لا يمكن أن يكون «${f.label.ar || f.label.en}» (${a}) قبل «${other.label.ar || other.label.en}» (${b}).` });
   }
   return { data, errors };
 }
@@ -409,17 +473,22 @@ export function createRecordAs(a: Actor, module: string, entity: string, input: 
   return rec;
 }
 
-export function updateRecordAs(a: Actor, id: string, input: Record<string, any>, opts: { note?: string } = {}) {
+/**
+ * Changes fields on a record. `version` is the version the person or tool read: a field changed by someone else
+ * since then is not overwritten, and the save is refused with a VersionConflict (409, see conflictAnswer). Without
+ * it, as scripts and imports write, the save goes ahead.
+ */
+export function updateRecordAs(a: Actor, id: string, input: Record<string, any>, opts: { note?: string; version?: number } = {}) {
   const cur = getRecord(id);
   if (!cur) throw new Error('Record not found.');
   const e = entityFor(cur.module, cur.entity);
   if (!e || !isInstalled(cur.module)) throw new Error('This app is not installed, so its records are read-only.');
   if (!canWrite(a.user, cur.classification, cur.acl)) throw new Error(`${a.user.name} cannot change this record.`);
-  const { data, errors } = validate(cur.module, e, input, true);
+  const { data, errors } = validate(cur.module, e, input, true, cur.data);
   if (cur.data._merged_into && (a.kind === 'user' || a.kind === 'agent')) throw new Error(`${cur.title} was merged into another record; change that record instead.`);
   if (!errors.length) errors.push(...editorErrors(a, e, data, cur.data), ...flowErrors(a, e, data, e.statusField ? (cur.data[e.statusField] ?? '') : '', cur.data), ...duplicateErrors(cur.module, e, data, id, a.user));
   if (errors.length) throw new ValidationError(errors);
-  const { record, diff } = updateRecord(id, data, writeMeta(a, opts.note));
+  const { record, diff } = updateRecord(id, data, { ...writeMeta(a, opts.note), ...(Number.isFinite(opts.version) ? { expectVersion: opts.version } : {}) });
   const keys = Object.keys(diff);
   if (keys.length) {
     // The fields that changed, never their values: the record keeps its own history, and a Ledger line, which
@@ -435,6 +504,27 @@ export function updateRecordAs(a: Actor, id: string, input: Record<string, any>,
     });
   }
   return { record, diff };
+}
+
+/**
+ * A stale save as the record route answers it, with status 409: for each field, who changed it, when and its value
+ * now, in English and Arabic, in the shape of a field error so a form shows it beside the field (#536).
+ */
+export function conflictAnswer(err: VersionConflict, e: EntityDef | undefined) {
+  const errors = err.fields.map((x) => {
+    const label = (e && getField(e, x.field)?.label) || { en: x.field, ar: x.field };
+    const by = { en: actorName(x.by, 'en'), ar: actorName(x.by, 'ar') };
+    return {
+      field: x.field,
+      conflict: true,
+      value: x.value,
+      by,
+      at: x.at,
+      en: `${by.en} changed ${label.en} after you opened this record.`,
+      ar: `غيّر ${by.ar} «${label.ar || label.en}» بعد أن فتحت هذا السجل.`,
+    };
+  });
+  return { error: errors.map((x) => x.en).join(' '), version: err.version, errors };
 }
 
 export function addNoteAs(a: Actor, recordId: string, body: string, bodyAr?: string | null) {
