@@ -60,6 +60,7 @@ export interface FieldDef {
   rollup?: RollupDef; // a summary of the records that link here (count of bids, sum of invoices)
   format?: string; // autonumber pattern, e.g. "INV-{YYYY}-{seq:5}"
   start?: number; // autonumber first number
+  restart?: 'yearly' | 'never'; // autonumber: a pattern with a year starts again at `start` each year unless 'never'
   help?: Bi;
   /** Written by people outside the organisation (a citizen's question, an applicant's description): reading it is outside text. */
   outside?: boolean;
@@ -98,6 +99,12 @@ export const holdsOutsideText = (e: Pick<EntityDef, 'fields' | 'outside'>, data:
   outsideFields(e).some((f) => data?.[f.id] != null && String(data[f.id]).trim() !== '');
 
 /** Fields Sullam fills in itself: people and the agent never type them. */
+/** Tokens a number pattern fills from the date (Asia/Dubai; HYYYY is the Umm al-Qura year). Any other {name} is a field of the record. */
+export const NUMBER_DATE_TOKENS = ['YYYY', 'YY', 'HYYYY', 'MM', 'DD'];
+export const NUMBER_TOKEN = /\{([A-Za-z_][A-Za-z0-9_]*)(?::(\d+))?\}/g;
+/** The fields a number pattern reads, such as "dept" in "{dept}/{YYYY}/{seq:4}". */
+export const numberFieldTokens = (format: string) => [...format.matchAll(NUMBER_TOKEN)].map((m) => m[1]).filter((n) => n !== 'seq' && !NUMBER_DATE_TOKENS.includes(n));
+
 export const isAutomatic = (f: FieldDef) => !!f.compute || !!f.rollup || f.type === 'autonumber';
 
 export interface ViewDef {
@@ -265,6 +272,10 @@ function normField(raw: any): FieldDef {
     f.format = String(raw.format || '{seq:6}');
     if (!/\{seq(:\d+)?\}/.test(f.format)) throw new Error(`Field "${id}": the number pattern needs {seq}, for example "INV-{YYYY}-{seq:5}".`);
     f.start = Math.max(0, Math.floor(Number(raw.start) || 1));
+    if (raw.restart != null) {
+      if (raw.restart !== 'yearly' && raw.restart !== 'never') throw new Error(`Field "${id}": restart is "yearly" or "never".`);
+      f.restart = raw.restart;
+    }
   }
   if (raw.compute != null && raw.compute !== '' && type !== 'autonumber') {
     f.compute = String(raw.compute);
