@@ -2,7 +2,7 @@
 // applicant name; the second's save of the same field, from the version they opened, is refused with who changed
 // it, when, and its value now, in English and Arabic, and nothing is overwritten. A change to a field nobody else
 // touched still goes through, and so does a save that names no version (scripts and imports). The assistant's
-// update tool takes the version it read the same way. Offline.
+// update tool takes the version it read the same way, and so does the record route (409). Offline.
 // Usage: node --import tsx scripts/stale-save-check.mts
 import { bootKit } from './kit.mts';
 
@@ -64,5 +64,27 @@ const stale = await upd.handler({ id: ID, patch: { applicant_name: 'Tariq A. Rum
 k.check('the assistant’s change from the version it read is refused, and it is told why', !!stale.isError && /Mariam Al Falasi changed Applicant since version \d+; it is now "Tariq Abdullah Al Rumaithi"\. Nothing was saved\./.test(stale.content) && read().data.applicant_name === 'Tariq Abdullah Al Rumaithi', stale.content);
 const fresh = await upd.handler({ id: ID, patch: { applicant_name: 'Tariq A. Rumaithi' }, version: read().version }, ctx);
 k.check('…and saves once it passes the version it has now read', !fresh.isError && read().data.applicant_name === 'Tariq A. Rumaithi', fresh.content);
+
+// The record route, as the record form saves: the version it opened goes with the change, and a stale save is
+// answered 409 with the same field errors, so the form can offer Keep mine / Take theirs beside the field.
+{
+  const v = read().version;
+  const a = await k.raw('u_khalid', 'PATCH', `/api/records/${ID}`, { patch: { applicant_name: 'Tariq Al Rumaithi' }, version: v });
+  k.check('the route saves a change from the version the form opened', a.status === 200 && read().version === v + 1, { status: a.status, body: a.body });
+  const b = await k.raw('u_mariam', 'PATCH', `/api/records/${ID}`, { patch: { applicant_name: 'Tariq R.' }, version: v });
+  const e0 = b.body?.errors?.[0];
+  k.check(
+    'the route answers a stale save 409, naming the field, who changed it and its value now',
+    b.status === 409 && b.body?.version === v + 1 && e0?.field === 'applicant_name' && e0?.conflict === true && e0?.value === 'Tariq Al Rumaithi' && e0?.by?.en === 'Khalid Al Nuaimi' && /«اسم مقدم الطلب»/.test(e0?.ar || ''),
+    { status: b.status, body: b.body },
+  );
+  k.check('…and nothing is overwritten', read().data.applicant_name === 'Tariq Al Rumaithi' && read().version === v + 1, read().data.applicant_name);
+  const c2 = await k.raw('u_mariam', 'PATCH', `/api/records/${ID}`, { patch: { applicant_name: 'Tariq R.' }, version: read().version });
+  k.check('…and saves once the form sends the version it has now seen', c2.status === 200 && read().data.applicant_name === 'Tariq R.', { status: c2.status, body: c2.body });
+  const d = await k.raw('u_mariam', 'PATCH', `/api/records/${ID}`, { patch: { applicant_name: 'Tariq Al Rumaithi' } });
+  k.check('a save through the route with no version goes through as before', d.status === 200 && read().data.applicant_name === 'Tariq Al Rumaithi', { status: d.status, body: d.body });
+  const bad = await k.raw('u_mariam', 'PATCH', `/api/records/${ID}`, { patch: { applicant_name: 'X' }, version: 'two' });
+  k.check('a version that is not a whole number is refused, not ignored', bad.status === 400 && read().data.applicant_name === 'Tariq Al Rumaithi', { status: bad.status, body: bad.body });
+}
 
 k.done('stale-save-check');

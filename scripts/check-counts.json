@@ -108,7 +108,7 @@
   "soak-check": 29,
   "speed-check": 72,
   "sso-check": 27,
-  "stale-save-check": 12,
+  "stale-save-check": 18,
   "standing-check": 35,
   "stop-approval-check": 7,
   "stop-reads-check": 21,
