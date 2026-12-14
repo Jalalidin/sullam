@@ -13,6 +13,7 @@ import { docSummary } from '../kb/store.ts';
 import { embedOrigins, frameAncestors } from '../embed.ts';
 import { isArabicText } from '../kb/text.ts';
 import * as S from './service.ts';
+import { record } from '../ledger.ts';
 
 export const router = new Hono<AppEnv>();
 router.use('*', requireUser);
@@ -117,6 +118,11 @@ router.get('/:id/file', (c) => {
   const inline = !c.req.query('download') && (image || media || ext === '.pdf' || mime.startsWith('text/') || ext === '.json');
   const type = image || media || ext === '.pdf' ? mime : mime.startsWith('text/') || ext === '.json' ? 'text/plain; charset=utf-8' : mime;
   const name = a.kind === 'link' || a.kind === 'text' ? `${a.name.replace(/[\\/:*?"<>|]+/g, ' ').trim()}${ext}` : a.name;
+  // A file saved from a chat is written in the activity record (issue 399), as one saved from the Library is: who,
+  // which file, its kind and class, never its name or content. Opening it in the page is not, nor a later part.
+  const range = c.req.header('range');
+  if (!inline && c.req.method === 'GET' && (!range || /^bytes=0-/.test(range)))
+    record({ actor: u.id, actorType: 'user', action: 'attachment.downloaded', subject: a.id, summary: `${u.name} downloaded a file from a chat`, data: { kind: a.doc_kind || a.kind, dataClass: a.classification, own: a.user_id === u.id } });
   return sendFile(c.req.raw, p, { type, name, inline });
 });
 

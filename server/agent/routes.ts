@@ -131,6 +131,20 @@ function readThread(c: any, id: string | undefined): { t: S.ThreadRow; res?: und
   return { t };
 }
 
+// The page copies, saves or prints a conversation itself, from what it has read (issue 399): it says so here first,
+// and one line goes in the activity record naming who, how and the conversation's class, never its title or text.
+const EXPORTS = { copy: 'copied a conversation', file: 'saved a conversation as a file', print: 'printed a conversation' } as const;
+router.post('/threads/:id/exported', async (c) => {
+  const u = c.get('user');
+  const r = readThread(c, c.req.param('id'));
+  if (r.res) return r.res;
+  const b = await c.req.json().catch(() => ({}));
+  const how = typeof b?.how === 'string' && Object.hasOwn(EXPORTS, b.how) ? (b.how as keyof typeof EXPORTS) : null;
+  if (!how) return c.json({ error: 'Say how the conversation was kept: copy, file or print.', error_ar: 'حدّد كيف حُفظت المحادثة: نسخ أو ملف أو طباعة.' }, 400);
+  record({ actor: u.id, actorType: 'user', action: 'chat.exported', subject: r.t.id, summary: `${u.name} ${EXPORTS[how]}`, data: { how, dataClass: r.t.data_class ?? null, own: r.t.user_id === u.id } });
+  return c.json({ ok: true });
+});
+
 router.get('/threads/:id', (c) => {
   const u = c.get('user');
   const r = readThread(c, c.req.param('id'));
@@ -595,6 +609,9 @@ router.get('/jobs/:id/proof', (c) => {
   const j = r.job;
   const md = proofMarkdown(j);
   if (c.req.query('format') === 'md') {
+    // Saved as a file: written in the activity record (issue 399), by the work's kind and class, never its title.
+    const u = c.get('user');
+    record({ actor: u.id, actorType: 'user', action: 'proof.downloaded', subject: j.id, jobId: j.id, summary: `${u.name} downloaded the proof of a piece of work`, data: { origin: j.origin, dataClass: j.data_class ?? null, own: j.user_id === u.id } });
     c.header('Content-Type', 'text/markdown; charset=utf-8');
     c.header('Content-Disposition', `attachment; filename="proof-${j.id}.md"`);
     return c.body(md);
