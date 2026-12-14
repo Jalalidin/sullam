@@ -254,6 +254,26 @@ const xs = x1.body.live?.session;
 check('grok: the page gets a five-minute token, never the key', x1.status === 200 && x1.body.engine === 'xai' && /^xai-eph-/.test(x1.body.live?.token || '') && x1.body.live.url.startsWith('ws://127.0.0.1') && /model=grok-voice-latest/.test(x1.body.live.url) && !JSON.stringify(x1.body).includes('stand-in"') && lastX('token')?.hasKey === true && lastX('token')?.seconds === 300, { engine: x1.body.engine, url: x1.body.live?.url, token: lastX('token') });
 check('grok: the session carries the instructions, the voice, the tools and turn-taking by the server', !!xs && xs.instructions.length > 300 && xs.voice === 'eve' && xs.turn_detection?.type === 'server_vad' && xs.audio?.input?.format?.rate === 16000 && ['start_task', 'check_task', 'stop_task'].every((n) => xs.tools.some((t: any) => t.name === n)), xs && { voice: xs.voice, tools: xs.tools.map((t: any) => t.name || t.type) });
 await jsonCall('POST', '/api/voice/end', { callId: x1.body.callId });
+// Grok's own web search follows the organisation's web settings: none when search words come only from what
+// people type (Grok would write its own), none when web search is off.
+const hasWeb = (r: any) => (r.body.live?.session?.tools || []).some((t: any) => t.type === 'web_search') || /use `web_search` yourself/.test(r.body.live?.session?.instructions || '');
+check('grok: by default it may search the web itself', hasWeb(x1), x1.body.live?.session?.tools);
+for (const [label, set, back] of [
+  ['grok: with search words only from what people type, it has no web search of its own', { typedOnly: true }, { typedOnly: false }],
+  ['grok: with web search off, it has no web search of its own', { enabled: false }, { enabled: true }],
+] as const) {
+  await jsonCall('PUT', '/api/web', set, adminCookie);
+  const xw = await jsonCall('POST', '/api/voice/session', {});
+  check(label, xw.status === 200 && xw.body.engine === 'xai' && !hasWeb(xw), { status: xw.status, engine: xw.body.engine, tools: xw.body.live?.session?.tools });
+  await jsonCall('POST', '/api/voice/end', { callId: xw.body.callId });
+  await jsonCall('PUT', '/api/web', back, adminCookie);
+}
+const voiceMaySearch = (await import('../server/voice/call.ts')).voiceMaySearch as undefined | ((u: { id: string }, t: string | null) => boolean);
+const { run: classRun } = await import('../server/db.ts');
+const S2 = await import('../server/agent/store.ts');
+const ct = S2.createThread('u_omar', 'Tender notes');
+classRun('UPDATE threads SET data_class = ? WHERE id = ?', 'confidential', ct.id);
+check('grok: from a Confidential conversation it would not search the web itself', !!voiceMaySearch && voiceMaySearch({ id: 'u_omar' }, null) && !voiceMaySearch({ id: 'u_omar' }, ct.id));
 xai.state.mode.token = 'fail';
 const x2 = await jsonCall('POST', '/api/voice/session', {});
 check('grok: on Automatic a refused key is passed over for Gemini, with the reason, and the page is told which voice was passed over', x2.status === 200 && x2.body.engine === 'gemini' && !!x2.body.live?.token && /refused the key/.test(x2.body.note || '') && (x2.body.passedOver || []).join() === 'xai', { status: x2.status, engine: x2.body.engine, note: x2.body.note, passedOver: x2.body.passedOver });
