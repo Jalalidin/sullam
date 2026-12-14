@@ -148,9 +148,18 @@ export function namer(lang: 'en' | 'ar' = 'en') {
 }
 
 // ---- record helpers ---------------------------------------------------------------------------
+/** The field a record shows as its name beside the reference, in the reader's language, the other when that one is empty (issue 588). */
+export function subtitleFieldFor(e: EntityDef, r: { data: Record<string, any> }, lang: 'en' | 'ar' = 'en') {
+  if (!e.subtitleField || !e.subtitleFieldAr) return e.subtitleField;
+  const has = (id: string) => r.data[id] != null && String(r.data[id]).trim() !== '';
+  const [first, other] = lang === 'ar' ? [e.subtitleFieldAr, e.subtitleField] : [e.subtitleField, e.subtitleFieldAr];
+  return has(first) || !has(other) ? first : other;
+}
+
 export function subtitleOf(e: EntityDef, r: RecordRow, lang: 'en' | 'ar' = 'en') {
   if (!e.subtitleField) return '';
-  return formatValue(getField(e, e.subtitleField), r.data[e.subtitleField], lang, namer(lang));
+  const id = subtitleFieldFor(e, r, lang)!;
+  return formatValue(getField(e, id), r.data[id], lang, namer(lang));
 }
 export function statusLabel(e: EntityDef, r: RecordRow, lang: 'en' | 'ar' = 'en') {
   if (!e.statusField) return '';

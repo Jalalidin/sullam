@@ -96,6 +96,7 @@ const STEPS: Step[] = [
   check('memory-check'),
   check('memory-privacy-check'),
   check('chats-check'),
+  check('subtitle-check'),
   check('stream-check'),
   check('skills-check'),
   check('engine-check'),

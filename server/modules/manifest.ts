@@ -118,6 +118,9 @@ export interface EntityDef {
   icon?: string;
   titleField: string;
   subtitleField?: string;
+  /** Shown in place of subtitleField in Arabic when the record holds it: `subtitleField: { en, ar }`, or the
+   *  field named like it with `_ar` after (issue 588). Either one stands in when the other is empty. */
+  subtitleFieldAr?: string;
   statusField?: string;
   keywords?: string[]; // words people use for this list ("cheque", "شيك"), for search and the workflow drafter
   contact?: { email?: string; name?: string }; // who letters about a record go to
@@ -325,7 +328,10 @@ function normEntity(raw: any, moduleClass: DataClass): EntityDef {
     ...(v.type === 'dashboard' ? { dashboard: normalizeDashboard(v.dashboard ?? v) } : {}),
   }));
   const titleField = seen.has(slug(raw.titleField)) ? slug(raw.titleField) : fields.find((f) => f.type === 'text')?.id || fields[0].id;
-  const subtitleField = raw.subtitleField && seen.has(slug(raw.subtitleField)) ? slug(raw.subtitleField) : undefined;
+  const subRaw = raw.subtitleField && typeof raw.subtitleField === 'object' ? raw.subtitleField : { en: raw.subtitleField };
+  const subtitleField = subRaw.en && seen.has(slug(subRaw.en)) ? slug(subRaw.en) : undefined;
+  const subAr = subRaw.ar ? slug(subRaw.ar) : subtitleField ? `${subtitleField}_ar` : '';
+  const subtitleFieldAr = subtitleField && subAr && subAr !== subtitleField && seen.has(subAr) ? subAr : undefined;
   const classification = CLASSES.includes(raw.classification) ? raw.classification : moduleClass;
   const ent: EntityDef = {
     id,
@@ -334,6 +340,7 @@ function normEntity(raw: any, moduleClass: DataClass): EntityDef {
     ...(raw.icon ? { icon: String(raw.icon) } : {}),
     titleField,
     ...(subtitleField ? { subtitleField } : {}),
+    ...(subtitleFieldAr ? { subtitleFieldAr } : {}),
     ...(Array.isArray(raw.keywords) && raw.keywords.length ? { keywords: raw.keywords.map((k: any) => String(k).toLowerCase().trim()).filter(Boolean) } : {}),
     ...(raw.contact && typeof raw.contact === 'object'
       ? { contact: { ...(raw.contact.email && seen.has(slug(raw.contact.email)) ? { email: slug(raw.contact.email) } : {}), ...(raw.contact.name && seen.has(slug(raw.contact.name)) ? { name: slug(raw.contact.name) } : {}) } }
