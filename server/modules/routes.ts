@@ -45,6 +45,7 @@ import { seedInstall } from './seeding.ts';
 import { discardOutboxDraft, editOutboxDraft, getOutboxItem, outboxEditable, queueOutboxDraft } from './outbox.ts';
 import { DraftError } from '../drafts.ts';
 import { canViewJob } from '../agent/harness.ts';
+import { jobsMentioning } from '../agent/store.ts';
 import { ProactiveError, approveFinding, discardFindingDraft, editFindingDraft, mayEditDraft } from '../proactive/engine.ts';
 import { getFinding } from '../proactive/store.ts';
 import type { OutboxRow } from './store.ts';
@@ -342,17 +343,12 @@ function linkedJobs(r: RecordRow, user: User) {
   const info = new Map<string, any>();
   if (hasTable('jobs')) {
     try {
-      const cols = new Set(all<any>('PRAGMA table_info(jobs)').map((x) => x.name));
-      const text = ['title', 'prompt', 'data_json', 'input_json', 'context_json', 'meta_json', 'result_json', 'summary'].filter((x) => cols.has(x));
-      const at = ['updated_at', 'created_at', 'started_at'].find((x) => cols.has(x));
-      if (text.length) {
-        const keys = [r.id, ...(r.title && r.title.length >= 5 ? [r.title] : [])];
-        const cond = keys.map(() => `(${text.map((col) => `${col} LIKE ?`).join(' OR ')})`).join(' OR ');
-        const params = keys.flatMap((k) => text.map(() => `%${k}%`));
-        for (const j of all<any>(`SELECT * FROM jobs WHERE ${cond} ${at ? `ORDER BY ${at} DESC` : ''} LIMIT 20`, ...params)) add(j.id, at ? j[at] : '', 'mention');
-      }
-      const ids = [...found.keys()];
+      // Work whose title or request names the record, by its id or its title, from the jobs' text index (issue 24):
+      // a scan of every job's text took longer the more work the installation had done.
+      const mentions = jobsMentioning([r.id, ...(r.title && r.title.length >= 5 ? [r.title] : [])], 20);
+      const ids = [...new Set([...found.keys(), ...mentions])];
       if (ids.length) for (const j of all<any>(`SELECT * FROM jobs WHERE id IN (${ids.map(() => '?').join(',')})`, ...ids)) info.set(j.id, j);
+      for (const id of mentions) if (info.has(id)) add(id, info.get(id).created_at || '', 'mention');
     } catch (e) {
       console.warn('[modules] linked jobs', (e as Error).message);
     }
