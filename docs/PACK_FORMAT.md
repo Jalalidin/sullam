@@ -276,8 +276,6 @@ entities:
     merge: { match: [emirates_id, trade_licence_no], by: [group:licensing] }
 ```
 
-- **`unique`:** no two records in the list may hold the same non-empty value. A second one is refused
-  with the value named.
 - **`min`, `max`, `maxLength`, `after`:** limits every write is held to, by a person, a workflow, an
   import or the assistant, with the field and the limit named in English and Arabic. `min` and `max` are
   numbers on number and money fields, and a day (`2026-01-01`) or `today` (Dubai time) on date fields.
