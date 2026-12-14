@@ -187,6 +187,8 @@ const STEPS: Step[] = [
   // Spreadsheets: amounts with a currency in their format, two-row headers, a sheet's true size, hidden sheets
   // and formulas (#222, #602, #608).
   check('sheet-reading-check'),
+  // Amounts and dates written the Gulf way in a workbook Sullam makes, and text cells a formula reads as numbers (#641).
+  check('made-numbers-check'),
   check('secret-key-check'),
   check('sealed-headers-check'),
   check('crash-check'),

@@ -6,7 +6,7 @@ import { Hono } from 'hono';
 import { requireUser, type AppEnv } from '../auth.ts';
 import { classRank, DATA_CLASSES, type DataClass } from '../config.ts';
 import { MIME, parseCsvRows } from '../kb/ingest.ts';
-import { extractXlsx } from '../kb/formats.ts';
+import { readWorkbook } from '../kb/formats.ts';
 import { sendFile } from '../files.ts';
 import { canUpload, fileIntoLibrary } from '../kb/routes.ts';
 import { docSummary } from '../kb/store.ts';
@@ -175,7 +175,8 @@ router.get('/:id/table', async (c) => {
   try {
     const raw =
       ext === '.xlsx'
-        ? await extractXlsx(fs.readFileSync(p), TABLE.rows + 1)
+        ? // Numbers as the file shows them ("AED 45,000", "15/12/2026"), as a person reads them in Excel (#641).
+          (await readWorkbook(fs.readFileSync(p), { maxRows: TABLE.rows + 1, shown: true })).sheets
         : [{ name: a.name, rows: parseCsvRows(fs.readFileSync(p, 'utf8').replace(/^\uFEFF/, ''), ext === '.tsv' ? '\t' : ',') }];
     let more = raw.length > TABLE.sheets;
     const sheets = raw.slice(0, TABLE.sheets).map((sh) => {

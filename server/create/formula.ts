@@ -4,8 +4,19 @@
 // comparisons, cell references and ranges on the same sheet, and SUM, AVERAGE, MIN, MAX, COUNT,
 // COUNTA, PRODUCT, ROUND, ROUNDUP, ROUNDDOWN, ABS, IF, AND, OR, NOT, IFERROR, SUMIF, COUNTIF, AVERAGEIF.
 // Anything else (another sheet, a function not listed) leaves that cell for the spreadsheet to do.
+// A text cell read as a number ("1.234,50" in a summed range, "about 300" in B2*2) is reported, so the
+// person is not handed a total that left it out without a word (issue 641).
+import { looksNumeric } from '../numbers.ts';
 
 export type Val = number | string | boolean;
+/** A text cell that looks like a number, read by the formula at r,c: left out of a sum or count, or a #VALUE! error. */
+export interface TextRead {
+  r: number;
+  c: number;
+  at: { r: number; c: number };
+  value: string;
+  how: 'left out' | 'error';
+}
 class Unsupported extends Error {}
 class Cycle extends Error {}
 /** An Excel error value (#DIV/0!, #VALUE!): stored as the cell's result. */
@@ -163,9 +174,15 @@ export interface Grid {
 
 const MAX_RANGE = 200_000;
 
-export function evaluateSheet(grid: Grid, formulas: { r: number; c: number; src: string }[]): Map<string, Val | XlError> {
+export function evaluateSheet(grid: Grid, formulas: { r: number; c: number; src: string }[], onText?: (t: TextRead) => void): Map<string, Val | XlError> {
   const done = new Map<string, Val | XlError | null>();
   const busy = new Set<string>();
+  // The formula being worked out now, innermost first, so a note names the cell whose result is wrong.
+  const running: { r: number; c: number }[] = [];
+  const textRead = (at: { r: number; c: number } | undefined, v: Val | null, how: TextRead['how']) => {
+    const f = running[running.length - 1];
+    if (onText && f && at && typeof v === 'string' && looksNumeric(v)) onText({ r: f.r, c: f.c, at, value: v, how });
+  };
 
   const cell = (r: number, c: number): Val | null => {
     const key = `${r},${c}`;
@@ -178,6 +195,7 @@ export function evaluateSheet(grid: Grid, formulas: { r: number; c: number; src:
     if (raw == null || typeof raw !== 'object') return raw;
     if (busy.has(key)) throw new Cycle();
     busy.add(key);
+    running.push({ r, c });
     try {
       const v = run(raw.formula);
       done.set(key, v);
@@ -187,6 +205,7 @@ export function evaluateSheet(grid: Grid, formulas: { r: number; c: number; src:
       throw e;
     } finally {
       busy.delete(key);
+      running.pop();
     }
   };
 
@@ -198,27 +217,39 @@ export function evaluateSheet(grid: Grid, formulas: { r: number; c: number; src:
     if (v.trim() && Number.isFinite(n)) return n;
     throw new XlError('#VALUE!');
   };
+  // A number from a node: a referenced cell holding text that is not a number gives #VALUE!, and is reported.
+  const numOf = (n: Node, v: Val | null): number => {
+    try {
+      return num(v);
+    } catch (e) {
+      if (n.k === 'ref') textRead({ r: n.r, c: n.c }, v, 'error');
+      throw e;
+    }
+  };
   const text = (v: Val | null) => (v == null ? '' : typeof v === 'boolean' ? (v ? 'TRUE' : 'FALSE') : typeof v === 'number' ? String(Math.round(v * 1e10) / 1e10) : v);
   const truthy = (v: Val | null) => (typeof v === 'string' ? (/^true$/i.test(v) ? true : /^false$/i.test(v) ? false : (() => { throw new XlError('#VALUE!'); })()) : !!num(v));
 
   // Every value a function argument stands for: a range gives its cells, others give one value.
-  const values = (n: Node): { v: Val | null; fromRange: boolean }[] => {
+  type Got = { v: Val | null; fromRange: boolean; at?: { r: number; c: number } };
+  const values = (n: Node): Got[] => {
     if (n.k === 'range') {
       if ((n.r2 - n.r1 + 1) * (n.c2 - n.c1 + 1) > MAX_RANGE) throw new Unsupported('range too large');
-      const out: { v: Val | null; fromRange: boolean }[] = [];
-      for (let r = n.r1; r <= n.r2; r++) for (let c = n.c1; c <= n.c2; c++) out.push({ v: cell(r, c), fromRange: true });
+      const out: Got[] = [];
+      for (let r = n.r1; r <= n.r2; r++) for (let c = n.c1; c <= n.c2; c++) out.push({ v: cell(r, c), fromRange: true, at: { r, c } });
       return out;
     }
-    if (n.k === 'ref') return [{ v: cell(n.r, n.c), fromRange: true }];
+    if (n.k === 'ref') return [{ v: cell(n.r, n.c), fromRange: true, at: { r: n.r, c: n.c } }];
     return [{ v: ev(n), fromRange: false }];
   };
   // Numbers the way SUM sees them: numbers in ranges, and anything typed straight in that reads as one.
+  // Text in a range is left out, as Excel does, and reported when it looks like a number.
   const numbers = (args: Node[]) => {
     const out: number[] = [];
     for (const a of args)
       for (const x of values(a)) {
         if (x.fromRange) {
           if (typeof x.v === 'number') out.push(x.v);
+          else textRead(x.at, x.v, 'left out');
         } else out.push(num(x.v));
       }
     return out;
@@ -266,12 +297,17 @@ export function evaluateSheet(grid: Grid, formulas: { r: number; c: number; src:
     },
     MIN: (a) => (numbers(a).length ? Math.min(...numbers(a)) : 0),
     MAX: (a) => (numbers(a).length ? Math.max(...numbers(a)) : 0),
-    COUNT: (a) => a.flatMap(values).filter((x) => typeof x.v === 'number' || (!x.fromRange && x.v !== '' && Number.isFinite(Number(x.v)))).length,
+    COUNT: (a) =>
+      a.flatMap(values).filter((x) => {
+        if (typeof x.v === 'number' || (!x.fromRange && x.v !== '' && Number.isFinite(Number(x.v)))) return true;
+        if (x.fromRange) textRead(x.at, x.v, 'left out');
+        return false;
+      }).length,
     COUNTA: (a) => a.flatMap(values).filter((x) => x.v != null && x.v !== '').length,
-    ABS: (a) => Math.abs(num(ev(a[0]))),
-    ROUND: (a) => round(num(ev(a[0])), a[1] ? num(ev(a[1])) : 0, 'near'),
-    ROUNDUP: (a) => round(num(ev(a[0])), a[1] ? num(ev(a[1])) : 0, 'up'),
-    ROUNDDOWN: (a) => round(num(ev(a[0])), a[1] ? num(ev(a[1])) : 0, 'down'),
+    ABS: (a) => Math.abs(numOf(a[0], ev(a[0]))),
+    ROUND: (a) => round(numOf(a[0], ev(a[0])), a[1] ? num(ev(a[1])) : 0, 'near'),
+    ROUNDUP: (a) => round(numOf(a[0], ev(a[0])), a[1] ? num(ev(a[1])) : 0, 'up'),
+    ROUNDDOWN: (a) => round(numOf(a[0], ev(a[0])), a[1] ? num(ev(a[1])) : 0, 'down'),
     IF: (a) => (truthy(ev(a[0])) ? (a[1] ? ev(a[1]) ?? 0 : true) : a[2] ? ev(a[2]) ?? 0 : false),
     AND: (a) => a.flatMap(values).every((x) => truthy(x.v)),
     OR: (a) => a.flatMap(values).some((x) => truthy(x.v)),
@@ -288,7 +324,12 @@ export function evaluateSheet(grid: Grid, formulas: { r: number; c: number; src:
       const test = criteria(ev(a[1]));
       const where = values(a[0]);
       const sum = a[2] ? values(a[2]) : where;
-      return where.reduce((s, x, i) => (test(x.v) && typeof sum[i]?.v === 'number' ? s + (sum[i].v as number) : s), 0);
+      return where.reduce((s, x, i) => {
+        if (!test(x.v)) return s;
+        if (typeof sum[i]?.v === 'number') return s + (sum[i].v as number);
+        textRead(sum[i]?.at, sum[i]?.v ?? null, 'left out');
+        return s;
+      }, 0);
     },
     COUNTIF: (a) => {
       const test = criteria(ev(a[1]));
@@ -313,7 +354,7 @@ export function evaluateSheet(grid: Grid, formulas: { r: number; c: number; src:
       case 'range':
         throw new Unsupported('range outside a function');
       case 'un': {
-        const v = num(ev(n.a));
+        const v = numOf(n.a, ev(n.a));
         return n.op === '-' ? -v : v;
       }
       case 'bin': {
@@ -321,8 +362,8 @@ export function evaluateSheet(grid: Grid, formulas: { r: number; c: number; src:
         const b = ev(n.b);
         if (n.op === '&') return text(a) + text(b);
         if (['=', '<>', '<', '>', '<=', '>='].includes(n.op)) return compare(n.op, a ?? 0, b ?? 0);
-        const x = num(a);
-        const y = num(b);
+        const x = numOf(n.a, a);
+        const y = numOf(n.b, b);
         if (n.op === '+') return x + y;
         if (n.op === '-') return x - y;
         if (n.op === '*') return x * y;
