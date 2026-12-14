@@ -7,6 +7,10 @@ Every finished update gets a version number, an entry here, a `vX.Y.Z` git tag a
 
 ## [Unreleased]
 
+## [0.12.0] - 2026-12-14 (pre-release)
+
+Sullam knows when to speak, can act and report back when you let it, and reads spreadsheets and Arabic documents better. Organisations get an AI-use notice, a register of AI uses, incidents and records of processing. The security review's fixes are in, and the phone app is tidier.
+
 ### Added
 - Sullam is licensed under the GNU Affero General Public License v3.0 (`LICENSE`).
 - `CONTRIBUTING.md`, `SECURITY.md` (private vulnerability reporting), issue forms and a pull request template.
