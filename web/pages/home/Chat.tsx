@@ -667,8 +667,11 @@ export function ChatPage({ id, variant = 'page', agent }: { id: string; variant?
     const all = data.more ? (await api<ThreadData>(`threads/${id}?from=0&peek=1`)).messages : data.messages;
     return [`# ${data.thread.title}`, ...all.map((m) => `**${m.role === 'user' ? t('You', 'أنت') : 'Sullam'}:** ${m.content}`)].join('\n\n');
   };
+  // Copied, saved or printed here in the page: said to the server first, for the activity record (issue 399).
+  const noteKept = (how: 'copy' | 'file' | 'print') => void api(`threads/${id}/exported`, { method: 'POST', body: { how } }).catch(() => {});
   // Keep it (stage 7E): as a Markdown file, on paper, or as a document Sullam writes from it.
   const download = async () => {
+    noteKept('file');
     try {
       const text = await transcript();
       const a = document.createElement('a');
@@ -681,6 +684,7 @@ export function ChatPage({ id, variant = 'page', agent }: { id: string; variant?
     }
   };
   const print = async () => {
+    noteKept('print');
     try {
       if (data.more) await loadAll();
     } catch (e) {
@@ -698,6 +702,7 @@ export function ChatPage({ id, variant = 'page', agent }: { id: string; variant?
     composer.current?.fill(t('Turn this conversation into a Word document: a clear title, a short summary, the key points and decisions, and the next steps.', 'حوّل هذه المحادثة إلى مستند Word: عنوان واضح، وملخص قصير، وأهم النقاط والقرارات، والخطوات التالية.'));
   };
   const copyAll = async () => {
+    noteKept('copy');
     try {
       // Earlier pages are read first: handing the clipboard a promise keeps the click's permission meanwhile.
       if (data.more && typeof ClipboardItem !== 'undefined') await navigator.clipboard.write([new ClipboardItem({ 'text/plain': transcript().then((x) => new Blob([x], { type: 'text/plain' })) })]);

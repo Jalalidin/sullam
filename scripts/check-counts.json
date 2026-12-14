@@ -26,7 +26,7 @@
   "desktop-guard-check": 43,
   "docker-check": 42,
   "document-copies-check": 11,
-  "download-log-check": 6,
+  "download-log-check": 19,
   "e2e": 258,
   "engine-check": 14,
   "env-keys-check": 53,
