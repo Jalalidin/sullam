@@ -297,6 +297,40 @@ const open = async (user: string, topics: string) => {
     }
   }
 
+  // An approver below the work's class (the work itself is closed to them above): their card says that it waits,
+  // not what it would do, and they cannot decide it. Cleared to it, they see it whole.
+  {
+    const D = (await import('../server/agent/decisions.ts')) as any;
+    const cards = async (who: string) => ((await raw(who, 'GET', '/api/approvals')).body?.approvals || []) as any[];
+    const lowCards = await cards('u_approve_low');
+    const low = lowCards.filter((a) => a.job_id === jobs.confidential || a.job_id === jobs.secret);
+    const lowOwn = lowCards.find((a) => a.job_id === jobs.internal);
+    check('an approver cleared to Internal still has their cards on Confidential and Secret work, as waiting with the reason', low.length === 2 && low.every((a) => a.status === 'pending' && a.canDecide === false && !!a.below?.en && !!a.below?.ar), low.map((a) => ({ canDecide: a.canDecide, below: a.below })));
+    check('… without what they would do: no step, words, reason or letter', low.every((a) => !JSON.stringify(a).includes(MARK)), low.find((a) => JSON.stringify(a).includes(MARK)));
+    check('… while their card on Internal work is whole and theirs to decide', !!lowOwn && lowOwn.canDecide === true && !lowOwn.below && JSON.stringify(lowOwn).includes(MARK), lowOwn && { canDecide: lowOwn.canDecide });
+    const mid = (await cards('u_approve_mid')).find((a) => a.job_id === jobs.confidential);
+    check('an approver cleared to Confidential sees that card whole and may decide it', !!mid && mid.canDecide === true && JSON.stringify(mid).includes(MARK), mid && { canDecide: mid.canDecide });
+    const needs = await raw('u_approve_low', 'GET', '/api/activity/summary');
+    const needed = ((needs.body?.needsYou || []) as any[]).filter((n) => n.kind === 'approval');
+    check('"Needs you" leaves out the cards they cannot decide, and keeps the one they can', needs.status === 200 && needed.length === 1 && needed[0].jobId === jobs.internal, needed.map((n) => n.jobId));
+    const tried = await raw('u_approve_low', 'POST', `/api/approvals/${low[0]?.id}`, { decision: 'approve' });
+    check('… and their yes is refused (403): the card still waits', tried.status === 403 && S.getApproval(low[0]?.id)?.status === 'pending', { status: tried.status, now: S.getApproval(low[0]?.id)?.status });
+    // A new card's notice: in full to an approver cleared to the work, only that it waits to one below it.
+    const step = S.insertStep({ jobId: jobs.confidential, kind: 'tool', title: 'Send the letter', status: 'waiting' });
+    const notices = (who: string) => {
+      const ap = S.insertApproval({ job_id: jobs.confidential, step_id: step.id, tool: 'send_reply', args: { text: MARK }, preview: `Send ${MARK}`, risk: 'external', reason: `A person decides about ${MARK}`, assignee: `user:${who}`, desk_id: 'licensing', draft: null, data_class: 'confidential' } as any);
+      if (typeof D.noticeApproval !== 'function') return null;
+      D.noticeApproval(ap, { kind: 'approval', title: `Approve: ${ap.preview}`, body: ap.reason, href: `#/activity?job=${ap.job_id}`, attention: true, data: { approvalId: ap.id, jobId: ap.job_id } });
+      // The card is not left waiting: the lists below count what each approver has.
+      run("UPDATE approvals SET status = 'expired' WHERE id = ?", ap.id);
+      return all<any>("SELECT title, body FROM notifications WHERE user_id = ? AND json_extract(data_json, '$.approvalId') = ?", who, ap.id);
+    };
+    const lowN = notices('u_approve_low');
+    const midN = notices('u_approve_mid');
+    check('a new card tells an approver below its class only that a step waits', !!lowN && lowN.length === 1 && !JSON.stringify(lowN).includes(MARK), lowN);
+    check('… and one cleared to it what it would do', !!midN && midN.length === 1 && midN[0].title.includes(MARK), midN);
+  }
+
   // Someone with no reason to see the work gets "not found", whatever their clearance.
   {
     const res = await Promise.all(ROUTES(jobs.internal).map((p) => raw('u_mariam', 'GET', p)));

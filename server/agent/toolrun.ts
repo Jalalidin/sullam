@@ -8,7 +8,7 @@ import { decide, can, emergencyOn, stopAllows, CLASS_NAMES, type Rung } from '..
 import { highestClass } from './clearance.ts';
 import { classRank, config, type DataClass } from '../config.ts';
 import { publish } from '../events.ts';
-import { notify } from '../notify.ts';
+import { noticeApproval } from './decisions.ts';
 import { record as ledger } from '../ledger.ts';
 import { stripHidden } from '../invisible.ts';
 import { getUserById, stillFor } from '../auth.ts';
@@ -422,7 +422,8 @@ export async function requestApproval(rt: Runtime, stepId: string, t: Pick<ToolD
     // Work nobody is watching does not wait for ever: past the person's waiting time the request counts as not done.
     const until = unattended(rt) && assignee === `user:${rt.job.user_id}` && lapseClock ? lapseClock.until(rt.job.user_id, new Date()) : null;
     if (until) S.setLapse('approvals', ap.id, until.toISOString());
-    notify(assignee, { kind: 'approval', title: `Approve: ${preview}`, body: reason, href, attention: true, asked: askedNow(rt), data: { approvalId: ap.id, jobId: rt.job.id, ...(until ? { lapsesAt: until.toISOString() } : {}) } });
+    // Whoever is below the work's class is told only that a step waits (decisions.ts).
+    noticeApproval(ap, { kind: 'approval', title: `Approve: ${preview}`, body: reason, href, attention: true, asked: askedNow(rt), data: { approvalId: ap.id, jobId: rt.job.id, ...(until ? { lapsesAt: until.toISOString() } : {}) } });
   }
   const res = await waitFor<{ status: 'approved' | 'rejected' | 'expired' | 'taken'; by: string; note?: string; applySimilar?: boolean; edits?: DraftEdits; lapsed?: number }>(rt, ap.id);
   setJob(rt, { status: 'running' });

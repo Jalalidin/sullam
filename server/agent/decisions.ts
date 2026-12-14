@@ -5,7 +5,9 @@ import { getTool, type Place } from './tools.ts';
 import { STOP_HOLDS, can, emergencyOn, principals, type User } from '../policy.ts';
 import { config } from '../config.ts';
 import { publish } from '../events.ts';
-import { notify } from '../notify.ts';
+import { notify, resolveTargets, type NotifyInput } from '../notify.ts';
+import { getUserById } from '../auth.ts';
+import { cleared, highestClass, ownCleared } from './clearance.ts';
 import { record as ledger } from '../ledger.ts';
 import * as S from './store.ts';
 import { DraftError, changedWords, cleanEdits, type DraftEdits } from '../drafts.ts';
@@ -31,17 +33,54 @@ export function mayGrant(job: { id: string; thread_id?: string | null }, toolNam
 export function isAssignee(user: User, ap: Pick<S.ApprovalRow, 'assignee'>) {
   return principals(user).includes(ap.assignee) || ap.assignee === user.id;
 }
-export const mayDecide = (user: User, ap: S.ApprovalRow) => isAssignee(user, ap);
+export const mayDecide = (user: User, ap: S.ApprovalRow) => isAssignee(user, ap) && clearedForCard(user, ap);
+
+/**
+ * Whether this person's clearance covers the work a card is from: its class now, and the card's own. Below it,
+ * whoever the card is assigned to sees that it waits, not what it would do, and cannot decide it; the work itself is
+ * closed to them (jobAccess). For their own work, their clearance as it is now (ownCleared).
+ */
+export function clearedForCard(user: User, ap: Pick<S.ApprovalRow, 'job_id' | 'data_class'>) {
+  const j = S.getJob(ap.job_id);
+  const c = highestClass([ap.data_class, j?.data_class]);
+  return j?.user_id === user.id ? ownCleared(user, c) : cleared(user, c);
+}
+export const BELOW_CARD = {
+  en: 'Your clearance does not cover this work, so what this step would do is not shown and you cannot decide it. Someone cleared for the work must.',
+  ar: 'مستوى اطلاعك لا يغطي هذا العمل، لذا لا تظهر تفاصيل هذه الخطوة ولا يمكنك البتّ فيها. يبتّ فيها من يغطي مستوى اطلاعه هذا العمل.',
+};
 
 /** A card as someone it is not assigned to sees it in a list: that it waits, for whom and in which work, never what it would do. */
 export function waitingOnly<T extends S.ApprovalRow>(ap: T): T {
   return { ...ap, args: null, preview: '', reason: '', reason_ar: null, draft: null, edited: null, note: null };
 }
 
+/** A card as this person may see it: whole, or, below the work's class, that it waits and why they cannot decide it. */
+export function cardFor<T extends S.ApprovalRow>(user: User, ap: T): T & { below?: { en: string; ar: string } } {
+  return clearedForCard(user, ap) ? ap : { ...waitingOnly(ap), why: null, undo: null, below: BELOW_CARD };
+}
+
+/**
+ * Tells whoever a new card is assigned to that it waits. Someone below the work's class is told only that a step of
+ * work at that class waits, which they cannot decide, and not by a push: nothing about it is theirs to read.
+ */
+export function noticeApproval(ap: S.ApprovalRow, n: NotifyInput) {
+  const ids = resolveTargets(ap.assignee);
+  const ok = (id: string) => {
+    const p = getUserById(id);
+    return !!p && clearedForCard(p, ap);
+  };
+  const full = ids.filter(ok);
+  const below = ids.filter((id) => !ok(id));
+  if (full.length) notify(full, n);
+  if (below.length) notify(below, { kind: n.kind, title: 'A step waits for someone cleared for its work', body: BELOW_CARD.en, href: n.href, data: { approvalId: ap.id, jobId: ap.job_id } });
+}
+
 export function decideApproval(user: User, id: string, decision: 'approve' | 'reject' | 'takeover', note?: string, applySimilar = false, rawEdits?: unknown, always: boolean | 'place' = false) {
   const ap = S.getApproval(id);
   if (!ap) return { error: 'No such approval', status: 404 as const };
   if (ap.status !== 'pending') return { error: `This was already ${ap.status}.`, status: 409 as const };
+  if (isAssignee(user, ap) && !clearedForCard(user, ap)) return { error: BELOW_CARD.en, ar: BELOW_CARD.ar, status: 403 as const };
   if (!mayDecide(user, ap)) return { error: 'This approval is assigned to someone else. Only they can answer it.', ar: 'هذه الموافقة مسندة إلى شخص آخر، ولا يجيب عنها غيره.', status: 403 as const };
   // A card that was waiting when the emergency stop went on is held with everything else until it is released.
   if (decision === 'approve' && emergencyOn()) return { error: STOP_HOLDS.en, ar: STOP_HOLDS.ar, status: 409 as const };
