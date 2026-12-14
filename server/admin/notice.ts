@@ -6,7 +6,7 @@
 // /api/notice is what each person reads and acknowledges.
 import { Hono, type Context } from 'hono';
 import { all, get, getSetting, setSetting, now, hydrate } from '../db.ts';
-import { requirePerm, requireUser, type AppEnv } from '../auth.ts';
+import { freshBody, requirePerm, requireUser, type AppEnv } from '../auth.ts';
 import { record } from '../ledger.ts';
 import { publish } from '../events.ts';
 import { plainError } from '../errors.ts';
@@ -113,8 +113,8 @@ export function noticeAdminRoutes() {
 
   // Publishing a changed text makes a new version, which everyone is shown again.
   r.put('/', async (c) => {
+    const b = await freshBody(c);
     const me = c.get('user');
-    const b = await json(c);
     const en = text(b.en);
     const ar = text(b.ar);
     if (!en || !ar) return c.json({ error: 'Write the notice in both English and Arabic.', error_ar: 'اكتبوا الإشعار بالعربية والإنجليزية معًا.' }, 400);
@@ -136,9 +136,10 @@ export function noticeAdminRoutes() {
 
   // The optional AI labels on Word files and desk letters. Off unless turned on here.
   r.put('/labels', async (c) => {
+    const b = await freshBody(c);
     const me = c.get('user');
     const before = getLabels();
-    const after = saveLabels(await json(c));
+    const after = saveLabels(b);
     const on = [after.docx && 'Word files', after.letters && 'desk letters'].filter(Boolean);
     record({ actor: me.id, actorType: 'user', action: 'notice.labels_changed', subject: 'ai_labels', summary: `${me.name} changed the AI labels: ${on.length ? `on for ${on.join(' and ')}` : 'off'}.`, data: { before, after } });
     return c.json({ labels: after });

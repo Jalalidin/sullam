@@ -8,7 +8,7 @@
 // The export holds no message text: no prompt, answer, goal brief or conversation, only names and the facts below.
 import { Hono, type Context } from 'hono';
 import { all, get, run, now, registerMigration, tx, P, J } from '../db.ts';
-import { listPeople, requirePerm, type AppEnv } from '../auth.ts';
+import { freshBody, listPeople, requirePerm, type AppEnv } from '../auth.ts';
 import { can, RUNG_LABEL, type Rung } from '../policy.ts';
 import { classRank, DATA_CLASSES, type DataClass } from '../config.ts';
 import { record } from '../ledger.ts';
@@ -521,7 +521,8 @@ export function exportCsv(uses: Use[], lang: Lang) {
 }
 
 // ---- routes -------------------------------------------------------------------------------------------------
-const json = (c: Context) => c.req.json().catch(() => ({}) as any);
+/** The body, and then the administrator asked about again (freshBody): a change acts on who they are when it arrives. */
+const json = (c: Context) => freshBody(c as Context<AppEnv>);
 const str = (v: any, max: number) => (typeof v === 'string' ? v.replace(/\r\n?/g, '\n').trim().slice(0, max) : '');
 const bad = (c: Context, en: string, ar: string, status: 400 | 404 = 400) => c.json({ error: en, error_ar: ar }, status);
 
@@ -574,11 +575,11 @@ export function registerRoutes() {
 
   // Only an administrator changes what the register says. A change to the tier, the status or the owner says why.
   r.put('/:key', requirePerm('admin'), async (c) => {
+    const b = await json(c);
     const me = c.get('user');
     const key = c.req.param('key');
     const use = listUses().find((u) => u.key === key);
     if (!use) return bad(c, 'There is no such use in the register.', 'لا يوجد هذا الاستخدام في السجل.', 404);
-    const b = await json(c);
     const before = getEntry(key) || blank(key);
     const next: Entry = { ...before };
     if (b.purpose !== undefined) next.purpose = str(b.purpose, 1000);
