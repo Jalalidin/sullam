@@ -372,15 +372,16 @@ export async function readWorkbook(buf: Buffer, opts: ReadOptions = {}): Promise
       z,
       part,
       (inner, head) => {
-        excelRow = Number(attr(head, 'r')) || excelRow + 1;
         if (rows.length >= maxRows) {
-          // Past the limit: only counted, so the true size can be said.
+          // Past the limit: only counted, so the true size can be said. Nothing else is read from these rows (not
+          // even their number: a sheet of millions of rows is counted in about a second).
           if (/<v>[^<]|<t\b[^>]*>[^<]|<f\b/.test(inner)) {
             total++;
             cut = true;
           }
           return !!opts.countAll;
         }
+        excelRow = Number(attr(head, 'r')) || excelRow + 1;
         const row: string[] = [];
         const here = new Map<number, string>();
         const unworked = new Set<number>();
