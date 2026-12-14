@@ -14,11 +14,13 @@ import crypto from 'node:crypto';
 import { createRequire } from 'node:module';
 import type { DataClass } from '../config.ts';
 import { complete, RouteError, route, seesImages } from '../providers/router.ts';
+import { markFigures, type UnsureFigure } from './figures.ts';
 import { ocrLangPath, readingSettings, tesseractInstalled } from './reading.ts';
 
 export interface OcrResult {
   text: string;
   confidence: number | null; // 0–100; only Tesseract reports one
+  unsure?: UnsureFigure[]; // figures the built-in engine may have misread, marked [unsure: …] in `text`
   engine: string; // shown to people: "Tesseract (this server)" or the model's name
   via: 'builtin' | 'model';
   note?: string; // why another engine than the chosen one read it
@@ -115,7 +117,7 @@ function serial<T>(fn: () => Promise<T>): Promise<T> {
   return run;
 }
 
-async function tesseract(png: Buffer, langs: string[]): Promise<{ text: string; confidence: number }> {
+async function tesseract(png: Buffer, langs: string[]): Promise<{ text: string; confidence: number; unsure: UnsureFigure[] }> {
   if (!tesseractInstalled()) throw new OcrError('The text recognition engine is not installed on this server.');
   return serial(async () => {
     clearTimeout(idleTimer);
@@ -123,10 +125,11 @@ async function tesseract(png: Buffer, langs: string[]): Promise<{ text: string; 
     let timer: ReturnType<typeof setTimeout> | undefined;
     try {
       const r: any = await Promise.race([
-        w.recognize(png, {}, { text: true, blocks: false }),
+        w.recognize(png, {}, { text: true, blocks: true }),
         new Promise((_, rej) => (timer = setTimeout(() => rej(new OcrError(`Reading one page took longer than ${PAGE_MS / 1000} s, so it was stopped.`)), PAGE_MS))),
       ]);
-      return { text: cleanOcr(String(r.data.text || '')), confidence: Math.round(Number(r.data.confidence) || 0) };
+      const marked = markFigures(r.data);
+      return { text: cleanOcr(marked.text), confidence: Math.round(Number(r.data.confidence) || 0), unsure: marked.unsure };
     } catch (e) {
       await stopWorker(); // a stuck or crashed worker is replaced on the next page
       throw e;

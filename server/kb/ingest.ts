@@ -16,6 +16,7 @@ import { indexText, plain, slug } from './text.ts';
 import { docById, ensureCollection, invalidate, MD_KINDS, TABLE_KINDS, type DocRow, type Kind } from './store.ts';
 import { extractDocx, extractEml, extractOdt, extractPptx, extractRtf, extractXlsx, hiddenWordPart, htmlToMarkdown, looksLikeText, openZip, srtToVtt, takeHiddenWord } from './formats.ts';
 import { imageCoverage, ocrEnabled, pageImages, recognize, type OcrResult } from './ocr.ts';
+import { pageText } from './pdftext.ts';
 import { readingSettings } from './reading.ts';
 import { speechEnabled, toVtt, transcribe } from './transcribe.ts';
 import { plainTitle } from '../invisible.ts';
@@ -307,14 +308,13 @@ async function parsePdf(buf: Buffer, lang: string | null | undefined, ctx: ReadC
 /**
  * The text of each page, the same way unpdf's extractText joins it, but one page at a time with a turn
  * of the event loop between pages: all pages at once froze the server (1.6 s for 1,500 pages) and held
- * every page in memory together.
+ * every page in memory together. Pages with Arabic are repaired (pdftext.ts).
  */
 async function pageTexts(pdf: any): Promise<string[]> {
   const out: string[] = [];
   for (let n = 1; n <= pdf.numPages; n++) {
     const page = await pdf.getPage(n);
-    const content = await page.getTextContent();
-    out.push(content.items.filter((it: any) => it.str != null).map((it: any) => it.str + (it.hasEOL ? '\n' : '')).join(''));
+    out.push(await pageText(page));
     page.cleanup();
     await new Promise((r) => setImmediate(r));
   }
@@ -350,6 +350,7 @@ async function readScannedPages(pdf: any, text: string[], lang: string | null | 
   const pages: number[] = [];
   const lowConfidence: number[] = [];
   const failed: { page: number; reason: string }[] = [];
+  const unsure: { page: number; text: string; line: string }[] = [];
   const results: OcrResult[] = [];
   const t0 = Date.now();
   for (const page of thin.slice(0, maxPages)) {
@@ -363,6 +364,7 @@ async function readScannedPages(pdf: any, text: string[], lang: string | null | 
       text[page - 1] = [text[page - 1], ...got.map((r) => r.text)].filter((s) => s.trim()).join('\n');
       pages.push(page);
       results.push(...got);
+      for (const r of got) for (const u of r.unsure || []) unsure.push({ page, text: u.text, line: u.line });
       const conf = got.find((r) => r.confidence != null)?.confidence;
       if (conf != null && conf < 60) lowConfidence.push(page);
     } catch (e) {
@@ -379,11 +381,17 @@ async function readScannedPages(pdf: any, text: string[], lang: string | null | 
     pages,
     confidence: chars ? Math.round(weighed.reduce((n, r) => n + r.confidence! * r.text.length, 0) / chars) : null,
     lowConfidence,
+    ...unsureMeta(unsure),
     notRead: thin.slice(maxPages),
     failed,
     ...marks,
     ms: Date.now() - t0,
   };
+}
+
+/** The figures a scan may have misread, for the Library and the attachment line (at most 40 listed). */
+function unsureMeta<T>(list: T[]): { unsure?: T[]; unsureCount?: number } {
+  return list.length ? { unsure: list.slice(0, 40), unsureCount: list.length } : {};
 }
 
 function pdfChunks(text: string[], lang: string | null | undefined, ocrPages: Set<number>): ChunkIn[] {
@@ -838,7 +846,7 @@ export async function parseFile(file: string, buf: Buffer, input: Pick<IngestInp
       const letters = (r?.text.match(/\p{L}/gu) || []).length;
       if (r && letters >= 8 && (r.via === 'model' || (r.confidence ?? 0) >= 50)) {
         chunks.push({ label: lang === 'ar' ? 'النص في الصورة' : 'Text in the image', text: r.text });
-        meta.ocr = { engine: r.engine, via: r.via, note: r.note ?? null, confidence: r.confidence, ms: r.ms };
+        meta.ocr = { engine: r.engine, via: r.via, note: r.note ?? null, confidence: r.confidence, ...unsureMeta((r.unsure || []).map((u) => ({ text: u.text, line: u.line }))), ms: r.ms };
       }
     } catch (e) {
       meta.ocr = { failed: (e as Error).message };

@@ -90,7 +90,7 @@ export interface DocDetail extends DocSummary {
     /** Where an imported document was read from (Library "From a link", or a chat attachment). */
     source?: { url?: string; finalUrl?: string; fetchedAt?: string; contentType?: string; attachment?: boolean };
     /** Text recognition: scanned PDF pages, or the text in an image. */
-    ocr?: { engine?: string | null; via?: 'builtin' | 'model' | null; note?: string | null; pages?: number[]; confidence?: number | null; lowConfidence?: number[]; notRead?: number[]; failed?: { page: number; reason: string }[] | string; off?: boolean; stamped?: number[] };
+    ocr?: { engine?: string | null; via?: 'builtin' | 'model' | null; note?: string | null; pages?: number[]; confidence?: number | null; lowConfidence?: number[]; notRead?: number[]; failed?: { page: number; reason: string }[] | string; off?: boolean; stamped?: number[]; unsure?: { page?: number; text: string; line: string }[]; unsureCount?: number };
     /** Speech to text for a recording. */
     speech?: { engine: string; via: 'builtin' | 'model'; language?: string | null; note?: string | null; truncated?: boolean };
   };
@@ -862,6 +862,26 @@ export function MachineRead({ d }: { d: DocDetail }) {
             {!!o.notRead?.length && t(`Not read (over the page limit): ${list(o.notRead)}. `, `لم تُقرأ (تجاوزت حد الصفحات): ${list(o.notRead)}. `)}
             {!!failedPages.length && t(`Could not be read: ${list(failedPages.map((f) => f.page))}.`, `تعذرت قراءتها: ${list(failedPages.map((f) => f.page))}.`)}
           </p>
+        )}
+        {!!o.unsure?.length && (
+          <div className="lib-unsure">
+            <p className="small">
+              <b>{t(`Figures that may be misread (${num(o.unsureCount || o.unsure.length)})`, `أرقام قد تكون قُرئت خطأً (${num(o.unsureCount || o.unsure.length)})`)}</b>
+              {' '}
+              {t('The scan was hard to read here, so check each against the original before quoting it. Answers that use one say it is unsure.', 'تعذّرت قراءتها بثقة من المسح الضوئي، فطابق كلًّا منها مع الأصل قبل الاقتباس. والإجابات التي تستخدم أحدها تذكر أنه غير مؤكد.')}
+            </p>
+            <ul>
+              {o.unsure.map((u, i) => (
+                <li key={i} className="tiny">
+                  {pdf && u.page ? <span className="muted">{t(`p. ${u.page}`, `ص ${num(u.page)}`)} · </span> : null}
+                  {/* The line as read, with this figure marked; other doubtful figures on the line are shown plain. */}
+                  <bdi dir="auto">
+                    {u.line.split(/\[unsure: ([^\]]*)\]/).map((part, j) => (j % 2 === 0 ? part : part === u.text ? <mark key={j}>{part}</mark> : part))}
+                  </bdi>
+                </li>
+              ))}
+            </ul>
+          </div>
         )}
         {o.note && <p className="tiny muted">{o.note}</p>}
       </div>
