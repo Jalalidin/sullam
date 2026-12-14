@@ -63,7 +63,7 @@ export function registerModuleSearch() {
       }
     }
     return out.sort((a, b) => (b.score || 0) - (a.score || 0)).slice(0, limit);
-  });
+  }, ['record']);
 
   registerSearchProvider('modules', (user, q, limit) => {
     const query = q.trim().toLowerCase();
@@ -81,5 +81,5 @@ export function registerModuleSearch() {
         icon: m.manifest.icon,
         ...(m.installed ? {} : { badge: lang === 'ar' ? 'متاح' : 'Available' }),
       }));
-  });
+  }, ['module']);
 }
