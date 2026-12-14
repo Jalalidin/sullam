@@ -11,9 +11,10 @@ import { can, canSee, type User } from '../policy.ts';
 import { record as ledger } from '../ledger.ts';
 import { sendFile } from '../files.ts';
 import { MIME } from '../kb/ingest.ts';
-import { getRecordFor, listRecords, recordHistory, countRecords, type RecordRow } from '../records.ts';
+import { getRecordFor, listRecords, recordHistory, countRecords, VersionConflict, type RecordRow } from '../records.ts';
 import { formatValue, getEntity, getField, normalizeManifest, pick, toneOf, type EntityDef, type Manifest } from './manifest.ts';
 import {
+  conflictAnswer,
   listModules,
   getModule,
   install,
@@ -469,10 +470,15 @@ recordsRouter.patch('/:id', async (c) => {
   const r = getRecordFor(user, c.req.param('id'));
   if (!r) return c.json({ error: 'Record not found.' }, 404);
   const body = await c.req.json().catch(() => ({}));
+  // The version the form opened (#536): a field someone else changed since then is not overwritten, and the save
+  // is answered 409 with who changed it, when and its value now. A save without one (scripts) goes ahead as before.
+  if (body.version !== undefined && !(Number.isInteger(body.version) && body.version > 0))
+    return c.json({ error: 'The version is the whole number the record had when it was opened.', error_ar: 'الإصدار هو الرقم الصحيح الذي كان للسجل عند فتحه.' }, 400);
   try {
-    const { record, diff } = updateRecordAs(userActor(user), r.id, body.patch || body.data || {});
+    const { record, diff } = updateRecordAs(userActor(user), r.id, body.patch || body.data || {}, { version: body.version });
     return c.json({ record: slimRecord(record), changed: Object.keys(diff) });
   } catch (e) {
+    if (e instanceof VersionConflict) return c.json(conflictAnswer(e, entityFor(r.module, r.entity)), 409);
     return fail(c, e);
   }
 });
