@@ -1,7 +1,7 @@
 // REST for proactive Sullam: /api/proactive. Everyone gets their briefing and answers cards;
 // admins tune the checks, the push budget and quiet hours, and revoke "always do this" grants.
 import { Hono, type Context } from 'hono';
-import { requirePerm, requireUser, type AppEnv } from '../auth.ts';
+import { freshBody, requirePerm, requireUser, type AppEnv } from '../auth.ts';
 import { record as ledger } from '../ledger.ts';
 import { RUNGS, type Rung } from '../policy.ts';
 import { personName } from '../modules/registry.ts';
@@ -105,7 +105,7 @@ proactiveRouter.patch(
   '/settings',
   admin,
   h(async (c) => {
-    const b = await body(c);
+    const b = await freshBody(c);
     const user = c.get('user');
     if (b.cap !== undefined && b.cap !== getSettings().cap) throw new ProactiveError(409, 'The cap is set when Sullam is installed, not here.');
     const st = getInitiative();
@@ -216,10 +216,10 @@ proactiveRouter.patch(
   '/checks/:id',
   admin,
   h(async (c) => {
+    const b = await freshBody(c);
     const user = c.get('user');
     const cur = getCheck(P(c, 'id'));
     if (!cur) throw new ProactiveError(404, 'No such check.');
-    const b = await body(c);
     const def = { ...cur.def, params: { ...cur.def.params } };
     const said: string[] = [];
     if (b.mode !== undefined) {

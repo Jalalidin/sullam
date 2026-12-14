@@ -1,7 +1,7 @@
 // /api/connectors: connected systems for admins (mode, operations, recent calls) and a test call.
 // Live systems only accept test calls that read.
 import { Hono, type Context } from 'hono';
-import { requirePerm, type AppEnv } from '../auth.ts';
+import { freshBody, mustStillAct, requirePerm, type AppEnv } from '../auth.ts';
 import { ValidationError } from '../modules/registry.ts';
 import { egressCheck, egressFetch } from '../integrations/egress.ts';
 import { entityFor } from '../modules/registry.ts';
@@ -145,7 +145,7 @@ function existingFor(taken: ConnectorDef, newBase?: string | null) {
 connectorsRouter.post(
   '/discover',
   h(async (c) => {
-    const b = await c.req.json().catch(() => ({}));
+    const b = await freshBody(c);
     const { doc, specUrl } = await specFrom(b);
     const d = fromOpenApi(doc, { specUrl, baseUrl: b.baseUrl || undefined, name: b.name || undefined, id: b.id || undefined });
     const taken = getConnector(d.raw.id);
@@ -155,8 +155,9 @@ connectorsRouter.post(
 connectorsRouter.post(
   '/',
   h(async (c) => {
-    const b = await c.req.json().catch(() => ({}));
+    const b = await freshBody(c);
     const { doc, specUrl } = await specFrom(b);
+    mustStillAct(c); // fetching the description waits too
     const d = fromOpenApi(doc, { specUrl, baseUrl: b.baseUrl || undefined, name: b.name || undefined, id: b.id || undefined });
     const raw = d.raw;
     const taken = getConnector(raw.id);
@@ -233,11 +234,11 @@ connectorsRouter.post(
 connectorsRouter.patch(
   '/:id',
   h(async (c) => {
+    const b = await freshBody(c);
     const id = c.req.param('id') as string;
     const d = getConnector(id);
     const raw = rawConnector(id);
     if (!d || !raw || d.source !== 'user') throw new ConnectorError('Only a system connected from here can be changed from here.', 409);
-    const b = await c.req.json().catch(() => ({}));
     const agent = b.agent && typeof b.agent === 'object' ? b.agent : {};
     // What an operation is taken to do, as the administrator sets it; then "may only read".
     const changes = applyRisk(raw.operations, riskChoices(b.risk));
@@ -269,10 +270,10 @@ connectorsRouter.patch(
 connectorsRouter.put(
   '/:id/ceiling',
   h(async (c) => {
+    const b = await freshBody(c);
     const id = c.req.param('id') as string;
     const d = getConnector(id);
     if (!d) throw new ConnectorError(`There is no connected system “${id}”.`, 404);
-    const b = await c.req.json().catch(() => ({}));
     const to = b?.maxClass as DataClass;
     if (!DATA_CLASSES.includes(to)) throw new ConnectorError('maxClass must be public, internal or confidential.', 400, 'يجب أن يكون التصنيف عامًا أو داخليًا أو سريًا.');
     // As for outside agents and MCP servers: Secret material never leaves Sullam through an integration.
@@ -300,11 +301,11 @@ connectorsRouter.delete(
 connectorsRouter.post(
   '/:id/:op/test',
   h(async (c) => {
+    const b = await freshBody(c);
     const d = getConnector(c.req.param('id') as string);
     const op = d?.operations.find((o) => o.id === c.req.param('op'));
     if (!d || !op) throw new ConnectorError('There is no such operation.', 404);
     if (d.mode === 'live' && op.risk !== 'read') throw new ConnectorError(`${d.name.en} is live, so only operations that read can be tested from here.`, 409);
-    const b = await c.req.json().catch(() => ({}));
     return callOperation({ kind: 'user', user: c.get('user') }, d.id, op.id, { record: b.record || null, input: b.input || {} });
   }),
 );
@@ -322,10 +323,10 @@ connectorsRouter.get(
 connectorsRouter.post(
   '/:id/inbound/:msg/test',
   h(async (c) => {
+    const b = await freshBody(c);
     const d = getConnector(c.req.param('id') as string);
     const m = d?.inbound.find((x) => x.id === c.req.param('msg'));
     if (!d || !m) throw new ConnectorError('There is no such message.', 404);
-    const b = await c.req.json().catch(() => ({}));
     const payload = b.payload && typeof b.payload === 'object' ? b.payload : inboundSample(d, m);
     return { payload, ...receiveInbound(d.id, m.id, payload, { test: true, by: c.get('user') }) };
   }),

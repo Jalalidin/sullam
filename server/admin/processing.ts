@@ -17,7 +17,7 @@
 import { Hono, type Context } from 'hono';
 import { all, get, run, now, registerMigration, tx, getSetting, setSetting, P, J } from '../db.ts';
 import { config, classRank, type DataClass } from '../config.ts';
-import { listPeople, requirePerm, type AppEnv } from '../auth.ts';
+import { freshBody, listPeople, requirePerm, type AppEnv } from '../auth.ts';
 import { can } from '../policy.ts';
 import { record, verifyChain } from '../ledger.ts';
 import { publish } from '../events.ts';
@@ -686,7 +686,8 @@ const metaOf = (v: VersionRow): VersionMeta => ({ version: v.version, madeAt: v.
 // ---- routes -------------------------------------------------------------------------------------------------
 type Person = { id: string; name: string; name_ar: string | null };
 const peopleMap = () => new Map<string, Person>(listPeople().map((u) => [u.id, { id: u.id, name: u.name, name_ar: u.name_ar || null }]));
-const json = (c: Context) => c.req.json().catch(() => ({}) as any);
+/** The body, and then the administrator asked about again (freshBody): a change acts on who they are when it arrives. */
+const json = (c: Context) => freshBody(c as Context<AppEnv>);
 const str = (v: any, max: number) => (typeof v === 'string' ? v.replace(/\r\n?/g, '\n').trim().slice(0, max) : '');
 const bad = (c: Context, en: string, ar: string, status: 400 | 404 | 409 = 400) => c.json({ error: en, error_ar: ar }, status);
 
@@ -807,8 +808,8 @@ export function processingRoutes() {
 
   // ---- only administrators below ----------------------------------------------------------------------------
   r.put('/profile', requirePerm('admin'), async (c) => {
-    const me = c.get('user');
     const b = await json(c);
+    const me = c.get('user');
     const before = getProfile();
     const next: Profile = { ...before };
     for (const k of ['legalName', 'legalName_ar', 'contact', 'contact_ar', 'countryOther', 'countryOther_ar'] as const) if (b[k] !== undefined) next[k] = str(b[k], 300);
@@ -842,11 +843,11 @@ export function processingRoutes() {
   });
 
   r.put('/records/:key', requirePerm('admin'), async (c) => {
+    const b = await json(c);
     const me = c.get('user');
     const key = c.req.param('key');
     const use = listUses().find((u) => u.key === key);
     if (!use) return bad(c, 'There is no record for this use.', 'لا يوجد سجل لهذا الاستخدام.', 404);
-    const b = await json(c);
     const before = getFields(key);
     const next: Fields = { ...before };
     for (const f of TEXT_FIELDS) if (b[f] !== undefined) next[f] = str(b[f], 2000);
@@ -887,10 +888,10 @@ export function processingRoutes() {
 
   // The ground for sending data to a recipient outside the home country, kept against the recipient.
   r.put('/grounds/:key', requirePerm('admin'), async (c) => {
+    const b = await json(c);
     const me = c.get('user');
     const key = c.req.param('key');
     if (!/^(conn|agent|mcp|system):[\w.-]{1,120}$/.test(key)) return bad(c, 'There is no such recipient.', 'لا توجد هذه الجهة المستلمة.', 404);
-    const b = await json(c);
     const ground = str(b.ground, 1000);
     const ground_ar = str(b.ground_ar, 1000);
     const before = get<any>('SELECT ground, ground_ar FROM processing_grounds WHERE key = ?', key) || { ground: '', ground_ar: '' };
@@ -920,8 +921,8 @@ export function processingRoutes() {
 
   // Saving the drafts as they are now makes the next numbered, dated version. Versions are never changed or deleted.
   r.post('/versions', requirePerm('admin'), async (c) => {
-    const me = c.get('user');
     const b = await json(c);
+    const me = c.get('user');
     const note = str(b.note, 500);
     const d = buildDrafts();
     const n = tx(() => {
@@ -945,12 +946,12 @@ export function processingRoutes() {
 
   // A named administrator signs off one version, once.
   r.post('/versions/:version/signoff', requirePerm('admin'), async (c) => {
+    const b = await json(c);
     const me = c.get('user');
     const n = Number(c.req.param('version'));
     const v = Number.isInteger(n) ? getVersion(n) : undefined;
     if (!v) return bad(c, 'There is no such version.', 'لا يوجد هذا الإصدار.', 404);
     if (v.signed_at) return bad(c, 'This version is already signed off. Save a new version to sign off changes.', 'اعتُمد هذا الإصدار من قبل. احفظوا إصدارًا جديدًا لاعتماد التغييرات.', 409);
-    const b = await json(c);
     const note = str(b.note, 500);
     const at = now();
     // Another administrator may have signed off between the read above and now: the ledger line is written
