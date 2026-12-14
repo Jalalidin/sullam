@@ -17,6 +17,8 @@ export interface ImportDefView {
   target: { module: string; entity: string; label: Bi };
   statusField: string | null;
   typeField: string | null;
+  /** Whether any line can be matched to another record; when none can, lines are counted, not matches. */
+  matches: boolean;
   preview: string[];
   amount: string | null;
   columns: string[];
@@ -26,6 +28,8 @@ export interface ImportDefView {
 }
 
 type Status = 'matched' | 'matched_by_hand' | 'unmatched' | 'skipped' | 'duplicate';
+/** The lines an earlier import brought in (repeats of lines already imported are not). */
+const lineCount = (c: Record<string, number>) => (c.matched || 0) + (c.unmatched || 0) + (c.skipped || 0);
 interface Line {
   n: number;
   data: Record<string, any>;
@@ -179,10 +183,12 @@ function ImportFlow({ def, ent, onDone }: { def: ImportDefView; ent: EntityDef; 
         </span>
         <h4>{t(`${num(done.created)} lines imported`, `استُورد ${num(done.created)} بندًا`)}</h4>
         <p className="subtle">
-          {t(
-            `${num(done.counts.matched)} lines matched and ${num(done.updated)} records updated. ${num(done.counts.unmatched)} ${done.counts.unmatched === 1 ? 'needs' : 'need'} a match by hand.`,
-            `طوبق ${num(done.counts.matched)} بندًا وحُدّث ${num(done.updated)} سجلًا. ${num(done.counts.unmatched)} بحاجة إلى مطابقة يدوية.`,
-          )}
+          {def.matches
+            ? t(
+                `${num(done.counts.matched)} lines matched and ${num(done.updated)} records updated. ${num(done.counts.unmatched)} ${done.counts.unmatched === 1 ? 'needs' : 'need'} a match by hand.`,
+                `طوبق ${num(done.counts.matched)} بندًا وحُدّث ${num(done.updated)} سجلًا. ${num(done.counts.unmatched)} بحاجة إلى مطابقة يدوية.`,
+              )
+            : t('They came in as they are: this import does not match lines to other records.', 'أُدخلت كما هي، فهذا الاستيراد لا يربط البنود بسجلات أخرى.')}
         </p>
         <div className="row gap-8 wrap" style={{ justifyContent: 'center' }}>
           {done.counts.unmatched > 0 && (
@@ -248,7 +254,9 @@ function ImportFlow({ def, ent, onDone }: { def: ImportDefView; ent: EntityDef; 
                     <Icon name="file-check-2" size={15} />
                     <bdi className="grow">{r.file_name}</bdi>
                     <span className="tiny muted">
-                      {t(`${r.counts.matched} matched · ${r.counts.unmatched} by hand`, `${r.counts.matched} مطابَق · ${r.counts.unmatched} يدويًا`)}
+                      {def.matches
+                        ? t(`${r.counts.matched} matched · ${r.counts.unmatched} by hand`, `${r.counts.matched} مطابَق · ${r.counts.unmatched} يدويًا`)
+                        : t(`${num(lineCount(r.counts))} lines`, `البنود: ${num(lineCount(r.counts))}`)}
                     </span>
                     <span className="tiny muted">
                       {tx(r.byName)} · <RelTime at={r.committed_at} />
@@ -414,14 +422,16 @@ function ImportFlow({ def, ent, onDone }: { def: ImportDefView; ent: EntityDef; 
             {t('Choose another file', 'اختر ملفًا آخر')}
           </button>
           <span className="grow tiny muted">
-            {t(
-              willUpdate === pv.counts.matched
-                ? `${num(willUpdate)} records will be updated. Every change is in the history and the ledger.`
-                : `${num(pv.counts.matched)} lines matched, ${num(willUpdate)} records will be updated. Every change is in the history and the ledger.`,
-              willUpdate === pv.counts.matched
-                ? `سيُحدَّث ${num(willUpdate)} سجلًا، وكل تغيير محفوظ في سجل التغييرات وسجل التدقيق.`
-                : `طوبق ${num(pv.counts.matched)} بندًا وسيُحدَّث ${num(willUpdate)} سجلًا، وكل تغيير محفوظ في سجل التغييرات وسجل التدقيق.`,
-            )}
+            {def.matches
+              ? t(
+                  willUpdate === pv.counts.matched
+                    ? `${num(willUpdate)} records will be updated. Every change is in the history and the ledger.`
+                    : `${num(pv.counts.matched)} lines matched, ${num(willUpdate)} records will be updated. Every change is in the history and the ledger.`,
+                  willUpdate === pv.counts.matched
+                    ? `سيُحدَّث ${num(willUpdate)} سجلًا، وكل تغيير محفوظ في سجل التغييرات وسجل التدقيق.`
+                    : `طوبق ${num(pv.counts.matched)} بندًا وسيُحدَّث ${num(willUpdate)} سجلًا، وكل تغيير محفوظ في سجل التغييرات وسجل التدقيق.`,
+                )
+              : t('Each line is added as it is. Every addition is in the history and the ledger.', 'يُضاف كل بند كما هو، وكل إضافة محفوظة في سجل التغييرات وسجل التدقيق.')}
             {wfLine && (
               <span className="imp-wf" data-run={wf?.run && wf.list.length ? 'yes' : 'no'}>
                 <Icon name={wf?.run && wf.list.length ? 'workflow' : 'circle-pause'} size={13} />

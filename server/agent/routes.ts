@@ -112,8 +112,10 @@ router.get('/threads/search', (c) => {
   const u = c.get('user');
   const q = (c.req.query('q') || '').trim().slice(0, 200);
   if (q.length < 2) return c.json({ hits: [] });
-  const hits = S.searchMessages(u.id, q, { limit: 30, prefix: true }).filter((h) => !ownLocked(u, h.thread_id));
-  return c.json({ hits: hits.map((h) => ({ id: h.thread_id, title: h.title, kind: h.kind, updated_at: h.updated_at, imported_from: h.imported_from, snippet: h.snippets[0]?.text || '' })) });
+  // Archived conversations are found too, marked so, the person's own only (#779); ?archived=only for the archive panel.
+  const archived = c.req.query('archived') === 'only' ? 'only' : true;
+  const hits = S.searchMessages(u.id, q, { limit: 30, prefix: true, archived }).filter((h) => !ownLocked(u, h.thread_id));
+  return c.json({ hits: hits.map((h) => ({ id: h.thread_id, title: h.title, kind: h.kind, updated_at: h.updated_at, imported_from: h.imported_from, archived: h.archived, snippet: h.snippets[0]?.text || '' })) });
 });
 
 /**

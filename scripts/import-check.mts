@@ -370,4 +370,45 @@ const same = (a: any, b: any) => Object.is(a, b) || JSON.stringify(a) === JSON.s
   k.check('a single bad date still reads as before', one.status === 422 && /^Row 2: “31\/02\/2026” in Submitted is not a date/.test(one.body?.error || ''), one.body);
 }
 
+// 8. Issue 1058: an import with no rule that could match a line, by itself or by a person, brings its lines in as
+//    they are ("Nothing to match", with why), not as "Needs a match" that nobody can act on. A rule that skips one
+//    kind of line still gives its own reason, and the import's view says whether it matches lines at all.
+{
+  const cookie = await k.login('u_aisha');
+  const plain = (id: string, extra: Record<string, any> = {}) =>
+    upsertImport({
+      id,
+      name: { en: 'Register', ar: 'سجل' },
+      target: 'licensing.application',
+      format: 'csv',
+      header: { find: ['Ref', 'Status'] },
+      date_format: 'DD/MM/YYYY',
+      unique: 'ref',
+      columns: { ref: 'Ref', kind: 'Kind', business_name: 'Business', business_name_ar: 'Business AR', activity: 'Activity', applicant_name: 'Applicant', applicant_email: 'Email', submitted_at: { from: 'Submitted', type: 'date' }, status: 'Status' },
+      preview: ['ref', 'business_name', 'status'],
+      ...extra,
+    });
+  plain('chk-plain');
+  plain('chk-skip-renewals', { match: [{ id: 'renewals', when: { kind: 'renewal' }, status: 'skipped', reason: { en: 'Renewals are kept as they are.', ar: 'تُحفظ التجديدات كما هي.' } }] });
+  const head = 'Ref,Kind,Business,Business AR,Activity,Applicant,Email,Submitted,Status\n';
+  const row = (ref: string, kind: string) => `${ref},${kind},Cedar Bakery,مخبز الأرز,cafe,Hala Nasser,hala@cedar.example,02/03/2025,in_review\n`;
+  const preview = async (id: string, csv: string) => {
+    const form = new FormData();
+    form.append('file', new File([csv], 'register.csv', { type: 'text/csv' }));
+    const res = await k.app.fetch(new Request(`http://x/api/imports/${id}/preview`, { method: 'POST', headers: { cookie }, body: form }));
+    return (await res.json().catch(() => null)) as any;
+  };
+  const a = await preview('chk-plain', head + row('PL-0001', 'new') + row('PL-0002', 'renewal'));
+  const st = (pv: any) => (pv?.lines || []).map((l: any) => l.status);
+  k.check('an import with no match rules marks no line "Needs a match"', a?.counts?.unmatched === 0 && st(a).length === 2 && st(a).every((x: string) => x === 'skipped'), { counts: a?.counts, statuses: st(a) });
+  k.check('…and says why, in English and Arabic', (a?.lines || []).every((l: any) => /as (it is|they are)/.test(l.reason?.en || '') && !!l.reason?.ar), a?.lines?.[0]?.reason);
+  const b = await preview('chk-skip-renewals', head + row('SR-0001', 'new') + row('SR-0002', 'renewal'));
+  const reasons = (b?.lines || []).map((l: any) => [l.status, l.reason?.en]);
+  k.check('a line no rule covers, where no rule can match by hand either, is not left waiting', b?.counts?.unmatched === 0 && reasons[0]?.[0] === 'skipped' && /No rule/.test(reasons[0]?.[1] || ''), reasons);
+  k.check('…and a line its own rule skips keeps that rule’s reason', reasons[1]?.[0] === 'skipped' && reasons[1]?.[1] === 'Renewals are kept as they are.', reasons);
+  const list = await k.raw('u_aisha', 'GET', '/api/imports?target=licensing.application');
+  const view = (id: string) => list.body?.imports?.find((d: any) => d.id === id);
+  k.check('the import’s view says it matches nothing, so the page does not count matches', view('chk-plain')?.matches === false && view('chk-skip-renewals')?.matches === false, { plain: view('chk-plain')?.matches, skip: view('chk-skip-renewals')?.matches });
+}
+
 k.done('import-check');

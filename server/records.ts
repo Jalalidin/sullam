@@ -197,6 +197,18 @@ export function listRecords(user: User | null, query: RecordQuery): RecordRow[] 
   return user ? rows.filter((r) => canSee(user, r.classification, r.acl)) : rows;
 }
 
+/** How many records of a list are at each status; with a reader, only those they may see (issue 23). */
+export function countByStatus(module: string, entity: string, user?: User | null): Record<string, number> {
+  const params: any[] = [module, entity];
+  let sql = 'SELECT status, COUNT(*) AS n FROM records WHERE module = ? AND entity = ?';
+  if (user) {
+    const v = visibleSql(user);
+    sql += ` AND ${v.sql}`;
+    params.push(...v.params);
+  }
+  return Object.fromEntries(all<any>(`${sql} GROUP BY status`, ...params).map((r) => [r.status ?? '', r.n]));
+}
+
 /** How many records a list holds; with a reader, only those they may see. */
 export function countRecords(module: string, entity: string, status?: string[], user?: User | null) {
   const params: any[] = [module, entity];

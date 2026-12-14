@@ -123,8 +123,14 @@ class Matcher {
       this.seen.add(key);
     }
     const rule = def.match.find((r) => matches(line.data, r.when));
+    // A line waits for a match only when someone can give it one: by a rule, or by hand with a rule that says where
+    // to look and what to link (as the record page's "Match by hand" needs). Otherwise it comes in as it is (#1058).
+    const byHand = def.match.some((r) => r.find && r.link);
+    if (!rule && !def.match.length) return { status: 'skipped', reason: { en: 'This import brings lines in as they are: it matches them to no other record.', ar: 'يُدخل هذا الاستيراد البنود كما هي، ولا يربطها بسجلات أخرى.' } };
+    if (!rule && !byHand) return { status: 'skipped', reason: { en: 'No rule covers this kind of line, so it comes in as it is.', ar: 'لا تشمل أي قاعدة هذا النوع من البنود، فيُدخل كما هو.' } };
     if (!rule) return { status: 'unmatched', reason: { en: 'Sullam has no rule for this kind of line.', ar: 'لا توجد لدى سُلّم قاعدة لهذا النوع من البنود.' } };
     if (rule.status === 'skipped') return { status: 'skipped', rule: rule.id, reason: rule.reason || { en: 'Nothing to match for this kind of line.', ar: 'لا يلزم ربط هذا النوع من البنود.' } };
+    if (!rule.find && !byHand) return { status: 'skipped', rule: rule.id, reason: { en: 'This rule does not say where to look, so the line comes in as it is.', ar: 'لا تحدد هذه القاعدة أين يُبحث، فيُدخل البند كما هو.' } };
     if (!rule.find) return { status: 'unmatched', rule: rule.id, reason: { en: 'This rule does not say where to look.', ar: 'لا تحدد هذه القاعدة أين يُبحث.' } };
     const want = fillAll(rule.find.where, line.data);
     const te = entityFor(rule.find.module, rule.find.entity);
@@ -417,6 +423,9 @@ export function importView(def: ImportDef) {
     target: { module: def.module, entity: def.entity, label: e?.plural || { en: def.entity } },
     statusField: def.statusField || null,
     typeField: def.typeField || null,
+    // Whether any line can be matched to another record, by a rule or by hand: when none can, the page counts
+    // lines, not matches (#1058).
+    matches: def.match.some((r) => !!r.find),
     preview: def.preview,
     amount: def.amount || null,
     columns: Object.values(def.columns).map((c) => c.from[0]),

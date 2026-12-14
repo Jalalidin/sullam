@@ -9,7 +9,7 @@ import { useSession } from '../lib/session.tsx';
 import { api } from '../lib/api.ts';
 import { navigate } from '../lib/router.tsx';
 import { cx, Dropdown, Icon, LoadError, type MenuItem, toastError } from '../ui/index.tsx';
-import { ArchivedChats, archiveChat, chatsChanged, deleteChat, importedLabel, useLongPress } from './chats.tsx';
+import { ArchivedChats, archiveChat, chatsChanged, deleteChat, importedLabel, restoreChat, useLongPress } from './chats.tsx';
 import { MoveToProject, NameField, ProjectsGroup, projectsChanged } from './Projects.tsx';
 import { HISTORY, TASK_LIST, dropRow, keepLists, patchRows, readLists, type RowLike } from '../lib/thread-rows.ts';
 import { AgentsGroup } from './Agents.tsx';
@@ -28,6 +28,8 @@ interface ThreadItem {
   kind?: 'chat' | 'branch' | 'side' | 'task' | 'meeting' | 'agent';
   /** Brought in from another assistant's export (Settings → General → Bring your chats). */
   imported_from?: 'chatgpt' | 'claude' | 'sullam' | null;
+  /** Found by a search among what the person archived (#779). */
+  inArchive?: boolean;
 }
 // How many tasks the sidebar lists before "All", which opens the rest (up to 40) in place.
 const TASKS = 5;
@@ -72,7 +74,7 @@ export function History({ route }: { route: Route }) {
   const personal = me?.workspace?.kind === 'personal';
   // The filter also finds what was said (stage 7E): conversations whose messages mention the words, with the
   // passage that matched; titles are matched here as before.
-  const [said, setSaid] = useState<{ q: string; hits: (Pick<ThreadItem, 'id' | 'title' | 'kind' | 'updated_at' | 'imported_from'> & { snippet: string })[] } | null>(null);
+  const [said, setSaid] = useState<{ q: string; hits: (Pick<ThreadItem, 'id' | 'title' | 'kind' | 'updated_at' | 'imported_from'> & { archived?: boolean; snippet: string })[] } | null>(null);
   useEffect(() => {
     const term = q.trim();
     if (term.length < 2) return void setSaid(null);
@@ -132,7 +134,9 @@ export function History({ route }: { route: Route }) {
     // Conversations further back than the list goes, found by what was said in them.
     if (q && only === 'all' && said && said.q === q.trim()) {
       const listed = new Set((data?.threads || []).map((th) => th.id));
-      g.push({ id: 'said', label: t('Further back', 'أقدم من ذلك'), items: said.hits.filter((h) => !listed.has(h.id)).map((h) => ({ ...h, pinned: 0, desk_id: null, last_status: null })) });
+      g.push({ id: 'said', label: t('Further back', 'أقدم من ذلك'), items: said.hits.filter((h) => !listed.has(h.id) && !h.archived).map(({ archived, ...h }) => ({ ...h, pinned: 0, desk_id: null, last_status: null })) });
+      // What the person archived, found by its words, in a group of its own with Restore in its menu (#779).
+      g.push({ id: 'archived', label: t('Archived', 'المؤرشفة'), items: said.hits.filter((h) => !listed.has(h.id) && h.archived).map(({ archived, ...h }) => ({ ...h, inArchive: true, pinned: 0, desk_id: null, last_status: null })) });
     }
     return g.filter((x) => x.items.length);
   }, [data, q, t, only, snippets, said]);
@@ -162,14 +166,24 @@ export function History({ route }: { route: Route }) {
   };
   // Leaving the conversation on screen when it goes: there is nothing left there to read.
   const gone = (th: ThreadItem) => current === th.id && navigate('/');
-  const menu = (th: ThreadItem): MenuItem[] => [
+  const restore = async (th: ThreadItem) => {
+    if (!(await restoreChat(th, t))) return;
+    setSaid((s) => s && { ...s, hits: s.hits.map((h) => (h.id === th.id ? { ...h, archived: false } : h)) });
+  };
+  const menu = (th: ThreadItem): MenuItem[] =>
+    th.inArchive
+      ? [
+          { icon: <Icon name="archive-restore" />, label: t('Restore', 'استعادة'), onClick: () => void restore(th) },
+          ...(th.kind === 'meeting' ? [] : [{ icon: <Icon name="trash-2" />, label: t('Delete', 'حذف'), danger: true, onClick: async () => (await deleteChat(th, t, personal)) && gone(th) }]),
+        ]
+      : [
     { icon: <Icon name="pencil-line" />, label: t('Rename', 'إعادة التسمية'), onClick: () => setRenaming(th.id) },
     ...(th.kind === 'task' ? [] : [{ icon: <Icon name={th.pinned ? 'pin-off' : 'pin'} />, label: th.pinned ? t('Unpin', 'إلغاء التثبيت') : t('Pin', 'تثبيت'), onClick: () => void pin(th) }]),
     ...(th.kind === 'chat' || th.kind === 'branch' ? [{ icon: <Icon name="folder" />, label: t('Move to a project…', 'نقل إلى مشروع…'), onClick: () => setMoving(th) }] : []),
     { divider: true },
     { icon: <Icon name="archive" />, label: t('Archive', 'أرشفة'), onClick: async () => (await archiveChat(th, t)) && gone(th) },
     ...(th.kind === 'meeting' ? [] : [{ icon: <Icon name="trash-2" />, label: t('Delete', 'حذف'), danger: true, onClick: async () => (await deleteChat(th, t, personal)) && gone(th) }]),
-  ];
+        ];
   const row = (th: ThreadItem, icon: React.ReactNode) =>
     renaming === th.id ? (
       <NameField key={th.id} className="side-name" initial={th.title} label={t('Name of the chat', 'اسم المحادثة')} onDone={(n) => void rename(th, n)} />
