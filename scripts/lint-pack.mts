@@ -159,6 +159,9 @@ for (const arg of process.argv.slice(2).length ? process.argv.slice(2) : ['packs
       ok(bi(e.label) && bi(e.plural), `${where}: label/plural need en and ar`);
       ok(!e.icon || ICONS.has(e.icon), `${where}: icon ${e.icon} is not in the app`);
       if (e.merge) ok(e.merge.by.every(principal) && e.merge.match.every((id: string) => !field(e, id)?.compute), `${where}: merge must name people, groups or roles that exist, and match on fields people type`);
+      // A reference that names the record is what people, letters and tools find it by: two records must not share one (issue 732).
+      const title = field(e, e.titleField);
+      if (title && /^(ref|reference|tag)$|_(ref|no|number)$/.test(title.id) && !title.compute) ok(title.unique === true, `${where}.${title.id}: the title field is a reference, so it must be unique: true`);
       for (const [j, f] of e.fields.entries()) {
         const rf = rawE.fields[j];
         ok(bi(f.label), `${where}.${f.id}: label needs en and ar`);

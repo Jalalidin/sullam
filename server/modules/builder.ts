@@ -40,7 +40,7 @@ const PRIORITY = [
 ];
 
 const F = {
-  ref: (en = 'Reference', ar = 'المرجع') => ({ id: 'ref', type: 'text', label: { en, ar }, required: true }),
+  ref: (en = 'Reference', ar = 'المرجع') => ({ id: 'ref', type: 'text', label: { en, ar }, required: true, unique: true }),
   name: (en = 'Name', ar = 'الاسم') => ({ id: 'name', type: 'text', label: { en, ar }, required: true }),
   owner: () => ({ id: 'owner', type: 'user', label: { en: 'Owner', ar: 'المسؤول' } }),
   assigned: () => ({ id: 'assigned_to', type: 'user', label: { en: 'Assigned to', ar: 'المكلَّف' } }),
@@ -286,7 +286,7 @@ const PRESETS: Preset[] = [
             titleField: 'tag',
             subtitleField: 'name',
             fields: [
-              { id: 'tag', type: 'text', label: { en: 'Asset tag', ar: 'رقم الأصل' }, required: true },
+              { id: 'tag', type: 'text', label: { en: 'Asset tag', ar: 'رقم الأصل' }, required: true, unique: true },
               F.name('Description', 'الوصف'),
               {
                 id: 'category',

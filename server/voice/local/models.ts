@@ -148,11 +148,15 @@ async function fetchChecked(url: string, signal: AbortSignal): Promise<Response>
   throw new Error('Too many redirects.');
 }
 
-function run(cmd: string, args: string[]): Promise<string> {
+/** Runs a program and gives back what it printed, read as UTF-8 across reads (mac-check splits Arabic between them). */
+export function run(cmd: string, args: string[]): Promise<string> {
   return new Promise((resolve, reject) => {
     let out = '';
     let err = '';
     const p = spawn(cmd, args, { stdio: ['ignore', 'pipe', 'pipe'] });
+    // A letter's bytes can land in two reads; decoding each read alone would turn it into U+FFFD (#570).
+    p.stdout.setEncoding('utf8');
+    p.stderr.setEncoding('utf8');
     p.stdout.on('data', (d) => (out += d));
     p.stderr.on('data', (d) => (err += d));
     p.on('error', reject);
