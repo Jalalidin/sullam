@@ -384,10 +384,11 @@ export function identityAdminRoutes() {
 
   /** Reads the provider's discovery document. Saves the result when it is the saved issuer. */
   r.post('/check', async (c) => {
-    const body = await c.req.json().catch(() => ({}));
+    const body = await freshBody(c);
     const issuer = trimSlash(str(body.issuer, 400) || getOidc().issuer);
     if (!issuer) return c.json({ ok: false, at: now(), error: 'Type the issuer address first.' });
     const d = await discover(issuer, true);
+    mustStillAct(c); // reading the provider waits too
     // The settings as they are once the provider has answered: a save made meanwhile is kept, not overwritten.
     const saved = getOidc();
     if (issuer === saved.issuer) setKv(KEY, { ...saved, discovery: d });
@@ -396,7 +397,7 @@ export function identityAdminRoutes() {
 
   /** "Try it": which roles and clearance a list of groups would get. */
   r.post('/map', async (c) => {
-    const body = await c.req.json().catch(() => ({}));
+    const body = await freshBody(c);
     const saved = getOidc();
     const groups = Array.isArray(body.groups) ? body.groups.map(String) : String(body.groups || '').split(/[\s,]+/).filter(Boolean);
     const cfg = body.rules ? readConfig({ rules: body.rules, defaultRoles: body.defaultRoles, defaultClearance: body.defaultClearance, enabled: false }, saved) : saved;
