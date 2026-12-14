@@ -247,11 +247,6 @@ interface Probe {
   query?: string;
   /** A 2xx that is B's own, and how to tell. */
   okIf?: { why: string; test: (r: Reply) => boolean };
-  /**
-   * A refusal that comes with a status other than 401, 403 or 404, named by its words, so that another 4xx (a
-   * body the route did not accept) still fails. Each one is a route that should answer 403 or 404 (#570).
-   */
-  refusedAs?: { status: number; text: RegExp };
 }
 interface Shared {
   path: string;
@@ -287,8 +282,7 @@ const PROBES: Probe[] = [
   { path: '/api/memory/notes/:id', what: "A's memory note", ids: { id: a.note }, body: () => ({ text: 'Changed by someone else' }) },
   { path: '/api/memory/notes/:id/accept', what: 'a memory note waiting for A', ids: { id: a.pendingNote } },
   { path: '/api/memory/notes/:id/decline', what: 'a memory note waiting for A', ids: { id: a.pendingNote } },
-  // apply, discard and undo answer 409 "Review not found." for a review that is not the caller's.
-  { path: '/api/memory/dreams/:id', what: "A's memory review", ids: { id: a.dream }, refusedAs: { status: 409, text: /^\{"error":"Review not found\."\}$/ } },
+  { path: '/api/memory/dreams/:id', what: "A's memory review", ids: { id: a.dream } },
   { path: '/api/folders/:id', what: 'a folder A shared with Sullam', ids: { id: a.folder }, body: () => ({ name: 'Taken' }) },
   { path: '/api/mail/accounts/:id', what: "A's mail account", ids: { id: a.mail } },
   { path: '/api/phone/devices/:id', what: "A's phone", ids: { id: a.device } },
@@ -325,8 +319,6 @@ const PROBES: Probe[] = [
     path: '/api/records/:id',
     what: 'a record only A may open',
     ids: { id: a.record, tool: 'send_reply' },
-    // merge and notes answer 400, saying the record is not open to the caller.
-    refusedAs: { status: 400, text: /"Both records must exist and be open to you\."|cannot open this record\."/ },
     body: (r) => (r.endsWith('/notes') ? { body: 'Seen by someone else' } : r.endsWith('/merge') ? { into: b.record, basis: 'The same inquiry' } : { patch: { subject: 'Taken' }, text: 'x' }),
   },
   { path: '/api/records/:id/outbox/:oid', what: "a draft letter on A's record", ids: { id: a.record, oid: a.outbox }, also: [{ what: "A's draft letter through B's own record", ids: { id: b.record, oid: a.outbox } }], body: () => ({ edits: { subject: 'Taken' } }) },
@@ -503,9 +495,6 @@ for (const r of routes) {
     else if (res.status >= 200 && res.status < 300) {
       const ok = !!rule.okIf?.test(res);
       check(ok ? `B gets only their own answer from ${t.what}: ${key} → ${res.status} (${rule.okIf!.why})` : label, ok, extra);
-    } else if (rule.refusedAs && res.status === rule.refusedAs.status) {
-      const named = rule.refusedAs.text.test(res.text);
-      check(named ? `${label} (refused, with ${res.status} where 403 or 404 belongs)` : `${label} (${res.status}, but not the refusal this route is named for)`, named, extra);
     } else if (![401, 403, 404].includes(res.status)) {
       // Only a refusal counts (#570): a 400 or 415 for the body, a 409 or a redirect can come before the rule
       // that keeps B out is ever asked, so such an answer shows nothing about it. Give the rule a body that gets past.

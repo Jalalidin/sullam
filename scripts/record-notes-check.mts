@@ -20,10 +20,14 @@ const view = await k.raw('u_omar', 'GET', `/api/records/${app.id}`);
 k.check('the auditor can open a confidential application', view.status === 200, view.status);
 k.check('…and is not offered the note box', view.body?.canWrite === false, view.body?.canWrite);
 const a1 = await k.raw('u_omar', 'POST', `/api/records/${app.id}/notes`, { body: 'Checked by audit.' });
-k.check('an auditor cannot add a note to a confidential application', a1.status >= 400 && /not add notes/.test(a1.body?.error || ''), a1);
+k.check('an auditor cannot add a note to a confidential application (403)', a1.status === 403 && /not add notes/.test(a1.body?.error || ''), a1);
 const a2 = await k.raw('u_omar', 'POST', `/api/records/${inq.id}/notes`, { body: 'Checked by audit.' });
-k.check('…nor to an internal inquiry', a2.status >= 400, a2);
-k.check('no note was stored under the auditor', notesOn(app.id).length === before && !notesOn(inq.id).some((n) => n.by === 'u_omar'), notesOn(app.id).length - before);
+k.check('…nor to an internal inquiry', a2.status === 403, a2);
+// Someone the record is closed to gets the answer a made-up id gets: nothing says the record is there.
+const closed = await k.raw('u_sara', 'POST', `/api/records/${app.id}/notes`, { body: 'Seen by someone else.' });
+const none = await k.raw('u_sara', 'POST', '/api/records/rec_made_up/notes', { body: 'Seen by someone else.' });
+k.check('a person the application is closed to gets 404, in the words a made-up id gets', closed.status === 404 && none.status === 404 && JSON.stringify(closed.body) === JSON.stringify(none.body), { closed, none });
+k.check('no note was stored under the auditor or the officer', notesOn(app.id).length === before && !notesOn(inq.id).some((n) => n.by === 'u_omar'), notesOn(app.id).length - before);
 let thrown = '';
 try {
   addNoteAs({ kind: 'agent', user: getUserById('u_omar')! }, app.id, 'From an assistant working for the auditor.');
