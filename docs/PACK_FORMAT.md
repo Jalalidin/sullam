@@ -181,7 +181,7 @@ entities:
     label: { en: Application, ar: طلب }
     plural: { en: Applications, ar: الطلبات }
     titleField: ref
-    subtitleField: business_name
+    subtitleField: business_name   # or { en: business_name, ar: business_name_ar }: the name shown beside the reference
     classification: confidential
     acl: [group:licensing, role:section_head, role:auditor, role:admin]
     keywords: [licence, application, رخصة, طلب ترخيص]   # words people use for this list (workflow drafting, chat)
@@ -210,6 +210,7 @@ next to it. The organisation name in letters and prompts comes from `tenant`, ne
 ```yaml
 fields:
   - { id: number, type: autonumber, format: "INV-{YYYY}-{seq:5}", start: 1 }   # INV-2026-00001, never reused
+  - { id: outgoing_no, type: autonumber, format: "{dept}/{YYYY}/{seq:4}" }      # HR/2027/0001: one sequence per department, from 0001 each year
   - { id: contract, type: ref, entity: contracts.contract }                     # a record in another app
   - { id: rate, type: money, currency: AED }
   - { id: area_sqm, type: number }
@@ -219,6 +220,11 @@ fields:
   - { id: tenant, type: text, compute: "contract.tenant_name" }               # read through a link
 ```
 
+- **`subtitleField`:** the field shown beside the reference in lists, on the board, on the record page and in
+  search. In Arabic the Arabic field is shown instead when the record holds it: name it with
+  `{ en: …, ar: … }`, or give the English field a twin with `_ar` after its id (`business_name_ar`), which is
+  taken without being named. Either one stands in when the other is empty, and a list column for it is headed
+  without "(English)".
 - **Formulas** (`compute`) see the record's fields by id and a linked record's fields through the
   link (`contract.rate`). Operators: `+ - * / %`, comparisons, `&& || !`, and `+` also joins text.
   Functions: `round floor ceil abs min max pow if coalesce today days_between add_days add_months
@@ -229,7 +235,12 @@ fields:
   refused when the app is installed.
 - Calculated and numbered fields are read-only. They are filled on every create and update,
   including seed records, so a seed record must not carry a value for them.
-- **Numbering** (`autonumber`) needs `{seq}` (`{seq:5}` pads to five digits) and may use `{YYYY}`.
+- **Numbering** (`autonumber`) needs `{seq}` (`{seq:5}` pads to five digits). It may use `{YYYY}`,
+  `{YY}`, `{MM}` and `{DD}` (the day in Asia/Dubai, whatever the server's clock is set to), `{HYYYY}`
+  (the Umm al-Qura year), and `{field}` for a text or choice field of the same list, which keeps one
+  sequence for each value (`{dept}/{YYYY}/{seq:4}`). A pattern with a year starts again at `start`
+  each year (in the Hijri year for `{HYYYY}`); `restart: never` carries the sequence on instead. A
+  number is never given twice, even when its record is deleted.
 - **Summaries** (`rollup`) count or total the records in another list that link to this one:
 
   ```yaml
@@ -258,6 +269,10 @@ entities:
       - { id: archive_ref, type: text, editors: [user:u_khalid, group:licensing] }
       - { id: remark, type: longtext, notice: true }                   # shown, never blocking
       - { id: question, type: longtext, outside: true }                # written by someone outside the organisation
+      - { id: fee, type: money, min: 0, max: 1000000 }                  # never negative, never a typo of 1e9
+      - { id: received_on, type: date, max: today }                    # not in the future
+      - { id: lease_ends, type: date, after: received_on }             # not before the day it was received
+      - { id: summary, type: text, maxLength: 140 }
     freeze: { status: [closed, reported] }      # figures stay as they were when the period closed
     flow:
       start: [draft]                            # a person creates a record only as Draft
@@ -272,6 +287,13 @@ entities:
     merge: { match: [emirates_id, trade_licence_no], by: [group:licensing] }
 ```
 
+- **`min`, `max`, `maxLength`, `after`:** limits every write is held to, by a person, a workflow, an
+  import or the assistant, with the field and the limit named in English and Arabic. `min` and `max` are
+  numbers on number and money fields, and a day (`2026-01-01`) or `today` (Dubai time) on date fields.
+  `maxLength` counts characters; a text field without one takes 500 and a long text field 50,000.
+  `after` names another date field this one may not come before. A value already stored outside a
+  limit stays until that field is changed. Whatever the limits, a date must be a real day (31 February
+  is refused, not moved) and a value of only spaces counts as empty.
 - **`unique`:** no two records in the list may hold the same non-empty value. A second one is refused with
   the value named. The refusal links to the record that holds the value when the person may open it. An
   entity whose `titleField` is a reference (`ref`, `reference`, `tag`, or an id ending in `_ref`, `_no` or

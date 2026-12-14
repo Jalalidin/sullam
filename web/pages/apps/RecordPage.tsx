@@ -13,7 +13,7 @@ import { FieldValue, RecordForm } from './fields.tsx';
 import { SignoffCard } from '../routines/Signoff.tsx';
 import type { ApprovalView } from '../routines/shared.tsx';
 import { DraftLetter, useDraftEdit, type DraftField } from '../../agent/DraftLetter.tsx';
-import { RISK_TEXT, badgeTone, field, option, toneFor, type Bi, type EntityDef, type FieldDef, type RecordSlim } from './shared.tsx';
+import { RISK_TEXT, badgeTone, field, option, subtitleFor, toneFor, type Bi, type EntityDef, type FieldDef, type RecordSlim } from './shared.tsx';
 
 interface Detail {
   record: RecordSlim;
@@ -835,7 +835,7 @@ export function RecordPage({ id }: { id: string }) {
   const e = d.entity;
   const r = d.record;
   const sf = field(e, e.statusField);
-  const sub = field(e, e.subtitleField);
+  const sub = subtitleFor(e, r, lang);
   const longs = e.fields.filter((f) => f.type === 'longtext');
   const shorts = e.fields.filter((f) => f.type !== 'longtext' && f.id !== e.statusField && f.id !== e.titleField);
   const statusText = sf ? tx(option(sf, r.data[sf.id])) : '';

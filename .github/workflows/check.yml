@@ -58,8 +58,13 @@ jobs:
       - run: npm run build
       # The core checks; at night the full run. The summary is printed, and every check's whole output goes
       # into check-output.log, which is kept below when the run fails.
+      # They run under c8 (.c8rc.json), which notes which lines of server/ each one ran (#551).
       - name: Checks
-        run: node --import tsx scripts/run-checks.mts --log check-output.log ${{ github.event_name == 'schedule' && '--full' || '' }}
+        run: npx c8 node --import tsx scripts/run-checks.mts --log check-output.log ${{ github.event_name == 'schedule' && '--full' || '' }}
+      # The files that decide access, approvals, sign-in and data writes keep the share of lines and branches the
+      # checks run (scripts/coverage-floors.json); the table goes into this run's summary.
+      - name: Coverage
+        run: node --import tsx scripts/coverage.mts --floors
       - name: Keep every check's output when the run fails
         if: failure()
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2

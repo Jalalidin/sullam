@@ -23,3 +23,6 @@ scripts/spike/**/out/
 
 # The Mac helper, compiled from desktop/mac-helper (desktop/build-helper.mjs)
 desktop/bin/
+
+# Coverage reports (npm run coverage)
+coverage/
