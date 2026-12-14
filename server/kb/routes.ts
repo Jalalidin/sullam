@@ -400,6 +400,11 @@ router.get('/file/:id', (c) => {
   const type = d.kind === 'image' || ext === '.pdf' || media ? MIME[ext] : texty ? 'text/plain; charset=utf-8' : MIME[ext] || 'application/octet-stream';
   // Only images, PDFs, recordings and text open in the browser; Office files and the rest always download.
   const inline = !c.req.query('download') && (d.kind === 'image' || ext === '.pdf' || texty || media);
+  // A file saved from the Library is written in the activity record (issue 399): who, which document and its class,
+  // never its title or content. Opening it in the page is not, nor a later part of the same download.
+  const range = c.req.header('range');
+  if (!inline && c.req.method === 'GET' && (!range || /^bytes=0-/.test(range)))
+    record({ actor: u.id, actorType: 'user', action: 'library.downloaded', subject: d.id, summary: `${u.name} downloaded a Library file`, data: { kind: d.kind, dataClass: d.classification } });
   return sendFile(c.req.raw, p, { type, name: d.file_name || path.basename(p), inline });
 });
 

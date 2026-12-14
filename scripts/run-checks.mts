@@ -100,6 +100,7 @@ const STEPS: Step[] = [
   check('subtitle-check'),
   check('stream-check'),
   check('skills-check'),
+  check('download-log-check'),
   check('record-search-check'),
   check('engine-check'),
   check('calendar-check'),
@@ -118,6 +119,7 @@ const STEPS: Step[] = [
   check('stale-save-check'),
   check('attention-check'),
   check('list-mine-check'),
+  check('list-sort-check'),
   check('notice-words-check'),
   check('usage-check'),
   check('number-check'),
@@ -208,6 +210,7 @@ const STEPS: Step[] = [
   // other checks, CI's machines went past those limits now and then (#984).
   check('backup-check', { alone: true }),
   check('ledger-check', { alone: true }),
+  check('ledger-filter-check'),
   check('soak-check', { alone: true, limitMin: 15 }),
   check('presence-check', { env: {}, alone: true }),
   check('voice-local-check', { env: {}, alone: true }),

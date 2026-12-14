@@ -39,7 +39,14 @@ export function clearModules() {
 
 // Entity metadata is set for every known module, installed or not, so archived records keep titles.
 function describeEntities(m: Manifest) {
-  for (const e of m.entities) setEntityMeta(m.id, e.id, { titleField: e.titleField, statusField: e.statusField, classification: e.classification, acl: e.acl ?? undefined });
+  for (const e of m.entities)
+    setEntityMeta(m.id, e.id, {
+      titleField: e.titleField,
+      statusField: e.statusField,
+      classification: e.classification,
+      acl: e.acl ?? undefined,
+      fields: Object.fromEntries(e.fields.map((f) => [f.id, { type: f.type, ...((f.type === 'select' || f.type === 'status') && f.options?.length ? { options: f.options.map((o) => o.id) } : {}) }])),
+    });
 }
 
 export const listModules = () => [...known.values()].sort((a, b) => a.sort - b.sort);

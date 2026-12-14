@@ -1760,11 +1760,11 @@ const liveIn = async (threadId: string) => (await as(ME, 'GET', `/api/threads/${
 // "What Sullam can do" (stage 8D) is built from what is switched on for the person now.
 {
   const { setAlwaysAllowed } = await import('../server/agent/always.ts');
-  setAlwaysAllowed(ME, 'read_page#site:u.ae', true);
+  setAlwaysAllowed(ME, 'read_page#site:wahat.example.org', true);
   const caps = await as(ME, 'GET', '/api/capabilities');
   check('what Sullam can do lists what is switched on, with its skills and what runs by itself', typeof caps.can.web === 'boolean' && ['off', 'read', 'act'].includes(caps.can.browser) && Array.isArray(caps.skills) && typeof caps.byItself.goals === 'number', caps);
-  check('and what it may do without asking, by name and place', caps.always.some((a: any) => a.place === 'u.ae' && /read/i.test(a.what.en)), caps.always);
-  setAlwaysAllowed(ME, 'read_page#site:u.ae', false);
+  check('and what it may do without asking, by name and place', caps.always.some((a: any) => a.place === 'wahat.example.org' && /read/i.test(a.what.en)), caps.always);
+  setAlwaysAllowed(ME, 'read_page#site:wahat.example.org', false);
 }
 
 // 12. What a step was given to save, write or send (a note, a file's text, a message) does not stay in the record

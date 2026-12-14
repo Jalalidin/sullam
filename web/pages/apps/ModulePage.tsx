@@ -122,13 +122,25 @@ function SubtitleValue({ ent, r, lang }: { ent: EntityDef; r: RecordSlim; lang: 
 }
 
 // ---- table -----------------------------------------------------------------------------------------
-function TableView({ ent, records }: { ent: EntityDef; records: RecordSlim[] }) {
-  const { tx, lang } = useI18n();
+// Columns a list can be sorted by (#756): a value that reads in an order. A link, a person, a file or several
+// choices does not.
+const SORTABLE = new Set(['text', 'number', 'money', 'date', 'datetime', 'select', 'status', 'email', 'phone', 'url', 'autonumber', 'boolean']);
+/** The list's order from the address: "submitted_at:asc", or none for the newest change first. */
+export const sortOf = (v: string | null) => (v && /^[a-z0-9_]+:(asc|desc)$/.test(v) ? v : '');
+
+function TableView({ ent, records, sort }: { ent: EntityDef; records: RecordSlim[]; sort: string }) {
+  const { t, tx, lang } = useI18n();
   const view = ent.views.find((v) => v.type === 'table');
   const cols = [ent.titleField, ...(view?.columns || []).filter((c) => c !== ent.titleField)].map((id) => field(ent, id)).filter(Boolean) as EntityDef['fields'];
   const sub = field(ent, ent.subtitleField);
   const sf = field(ent, ent.statusField);
   const meta = cols.filter((f) => f.id !== ent.titleField && f.id !== ent.statusField && f.id !== ent.subtitleField).slice(0, 2);
+  const [by, dir] = sort.split(':');
+  // A header pressed once sorts up, twice down, and a third time goes back to the newest change first.
+  const next = (id: string) => (by !== id ? `${id}:asc` : dir === 'asc' ? `${id}:desc` : null);
+  // The phone's menu offers the columns, and the field the address sorts by when it is not one of them.
+  const current = field(ent, by);
+  const sortable = [...cols, ...(current && !cols.includes(current) ? [current] : [])].filter((f) => SORTABLE.has(f.type));
   return (
     <>
       <div className="table-wrap apps-table">
@@ -136,8 +148,15 @@ function TableView({ ent, records }: { ent: EntityDef; records: RecordSlim[] }) 
           <thead>
             <tr>
               {cols.map((f) => (
-                <th key={f.id} className={cx((f.type === 'money' || f.type === 'number') && 'num')}>
-                  {tx(shownLabel(ent, f))}
+                <th key={f.id} className={cx((f.type === 'money' || f.type === 'number') && 'num')} aria-sort={by === f.id ? (dir === 'asc' ? 'ascending' : 'descending') : undefined}>
+                  {SORTABLE.has(f.type) ? (
+                    <button type="button" className={cx('apps-th-sort', by === f.id && 'on')} onClick={() => setQuery('sort', next(f.id))}>
+                      {tx(shownLabel(ent, f))}
+                      <Icon name={by !== f.id ? 'chevrons-up-down' : dir === 'asc' ? 'arrow-up' : 'arrow-down'} size={12} />
+                    </button>
+                  ) : (
+                    tx(shownLabel(ent, f))
+                  )}
                 </th>
               ))}
               <th className="apps-col-upd">{/* updated */}</th>
@@ -167,6 +186,18 @@ function TableView({ ent, records }: { ent: EntityDef; records: RecordSlim[] }) 
           </tbody>
         </table>
       </div>
+      {sortable.length > 0 && (
+        <label className="apps-sort-m">
+          <span className="small subtle">{t('Sort by', 'الترتيب حسب')}</span>
+          <select className="select" value={sort} onChange={(e) => setQuery('sort', e.target.value || null)}>
+            <option value="">{t('Last changed', 'آخر تعديل')}</option>
+            {sortable.flatMap((f) => [
+              <option key={`${f.id}:asc`} value={`${f.id}:asc`}>{`${tx(shownLabel(ent, f))} (${t('ascending', 'تصاعدي')})`}</option>,
+              <option key={`${f.id}:desc`} value={`${f.id}:desc`}>{`${tx(shownLabel(ent, f))} (${t('descending', 'تنازلي')})`}</option>,
+            ])}
+          </select>
+        </label>
+      )}
       <ul className="apps-mlist">
         {records.map((r) => (
           <li key={r.id}>
@@ -371,6 +402,8 @@ export function ModulePage({ moduleId, entityId, route }: { moduleId: string; en
   const params = new URLSearchParams();
   if (q) params.set('q', q);
   if (status && statusApplies) params.set('status', status);
+  const sort = sortOf(route.query.get('sort'));
+  if (sort) params.set('order', sort);
   for (const [k, v] of route.query) if (k.startsWith('f.') && v) params.set(k, v);
   const filtered = params.toString();
   const rs = useApi<{ records: RecordSlim[]; total: number; more?: boolean; canWrite: boolean; refs?: Record<string, string> }>(d?.module.installed && ent && view !== 'dashboard' ? `modules/${moduleId}/${ent.id}/records?${filtered}` : null);
@@ -553,7 +586,8 @@ export function ModulePage({ moduleId, entityId, route }: { moduleId: string; en
             className="btn sm ghost"
             onClick={() => {
               const keep = new URLSearchParams();
-              if (route.query.get('view')) keep.set('view', route.query.get('view')!);
+              // The view, its grouping and its order are not filters, so they stay.
+              for (const k of ['view', 'group', 'sort']) if (route.query.get(k)) keep.set(k, route.query.get(k)!);
               navigate(`${route.path}${keep.toString() ? `?${keep}` : ''}`, { replace: true });
             }}
           >
@@ -614,7 +648,7 @@ export function ModulePage({ moduleId, entityId, route }: { moduleId: string; en
         </RefTitlesProvider>
       ) : records.length ? (
         <RefTitlesProvider value={rs.data?.refs || {}}>
-          <TableView ent={ent} records={records} />
+          <TableView ent={ent} records={records} sort={sort} />
         </RefTitlesProvider>
       ) : (
         <div className="card">
