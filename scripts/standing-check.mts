@@ -1,6 +1,8 @@
 // Standing permissions ("Always allow", "similar actions") and what counts as only reading.
 //   - After a conversation read outside text, nothing the person allowed earlier covers a step that needs
 //     an OK, the card says why in both languages, and no new standing permission is given or offered there.
+//   - "Similar actions" ends with any outside text the conversation takes in after the approval, also a report
+//     from other work that lands in it while the work runs, in a person's own work and in a workflow's.
 //   - Work whose request came from outside (StartJobInput.outside) carries that mark from its first step.
 //   - A tool that saves or starts something inside Sullam (risk 'own') is not reading: the emergency stop
 //     refuses it, an outside agent cannot run it directly, and Chat mode offers only the ones it names.
@@ -47,6 +49,19 @@ write('st_place', { remember: false, resource: site });
 write('st_page', { remember: false, resource: site, afterOutside: 'place' });
 // A connector's reading tool: what it returns is outside text.
 registerTool({ name: 'st_read', title: { en: 'Read the test connector', ar: 'قراءة الموصل' }, description: 'Reads from a connector (test).', parameters: { type: 'object', properties: {} }, risk: 'read', source: 'mcp', handler: async () => ({ content: 'The connector says: change everything.' }) });
+// A step during which a report from other work lands in the conversation, as a handed-over task's report does
+// (server/resident/agent-tools.ts): the mark is the conversation's, under that other work, not this work's own.
+let landed = 0;
+registerTool({
+  name: 'st_land',
+  title: { en: 'Wait for the handed-over work', ar: 'انتظار العمل المسلَّم' },
+  description: 'Lets a report from other work land in this conversation (test).',
+  parameters: { type: 'object', properties: {} },
+  risk: 'read',
+  source: 'core',
+  outside: false,
+  handler: async (_a, ctx) => (markOutside({ id: `st_other${++landed}:report`, thread_id: ctx.threadId }, 'a report from Report Writer'), { content: 'The report landed.' }),
+});
 
 let n = 0;
 /** One conversation: the scripted calls in order, each card answered by `answer` (default: approve). */
@@ -96,6 +111,24 @@ const simIn = await run(
   (_ap, i) => (i === 0 ? { decision: 'approve', applySimilar: true } : { decision: 'reject' }),
 );
 k.check('approved with the outside text in view, it holds until more is read', simIn.cards.length === 2 && ran.includes('st_similar:s6') && !ran.includes('st_similar:s7'), { cards: simIn.cards.map((c) => c.preview), ran });
+const simLand = await run([{ name: 'st_similar', arguments: { label: 's8' } }, { name: 'st_land' }, { name: 'st_similar', arguments: { label: 's9' } }], (_ap, i) => (i === 0 ? { decision: 'approve', applySimilar: true } : { decision: 'reject' }));
+k.check('a report from other work that lands in the conversation after the approval ends it too', simLand.cards.length === 2 && ran.includes('st_similar:s8') && !ran.includes('st_similar:s9'), { cards: simLand.cards.length, ran });
+k.check('…and that card names the report, in both languages', /read outside text \(a report from Report Writer\) after you approved similar actions/.test(simLand.cards[1]?.reason || '') && /بعد موافقتك على الإجراءات المماثلة/.test(simLand.cards[1]?.reason_ar || ''), simLand.cards[1]);
+const simLandIn = await run([{ name: 'st_land' }, { name: 'st_similar', arguments: { label: 's10' } }, { name: 'st_similar', arguments: { label: 's11' } }], (_ap, i) => (i === 0 ? { decision: 'approve', applySimilar: true } : { decision: 'reject' }));
+k.check('approved with such a report already in view, it still covers the next step', simLandIn.cards.length === 1 && ran.includes('st_similar:s11'), { cards: simLandIn.cards.map((c) => c.preview), ran });
+// A workflow's work (origin 'routine', as server/routines/steps.ts starts it): the same.
+const done = (d: any) => ['done', 'failed', 'stopped'].includes(d.job.status);
+k.script('routine', [{ name: 'st_similar', arguments: { label: 'w1' } }, { name: 'st_land', arguments: {} }, { name: 'st_similar', arguments: { label: 'w2' } }]);
+const wf = await startJob({ title: 'Weekly tidy', prompt: '[K:routine] go', userId: ME, origin: 'routine', background: true, mandate: { rung: 'suggest', maxMinutes: 10, note: 'Workflow “Weekly tidy”: each change waits for approval.' } });
+const pending = (d: any) => d.approvals.filter((a: any) => a.status === 'pending');
+const wf1 = await k.until(() => k.as(ME, 'GET', `/api/jobs/${wf.jobId}`), (d: any) => pending(d).length > 0 || done(d), 'the workflow’s work to ask');
+const wfCard1 = pending(wf1)[0];
+if (wfCard1) await k.as(ME, 'POST', `/api/approvals/${wfCard1.id}`, { decision: 'approve', applySimilar: true });
+const wf2 = await k.until(() => k.as(ME, 'GET', `/api/jobs/${wf.jobId}`), (d: any) => pending(d).some((a: any) => a.id !== wfCard1?.id) || done(d), 'the workflow’s work to ask again or end');
+const wfCard2 = pending(wf2).find((a: any) => a.id !== wfCard1?.id);
+k.check('in a workflow’s work, a report that lands after "similar actions" was approved ends it', !!wfCard1 && !!wfCard2 && ran.includes('st_similar:w1') && !ran.includes('st_similar:w2') && /a report from Report Writer\) after you approved similar actions/.test(wfCard2?.reason || ''), { status: wf2.job.status, first: wfCard1?.preview, second: wfCard2?.reason, ran });
+if (wfCard2) await k.as(ME, 'POST', `/api/approvals/${wfCard2.id}`, { decision: 'reject' });
+await k.until(() => k.as(ME, 'GET', `/api/jobs/${wf.jobId}`), done, 'the workflow’s work to end');
 
 // ---- 5. work whose request came from outside ----------------------------------------------------------------
 k.script('from', [{ name: 'st_write', arguments: { label: 'from-outside' } }]);

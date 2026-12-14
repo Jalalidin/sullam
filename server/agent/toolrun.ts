@@ -725,8 +725,8 @@ export async function runTool(rt: Runtime, call: ToolCall, callId: string | null
         en: `This conversation read outside text (${sourcesText(outsideFrom)}), so Sullam asks before this even though you allowed it always.`,
         ar: `قرأت هذه المحادثة نصًا من الخارج (${sourcesText(outsideFrom)})، لذا يسألك سُلّم قبل هذا مع أنك سمحت به دائمًا.`,
       };
-    // "Similar actions" covers a step only while the work has read nothing from outside since it was approved.
-    const stamp = outsideStamp(rt.job.id);
+    // "Similar actions" covers a step only while neither the work nor its conversation has taken in outside text since it was approved.
+    const stamp = outsideStamp(rt.job.id, rt.job.thread_id);
     // Nor ever a send or anything else that reaches outside (similarCovers), nor a step held for the person (round 19),
     // nor a step whose conversation is above what the place is cleared for.
     const similarOn = rt.autoApprove.has(t.name) && similarCovers(t) && !orgAsks && !heldForPerson && !classAsk;
@@ -845,7 +845,7 @@ export async function runTool(rt: Runtime, call: ToolCall, callId: string | null
       if (res.applySimilar && similarCovers(t)) {
         rt.autoApprove.add(t.name);
         // Tied to what the work has read by now; a later reading from outside ends it.
-        similarAt.set(rt, (similarAt.get(rt) || new Map()).set(t.name, outsideStamp(rt.job.id)));
+        similarAt.set(rt, (similarAt.get(rt) || new Map()).set(t.name, outsideStamp(rt.job.id, rt.job.thread_id)));
       }
       edits = res.edits || {};
       const changed = Object.keys(edits);
