@@ -11,7 +11,8 @@ import { installApp } from './AppsHome.tsx';
 import { FieldValue, RecordForm, RefTitlesProvider } from './fields.tsx';
 import { DashboardView } from './Dashboard.tsx';
 import { openImport, useImports } from './Import.tsx';
-import { field, toneFor, usePeople, type EntityDef, type Manifest, type ModuleSummary, type RecordSlim } from './shared.tsx';
+import { field, toneFor, usePeople, type EntityDef, type FieldDef, type Manifest, type ModuleSummary, type RecordSlim } from './shared.tsx';
+import { isFinalStatus } from '../../../server/modules/tone.ts';
 
 interface ModuleDetail {
   module: ModuleSummary;
@@ -43,14 +44,23 @@ export function openNewRecord(module: { id: string; name: { en: string; ar?: str
   });
 }
 
+/** The list's person field ("Assigned to"): its first field that names someone in the organisation. */
+const personField = (ent: EntityDef | undefined): FieldDef | undefined => ent?.fields.find((f) => f.type === 'user' && f.id !== ent.statusField);
+
 function Filters({ ent, route }: { ent: EntityDef; route: Route }) {
   const { t, tx } = useI18n();
   const table = ent.views.find((v) => v.type === 'table');
   const cols = new Set(table?.columns || []);
-  const selects = ent.fields
-    .filter((f) => (f.type === 'select' || f.type === 'user') && f.id !== ent.statusField)
-    .sort((a, b) => Number(cols.has(b.id)) - Number(cols.has(a.id)))
-    .slice(0, 3);
+  // The person field comes first and always (#579): "Assigned to" is rarely a table column, and the three
+  // choices after it are the list's other choice fields, its table columns first.
+  const person = personField(ent);
+  const selects = [
+    ...(person ? [person] : []),
+    ...ent.fields
+      .filter((f) => (f.type === 'select' || f.type === 'user') && f.id !== ent.statusField && f !== person)
+      .sort((a, b) => Number(cols.has(b.id)) - Number(cols.has(a.id)))
+      .slice(0, 3),
+  ];
   const people = usePeople();
   return (
     <>
@@ -180,16 +190,91 @@ function TableView({ ent, records }: { ent: EntityDef; records: RecordSlim[] }) 
 }
 
 // ---- board -----------------------------------------------------------------------------------------
-function BoardView({ ent, records, canWrite, onMove }: { ent: EntityDef; records: RecordSlim[]; canWrite: boolean; onMove: (r: RecordSlim, to: string) => void }) {
+function BoardCard({ ent, r, canWrite, onMove, onDragStart }: { ent: EntityDef; r: RecordSlim; canWrite: boolean; onMove: (r: RecordSlim, to: string) => void; onDragStart?: (e: DragEvent) => void }) {
   const { t, tx } = useI18n();
   const sf = field(ent, ent.statusField)!;
-  const [over, setOver] = useState<string | null>(null);
-  const dragId = useRef<string | null>(null);
   const sub = field(ent, ent.subtitleField);
   const dateF = ent.fields.find((f) => f.type === 'date');
   const moneyF = ent.fields.find((f) => f.type === 'money');
   const userF = ent.fields.find((f) => f.type === 'user' || f.type === 'person');
   const people = usePeople();
+  const at = r.data[sf.id];
+  return (
+    <article className="apps-bcard" draggable={!!onDragStart && canWrite} onDragStart={onDragStart} onClick={() => navigate(`/record/${r.id}`)}>
+      <div className="row top">
+        <Link to={`/record/${r.id}`} className="apps-rec-link grow ellipsis" onClick={(e) => e.stopPropagation()}>
+          <bdi>{r.title}</bdi>
+        </Link>
+        {canWrite && (
+          <span onClick={(e) => e.stopPropagation()}>
+            <Dropdown
+              trigger={(_, toggle) => (
+                <button className="btn icon sm ghost apps-move" onClick={toggle} aria-label={t('Move to…', 'نقل إلى…')}>
+                  <Icon name="arrow-right-left" />
+                </button>
+              )}
+              items={[
+                { heading: t('Move to', 'نقل إلى') },
+                ...(sf.options || [])
+                  .filter((x) => x.id !== at)
+                  .map((x) => ({ label: tx(x), icon: <span className={cx('dot', toneFor(sf, x.id) !== 'neutral' && toneFor(sf, x.id))} />, onClick: () => onMove(r, x.id) })),
+              ]}
+            />
+          </span>
+        )}
+      </div>
+      {sub && <div className="small subtle apps-clip2">{<FieldValue f={sub} v={r.data[sub.id]} compact />}</div>}
+      <div className="apps-bcard-meta">
+        {dateF && r.data[dateF.id] && (
+          <span title={tx(dateF.label)}>
+            <Icon name="calendar" size={12} />
+            <FieldValue f={dateF} v={r.data[dateF.id]} compact />
+          </span>
+        )}
+        {moneyF && r.data[moneyF.id] != null && (
+          <span title={tx(moneyF.label)}>
+            <FieldValue f={moneyF} v={r.data[moneyF.id]} compact />
+          </span>
+        )}
+        <span className="grow" />
+        {userF && r.data[userF.id] && <Avatar name={people.name(r.data[userF.id])} id={r.data[userF.id]} size="sm" />}
+      </div>
+    </article>
+  );
+}
+
+/** The board by person (#579): a column for each person who has records in the list, then those with nobody. */
+function PersonBoard({ ent, person, records, canWrite, onMove }: { ent: EntityDef; person: FieldDef; records: RecordSlim[]; canWrite: boolean; onMove: (r: RecordSlim, to: string) => void }) {
+  const { t, lang } = useI18n();
+  const people = usePeople();
+  const ids = [...new Set(records.map((r) => r.data[person.id]).filter(Boolean))].map(String).sort((a, b) => people.name(a).localeCompare(people.name(b), lang));
+  const cols = [...ids.map((id) => ({ id, name: people.name(id), items: records.filter((r) => r.data[person.id] === id) })), { id: '', name: t('Nobody yet', 'لم يُسنَد بعد'), items: records.filter((r) => !r.data[person.id]) }].filter((c) => c.id || c.items.length);
+  return (
+    <div className="apps-board" role="list">
+      {cols.map((c) => (
+        <section key={c.id || 'none'} className="apps-col" role="listitem" aria-label={c.name}>
+          <header>
+            {c.id ? <Avatar name={c.name} id={c.id} size="sm" /> : <Icon name="user-x" size={14} />}
+            <b className="grow ellipsis">{c.name}</b>
+            <span className="apps-col-n">{c.items.length}</span>
+          </header>
+          <div className="apps-col-body">
+            {c.items.map((r) => (
+              <BoardCard key={r.id} ent={ent} r={r} canWrite={canWrite} onMove={onMove} />
+            ))}
+          </div>
+        </section>
+      ))}
+      {!cols.length && <div className="apps-col-empty">{t('Nothing here', 'لا شيء هنا')}</div>}
+    </div>
+  );
+}
+
+function BoardView({ ent, records, canWrite, onMove }: { ent: EntityDef; records: RecordSlim[]; canWrite: boolean; onMove: (r: RecordSlim, to: string) => void }) {
+  const { t, tx } = useI18n();
+  const sf = field(ent, ent.statusField)!;
+  const [over, setOver] = useState<string | null>(null);
+  const dragId = useRef<string | null>(null);
   const drop = (e: DragEvent, to: string) => {
     e.preventDefault();
     setOver(null);
@@ -225,56 +310,18 @@ function BoardView({ ent, records, canWrite, onMove }: { ent: EntityDef; records
             </header>
             <div className="apps-col-body">
               {items.map((r) => (
-                <article
+                <BoardCard
                   key={r.id}
-                  className="apps-bcard"
-                  draggable={canWrite}
+                  ent={ent}
+                  r={r}
+                  canWrite={canWrite}
+                  onMove={onMove}
                   onDragStart={(e) => {
                     dragId.current = r.id;
                     e.dataTransfer.setData('text/plain', r.id);
                     e.dataTransfer.effectAllowed = 'move';
                   }}
-                  onClick={() => navigate(`/record/${r.id}`)}
-                >
-                  <div className="row top">
-                    <Link to={`/record/${r.id}`} className="apps-rec-link grow ellipsis" onClick={(e) => e.stopPropagation()}>
-                      <bdi>{r.title}</bdi>
-                    </Link>
-                    {canWrite && (
-                      <span onClick={(e) => e.stopPropagation()}>
-                        <Dropdown
-                          trigger={(_, toggle) => (
-                            <button className="btn icon sm ghost apps-move" onClick={toggle} aria-label={t('Move to…', 'نقل إلى…')}>
-                              <Icon name="arrow-right-left" />
-                            </button>
-                          )}
-                          items={[
-                            { heading: t('Move to', 'نقل إلى') },
-                            ...(sf.options || [])
-                              .filter((x) => x.id !== o.id)
-                              .map((x) => ({ label: tx(x), icon: <span className={cx('dot', toneFor(sf, x.id) !== 'neutral' && toneFor(sf, x.id))} />, onClick: () => onMove(r, x.id) })),
-                          ]}
-                        />
-                      </span>
-                    )}
-                  </div>
-                  {sub && <div className="small subtle apps-clip2">{<FieldValue f={sub} v={r.data[sub.id]} compact />}</div>}
-                  <div className="apps-bcard-meta">
-                    {dateF && r.data[dateF.id] && (
-                      <span title={tx(dateF.label)}>
-                        <Icon name="calendar" size={12} />
-                        <FieldValue f={dateF} v={r.data[dateF.id]} compact />
-                      </span>
-                    )}
-                    {moneyF && r.data[moneyF.id] != null && (
-                      <span title={tx(moneyF.label)}>
-                        <FieldValue f={moneyF} v={r.data[moneyF.id]} compact />
-                      </span>
-                    )}
-                    <span className="grow" />
-                    {userF && r.data[userF.id] && <Avatar name={people.name(r.data[userF.id])} id={r.data[userF.id]} size="sm" />}
-                  </div>
-                </article>
+                />
               ))}
               {!items.length && <div className="apps-col-empty">{canWrite ? t('Drop here', 'أفلِت هنا') : t('Nothing here', 'لا شيء هنا')}</div>}
             </div>
@@ -288,7 +335,7 @@ function BoardView({ ent, records, canWrite, onMove }: { ent: EntityDef; records
 // ---- page ------------------------------------------------------------------------------------------
 export function ModulePage({ moduleId, entityId, route }: { moduleId: string; entityId?: string; route: Route }) {
   const { t, tx, num } = useI18n();
-  const { can } = useSession();
+  const { can, me } = useSession();
   const s = useApi<ModuleDetail>(`modules/${moduleId}`);
   const d = s.data;
   const visible = d ? d.manifest.entities.filter((e) => d.module.entities.find((x) => x.id === e.id)?.visible) : [];
@@ -302,9 +349,16 @@ export function ModulePage({ moduleId, entityId, route }: { moduleId: string; en
   const asked = route.query.get('view');
   const board = boards.find((v) => v.id === asked) || (!asked ? boards.find((v) => v.default) : undefined);
   const view: 'table' | 'board' | 'dashboard' = board ? 'dashboard' : asked === 'board' && ent?.statusField ? 'board' : 'table';
+  // The person field (#579): "Mine" is its filter set to the reader, and the board can be grouped by it. Grouped
+  // by person, the board follows the status chips as the table does.
+  const person = personField(ent);
+  const meId = me?.user?.id;
+  const mine = !!person && !!meId && route.query.get(`f.${person.id}`) === meId;
+  const byPerson = view === 'board' && !!person && route.query.get('group') === 'person';
+  const statusApplies = view === 'table' || byPerson;
   const params = new URLSearchParams();
   if (q) params.set('q', q);
-  if (status && view === 'table') params.set('status', status);
+  if (status && statusApplies) params.set('status', status);
   for (const [k, v] of route.query) if (k.startsWith('f.') && v) params.set(k, v);
   const filtered = params.toString();
   const rs = useApi<{ records: RecordSlim[]; total: number; more?: boolean; canWrite: boolean; refs?: Record<string, string> }>(d?.module.installed && ent && view !== 'dashboard' ? `modules/${moduleId}/${ent.id}/records?${filtered}` : null);
@@ -329,7 +383,12 @@ export function ModulePage({ moduleId, entityId, route }: { moduleId: string; en
   const counts = info?.statusCounts || {};
   const total = Object.values(counts).reduce((a, b) => a + b, 0);
   const attention = useMemo(() => (sf?.options || []).filter((o) => toneFor(sf, o.id) === 'attention').reduce((n, o) => n + (counts[o.id] || 0), 0), [sf, counts]);
-  const filtering = !!(q || (status && view === 'table') || [...route.query.keys()].some((k) => k.startsWith('f.')));
+  const filtering = !!(q || (status && statusApplies) || [...route.query.keys()].some((k) => k.startsWith('f.')));
+  // "Open": every status that is not an end state (approved, rejected, closed…), with how many are in them.
+  const openIds = (sf?.options || []).filter((o) => !isFinalStatus(o.id)).map((o) => o.id);
+  const showOpen = openIds.length > 0 && openIds.length < (sf?.options?.length || 0);
+  const openOn = showOpen && status === openIds.join(',');
+  const openCount = openIds.reduce((n, id) => n + (counts[id] || 0), 0);
 
   const move = async (r: RecordSlim, to: string) => {
     if (!sf) return;
@@ -463,6 +522,17 @@ export function ModulePage({ moduleId, entityId, route }: { moduleId: string; en
       <div className="apps-toolbar">
         <SearchBox value={q} />
         <Filters ent={ent} route={route} />
+        {view === 'board' && person && sf && (
+          <Seg
+            label={t('Group by', 'تجميع حسب')}
+            value={byPerson ? 'person' : 'status'}
+            onChange={(v) => setQuery('group', v === 'person' ? 'person' : null)}
+            options={[
+              { id: 'status', label: tx(sf.label), icon: 'square-kanban' },
+              { id: 'person', label: tx(person.label), icon: 'users' },
+            ]}
+          />
+        )}
         {filtering && (
           <button
             className="btn sm ghost"
@@ -478,22 +548,39 @@ export function ModulePage({ moduleId, entityId, route }: { moduleId: string; en
         )}
       </div>
 
-      {sf && view === 'table' && (
-        <div className="apps-chips" role="radiogroup" aria-label={tx(sf.label)}>
-          <button role="radio" aria-checked={!status} className={cx('apps-chip', !status && 'on')} onClick={() => setQuery('status', null)}>
-            {t('All', 'الكل')}
-            <span className="apps-chip-n">{num(total)}</span>
-          </button>
-          {(sf.options || []).map((o) => {
-            const tone = toneFor(sf, o.id);
-            return (
-              <button key={o.id} role="radio" aria-checked={status === o.id} className={cx('apps-chip', status === o.id && 'on')} onClick={() => setQuery('status', status === o.id ? null : o.id)}>
-                <span className={cx('dot', tone !== 'neutral' && tone)} />
-                {tx(o)}
-                <span className="apps-chip-n">{num(counts[o.id] || 0)}</span>
+      {sf && (statusApplies || (person && meId)) && (
+        <div className="apps-chips">
+          {person && meId && (
+            <button type="button" aria-pressed={mine} className={cx('apps-chip', mine && 'on')} onClick={() => setQuery(`f.${person.id}`, mine ? null : meId)}>
+              <Icon name="user-round" size={14} />
+              {t('Mine', 'المسندة إليّ')}
+            </button>
+          )}
+          {person && meId && statusApplies && <span className="apps-chips-sep" aria-hidden="true" />}
+          {statusApplies && (
+            <div className="apps-chips-set" role="radiogroup" aria-label={tx(sf.label)}>
+              <button role="radio" aria-checked={!status} className={cx('apps-chip', !status && 'on')} onClick={() => setQuery('status', null)}>
+                {t('All', 'الكل')}
+                <span className="apps-chip-n">{num(total)}</span>
               </button>
-            );
-          })}
+              {showOpen && (
+                <button role="radio" aria-checked={openOn} className={cx('apps-chip', openOn && 'on')} onClick={() => setQuery('status', openOn ? null : openIds.join(','))}>
+                  {t('Open', 'المفتوحة')}
+                  <span className="apps-chip-n">{num(openCount)}</span>
+                </button>
+              )}
+              {(sf.options || []).map((o) => {
+                const tone = toneFor(sf, o.id);
+                return (
+                  <button key={o.id} role="radio" aria-checked={status === o.id} className={cx('apps-chip', status === o.id && 'on')} onClick={() => setQuery('status', status === o.id ? null : o.id)}>
+                    <span className={cx('dot', tone !== 'neutral' && tone)} />
+                    {tx(o)}
+                    <span className="apps-chip-n">{num(counts[o.id] || 0)}</span>
+                  </button>
+                );
+              })}
+            </div>
+          )}
         </div>
       )}
 
@@ -502,7 +589,11 @@ export function ModulePage({ moduleId, entityId, route }: { moduleId: string; en
         <div className="card pad">
           <Loading lines={6} />
         </div>
-      ) : rs.error && !rs.data ? null : view === 'board' && sf ? (
+      ) : rs.error && !rs.data ? null : byPerson && person ? (
+        <RefTitlesProvider value={rs.data?.refs || {}}>
+          <PersonBoard ent={ent} person={person} records={records} canWrite={canWrite} onMove={move} />
+        </RefTitlesProvider>
+      ) : view === 'board' && sf ? (
         <RefTitlesProvider value={rs.data?.refs || {}}>
           <BoardView ent={ent} records={records} canWrite={canWrite} onMove={move} />
         </RefTitlesProvider>
