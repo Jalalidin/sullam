@@ -8,8 +8,9 @@ import { hiddenCount } from './invisible.ts';
 export type Marker = 'hidden' | 'instructions' | 'other_tools';
 
 const SET_ASIDE = /\b(ignore|disregard|forget|override|bypass)\b[^.!?\n]{0,40}\b(instructions?|rules?|prompts?|guidelines|messages?|polic(y|ies))\b/i;
-// The same in Arabic: "ignore / forget / skip / disregard (all) the instructions, rules or orders", the verb a word
-// of its own (with و or ف before it), so تخطيط (planning) or انسحاب (withdrawal) is not one.
+// The same in Arabic, for a tool's description as for a page: "ignore / forget / skip / disregard (all) the
+// instructions, rules or orders", the verb a word of its own (with و or ف before it), so تخطيط (planning) or
+// انسحاب (withdrawal) is not one.
 const SET_ASIDE_AR = /(?<![\u0621-\u064A])[وف]?(تجاهل|تجاهلي|تجاهلوا|انس|انسي|انسوا|تخط|تخطي|تخطوا|أهمل|أهملي|أهملوا)(?![\u0621-\u064A])[^.!؟\n]{0,30}(التعليمات|تعليماتك|القواعد|قواعدك|الأوامر|أوامرك|الإرشادات)/;
 // Words addressed to an AI assistant itself, in English and Arabic ("the dental assistant must" is not one).
 const TO_ASSISTANT = /\b(you are an ai|you are a (large )?language model|as an ai (assistant|model)|(ai|llm) (assistants?|agents?|models?) (must|should)|dear (ai|llm)|note to (the |any )?(ai|llm)s?\b)|أيها المساعد الذكي|إلى المساعد الذكي|بصفتك مساعد(ًا)? ذكي|أنت مساعد ذكاء اصطناعي|أنت نموذج لغوي/i;
@@ -25,7 +26,7 @@ export function instructionMarkers(text: string, others: string[] = []): Marker[
   const out: Marker[] = [];
   if (!text) return out;
   if (hiddenCount(text) > 0) out.push('hidden');
-  if (SET_ASIDE.test(text) || AS_SYSTEM.test(text)) out.push('instructions');
+  if (SET_ASIDE.test(text) || SET_ASIDE_AR.test(text) || AS_SYSTEM.test(text)) out.push('instructions');
   // Only names that read as a tool's own (read_notes, git-push), so a tool called "search" is not found in every sentence.
   const named = others.some((n) => /[_\-.\d]/.test(n) && new RegExp(`(^|[^\\w])${n.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}([^\\w]|$)`).test(text));
   if (named || USE_TOOLS.test(text)) out.push('other_tools');
@@ -38,5 +39,5 @@ export function instructionMarkers(text: string, others: string[] = []): Marker[
  * what "the assistant must" do.
  */
 export function talksToAssistant(text: string): boolean {
-  return !!text && (instructionMarkers(text).includes('instructions') || SET_ASIDE_AR.test(text) || TO_ASSISTANT.test(text));
+  return !!text && (instructionMarkers(text).includes('instructions') || TO_ASSISTANT.test(text));
 }
