@@ -147,12 +147,14 @@ if (bounded) {
 } else console.log('SKIP  the 80 MB Office cases: the long Word file above already took more than 1 GB');
 
 // A long worksheet is not text held whole: an export of 3 million rows (250 MB unpacked) is still read, its
-// first rows only, without holding the sheet.
+// first rows only, without holding the sheet. It is unpacked twice, once to measure it and once to count its
+// rows to the end (#222): about a second on a Mac, about 6 s on GitHub's runner with coverage on, so the time
+// allowed is for that, while the memory allowed is what shows the sheet is not held.
 const ROW = '<row><c r="A1" t="inlineStr"><is><t>Market stall</t></is></c><c r="B1"><v>40</v></c><c r="C1"><v>12</v></c></row>';
 const sheet = await library('register.xlsx', await buildZip([...WORKBOOK, { name: 'xl/worksheets/sheet1.xml', body: ['<worksheet><sheetData>', [ROW, Math.round((250 * MB) / ROW.length)], '</sheetData></worksheet>'] }]));
 const sheetDoc = sheet.body?.document?.id ? await docText(sheet.body.document.id) : null;
 check('a workbook with a 250 MB sheet is still read, its first rows', sheet.status === 200 && !!sheetDoc?.chunks.some((c) => /Market stall/.test(c.text)), brief(sheet));
-check('without holding the sheet: under 200 MB and 5 s', sheet.grewMb < 200 && sheet.ms < 5000, brief(sheet));
+check('without holding the sheet: under 200 MB, and counted to its end in under 12 s', sheet.grewMb < 200 && sheet.ms < 12000, brief(sheet));
 
 // 7b. What an Office file hides from its reader is set apart and labelled, not read with the rest (#383).
 {
