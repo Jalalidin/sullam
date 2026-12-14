@@ -2,7 +2,7 @@
 //   GET  /api/code   whether code can run here, the languages found, on or off, and "Always allow"
 //   POST /api/code   { on } (administrators), { always } (the person's own choice), { look: true } to look again
 import { Hono } from 'hono';
-import { requireUser, type AppEnv } from '../auth.ts';
+import { freshBody, requireUser, type AppEnv } from '../auth.ts';
 import { can } from '../policy.ts';
 import { setSetting } from '../db.ts';
 import { record } from '../ledger.ts';
@@ -34,7 +34,7 @@ codeRouter.get('/', async (c) => {
 
 codeRouter.post('/', async (c) => {
   const u = c.get('user');
-  const b = (await c.req.json().catch(() => ({}))) as any;
+  const b = (await freshBody(c)) as any;
   if (typeof b?.on === 'boolean' && b.on !== codeSwitchedOn()) {
     if (!can(u, 'admin')) return c.json({ error: 'Only an administrator can turn running code on or off.' }, 403);
     setSetting('code.on', b.on);

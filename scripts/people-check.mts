@@ -257,6 +257,20 @@ const count = (sql: string, ...p: any[]) => Number(get<any>(sql, ...p)?.n || 0);
     ['PATCH', '/api/proactive/settings', {}],
     ['PATCH', '/api/proactive/checks/no-such-check', {}],
     ['POST', '/api/modules/drafts/no-such-draft/install', {}],
+    // …and those that ask for the administrator role in the route itself
+    ['POST', '/api/workspace', { kind: 'team' }],
+    ['PUT', '/api/memory/brief', { scope: 'shared', text: 'A late shared brief.' }],
+    ['PUT', '/api/resident/reach/chat-apps', { value: 'off' }],
+    ['PUT', '/api/web', {}],
+    ['POST', '/api/code', {}],
+    ['PUT', '/api/browser/settings', {}],
+    ['PUT', '/api/browser/prepare-only', {}],
+    ['PUT', '/api/voice', {}],
+    ['POST', '/api/skills', { shared: true, name: 'A late shared skill' }],
+    ['POST', '/api/skills/import', '--b\r\nContent-Disposition: form-data; name="shared"\r\n\r\n1\r\n--b\r\nContent-Disposition: form-data; name="file"; filename="SKILL.md"\r\nContent-Type: text/markdown\r\n\r\n# A late skill\r\n--b--\r\n', 'multipart/form-data; boundary=b'],
+    ['PUT', '/api/routines/no-such-workflow', {}],
+    ['POST', '/api/routines/no-such-workflow/status', { status: 'live' }],
+    ['PUT', '/api/mac/access', { kind: 'calendar', on: true }],
   ];
   const notRefused: any[] = [];
   for (const [method, path, body, type] of adminOnly) {

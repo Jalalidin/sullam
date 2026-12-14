@@ -1,7 +1,7 @@
 // REST for skills: /api/skills. Everyone lists what they may use and keeps personal skills;
 // admins add organisation skills and can switch any shared one off. Every change is in the ledger.
 import { Hono, type Context } from 'hono';
-import { requireUser, type AppEnv } from '../auth.ts';
+import { freshBody, mustStillAct, requireUser, type AppEnv } from '../auth.ts';
 import { record as ledger } from '../ledger.ts';
 import { getDesk } from '../desks/store.ts';
 import { can, type User } from '../policy.ts';
@@ -12,7 +12,8 @@ import { accept, decline, listProposals } from './learn.ts';
 export const skillsRouter = new Hono<AppEnv>();
 skillsRouter.use('*', requireUser);
 
-const body = async (c: Context<AppEnv>) => (await c.req.json().catch(() => ({}))) as any;
+/** The body, and then the person acting asked about again (freshBody): a change acts on who they are when it arrives. */
+const body = async (c: Context<AppEnv>) => (await freshBody(c)) as any;
 const bi = (v: any, max: number): Bi | undefined => {
   if (v == null) return undefined;
   const en = String(typeof v === 'string' ? v : v.en || '').trim().slice(0, max);
@@ -68,6 +69,7 @@ skillsRouter.get('/:id/export', async (c) => {
 skillsRouter.post('/import', async (c) => {
   const u = c.get('user');
   const form = await c.req.parseBody().catch(() => null);
+  mustStillAct(c); // a file can take long to arrive: the person is asked about again
   const file = form?.file;
   if (!file || typeof file === 'string') return c.json({ error: 'Choose a .zip of skill folders or a SKILL.md file.' }, 400);
   const shared = form?.shared === '1' || form?.shared === 'true';
