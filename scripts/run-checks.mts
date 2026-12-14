@@ -161,6 +161,7 @@ const STEPS: Step[] = [
   check('kb-answer-check'),
   check('import-check'),
   check('list-mine-check'),
+  check('list-sort-check'),
   check('reference-check'),
   check('proactive-runs-check'),
   check('letters-check'),

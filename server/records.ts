@@ -44,6 +44,7 @@ export interface EntityMeta {
   statusField?: string;
   classification?: DataClass;
   acl?: string[];
+  fields?: Record<string, { type: string; options?: string[] }>; // what a list can be sorted by, and a choice's order
 }
 
 // Modules register entity metadata here so the store can derive titles and defaults.
@@ -104,7 +105,31 @@ export interface RecordQuery {
   q?: string | null; // text match on title and data
   limit?: number;
   offset?: number;
-  order?: 'updated' | 'created' | 'title';
+  order?: string; // 'updated' (default), 'created', 'title', or a field and a direction: 'fee_aed:desc'
+}
+
+/**
+ * A list's order. A field and a direction ("submitted_at:asc") sort by its value (#756): numbers as numbers, days
+ * as days, text without regard to case, a choice in the order of its options. Empty values come last either way,
+ * and the id breaks ties so a record is on exactly one page.
+ */
+function orderBy(query: RecordQuery): { sql: string; params: any[] } {
+  const o = String(query.order || 'updated');
+  if (o === 'title') return { sql: 'title ASC, id ASC', params: [] };
+  if (o === 'created') return { sql: 'created_at DESC, id DESC', params: [] };
+  const m = /^([a-z0-9_]+):(asc|desc)$/.exec(o);
+  const f = m ? getEntityMeta(query.module, query.entity).fields?.[m[1]] : undefined;
+  if (!m || !f) return { sql: 'updated_at DESC, id DESC', params: [] };
+  const dir = m[2] === 'desc' ? 'DESC' : 'ASC';
+  const path = `$.${m[1]}`;
+  const empty = "(json_extract(data_json, ?) IS NULL OR json_extract(data_json, ?) = '') ASC";
+  if (f.options?.length)
+    return {
+      sql: `${empty}, CASE json_extract(data_json, ?) ${f.options.map(() => 'WHEN ? THEN ?').join(' ')} ELSE ? END ${dir}, id ASC`,
+      params: [path, path, path, ...f.options.flatMap((id, i) => [id, i]), f.options.length],
+    };
+  const value = f.type === 'number' || f.type === 'money' ? 'CAST(json_extract(data_json, ?) AS REAL)' : 'json_extract(data_json, ?) COLLATE NOCASE';
+  return { sql: `${empty}, ${value} ${dir}, id ASC`, params: [path, path, path] };
 }
 
 /**
@@ -146,9 +171,9 @@ export function listRecords(user: User | null, query: RecordQuery): RecordRow[] 
     where.push(`json_extract(data_json, ?) = ?`);
     params.push(`$.${k}`, typeof v === 'boolean' ? (v ? 1 : 0) : v);
   }
-  // The id breaks ties, so a record is on exactly one page however many share a title or a time.
-  const order = query.order === 'title' ? 'title ASC, id ASC' : query.order === 'created' ? 'created_at DESC, id DESC' : 'updated_at DESC, id DESC';
-  const rows = all(`SELECT * FROM records WHERE ${where.join(' AND ')} ORDER BY ${order} LIMIT ? OFFSET ?`, ...params, query.limit ?? 500, query.offset ?? 0).map(toRecord);
+  // The id breaks ties, so a record is on exactly one page however many share a title, a time or a value.
+  const order = orderBy(query);
+  const rows = all(`SELECT * FROM records WHERE ${where.join(' AND ')} ORDER BY ${order.sql} LIMIT ? OFFSET ?`, ...params, ...order.params, query.limit ?? 500, query.offset ?? 0).map(toRecord);
   return user ? rows.filter((r) => canSee(user, r.classification, r.acl)) : rows;
 }
 

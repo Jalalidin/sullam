@@ -136,6 +136,12 @@ a.apps-file:hover { color: var(--accent); text-decoration: none; }
 .apps-table .apps-rec-link { font-family: var(--mono); font-size: var(--fs-small); font-weight: 500; }
 .apps-col-upd { width: 1%; text-align: end; }
 .apps-mlist { display: none; list-style: none; margin: 0; padding: 0; flex-direction: column; gap: 8px; }
+.apps-th-sort { display: inline-flex; align-items: center; gap: 4px; padding: 0; border: 0; background: none; color: inherit; font: inherit; cursor: pointer; text-align: start; }
+.apps-th-sort svg { color: var(--ink-3); flex: none; opacity: .55; }
+.apps-th-sort:hover svg, .apps-th-sort.on svg { opacity: 1; }
+.apps-th-sort.on { color: var(--ink); }
+.apps-sort-m { display: none; align-items: center; gap: 8px; margin-bottom: 8px; }
+.apps-sort-m .select { flex: 1; }
 .apps-mcard { display: flex; flex-direction: column; gap: 4px; padding: 12px 14px; border-radius: var(--r); background: var(--surface); border: 1px solid var(--line); color: var(--ink); box-shadow: var(--shadow-1); }
 .apps-mcard:hover { text-decoration: none; border-color: var(--line-2); }
 
@@ -287,6 +293,7 @@ a.apps-file:hover { color: var(--accent); text-decoration: none; }
   .apps-name-edit { grid-template-columns: 1fr; }
   .apps-table { display: none; }
   .apps-mlist { display: flex; }
+  .apps-sort-m { display: flex; }
   .apps-filter { flex: 1 1 140px; max-width: none; }
   .apps-search { max-width: none; }
   .apps-form-grid { grid-template-columns: minmax(0, 1fr); }
