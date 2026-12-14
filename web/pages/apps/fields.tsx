@@ -271,7 +271,7 @@ export function RecordForm({ module, entity, record, onSaved }: { module: string
   const { t, tx } = useI18n();
   const { me } = useSession();
   const [data, setData] = useState<Record<string, any>>(() => ({ ...(record?.data || defaults(entity)) }));
-  const [errors, setErrors] = useState<Record<string, string>>({});
+  const [errors, setErrors] = useState<Record<string, ReactNode>>({});
   const [summary, setSummary] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
   // Calculated fields and reference numbers are Sullam's to fill: hidden when adding, read-only when editing.
@@ -291,8 +291,19 @@ export function RecordForm({ module, entity, record, onSaved }: { module: string
     } catch (e) {
       const d = e instanceof ApiError ? e.data : null;
       if (d?.errors?.length) {
-        const map: Record<string, string> = {};
-        for (const x of d.errors) map[x.field] = t(x.en, x.ar);
+        const map: Record<string, ReactNode> = {};
+        // A value another record already holds links to that record, so the person can open it (issue 732).
+        for (const x of d.errors)
+          map[x.field] = x.record ? (
+            <>
+              {t(x.en, x.ar)}{' '}
+              <Link to={`/record/${x.record.id}`} onClick={() => closeSheet()}>
+                {t(`Open ${x.record.title}`, `افتح ${x.record.title}`)}
+              </Link>
+            </>
+          ) : (
+            t(x.en, x.ar)
+          );
         setErrors(map);
         setSummary(t('Some fields need attention.', 'بعض الحقول تحتاج إلى مراجعة.'));
       } else setSummary(errorText(e));
