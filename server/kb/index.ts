@@ -12,7 +12,7 @@ import { canManageGaps, openGapCount, seedGaps } from './gaps.ts';
 import { docIdFor, familyOf, ingest, mediaOffReason } from './ingest.ts';
 import { SpeechError } from './transcribe.ts';
 import { router } from './routes.ts';
-import { resetSearch, search, warmUp } from './search.ts';
+import { relevant, resetSearch, search, warmUp } from './search.ts';
 import { collectionAr, docs, ensureCollection, invalidate, statusOf, userMaySee, versionLabel, type DocRow } from './store.ts';
 import { today } from './text.ts';
 import { registerKnowledgeTools } from './tools.ts';
@@ -85,8 +85,10 @@ function documentsProvider(user: User, q: string, limit: number): Promise<Search
     for (const d of recent) hits.push(docHit(user, d));
     return hits;
   }
+  // Only passages that answer the words, by the Library's own test (issue 727): a made-up word finds the nearest
+  // passages, and listing them as matches hid that nothing matched.
   return search(user, q, { k: limit * 2, perDoc: 1, mode: 'hybrid' }).then((r) =>
-    r.hits.slice(0, limit).map((h) => ({
+    r.hits.filter(relevant).slice(0, limit).map((h) => ({
       ...docHit(user, h.doc),
       id: h.chunk.id,
       subtitle: [collectionFor(user, h.doc), versionLabel(h.doc.version), h.chunk.label].filter(Boolean).join(' · '),
@@ -102,7 +104,7 @@ export const feature: Feature = {
   register(api) {
     api.route('/library', router);
     registerKnowledgeTools();
-    registerSearchProvider('documents', documentsProvider);
+    registerSearchProvider('documents', documentsProvider, ['document', 'action']);
   },
 
   async seed(pack) {

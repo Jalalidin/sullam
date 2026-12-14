@@ -52,7 +52,7 @@ server/
   events.ts        publish(topic, type, data) / subscribe. Topics: global, user:<id>, job:<id>, thread:<id>, records
   notify.ts        notify(targets, {kind, title, body, href, attention}) → bell + live event
   records.ts       generic module records: createRecord/updateRecord/listRecords/getRecordFor/recordHistory, setEntityMeta
-  search.ts        registerSearchProvider(id, (user, q, limit) => SearchHit[]) for the ⌘K palette
+  search.ts        registerSearchProvider(id, (user, q, limit) => SearchHit[], kinds?) for the ⌘K palette; searchKinds → {hits, more}
   lifecycle.ts     seedAll(), resetAll() (Admin → Reset demo)
   feature.ts       Feature {id, register(api), seed(pack), start(), reset(), mountRoot(app)}
   seed/pack.ts     loadPack(dir) → { meta, modules[], records{}, library{files}, desks[], tests{}, history{}, signals{}, routines[] }

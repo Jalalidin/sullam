@@ -94,6 +94,7 @@ const STEPS: Step[] = [
   check('org-never-check'),
   check('class-ceiling-check'),
   check('memory-check'),
+  check('palette-search-check'),
   check('memory-privacy-check'),
   check('chats-check'),
   check('stream-check'),
