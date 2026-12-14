@@ -77,6 +77,18 @@ Code: `reading.ts` (settings and what is installed), `ocr.ts`, `transcribe.ts`, 
   only pays for its scanned pages. Photos of
   documents and screenshots go through the same engine. Pages below 60% confidence are flagged. At most `maxPages` pages per document
   (default 30) are recognised; the rest are listed as not read.
+- **Figures in scans** (`figures.ts`). Tesseract's Arabic model reads Arabic words well and
+  Arabic-Indic digits badly, at a page confidence that looks fine. A figure is marked
+  `[unsure: …]` in the text when its word scored under 80, when it mixes Latin and Arabic-Indic
+  digits, or when it is a short Latin word scored under 70 in an Arabic line. They are listed in
+  `meta.ocr.unsure` (with the page and the line, at most 40) and `meta.ocr.unsureCount`, shown on
+  the document page, and the model is told to say a figure is unsure when it uses one.
+- **Arabic text layers** (`pdftext.ts`). A PDF page with Arabic on it is repaired as it is read:
+  words whose lam-alef glyph came back with its letters swapped are put back from the page's
+  drawing operations; Arabic presentation forms become letters; and a page that is mostly Arabic
+  has its lines rebuilt from the position of each piece of text, right to left, with spaces where
+  the PDF only moves the pen. Pages without Arabic are read exactly as pdf.js joins them.
+  `npm run test:reading` reads the Arabic fixtures in `scripts/fixtures` and prints the error rates.
 - **Recordings.** MP3, WAV, M4A, AAC, OGG, Opus, FLAC, WMA, AMR, MP4, MOV, WebM, MKV, AVI, WMV and
   3GP. ffmpeg turns them into 16 kHz mono audio, read ten minutes at a time so memory stays flat
   however long the recording is; one recording is transcribed at a time. The timed passages are

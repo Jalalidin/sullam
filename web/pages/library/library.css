@@ -180,6 +180,9 @@
 .lib-banner.machine { align-items: center; border-color: var(--info-line); background: linear-gradient(100deg, color-mix(in oklab, var(--info-soft) 60%, var(--surface)), var(--surface) 65%); }
 .lib-banner.machine > svg { color: var(--info); align-self: flex-start; margin-top: 3px; }
 .lib-banner.machine .tiny { color: var(--ink-3); }
+.lib-unsure { margin-top: 8px; padding: 8px 10px; border-radius: var(--r-s); background: color-mix(in oklab, var(--attention-soft) 55%, var(--surface)); border: 1px solid var(--attention-line); }
+.lib-unsure ul { margin: 6px 0 0; padding-inline-start: 18px; display: grid; gap: 2px; }
+.lib-unsure mark { padding: 0 3px; border-radius: var(--r-xs); background: var(--attention-soft); color: var(--attention-ink); font-family: var(--mono); font-weight: 600; }
 .lib-ocrmark { display: inline-flex; align-items: center; gap: 4px; margin-inline-start: 8px; padding: 1px 7px; border-radius: var(--r-pill); background: var(--info-soft); color: var(--info); font-style: normal; letter-spacing: 0.02em; text-transform: none; }
 
 /* Three columns (outline | text | aside) when there is room, two below that, one on phones. */

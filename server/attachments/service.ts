@@ -695,6 +695,8 @@ export function ocrFacts(m: Record<string, any>): string {
   if (failed.length) bits.push(`${pages(failed)} could not be read`);
   const low: number[] = Array.isArray(o.lowConfidence) ? o.lowConfidence : [];
   if (low.length) bits.push(`${pages(low)} ${was(low)} hard to read`);
+  const unsure = Number(o.unsureCount) || 0;
+  if (unsure) bits.push(`${unsure === 1 ? '1 figure' : `${unsure} figures`} in it may be misread and ${unsure === 1 ? 'is' : 'are'} marked [unsure: …]: say so when you use one`);
   return bits.join('; ');
 }
 

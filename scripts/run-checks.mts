@@ -182,6 +182,8 @@ const STEPS: Step[] = [
   // An update on a database a release wrote, not only a fresh install (#554).
   check('upgrade-check'),
   check('ocr-check'),
+  // Arabic PDFs and scans read against fixtures, with error rates per way of reading (#215, #216, #225).
+  check('arabic-reading-check'),
   check('secret-key-check'),
   check('sealed-headers-check'),
   check('crash-check'),
