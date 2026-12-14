@@ -7,6 +7,7 @@ import { classRank, DATA_CLASSES, type DataClass } from '../config.ts';
 import { highestClass } from './clearance.ts';
 import type { Citation } from './tools.ts';
 import { stripToolMarkup } from '../providers/clean.ts';
+import { plainTitle } from '../invisible.ts';
 import type { Draft, DraftEdits } from '../drafts.ts';
 import { settleNotices } from '../notify.ts';
 import { publish } from '../events.ts';
@@ -407,7 +408,8 @@ export interface QuestionRow {
 
 // ---- threads -----------------------------------------------------------------------------
 export function createThread(userId: string, title: string, deskId?: string | null, extra: { kind?: ThreadKind; parentId?: string | null; branchSeq?: number | null; projectId?: string | null; titleAuto?: boolean; versionOf?: string | null; mode?: ThreadMode } = {}): ThreadRow {
-  const t = { id: uid('th_'), user_id: userId, title, desk_id: deskId ?? null, created_at: now(), updated_at: now() };
+  // A title holds no character nobody sees, whoever wrote it: a person, a model or an imported chat.
+  const t = { id: uid('th_'), user_id: userId, title: plainTitle(title), desk_id: deskId ?? null, created_at: now(), updated_at: now() };
   // A branch or side chat stays in the project of the conversation it came from.
   const parent = extra.parentId ? getThread(extra.parentId) : undefined;
   const projectId = extra.projectId !== undefined ? extra.projectId : (parent?.project_id ?? null);
@@ -500,11 +502,15 @@ export function setThreadMode(id: string, mode: ThreadMode) {
 export function touchThread(id: string, patch: Partial<Pick<ThreadRow, 'title' | 'pinned' | 'archived' | 'kind'>> = {}) {
   const t = getThread(id);
   if (!t) return;
+  // A new title is kept without characters nobody sees; one that is nothing else leaves the old title.
+  if (patch.title !== undefined) patch = { ...patch, title: plainTitle(patch.title) || t.title };
   run('UPDATE threads SET title = ?, title_auto = ?, pinned = ?, archived = ?, kind = ?, updated_at = ? WHERE id = ?', patch.title ?? t.title, patch.title ? 0 : (t.title_auto ?? 0), patch.pinned ?? t.pinned, patch.archived ?? t.archived, patch.kind ?? t.kind, now(), id);
   rowChanged(id);
 }
 /** A title Sullam wrote from the first exchange. The conversation keeps its place in the list. */
 export function setWrittenTitle(id: string, title: string) {
+  title = plainTitle(title);
+  if (!title) return false;
   const changed = Number(run('UPDATE threads SET title = ?, title_auto = 0 WHERE id = ? AND title_auto = 1', title, id).changes) > 0;
   if (changed) rowChanged(id);
   return changed;

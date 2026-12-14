@@ -115,6 +115,29 @@ export function fromLink(raw: string, max = LINK_TEXT_MAX): { text: string; remo
   return { text: chars.slice(0, max).join(''), removed, cut: chars.length > max };
 }
 
+/**
+ * A label Sullam keeps (a chat's or a document's title): the hidden characters taken out, the marks Arabic
+ * needs kept, spaces trimmed. Where it came from does not matter: a person, a model or a file.
+ */
+export const plainTitle = (text: unknown) => (typeof text === 'string' ? stripHidden(text).text.trim() : '');
+
+/**
+ * The name of a file someone uploads, as Sullam keeps and shows it: every hidden character, direction mark
+ * and stray joiner taken out, so the name reads in the order it is stored and its type is what it ends in.
+ */
+export function plainName(name: string): string {
+  if (typeof name !== 'string' || !name) return name ?? '';
+  const chars = [...name];
+  return chars
+    .filter((ch, i) => {
+      HIDDEN.lastIndex = 0;
+      if (HIDDEN.test(ch) || DIRECTION_MARKS.test(ch)) return false;
+      return !(JOINERS.test(ch) && !(JOINING.test(chars[i - 1] || '') && JOINING.test(chars[i + 1] || '')));
+    })
+    .join('')
+    .trim();
+}
+
 /** A name with nothing hidden in it: every hidden character, direction mark and stray joiner written out as a visible mark. */
 export function showName(name: string): string {
   if (typeof name !== 'string' || !name) return name ?? '';
