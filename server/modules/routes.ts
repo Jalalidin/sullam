@@ -11,7 +11,8 @@ import { can, canSee, type User } from '../policy.ts';
 import { record as ledger } from '../ledger.ts';
 import { sendFile } from '../files.ts';
 import { MIME } from '../kb/ingest.ts';
-import { getRecordFor, listRecords, recordHistory, countRecords, countByStatus, VersionConflict, type RecordRow } from '../records.ts';
+import { getRecordFor, listRecords, recordHistory, countRecords, countByStatus, VersionConflict, madeWithKey, keepKey, type RecordRow } from '../records.ts';
+import { createHash } from 'node:crypto';
 import { formatValue, getEntity, getField, normalizeManifest, pick, toneOf, type EntityDef, type Manifest } from './manifest.ts';
 import {
   conflictAnswer,
@@ -260,8 +261,32 @@ modulesRouter.get('/:m/:e/dashboard/:view', (c) => {
 modulesRouter.post('/:m/:e/records', async (c) => {
   const user = c.get('user');
   const body = await c.req.json().catch(() => ({}));
+  const data = body.data && typeof body.data === 'object' ? body.data : body;
+  // An Idempotency-Key (issue 732): the same request sent again, by a retry or a second tap, answers with the record
+  // the first one made. Looked up and kept with no wait between them and the create, so two at once cannot both make one.
+  const key = c.req.header('idempotency-key');
+  if (key !== undefined && !/^[\x21-\x7e]{1,255}$/.test(key))
+    return c.json({ error: 'An Idempotency-Key is 1 to 255 letters, digits or signs, with no spaces.', error_ar: 'مفتاح منع التكرار من 1 إلى 255 حرفًا أو رقمًا أو رمزًا، بلا مسافات.' }, 400);
+  const request = key ? createHash('sha256').update(JSON.stringify([c.req.param('m'), c.req.param('e'), data])).digest('hex') : '';
+  const before = key ? madeWithKey(user.id, key) : undefined;
+  if (before) {
+    const made = getRecordFor(user, before.record_id);
+    if (before.request !== request)
+      return c.json(
+        {
+          error: made ? `This Idempotency-Key was already used for a different request, which made ${made.title}.` : 'This Idempotency-Key was already used for a different request.',
+          error_ar: made ? `استُخدم مفتاح منع التكرار هذا لطلب آخر، أنشأ ${made.title}.` : 'استُخدم مفتاح منع التكرار هذا لطلب آخر.',
+          ...(made ? { record: { id: made.id, title: made.title } } : {}),
+        },
+        422,
+      );
+    if (!made) return c.json({ error: 'The record this request made is no longer there.', error_ar: 'السجل الذي أنشأه هذا الطلب لم يعد موجودًا.' }, 404);
+    c.header('Idempotent-Replayed', 'true');
+    return c.json({ record: slimRecord(made) });
+  }
   try {
-    const r = createRecordAs(userActor(user), c.req.param('m'), c.req.param('e'), body.data && typeof body.data === 'object' ? body.data : body);
+    const r = createRecordAs(userActor(user), c.req.param('m'), c.req.param('e'), data);
+    if (key) keepKey(user.id, key, request, r.id);
     return c.json({ record: slimRecord(r) });
   } catch (e) {
     return fail(c, e);

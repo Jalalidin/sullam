@@ -66,12 +66,12 @@ export function renewPhoneSession(): Promise<boolean> {
 const RENEWS_ITSELF = /^\/api\/phone\/(session|pair)$/;
 
 /** api('desks') → GET /api/desks. Pass body to POST (or set method). FormData is sent as-is. */
-export async function api<T = any>(path: string, opts: { method?: string; body?: any; signal?: AbortSignal } = {}): Promise<T> {
+export async function api<T = any>(path: string, opts: { method?: string; body?: any; signal?: AbortSignal; headers?: Record<string, string> } = {}): Promise<T> {
   const isForm = typeof FormData !== 'undefined' && opts.body instanceof FormData;
   const send = () =>
     fetch(full(path), {
       method: opts.method || (opts.body !== undefined ? 'POST' : 'GET'),
-      headers: opts.body !== undefined && !isForm ? { 'content-type': 'application/json' } : undefined,
+      headers: { ...(opts.body !== undefined && !isForm ? { 'content-type': 'application/json' } : {}), ...opts.headers },
       body: isForm ? opts.body : opts.body !== undefined ? JSON.stringify(opts.body) : undefined,
       credentials: 'same-origin',
       signal: opts.signal,
