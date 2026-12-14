@@ -79,12 +79,16 @@ export function chatsReadOutside(chats: unknown): string | null {
 export const importLabel = (from: string) => `Chats imported from ${S.importedFrom(from)}`;
 
 /**
- * A mark of how much outside text this work has taken in so far: it changes with every reading, of a new
- * source or of one read before. "Similar actions" approved at one mark stops covering a step once the mark
- * has moved (server/agent/toolrun.ts), so what a page says after the approval cannot ride on it.
+ * A mark of how much outside text this work and its conversation have taken in so far: it changes with every
+ * reading, of a new source or of one read before, also by other work in the conversation (a report that
+ * lands in it). "Similar actions" approved at one mark stops covering a step once the mark has moved
+ * (server/agent/toolrun.ts), so what a page says after the approval cannot ride on it. The conversation counts
+ * as it does for "Always allow" (outsideSources).
  */
-export function outsideStamp(jobId: string) {
-  const r = get<{ n: number; last: string | null }>('SELECT COUNT(*) AS n, MAX(at) AS last FROM outside_marks WHERE job_id = ?', jobId);
+export function outsideStamp(jobId: string, threadId?: string | null) {
+  const ids = threadId ? threadLine(threadId) : [];
+  const inThread = ids.length ? ` OR thread_id IN (${ids.map(() => '?').join(',')})` : '';
+  const r = get<{ n: number; last: string | null }>(`SELECT COUNT(*) AS n, MAX(at) AS last FROM outside_marks WHERE job_id = ?${inThread}`, jobId, ...ids);
   return `${r?.n || 0}:${r?.last || ''}`;
 }
 
