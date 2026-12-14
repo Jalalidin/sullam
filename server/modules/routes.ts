@@ -11,7 +11,7 @@ import { can, canSee, type User } from '../policy.ts';
 import { record as ledger } from '../ledger.ts';
 import { sendFile } from '../files.ts';
 import { MIME } from '../kb/ingest.ts';
-import { getRecordFor, listRecords, recordHistory, countRecords, VersionConflict, type RecordRow } from '../records.ts';
+import { getRecordFor, listRecords, recordHistory, countRecords, countByStatus, VersionConflict, type RecordRow } from '../records.ts';
 import { formatValue, getEntity, getField, normalizeManifest, pick, toneOf, type EntityDef, type Manifest } from './manifest.ts';
 import {
   conflictAnswer,
@@ -61,11 +61,6 @@ function fail(c: Context, e: unknown, status = 400) {
 const userActor = (user: User): Actor => ({ kind: 'user', user });
 const bothNames = (by: string | null | undefined) => ({ en: actorName(by, 'en'), ar: actorName(by, 'ar') });
 
-function statusCounts(moduleId: string, entityId: string) {
-  const rows = all<any>('SELECT status, COUNT(*) AS n FROM records WHERE module = ? AND entity = ? GROUP BY status', moduleId, entityId);
-  return Object.fromEntries(rows.map((r) => [r.status ?? '', r.n]));
-}
-
 function summary(row: ModuleRow, user: User) {
   const m = row.manifest;
   const entities = m.entities.map((e) => {
@@ -78,7 +73,8 @@ function summary(row: ModuleRow, user: User) {
       classification: e.classification,
       visible,
       statusField: e.statusField || null,
-      count: visible ? countRecords(m.id, e.id) : null,
+      // Only the records this reader may see (issue 23): a count of hidden ones would say they exist.
+      count: visible ? countRecords(m.id, e.id, undefined, user) : null,
     };
   });
   return {
@@ -201,7 +197,7 @@ modulesRouter.get('/:id', (c) => {
     entities: m.entities.map((e) => ({
       id: e.id,
       canWrite: row.installed && canWrite(user, e.classification, e.acl),
-      statusCounts: row.installed && canSee(user, e.classification, e.acl) ? statusCounts(m.id, e.id) : {},
+      statusCounts: row.installed && canSee(user, e.classification, e.acl) ? countByStatus(m.id, e.id, user) : {},
     })),
   });
 });
