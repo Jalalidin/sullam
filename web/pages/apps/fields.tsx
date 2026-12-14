@@ -267,13 +267,46 @@ export function FieldInput({ f, value, onChange, module, id }: { f: FieldDef; va
 const WIDE = new Set(['longtext', 'multiselect', 'file']);
 
 /** New or edit form generated from the entity's fields. Lives inside a side sheet. */
-export function RecordForm({ module, entity, record, onSaved }: { module: string; entity: EntityDef; record?: { id: string; data: Record<string, any> }; onSaved: (rec: { id: string; title: string }) => void }) {
+/** A field someone else changed after this form was opened (#536): their value, who and when. */
+type Conflict = { value: any; by: { en: string; ar: string }; at: string };
+
+export function RecordForm({
+  module,
+  entity,
+  record,
+  onSaved,
+}: {
+  module: string;
+  entity: EntityDef;
+  record?: { id: string; data: Record<string, any>; version?: number };
+  onSaved: (rec: { id: string; title: string }) => void;
+}) {
   const { t, tx } = useI18n();
   const { me } = useSession();
   const [data, setData] = useState<Record<string, any>>(() => ({ ...(record?.data || defaults(entity)) }));
   const [errors, setErrors] = useState<Record<string, ReactNode>>({});
   const [summary, setSummary] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
+  // The version this form's save is based on. A field someone changed since comes back as a conflict, and once
+  // the person has chosen for each one, the save is based on the version they have now seen.
+  const [base, setBase] = useState(record?.version);
+  const [latest, setLatest] = useState<number | undefined>();
+  const [conflicts, setConflicts] = useState<Record<string, Conflict>>({});
+  const resolve = (k: string, theirs: boolean) => {
+    if (theirs) setData((d) => ({ ...d, [k]: conflicts[k].value }));
+    const next = { ...conflicts };
+    delete next[k];
+    setConflicts(next);
+    setErrors((x) => {
+      const y = { ...x };
+      delete y[k];
+      return y;
+    });
+    if (!Object.keys(next).length) {
+      if (latest != null) setBase(latest);
+      setSummary(null);
+    }
+  };
   // Calculated fields and reference numbers are Sullam's to fill: hidden when adding, read-only when editing.
   const fields = entity.fields.filter((f) => !isAutomatic(f) || (record && !empty(record.data[f.id])));
   const changed = useMemo(() => (record ? Object.keys(data).filter((k) => JSON.stringify(data[k] ?? null) !== JSON.stringify(record.data[k] ?? null)) : Object.keys(data)), [data, record]);
@@ -285,12 +318,18 @@ export function RecordForm({ module, entity, record, onSaved }: { module: string
     try {
       const payload = Object.fromEntries(changed.map((k) => [k, data[k] === '' ? null : data[k]]));
       const r = record
-        ? await api<{ record: { id: string; title: string } }>(`records/${record.id}`, { method: 'PATCH', body: { patch: payload } })
+        ? await api<{ record: { id: string; title: string } }>(`records/${record.id}`, { method: 'PATCH', body: { patch: payload, ...(base != null ? { version: base } : {}) } })
         : await api<{ record: { id: string; title: string } }>(`modules/${module}/${entity.id}/records`, { body: { data: payload } });
       onSaved(r.record);
     } catch (e) {
       const d = e instanceof ApiError ? e.data : null;
-      if (d?.errors?.length) {
+      const stale = (d?.errors || []).filter((x: any) => x.conflict);
+      if (stale.length) {
+        setConflicts(Object.fromEntries(stale.map((x: any) => [x.field, { value: x.value, by: x.by, at: x.at }])));
+        setLatest(d.version);
+        setErrors(Object.fromEntries(stale.map((x: any) => [x.field, t(x.en, x.ar)])));
+        setSummary(t('Someone changed this record while you were editing. Choose what to keep, then save.', 'غيّر أحدهم هذا السجل أثناء تعديلك. اختر ما تحتفظ به ثم احفظ.'));
+      } else if (d?.errors?.length) {
         const map: Record<string, ReactNode> = {};
         // A value another record already holds links to that record, so the person can open it (issue 732).
         for (const x of d.errors)
@@ -359,6 +398,21 @@ export function RecordForm({ module, entity, record, onSaved }: { module: string
               </label>
               <FieldInput f={f} value={data[f.id]} onChange={(v) => setData((d) => ({ ...d, [f.id]: v }))} module={module} id={id} />
               {errors[f.id] ? <span className="apps-err">{errors[f.id]}</span> : f.help ? <span className="hint">{tx(f.help)}</span> : null}
+              {conflicts[f.id] && (
+                <div className="apps-conflict">
+                  <span className="small">
+                    {t('Theirs:', 'قيمتهم:')} <FieldValue f={f} v={conflicts[f.id].value} />
+                  </span>
+                  <span className="row gap-4">
+                    <button type="button" className="btn sm" onClick={() => resolve(f.id, false)}>
+                      {t('Keep mine', 'أبقِ قيمتي')}
+                    </button>
+                    <button type="button" className="btn sm" onClick={() => resolve(f.id, true)}>
+                      {t('Take theirs', 'خذ قيمتهم')}
+                    </button>
+                  </span>
+                </div>
+              )}
             </div>
           );
         })}
@@ -374,7 +428,7 @@ export function RecordForm({ module, entity, record, onSaved }: { module: string
         <button type="button" className="btn" onClick={closeSheet}>
           {t('Cancel', 'إلغاء')}
         </button>
-        <button type="submit" className="btn primary" disabled={busy || (!!record && !changed.length)}>
+        <button type="submit" className="btn primary" disabled={busy || (!!record && !changed.length) || !!Object.keys(conflicts).length}>
           {busy ? <Spinner /> : <Icon name={record ? 'check' : 'plus'} />}
           {record ? t('Save changes', 'حفظ التغييرات') : t(`Add ${entity.label.en.toLowerCase()}`, `إضافة ${entity.label.ar || entity.label.en}`)}
         </button>

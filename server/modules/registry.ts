@@ -5,7 +5,7 @@ import { nameProblem } from '../invisible.ts';
 import { record as ledger } from '../ledger.ts';
 import { publish } from '../events.ts';
 import { canSee, principals, type User } from '../policy.ts';
-import { createRecord, updateRecord, getRecord, getRecordFor, setEntityMeta, countRecords, type RecordRow } from '../records.ts';
+import { createRecord, updateRecord, getRecord, getRecordFor, setEntityMeta, countRecords, VersionConflict, type RecordRow } from '../records.ts';
 import { normalizeManifest, getEntity, getField, formatValue, optionOf, pick, isAutomatic, type Bi, type Manifest, type EntityDef, type FieldDef } from './manifest.ts';
 import { enableDerivedFields } from './derive.ts';
 import { matches } from './dashboard-def.ts';
@@ -473,7 +473,12 @@ export function createRecordAs(a: Actor, module: string, entity: string, input: 
   return rec;
 }
 
-export function updateRecordAs(a: Actor, id: string, input: Record<string, any>, opts: { note?: string } = {}) {
+/**
+ * Changes fields on a record. `version` is the version the person or tool read: a field changed by someone else
+ * since then is not overwritten, and the save is refused with a VersionConflict (409, see conflictAnswer). Without
+ * it, as scripts and imports write, the save goes ahead.
+ */
+export function updateRecordAs(a: Actor, id: string, input: Record<string, any>, opts: { note?: string; version?: number } = {}) {
   const cur = getRecord(id);
   if (!cur) throw new Error('Record not found.');
   const e = entityFor(cur.module, cur.entity);
@@ -483,7 +488,7 @@ export function updateRecordAs(a: Actor, id: string, input: Record<string, any>,
   if (cur.data._merged_into && (a.kind === 'user' || a.kind === 'agent')) throw new Error(`${cur.title} was merged into another record; change that record instead.`);
   if (!errors.length) errors.push(...editorErrors(a, e, data, cur.data), ...flowErrors(a, e, data, e.statusField ? (cur.data[e.statusField] ?? '') : '', cur.data), ...duplicateErrors(cur.module, e, data, id, a.user));
   if (errors.length) throw new ValidationError(errors);
-  const { record, diff } = updateRecord(id, data, writeMeta(a, opts.note));
+  const { record, diff } = updateRecord(id, data, { ...writeMeta(a, opts.note), ...(Number.isFinite(opts.version) ? { expectVersion: opts.version } : {}) });
   const keys = Object.keys(diff);
   if (keys.length) {
     // The fields that changed, never their values: the record keeps its own history, and a Ledger line, which
@@ -499,6 +504,27 @@ export function updateRecordAs(a: Actor, id: string, input: Record<string, any>,
     });
   }
   return { record, diff };
+}
+
+/**
+ * A stale save as the record route answers it, with status 409: for each field, who changed it, when and its value
+ * now, in English and Arabic, in the shape of a field error so a form shows it beside the field (#536).
+ */
+export function conflictAnswer(err: VersionConflict, e: EntityDef | undefined) {
+  const errors = err.fields.map((x) => {
+    const label = (e && getField(e, x.field)?.label) || { en: x.field, ar: x.field };
+    const by = { en: actorName(x.by, 'en'), ar: actorName(x.by, 'ar') };
+    return {
+      field: x.field,
+      conflict: true,
+      value: x.value,
+      by,
+      at: x.at,
+      en: `${by.en} changed ${label.en} after you opened this record.`,
+      ar: `غيّر ${by.ar} «${label.ar || label.en}» بعد أن فتحت هذا السجل.`,
+    };
+  });
+  return { error: errors.map((x) => x.en).join(' '), version: err.version, errors };
 }
 
 export function addNoteAs(a: Actor, recordId: string, body: string, bodyAr?: string | null) {

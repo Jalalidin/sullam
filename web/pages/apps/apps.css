@@ -16,6 +16,7 @@
 
 .apps-req { color: var(--danger); margin-inline-start: 3px; font-weight: 700; }
 .apps-err { color: var(--danger); font-size: var(--fs-small); }
+.apps-conflict { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 6px 12px; margin-top: 4px; padding: 6px 8px; border-radius: var(--r-s); background: var(--surface-2); }
 .apps-num { font-variant-numeric: tabular-nums; white-space: nowrap; }
 .apps-ltr { unicode-bidi: isolate; direction: ltr; display: inline-block; }
 .apps-clip1 { display: -webkit-box; -webkit-line-clamp: 1; -webkit-box-orient: vertical; overflow: hidden; max-width: 46ch; }

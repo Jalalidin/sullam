@@ -114,6 +114,7 @@ const STEPS: Step[] = [
   check('card-scope-check'),
   check('stop-reads-check'),
   check('reach-check'),
+  check('stale-save-check'),
   check('attention-check'),
   check('notice-words-check'),
   check('usage-check'),
