@@ -16,7 +16,7 @@ entities:
     classification: internal
     acl: [group:inquiries, group:licensing, role:section_head, role:auditor, role:admin]
     fields:
-      - { id: ref, type: text, label: { en: Reference, ar: المرجع }, required: true }
+      - { id: ref, type: text, label: { en: Reference, ar: المرجع }, required: true, unique: true }
       - id: channel
         type: select
         label: { en: Channel, ar: القناة }
