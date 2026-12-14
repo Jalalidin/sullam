@@ -8,10 +8,10 @@ import { outsideHead } from '../agent/outside.ts';
 import { contactOf } from './contact.ts';
 import { registerTool, unregisterTools, getTool, type ToolContext, type ToolResult } from '../agent/tools.ts';
 import { canSee, type User } from '../policy.ts';
-import { listRecords, getRecord, type RecordRow } from '../records.ts';
+import { listRecords, getRecord, VersionConflict, type RecordRow } from '../records.ts';
 import { record as ledger } from '../ledger.ts';
 import { fieldSchema, formatValue, getField, holdsOutsideText, isAutomatic, type ActionDef, type EntityDef, type Manifest } from './manifest.ts';
-import { createRecordAs, updateRecordAs, resolveRecord, namer, canWrite, subtitleOf, statusLabel, manifestFor, ValidationError, type Actor } from './registry.ts';
+import { createRecordAs, updateRecordAs, resolveRecord, namer, canWrite, subtitleOf, statusLabel, manifestFor, ValidationError, conflictAnswer, type Actor } from './registry.ts';
 import { computeDashboard, dashboardText, sourceResolver } from './dashboard.ts';
 import { listNotes, insertOutbox, insertNote } from './store.ts';
 
@@ -43,7 +43,7 @@ function shortSummary(e: EntityDef, r: RecordRow, lang: 'en' | 'ar' = 'en') {
 
 function describeRecord(e: EntityDef, r: RecordRow) {
   const names = namer('en');
-  const lines = [`${e.label.en} ${r.title} (id ${r.id}, ${r.classification})`];
+  const lines = [`${e.label.en} ${r.title} (id ${r.id}, ${r.classification}, version ${r.version})`];
   for (const f of e.fields) {
     const v = r.data[f.id];
     if (v == null || v === '') continue;
@@ -205,8 +205,16 @@ function registerEntityTools(m: Manifest, e: EntityDef) {
   registerTool({
     name: `${base}_update`,
     title: { en: `Update ${e.label.en.toLowerCase()}`, ar: `تحديث ${e.label.ar || e.label.en}` },
-    description: `Change fields on one ${e.label.en} in ${m.name.en}. id is the record id or reference; patch holds only the fields to change.${statusOpts ? ` Status values: ${statusOpts}.` : ''}`,
-    parameters: { type: 'object', properties: { id: { type: 'string', description: 'Record id or reference' }, patch: dataSchema(e, false) }, required: ['id', 'patch'] },
+    description: `Change fields on one ${e.label.en} in ${m.name.en}. id is the record id or reference; patch holds only the fields to change; version is the version you read with ${base}_get, so a field someone changed since is not overwritten.${statusOpts ? ` Status values: ${statusOpts}.` : ''}`,
+    parameters: {
+      type: 'object',
+      properties: {
+        id: { type: 'string', description: 'Record id or reference' },
+        patch: dataSchema(e, false),
+        version: { type: 'integer', description: `The record's version when you read it (${base}_get shows it)` },
+      },
+      required: ['id', 'patch'],
+    },
     risk: 'write',
     source: 'module',
     moduleId: m.id,
@@ -224,7 +232,8 @@ function registerEntityTools(m: Manifest, e: EntityDef) {
       if (!r) return fail(`No ${e.label.en.toLowerCase()} “${args?.id}” that you can open.`);
       try {
         const patch = args?.patch || args?.changes || args?.fields || {};
-        const { record, diff } = updateRecordAs(agent(ctx), r.id, patch);
+        const version = Number.isInteger(args?.version) ? Number(args.version) : undefined;
+        const { record, diff } = updateRecordAs(agent(ctx), r.id, patch, { version });
         touch(ctx, record);
         const keys = Object.keys(diff);
         return {
@@ -233,6 +242,8 @@ function registerEntityTools(m: Manifest, e: EntityDef) {
           data: { id: record.id, changed: keys },
         };
       } catch (err) {
+        if (err instanceof VersionConflict)
+          return fail(`${conflictAnswer(err, e).errors.map((x) => `${x.en.replace(' after you opened this record.', '')} since version ${args?.version}; it is now ${JSON.stringify(x.value)}.`).join(' ')} Nothing was saved. Tell the person and ask before changing it again.`);
         return fail(errText(err));
       }
     },

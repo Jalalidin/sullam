@@ -186,6 +186,7 @@ export interface WriteMeta {
   silent?: boolean; // seed loading: no events
   noWorkflows?: boolean; // a past record brought in by an import: its created event starts no workflow
   rewrite?: boolean; // seed loading: correct stored values in place, without a new version
+  expectVersion?: number; // the version the writer read: a field someone changed since is not overwritten (VersionConflict)
   at?: string; // seed loading: when the record really arrived (ISO, in the past)
 }
 
@@ -221,9 +222,46 @@ export function createRecord(
 }
 
 /** Applies a partial update to record data. Returns the new record and the field-level diff. */
+/** A field someone changed after the version a save was based on, with its value now and who changed it last. */
+export interface StaleField {
+  field: string;
+  value: any;
+  by: string | null;
+  at: string;
+}
+
+/**
+ * A save from a form or a tool that read the record at an older version and would change again a field someone
+ * changed since (#536). Fields nobody else touched are not a conflict: a form sends only what it changed.
+ */
+export class VersionConflict extends Error {
+  version: number;
+  fields: StaleField[];
+  constructor(version: number, fields: StaleField[]) {
+    super(`This record changed after it was read: ${fields.map((f) => f.field).join(', ')} (now version ${version}).`);
+    this.version = version;
+    this.fields = fields;
+  }
+}
+
+/** The fields of `patch` that changed after `version` and that the patch would change again. */
+export function staleFields(cur: RecordRow, version: number, patch: Record<string, any>): StaleField[] {
+  if (!Number.isFinite(version) || cur.version <= version) return [];
+  const last = new Map<string, { by: string | null; at: string }>();
+  for (const r of all<any>('SELECT at, by, change_json FROM record_history WHERE record_id = ? AND version > ? ORDER BY version', cur.id, version))
+    for (const k of Object.keys(P(r.change_json, {}))) last.set(k, { by: r.by, at: r.at });
+  return Object.keys(patch)
+    .filter((k) => last.has(k) && JSON.stringify(patch[k] ?? null) !== JSON.stringify(cur.data[k] ?? null))
+    .map((k) => ({ field: k, value: cur.data[k] ?? null, ...last.get(k)! }));
+}
+
 export function updateRecord(id: string, patch: Record<string, any>, meta: WriteMeta) {
   const cur = getRecord(id);
   if (!cur) throw new Error(`Record ${id} not found`);
+  if (meta.expectVersion != null) {
+    const stale = staleFields(cur, meta.expectVersion, patch);
+    if (stale.length) throw new VersionConflict(cur.version, stale);
+  }
   const diff: Record<string, { from: any; to: any }> = {};
   const data = deriver ? deriver(cur.module, cur.entity, { ...cur.data, ...patch }, false, id) : { ...cur.data, ...patch };
   for (const k of new Set([...Object.keys(patch), ...Object.keys(data)])) if (JSON.stringify(cur.data[k] ?? null) !== JSON.stringify(data[k] ?? null)) diff[k] = { from: cur.data[k] ?? null, to: data[k] ?? null };
