@@ -161,10 +161,13 @@ const STEPS: Step[] = [
   check('kb-answer-check'),
   check('import-check'),
   check('number-check'),
+  check('reference-check'),
   check('proactive-runs-check'),
   check('letters-check'),
   check('document-copies-check'),
   check('records-check'),
+  // An update on a database a release wrote, not only a fresh install (#554).
+  check('upgrade-check'),
   check('ocr-check'),
   check('secret-key-check'),
   check('sealed-headers-check'),
@@ -223,7 +226,8 @@ process.on('exit', () => {
   if (keep) console.log(`\nScratch folder kept: ${scratch}`);
   else fs.rmSync(scratch, { recursive: true, force: true });
 });
-for (const sig of ['SIGINT', 'SIGTERM'] as const) process.on(sig, () => process.exit(130));
+// Closing the terminal sends SIGHUP: it cleans up too, with the code a shell gives it (#570).
+for (const [sig, code] of [['SIGINT', 130], ['SIGTERM', 130], ['SIGHUP', 129]] as const) process.on(sig, () => process.exit(code));
 const only = opt('--only')?.split(',').map((s) => s.trim());
 const tz = opt('--tz');
 // A zone Node does not know would quietly run on UTC instead, so it is refused here.
@@ -259,6 +263,12 @@ const limitEnv = process.env.SULLAM_CHECK_TIMEOUT_MIN?.trim();
 const limitAll = limitEnv && Number.isFinite(Number(limitEnv)) && Number(limitEnv) >= 0 ? Number(limitEnv) : undefined;
 if (limitEnv && limitAll === undefined) {
   console.error(`SULLAM_CHECK_TIMEOUT_MIN should be a number of minutes (0 for no limit), not "${limitEnv}".`);
+  process.exit(2);
+}
+// A timer waits at most 2^31 - 1 ms; a longer one fires at once, which would stop every check as it starts (#570).
+const LIMIT_MAX_MIN = Math.floor((2 ** 31 - 1) / 60_000);
+if (limitAll !== undefined && limitAll > LIMIT_MAX_MIN) {
+  console.error(`SULLAM_CHECK_TIMEOUT_MIN can be at most ${LIMIT_MAX_MIN} minutes (about 24 days, the longest a timer can wait), not ${limitEnv}. Use 0 for no limit.`);
   process.exit(2);
 }
 const limitMs = (s: Step) => (limitAll ?? s.limitMin ?? LIMIT_MIN) * 60_000;

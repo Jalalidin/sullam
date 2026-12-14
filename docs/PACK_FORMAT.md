@@ -278,8 +278,10 @@ entities:
     merge: { match: [emirates_id, trade_licence_no], by: [group:licensing] }
 ```
 
-- **`unique`:** no two records in the list may hold the same non-empty value. A second one is refused
-  with the value named.
+- **`unique`:** no two records in the list may hold the same non-empty value. A second one is refused with
+  the value named. The refusal links to the record that holds the value when the person may open it. An
+  entity whose `titleField` is a reference (`ref`, `reference`, `tag`, or an id ending in `_ref`, `_no` or
+  `_number`) must make it unique; the pack checker says so.
 - **`editors`:** only the named people, groups or roles change the field by hand (an archive
   correction by one designated user and a backup). Workflows and connected systems are not limited.
 - **`notice`:** a text field shown as a remark on the record and on every record that links to it (a

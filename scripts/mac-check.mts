@@ -178,8 +178,9 @@ check('a page that is not on the list cannot be opened', (await call(ADMIN, 'POS
 // ---- Arabic split between two reads of the pipe ----------------------------------------------------------
 // A stand-in that prints 200,000 Arabic letters in pieces of an odd number of bytes, with a pause between
 // pieces, so most letters' two bytes land in different reads. Whatever decodes each read on its own would
-// give back replacement characters (U+FFFD). Runs on any system: nothing here needs a Mac.
-const LETTERS = 200_000;
+// give back replacement characters (U+FFFD). Runs on any system: nothing here needs a Mac. Fewer letters than a
+// boxed program may print (OUT_MAX in server/code/sandbox.ts, 200,000), so output cut at that limit is short (#570).
+const LETTERS = 150_000;
 const pieces = path.join(tmp, 'arabic-in-pieces.mjs');
 fs.writeFileSync(
   pieces,
@@ -227,9 +228,12 @@ if (process.platform !== 'win32') {
   const { runQuick } = await import('../server/providers/cli.ts');
   const quick = await runQuick(pieces, ['status'], 15_000, 2_000_000);
   check('a plan tool’s short command (runQuick) gives Arabic back whole', quick.code === 0 && whole(quick.out), { code: quick.code, fffd: quick.out.split('\uFFFD').length - 1 });
+  const { run: runForVoice } = await import('../server/voice/local/models.ts');
+  const listed = await runForVoice(process.execPath, [pieces, 'print']);
+  check('the voice download reads what tar prints with Arabic whole', whole(listed), { letters: [...listed.trim()].length, fffd: listed.split('\uFFFD').length - 1 });
   const { runLimited } = await import('../server/code/sandbox.ts');
   const boxed = await runLimited({ bin: process.execPath, args: [pieces, 'print'], cwd: tmp, env: { PATH: '/usr/bin:/bin' }, timeoutMs: 20_000, memoryMb: 256, profilePath: null });
-  check('a program’s output (run_code, run_command, scripts) gives Arabic back whole', boxed.exitCode === 0 && !boxed.stdout.includes('\uFFFD') && /^م+$/.test(boxed.stdout.trim()), { code: boxed.exitCode, fffd: boxed.stdout.split('\uFFFD').length - 1 });
+  check('a program’s output (run_code, run_command, scripts) gives Arabic back whole', boxed.exitCode === 0 && whole(boxed.stdout), { code: boxed.exitCode, letters: [...boxed.stdout.trim()].length, fffd: boxed.stdout.split('\uFFFD').length - 1 });
 }
 
 fs.rmSync(tmp, { recursive: true, force: true });
