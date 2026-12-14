@@ -5,7 +5,7 @@ import { plainError } from '../errors.ts';
 import fs from 'node:fs';
 import path from 'node:path';
 import { Hono, type Context } from 'hono';
-import { requireUser, requirePerm, type AppEnv } from '../auth.ts';
+import { freshBody, requireUser, requirePerm, type AppEnv } from '../auth.ts';
 import { all, get } from '../db.ts';
 import { can, canSee, type User } from '../policy.ts';
 import { record as ledger } from '../ledger.ts';
@@ -131,11 +131,11 @@ modulesRouter.post('/draft', async (c) => {
 });
 
 modulesRouter.post('/drafts/:id/install', requirePerm('modules.install'), async (c) => {
+  const body = await freshBody(c);
   const user = c.get('user');
   const draft = getDraft(c.req.param('id'));
   if (!draft) return c.json({ error: 'This draft no longer exists.' }, 404);
   if (draft.installed_module) return c.json({ error: 'This draft is already installed.', module: draft.installed_module }, 409);
-  const body = await c.req.json().catch(() => ({}));
   try {
     let manifest: Manifest = draft.manifest;
     if (body.manifest) manifest = normalizeManifest({ ...body.manifest, id: draft.manifest.id }, { category: 'custom' });

@@ -178,12 +178,12 @@ const count = (sql: string, ...p: any[]) => Number(get<any>(sql, ...p)?.n || 0);
     return `sullam_session=${sid}`;
   };
   /** A request whose body arrives only when `send` is called, as over a slow connection. */
-  const slow = async (cookie: string, method: string, path: string, body: any) => {
+  const slow = async (cookie: string, method: string, path: string, body: any, type = 'application/json') => {
     let push: (() => void) | null = null;
-    const bytes = new TextEncoder().encode(JSON.stringify(body));
+    const bytes = new TextEncoder().encode(typeof body === 'string' ? body : JSON.stringify(body));
     const stream = new ReadableStream<Uint8Array>({ start: (ctl) => void (push = () => (ctl.enqueue(bytes), ctl.close())) });
     // Its length is said up front, as a browser says it, so nothing reads the body before the route does.
-    const answer = Promise.resolve(k.app.fetch(new Request('http://x' + path, { method, headers: { cookie, 'content-type': 'application/json', 'content-length': String(bytes.length) }, body: stream, duplex: 'half' } as any))).then(async (r) => ({ status: r.status, body: (await r.json().catch(() => null)) as any }));
+    const answer = Promise.resolve(k.app.fetch(new Request('http://x' + path, { method, headers: { cookie, 'content-type': type, 'content-length': String(bytes.length) }, body: stream, duplex: 'half' } as any))).then(async (r) => ({ status: r.status, body: (await r.json().catch(() => null)) as any }));
     await new Promise((ok) => setTimeout(ok, 30)); // its headers are read and it waits for the body
     const hung = new Promise<{ status: string; body: null }>((ok) => setTimeout(() => ok({ status: 'still waiting', body: null }), 3000));
     return { send: () => (push?.(), Promise.race([answer, hung])), answer: () => Promise.race([answer, hung]) };
@@ -227,6 +227,47 @@ const count = (sql: string, ...p: any[]) => Number(get<any>(sql, ...p)?.n || 0);
   const gaveUp = await stuck.answer();
   A.setBodyWaitForTests?.(10_000);
   check('an edit whose body never arrives is given up on (408)', gaveUp.status === 408, gaveUp);
+  // Every other change only an administrator may make: its body arrives first, and then the administrator is asked about again.
+  const labelsBefore = JSON.stringify(getSetting('ai_labels', null));
+  const adminOnly: [string, string, any, string?][] = [
+    ['POST', '/api/connectors/discover', {}],
+    ['POST', '/api/connectors', {}],
+    ['PATCH', '/api/connectors/no-such-system', { readOnly: false }],
+    ['PUT', '/api/connectors/no-such-system/ceiling', { maxClass: 'internal' }],
+    ['POST', '/api/connectors/no-such-system/op/test', {}],
+    ['POST', '/api/connectors/no-such-system/inbound/m/test', {}],
+    ['PUT', '/api/library/reading', {}],
+    ['POST', '/api/library/reading/try', '--b\r\nContent-Disposition: form-data; name="file"; filename="scan.pdf"\r\nContent-Type: application/pdf\r\n\r\n%PDF-1.4\r\n--b--\r\n', 'multipart/form-data; boundary=b'],
+    ['PUT', '/api/admin/notice', { en: 'A late notice.', ar: 'إشعار متأخر.' }],
+    ['PUT', '/api/admin/notice/labels', { docx: true, letters: true }],
+    ['POST', '/api/agents', {}],
+    ['PUT', '/api/agents/no-such-agent', {}],
+    ['POST', '/api/agents/no-such-agent/enable', { enabled: true }],
+    ['PUT', '/api/admin/processing/profile', {}],
+    ['PUT', '/api/admin/processing/records/no-such-use', {}],
+    ['PUT', '/api/admin/processing/grounds/conn:no-such-system', {}],
+    ['POST', '/api/admin/processing/versions', {}],
+    ['POST', '/api/admin/processing/versions/9999/signoff', {}],
+    ['PUT', '/api/integrations/policy', {}],
+    ['POST', '/api/integrations/tokens', { name: 'Late token Example', scopes: ['mcp'] }],
+    ['POST', '/api/integrations/servers', {}],
+    ['PUT', '/api/integrations/servers/no-such-server', {}],
+    ['POST', '/api/integrations/servers/no-such-server/tools/review', {}],
+    ['PUT', '/api/admin/register/no-such-use', {}],
+    ['PATCH', '/api/proactive/settings', {}],
+    ['PATCH', '/api/proactive/checks/no-such-check', {}],
+    ['POST', '/api/modules/drafts/no-such-draft/install', {}],
+  ];
+  const notRefused: any[] = [];
+  for (const [method, path, body, type] of adminOnly) {
+    const a = keep(admin('Wafa Example'));
+    const req = await slow(sessionFor(a.id), method, path, body, type);
+    await raw('u_aisha', 'PATCH', `/api/admin/users/${a.id}`, { roles: ['officer'] });
+    const r = await req.send();
+    if (r.status !== 401 || !r.body?.error_ar) notRefused.push({ method, path, status: r.status, error: r.body?.error });
+  }
+  check('every change only an administrator may make: refused (401, in English and Arabic) when they lost the role while it was on its way', notRefused.length === 0, notRefused);
+  check('…and nothing was changed: the AI labels are as they were and no token was made', JSON.stringify(getSetting('ai_labels', null)) === labelsBefore && !get<any>("SELECT 1 AS x FROM api_tokens WHERE name = 'Late token Example'"), { labels: getSetting('ai_labels', null) });
   // The people made here leave again, so the sections after this one find the demonstration as it was.
   for (const id of made) run("UPDATE users SET source = 'removed', email = NULL, roles_json = '[]', clearance = 'public' WHERE id = ?", id);
   run(`DELETE FROM sessions WHERE user_id IN (${made.map(() => '?').join(',')})`, ...made);

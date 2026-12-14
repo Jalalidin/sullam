@@ -4,7 +4,7 @@ import { suggestionsFor } from './suggested.ts';
 import { plainError } from '../errors.ts';
 import { Hono, type Context } from 'hono';
 import { config, DATA_CLASSES, classRank, type DataClass } from '../config.ts';
-import { getUserById, newApiToken, requirePerm, type AppEnv } from '../auth.ts';
+import { actStatus, freshBody, getUserById, newApiToken, requirePerm, type AppEnv } from '../auth.ts';
 import { refuseAndRecord } from '../admin/access.ts';
 import { RUNG_LABEL, type Risk } from '../policy.ts';
 import { record } from '../ledger.ts';
@@ -37,8 +37,13 @@ import {
 
 class BadRequest extends Error {}
 const str = (v: any, max = 200) => (typeof v === 'string' ? v.trim().slice(0, max) : '');
-const json = (c: Context) => c.req.json().catch(() => ({}));
-const fail = (c: Context, e: unknown) => c.json({ error: plainError(e, undefined, `${c.req.method} ${c.req.path}`) }, e instanceof BadRequest || e instanceof FriendlyError ? 400 : 500);
+/** The body, and then the administrator asked about again (freshBody): a change acts on who they are when it arrives. */
+const json = (c: Context) => freshBody(c as Context<AppEnv>);
+const fail = (c: Context, e: unknown) => {
+  const changed = actStatus(e);
+  if (changed) return c.json({ error: (e as Error).message, error_ar: (e as { ar?: string }).ar }, changed);
+  return c.json({ error: plainError(e, undefined, `${c.req.method} ${c.req.path}`) }, e instanceof BadRequest || e instanceof FriendlyError ? 400 : 500);
+};
 
 const TOKEN_SCOPES = ['mcp', 'a2a'];
 const RISKS: Risk[] = ['read', 'draft', 'write', 'external'];
@@ -276,9 +281,10 @@ export function integrationRoutes() {
 
   r.put('/servers/:id', async (c) => {
     try {
+      const b = await json(c);
       const prev = getServer(c.req.param('id'));
       if (!prev) return c.json({ error: 'No such server.' }, 404);
-      const s = readServer(await json(c), prev);
+      const s = readServer(b, prev);
       const saved = saveServer({ id: prev.id, ...s });
       // A risk raised takes away the "Always allow" people gave its tools at the lower one (#434): they are
       // asked again, and a tool now rated "sends outside" asks every time.
@@ -332,9 +338,9 @@ export function integrationRoutes() {
   // Tools a server changed or added since they were approved (#28): an administrator approves or declines them.
   r.post('/servers/:id/tools/review', async (c) => {
     try {
+      const body = await json(c);
       const s = getServer(c.req.param('id'));
       if (!s) return c.json({ error: 'No such server.' }, 404);
-      const body = await json(c);
       const names = Array.isArray(body.names) ? body.names.filter((n: unknown): n is string => typeof n === 'string').slice(0, 200) : [];
       if (!names.length) throw new BadRequest('names must list the tools to decide.');
       if (body.decision !== 'approve' && body.decision !== 'decline') throw new BadRequest('decision must be approve or decline.');

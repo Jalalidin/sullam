@@ -3,7 +3,7 @@ import { plainError } from '../errors.ts';
 import fs from 'node:fs';
 import path from 'node:path';
 import { Hono } from 'hono';
-import { requirePerm, requireUser, type AppEnv } from '../auth.ts';
+import { freshBody, mustStillAct, requirePerm, requireUser, type AppEnv } from '../auth.ts';
 import { config, classRank, DATA_CLASSES, type DataClass } from '../config.ts';
 import { getSetting, run, uid } from '../db.ts';
 import { publish } from '../events.ts';
@@ -439,8 +439,8 @@ function readingStatus() {
 router.get('/reading', requirePerm('admin'), (c) => c.json(readingStatus()));
 
 router.put('/reading', requirePerm('admin'), async (c) => {
+  const b = await freshBody(c);
   const u = c.get('user');
-  const b = await c.req.json().catch(() => ({}));
   const before = readingSettings();
   const after = saveReadingSettings(b || {});
   const changed = (Object.keys(after) as (keyof ReadingSettings)[]).filter((k) => JSON.stringify(after[k]) !== JSON.stringify(before[k]));
@@ -460,6 +460,7 @@ router.put('/reading', requirePerm('admin'), async (c) => {
 router.post('/reading/try', requirePerm('admin'), async (c) => {
   const u = c.get('user');
   const body = await c.req.parseBody().catch(() => null);
+  mustStillAct(c); // a file can take long to arrive: the administrator is asked about again
   const file = body?.file as File | undefined;
   if (!file || typeof file === 'string') return c.json({ error: 'Choose a file to try.' }, 400);
   if (file.size > LIBRARY_MAX) return c.json({ error: 'Files must be 25 MB or smaller.' }, 413);
