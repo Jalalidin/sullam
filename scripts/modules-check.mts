@@ -78,4 +78,20 @@ const crmRecords = () => Number(get<any>("SELECT COUNT(*) AS n FROM records WHER
   check('a helper of a helper is not opened through the helper above it', jobAccess(aisha, inner) === null && jobAccess(khalid, inner) === null, { aisha: jobAccess(aisha, inner) });
 }
 
+// ---- 4. An app's definition: a list closed to the reader shows its name, not how it is built -----------------------
+{
+  const SARA = 'u_sara'; // officer, cleared to Internal: licensing applications are Confidential
+  const closed = await as(SARA, 'GET', '/api/modules/licensing');
+  const app = closed.manifest?.entities?.find((e: any) => e.id === 'application');
+  const row = closed.module?.entities?.find((e: any) => e.id === 'application');
+  check('a list closed to the reader is still named in its app, and marked as not open to them', !!app && app.label?.en && row?.visible === false, { app: app && { id: app.id, label: app.label }, row });
+  const built = app ? ['fields', 'views', 'documents', 'tables', 'keywords', 'contact', 'flow', 'merge', 'freeze', 'acl'].filter((x) => Array.isArray(app[x]) ? app[x].length : app[x] != null) : ['(no list)'];
+  check('… but its fields, choices, views, documents, rules, contact and access list are left out', built.length === 0, built);
+  const acts = (closed.manifest?.tools || []).filter((t: any) => t.entity === 'application');
+  check('… and so are the actions on it', acts.length === 0, acts.map((t: any) => t.id));
+  const open = await as(KHALID, 'GET', '/api/modules/licensing');
+  const full = open.manifest?.entities?.find((e: any) => e.id === 'application');
+  check('someone the list is open to gets it whole', full?.fields?.length > 0 && full?.views?.length > 0 && full?.acl?.length > 0, full && { fields: full.fields?.length, views: full.views?.length });
+}
+
 k.done('modules-check');

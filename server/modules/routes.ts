@@ -171,6 +171,21 @@ modulesRouter.post('/drafts/:id/install', requirePerm('modules.install'), async 
   }
 });
 
+/**
+ * An app's definition as one reader gets it. A list closed to them (by its class or its access list) keeps its name,
+ * as the app list shows it; how it is built is left out: its fields and their choices, views, documents, rules,
+ * contact and access list, and the actions on it.
+ */
+function definitionFor(m: Manifest, user: User): Manifest {
+  const closed = new Set(m.entities.filter((e) => !canSee(user, e.classification, e.acl)).map((e) => e.id));
+  if (!closed.size) return m;
+  return {
+    ...m,
+    entities: m.entities.map((e) => (closed.has(e.id) ? { id: e.id, label: e.label, plural: e.plural, icon: e.icon, titleField: '', classification: e.classification, acl: null, fields: [], views: [], events: [] } : e)),
+    tools: m.tools.filter((t) => !closed.has(t.entity)),
+  };
+}
+
 modulesRouter.get('/:id', (c) => {
   const user = c.get('user');
   const row = getModule(c.req.param('id'));
@@ -178,7 +193,7 @@ modulesRouter.get('/:id', (c) => {
   const m = row.manifest;
   return c.json({
     module: summary(row, user),
-    manifest: m,
+    manifest: definitionFor(m, user),
     entities: m.entities.map((e) => ({
       id: e.id,
       canWrite: row.installed && canWrite(user, e.classification, e.acl),

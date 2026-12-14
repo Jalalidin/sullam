@@ -389,7 +389,7 @@ const PROBES: Probe[] = [
 ];
 
 const SHARED: Shared[] = [
-  { path: '/api/modules/:id', exact: true, methods: ['GET'], why: 'an app’s own definition, the same for everyone who may use it' },
+  { path: '/api/modules/:id', exact: true, methods: ['GET'], why: 'an app’s own definition; a list closed to the reader keeps only its name (modules-check)' },
   { path: '/api/modules/:m/:e/records', methods: ['POST'], why: 'adds a record of the caller’s own; no one else’s id is in the path' },
   { path: '/api/parameters/:id', why: 'an organisation setting with its own rule for who may change it' },
   { path: '/api/imports/:id', why: 'an import is defined by the organisation; its sample and a preview are the caller’s own' },
