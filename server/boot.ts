@@ -83,6 +83,14 @@ CREATE INDEX IF NOT EXISTS records_list_created ON records(module, entity, creat
 `,
 );
 
+// The activity record is narrowed by dates (issue 498): a range is read by the time of each entry.
+registerMigration(
+  '331_ledger_at_index',
+  `
+CREATE INDEX IF NOT EXISTS ledger_at ON ledger(at);
+`,
+);
+
 // Order matters for seeding: models → admin → modules → knowledge → agent → desks → routines → proactive.
 export const features: Feature[] = [backup, models, admin, modules, knowledge, agent, attachments, skills, memory, desks, routines, proactive, integrations, agents, accounts, imports, reviews, connectors, documents, voice, meetings, web, folders, mac, mail, create, code, projects, resident, phone, push, usage, browser];
 setFeatures(features);

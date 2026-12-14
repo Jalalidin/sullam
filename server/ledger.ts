@@ -181,15 +181,71 @@ export function verifyRows(rows: any[], from: string = GENESIS): { ok: boolean; 
   return { ok: true, checked: rows.length, head: prev };
 }
 
-export function listLedger(opts: { jobId?: string; deskId?: string; action?: string; q?: string; limit?: number; before?: number; forUser?: string } = {}) {
+/**
+ * Which entries a list or an export covers. `forUser` is the reader's scope (their own actions and their jobs) for
+ * anyone who does not read the whole record; every other filter narrows within it. `since` and `until` are instants
+ * (until not included); `actor` is a person (what they did and the work done for them), '@agent' or '@system'.
+ */
+export interface LedgerFilter {
+  jobId?: string;
+  deskId?: string;
+  action?: string;
+  q?: string;
+  forUser?: string;
+  since?: string;
+  until?: string;
+  actor?: string;
+}
+
+function ledgerWhere(o: LedgerFilter) {
   const where: string[] = [];
   const params: any[] = [];
-  if (opts.forUser) (where.push('(actor = ? OR job_id IN (SELECT id FROM jobs WHERE user_id = ?))'), params.push(opts.forUser, opts.forUser));
-  if (opts.jobId) (where.push('job_id = ?'), params.push(opts.jobId));
-  if (opts.deskId) (where.push('desk_id = ?'), params.push(opts.deskId));
-  if (opts.action) (where.push('action LIKE ?'), params.push(opts.action + '%'));
-  if (opts.q) (where.push('(summary LIKE ? OR subject LIKE ?)'), params.push(`%${opts.q}%`, `%${opts.q}%`));
-  if (opts.before) (where.push('seq < ?'), params.push(opts.before));
-  const sql = `SELECT * FROM ledger ${where.length ? 'WHERE ' + where.join(' AND ') : ''} ORDER BY seq DESC LIMIT ?`;
-  return all(sql, ...params, opts.limit || 200).map(hydrate);
+  const mine = '(actor = ? OR job_id IN (SELECT id FROM jobs WHERE user_id = ?))';
+  if (o.forUser) (where.push(mine), params.push(o.forUser, o.forUser));
+  if (o.jobId) (where.push('job_id = ?'), params.push(o.jobId));
+  if (o.deskId) (where.push('desk_id = ?'), params.push(o.deskId));
+  if (o.action) (where.push('action LIKE ?'), params.push(o.action + '%'));
+  if (o.q) (where.push('(summary LIKE ? OR subject LIKE ?)'), params.push(`%${o.q}%`, `%${o.q}%`));
+  if (o.since) (where.push('at >= ?'), params.push(o.since));
+  if (o.until) (where.push('at < ?'), params.push(o.until));
+  if (o.actor === '@agent' || o.actor === '@system') (where.push('actor_type = ?'), params.push(o.actor.slice(1)));
+  else if (o.actor) (where.push(mine), params.push(o.actor, o.actor));
+  return { sql: where.length ? 'WHERE ' + where.join(' AND ') : '', params };
+}
+
+export function listLedger(opts: LedgerFilter & { limit?: number; before?: number } = {}) {
+  const w = ledgerWhere(opts);
+  const sql = `SELECT * FROM ledger ${w.sql}${opts.before ? `${w.sql ? ' AND' : 'WHERE'} seq < ?` : ''} ORDER BY seq DESC LIMIT ?`;
+  return all(sql, ...w.params, ...(opts.before ? [opts.before] : []), opts.limit || 200).map(hydrate);
+}
+
+/** How many entries a filter matches. */
+export function countLedger(o: LedgerFilter): number {
+  const w = ledgerWhere(o);
+  return get<{ n: number }>(`SELECT COUNT(*) AS n FROM ledger ${w.sql}`, ...w.params)?.n ?? 0;
+}
+
+/** The entries a filter matches, oldest first, at most `cap` of them, and whether there were more (issue 498). */
+export function exportLedger(o: LedgerFilter, cap: number): { rows: any[]; cut: boolean } {
+  const w = ledgerWhere(o);
+  const rows = all(`SELECT * FROM ledger ${w.sql} ORDER BY seq ASC LIMIT ?`, ...w.params, cap + 1).map(hydrate);
+  return { rows: rows.slice(0, cap), cut: rows.length > cap };
+}
+
+/** The instant a calendar day begins in a time zone: '2026-11-01' in Asia/Dubai is 2026-10-31T20:00:00.000Z. */
+export function dayStart(day: string, timeZone: string): string {
+  const [y, m, d] = day.split('-').map(Number);
+  const wall = Date.UTC(y, m - 1, d);
+  const offset = (t: number) => {
+    const p = Object.fromEntries(
+      new Intl.DateTimeFormat('en-US', { timeZone, hourCycle: 'h23', year: 'numeric', month: '2-digit', day: '2-digit', hour: '2-digit', minute: '2-digit', second: '2-digit' })
+        .formatToParts(new Date(t))
+        .map((x) => [x.type, x.value]),
+    );
+    return Date.UTC(+p.year, +p.month - 1, +p.day, +p.hour, +p.minute, +p.second) - t;
+  };
+  // Twice, so a day that starts just after a change of clock still lands on its own midnight.
+  let t = wall - offset(wall);
+  t = wall - offset(t);
+  return new Date(t).toISOString();
 }
