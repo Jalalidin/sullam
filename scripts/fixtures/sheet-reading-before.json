@@ -1,0 +1,779 @@
+{
+ "fees.xlsx": {
+  "meta": {
+   "sheets": [
+    {
+     "name": "Fees",
+     "columns": [
+      "Item",
+      "Fee (AED)"
+     ],
+     "rows": [
+      [
+       "Renewal",
+       "1200"
+      ],
+      [
+       "Late fine",
+       "300"
+      ]
+     ],
+     "totalRows": 2
+    }
+   ],
+   "columns": [
+    "Item",
+    "Fee (AED)"
+   ],
+   "rows": [
+    [
+     "Renewal",
+     "1200"
+    ],
+    [
+     "Late fine",
+     "300"
+    ]
+   ],
+   "totalRows": 2
+  },
+  "chunks": [
+   {
+    "label": "Columns",
+    "text": "Columns: Item, Fee (AED) (2 rows)",
+    "section": null
+   },
+   {
+    "label": "rows 1–2",
+    "text": "Item: Renewal · Fee (AED): 1200\nItem: Late fine · Fee (AED): 300",
+    "section": "1-2"
+   }
+  ]
+ },
+ "budget.xlsx": {
+  "meta": {
+   "sheets": [
+    {
+     "name": "Budget",
+     "columns": [
+      "Item",
+      "Cost",
+      "Owner"
+     ],
+     "rows": [
+      [
+       "Tents",
+       "1200",
+       "Mariam"
+      ],
+      [
+       "Water",
+       "300",
+       "Omar"
+      ],
+      [
+       "Lights",
+       "450",
+       "Sara"
+      ]
+     ],
+     "totalRows": 3
+    }
+   ],
+   "columns": [
+    "Item",
+    "Cost",
+    "Owner"
+   ],
+   "rows": [
+    [
+     "Tents",
+     "1200",
+     "Mariam"
+    ],
+    [
+     "Water",
+     "300",
+     "Omar"
+    ],
+    [
+     "Lights",
+     "450",
+     "Sara"
+    ]
+   ],
+   "totalRows": 3
+  },
+  "chunks": [
+   {
+    "label": "Columns",
+    "text": "Columns: Item, Cost, Owner (3 rows)",
+    "section": null
+   },
+   {
+    "label": "rows 1–3",
+    "text": "Item: Tents · Cost: 1200 · Owner: Mariam\nItem: Water · Cost: 300 · Owner: Omar\nItem: Lights · Cost: 450 · Owner: Sara",
+    "section": "1-3"
+   }
+  ]
+ },
+ "register.xlsx": {
+  "meta": {
+   "sheets": [
+    {
+     "name": "Register",
+     "columns": [
+      "Ref",
+      "Holder",
+      "Issued",
+      "Fee",
+      "Share"
+     ],
+     "rows": [
+      [
+       "TL-1000",
+       "Holder 1",
+       "2025-12-09",
+       "1200",
+       "0.05"
+      ],
+      [
+       "TL-1001",
+       "Holder 2",
+       "2025-12-10",
+       "1210.5",
+       "0.05"
+      ],
+      [
+       "TL-1002",
+       "Holder 3",
+       "2025-12-11",
+       "1221",
+       "0.05"
+      ],
+      [
+       "TL-1003",
+       "Holder 4",
+       "2025-12-12",
+       "1231.5",
+       "0.05"
+      ],
+      [
+       "TL-1004",
+       "Holder 5",
+       "2025-12-13",
+       "1242",
+       "0.05"
+      ],
+      [
+       "TL-1005",
+       "Holder 6",
+       "2025-12-14",
+       "1252.5",
+       "0.05"
+      ],
+      [
+       "TL-1006",
+       "Holder 7",
+       "2025-12-15",
+       "1263",
+       "0.05"
+      ],
+      [
+       "TL-1007",
+       "Holder 8",
+       "2025-12-16",
+       "1273.5",
+       "0.05"
+      ],
+      [
+       "TL-1008",
+       "Holder 9",
+       "2025-12-17",
+       "1284",
+       "0.05"
+      ],
+      [
+       "TL-1009",
+       "Holder 10",
+       "2025-12-18",
+       "1294.5",
+       "0.05"
+      ],
+      [
+       "TL-1010",
+       "Holder 11",
+       "2025-12-19",
+       "1305",
+       "0.05"
+      ],
+      [
+       "TL-1011",
+       "Holder 12",
+       "2025-12-20",
+       "1315.5",
+       "0.05"
+      ],
+      [
+       "TL-1012",
+       "Holder 13",
+       "2025-12-21",
+       "1326",
+       "0.05"
+      ],
+      [
+       "TL-1013",
+       "Holder 14",
+       "2025-12-22",
+       "1336.5",
+       "0.05"
+      ],
+      [
+       "TL-1014",
+       "Holder 15",
+       "2025-12-23",
+       "1347",
+       "0.05"
+      ],
+      [
+       "TL-1015",
+       "Holder 16",
+       "2025-12-24",
+       "1357.5",
+       "0.05"
+      ],
+      [
+       "TL-1016",
+       "Holder 17",
+       "2025-12-25",
+       "1368",
+       "0.05"
+      ],
+      [
+       "TL-1017",
+       "Holder 18",
+       "2025-12-26",
+       "1378.5",
+       "0.05"
+      ],
+      [
+       "TL-1018",
+       "Holder 19",
+       "2025-12-27",
+       "1389",
+       "0.05"
+      ],
+      [
+       "TL-1019",
+       "Holder 20",
+       "2025-12-28",
+       "1399.5",
+       "0.05"
+      ],
+      [
+       "TL-1020",
+       "Holder 21",
+       "2025-12-29",
+       "1410",
+       "0.05"
+      ],
+      [
+       "TL-1021",
+       "Holder 22",
+       "2025-12-30",
+       "1420.5",
+       "0.05"
+      ],
+      [
+       "TL-1022",
+       "Holder 23",
+       "2025-12-31",
+       "1431",
+       "0.05"
+      ],
+      [
+       "TL-1023",
+       "Holder 24",
+       "2026-01-01",
+       "1441.5",
+       "0.05"
+      ],
+      [
+       "TL-1024",
+       "Holder 25",
+       "2026-01-02",
+       "1452",
+       "0.05"
+      ],
+      [
+       "TL-1025",
+       "Holder 26",
+       "2026-01-03",
+       "1462.5",
+       "0.05"
+      ],
+      [
+       "TL-1026",
+       "Holder 27",
+       "2026-01-04",
+       "1473",
+       "0.05"
+      ],
+      [
+       "TL-1027",
+       "Holder 28",
+       "2026-01-05",
+       "1483.5",
+       "0.05"
+      ],
+      [
+       "TL-1028",
+       "Holder 29",
+       "2026-01-06",
+       "1494",
+       "0.05"
+      ],
+      [
+       "TL-1029",
+       "Holder 30",
+       "2026-01-07",
+       "1504.5",
+       "0.05"
+      ],
+      [
+       "TL-1030",
+       "Holder 31",
+       "2026-01-08",
+       "1515",
+       "0.05"
+      ],
+      [
+       "TL-1031",
+       "Holder 32",
+       "2026-01-09",
+       "1525.5",
+       "0.05"
+      ],
+      [
+       "TL-1032",
+       "Holder 33",
+       "2026-01-10",
+       "1536",
+       "0.05"
+      ],
+      [
+       "TL-1033",
+       "Holder 34",
+       "2026-01-11",
+       "1546.5",
+       "0.05"
+      ],
+      [
+       "TL-1034",
+       "Holder 35",
+       "2026-01-12",
+       "1557",
+       "0.05"
+      ],
+      [
+       "TL-1035",
+       "Holder 36",
+       "2026-01-13",
+       "1567.5",
+       "0.05"
+      ],
+      [
+       "TL-1036",
+       "Holder 37",
+       "2026-01-14",
+       "1578",
+       "0.05"
+      ],
+      [
+       "TL-1037",
+       "Holder 38",
+       "2026-01-15",
+       "1588.5",
+       "0.05"
+      ],
+      [
+       "TL-1038",
+       "Holder 39",
+       "2026-01-16",
+       "1599",
+       "0.05"
+      ],
+      [
+       "TL-1039",
+       "Holder 40",
+       "2026-01-17",
+       "1609.5",
+       "0.05"
+      ]
+     ],
+     "totalRows": 40
+    },
+    {
+     "name": "Notes",
+     "columns": [
+      "Topic",
+      "Note"
+     ],
+     "rows": [
+      [
+       "Renewal",
+       "Due in March"
+      ],
+      [
+       "Fines",
+       "Doubled after 30 days"
+      ]
+     ],
+     "totalRows": 2
+    }
+   ],
+   "columns": [
+    "Ref",
+    "Holder",
+    "Issued",
+    "Fee",
+    "Share"
+   ],
+   "rows": [
+    [
+     "TL-1000",
+     "Holder 1",
+     "2025-12-09",
+     "1200",
+     "0.05"
+    ],
+    [
+     "TL-1001",
+     "Holder 2",
+     "2025-12-10",
+     "1210.5",
+     "0.05"
+    ],
+    [
+     "TL-1002",
+     "Holder 3",
+     "2025-12-11",
+     "1221",
+     "0.05"
+    ],
+    [
+     "TL-1003",
+     "Holder 4",
+     "2025-12-12",
+     "1231.5",
+     "0.05"
+    ],
+    [
+     "TL-1004",
+     "Holder 5",
+     "2025-12-13",
+     "1242",
+     "0.05"
+    ],
+    [
+     "TL-1005",
+     "Holder 6",
+     "2025-12-14",
+     "1252.5",
+     "0.05"
+    ],
+    [
+     "TL-1006",
+     "Holder 7",
+     "2025-12-15",
+     "1263",
+     "0.05"
+    ],
+    [
+     "TL-1007",
+     "Holder 8",
+     "2025-12-16",
+     "1273.5",
+     "0.05"
+    ],
+    [
+     "TL-1008",
+     "Holder 9",
+     "2025-12-17",
+     "1284",
+     "0.05"
+    ],
+    [
+     "TL-1009",
+     "Holder 10",
+     "2025-12-18",
+     "1294.5",
+     "0.05"
+    ],
+    [
+     "TL-1010",
+     "Holder 11",
+     "2025-12-19",
+     "1305",
+     "0.05"
+    ],
+    [
+     "TL-1011",
+     "Holder 12",
+     "2025-12-20",
+     "1315.5",
+     "0.05"
+    ],
+    [
+     "TL-1012",
+     "Holder 13",
+     "2025-12-21",
+     "1326",
+     "0.05"
+    ],
+    [
+     "TL-1013",
+     "Holder 14",
+     "2025-12-22",
+     "1336.5",
+     "0.05"
+    ],
+    [
+     "TL-1014",
+     "Holder 15",
+     "2025-12-23",
+     "1347",
+     "0.05"
+    ],
+    [
+     "TL-1015",
+     "Holder 16",
+     "2025-12-24",
+     "1357.5",
+     "0.05"
+    ],
+    [
+     "TL-1016",
+     "Holder 17",
+     "2025-12-25",
+     "1368",
+     "0.05"
+    ],
+    [
+     "TL-1017",
+     "Holder 18",
+     "2025-12-26",
+     "1378.5",
+     "0.05"
+    ],
+    [
+     "TL-1018",
+     "Holder 19",
+     "2025-12-27",
+     "1389",
+     "0.05"
+    ],
+    [
+     "TL-1019",
+     "Holder 20",
+     "2025-12-28",
+     "1399.5",
+     "0.05"
+    ],
+    [
+     "TL-1020",
+     "Holder 21",
+     "2025-12-29",
+     "1410",
+     "0.05"
+    ],
+    [
+     "TL-1021",
+     "Holder 22",
+     "2025-12-30",
+     "1420.5",
+     "0.05"
+    ],
+    [
+     "TL-1022",
+     "Holder 23",
+     "2025-12-31",
+     "1431",
+     "0.05"
+    ],
+    [
+     "TL-1023",
+     "Holder 24",
+     "2026-01-01",
+     "1441.5",
+     "0.05"
+    ],
+    [
+     "TL-1024",
+     "Holder 25",
+     "2026-01-02",
+     "1452",
+     "0.05"
+    ],
+    [
+     "TL-1025",
+     "Holder 26",
+     "2026-01-03",
+     "1462.5",
+     "0.05"
+    ],
+    [
+     "TL-1026",
+     "Holder 27",
+     "2026-01-04",
+     "1473",
+     "0.05"
+    ],
+    [
+     "TL-1027",
+     "Holder 28",
+     "2026-01-05",
+     "1483.5",
+     "0.05"
+    ],
+    [
+     "TL-1028",
+     "Holder 29",
+     "2026-01-06",
+     "1494",
+     "0.05"
+    ],
+    [
+     "TL-1029",
+     "Holder 30",
+     "2026-01-07",
+     "1504.5",
+     "0.05"
+    ],
+    [
+     "TL-1030",
+     "Holder 31",
+     "2026-01-08",
+     "1515",
+     "0.05"
+    ],
+    [
+     "TL-1031",
+     "Holder 32",
+     "2026-01-09",
+     "1525.5",
+     "0.05"
+    ],
+    [
+     "TL-1032",
+     "Holder 33",
+     "2026-01-10",
+     "1536",
+     "0.05"
+    ],
+    [
+     "TL-1033",
+     "Holder 34",
+     "2026-01-11",
+     "1546.5",
+     "0.05"
+    ],
+    [
+     "TL-1034",
+     "Holder 35",
+     "2026-01-12",
+     "1557",
+     "0.05"
+    ],
+    [
+     "TL-1035",
+     "Holder 36",
+     "2026-01-13",
+     "1567.5",
+     "0.05"
+    ],
+    [
+     "TL-1036",
+     "Holder 37",
+     "2026-01-14",
+     "1578",
+     "0.05"
+    ],
+    [
+     "TL-1037",
+     "Holder 38",
+     "2026-01-15",
+     "1588.5",
+     "0.05"
+    ],
+    [
+     "TL-1038",
+     "Holder 39",
+     "2026-01-16",
+     "1599",
+     "0.05"
+    ],
+    [
+     "TL-1039",
+     "Holder 40",
+     "2026-01-17",
+     "1609.5",
+     "0.05"
+    ]
+   ],
+   "totalRows": 40
+  },
+  "chunks": [
+   {
+    "label": "Register · Columns",
+    "text": "Register. Licence register 2026. Columns: Ref, Holder, Issued, Fee, Share (40 rows)",
+    "section": "1:cols"
+   },
+   {
+    "label": "Register · rows 1–6",
+    "text": "Ref: TL-1000 · Holder: Holder 1 · Issued: 2025-12-09 (December 2025, ديسمبر 2025) · Fee: 1200 · Share: 0.05\nRef: TL-1001 · Holder: Holder 2 · Issued: 2025-12-10 (December 2025, ديسمبر 2025) · Fee: 1210.5 · Share: 0.05\nRef: TL-1002 · Holder: Holder 3 · Issued: 2025-12-11 (December 2025, ديسمبر 2025) · Fee: 1221 · Share: 0.05\nRef: TL-1003 · Holder: Holder 4 · Issued: 2025-12-12 (December 2025, ديسمبر 2025) · Fee: 1231.5 · Share: 0.05\nRef: TL-1004 · Holder: Holder 5 · Issued: 2025-12-13 (December 2025, ديسمبر 2025) · Fee: 1242 · Share: 0.05\nRef: TL-1005 · Holder: Holder 6 · Issued: 2025-12-14 (December 2025, ديسمبر 2025) · Fee: 1252.5 · Share: 0.05",
+    "section": "1:1-6"
+   },
+   {
+    "label": "Register · rows 7–12",
+    "text": "Ref: TL-1006 · Holder: Holder 7 · Issued: 2025-12-15 (December 2025, ديسمبر 2025) · Fee: 1263 · Share: 0.05\nRef: TL-1007 · Holder: Holder 8 · Issued: 2025-12-16 (December 2025, ديسمبر 2025) · Fee: 1273.5 · Share: 0.05\nRef: TL-1008 · Holder: Holder 9 · Issued: 2025-12-17 (December 2025, ديسمبر 2025) · Fee: 1284 · Share: 0.05\nRef: TL-1009 · Holder: Holder 10 · Issued: 2025-12-18 (December 2025, ديسمبر 2025) · Fee: 1294.5 · Share: 0.05\nRef: TL-1010 · Holder: Holder 11 · Issued: 2025-12-19 (December 2025, ديسمبر 2025) · Fee: 1305 · Share: 0.05\nRef: TL-1011 · Holder: Holder 12 · Issued: 2025-12-20 (December 2025, ديسمبر 2025) · Fee: 1315.5 · Share: 0.05",
+    "section": "1:7-12"
+   },
+   {
+    "label": "Register · rows 13–18",
+    "text": "Ref: TL-1012 · Holder: Holder 13 · Issued: 2025-12-21 (December 2025, ديسمبر 2025) · Fee: 1326 · Share: 0.05\nRef: TL-1013 · Holder: Holder 14 · Issued: 2025-12-22 (December 2025, ديسمبر 2025) · Fee: 1336.5 · Share: 0.05\nRef: TL-1014 · Holder: Holder 15 · Issued: 2025-12-23 (December 2025, ديسمبر 2025) · Fee: 1347 · Share: 0.05\nRef: TL-1015 · Holder: Holder 16 · Issued: 2025-12-24 (December 2025, ديسمبر 2025) · Fee: 1357.5 · Share: 0.05\nRef: TL-1016 · Holder: Holder 17 · Issued: 2025-12-25 (December 2025, ديسمبر 2025) · Fee: 1368 · Share: 0.05\nRef: TL-1017 · Holder: Holder 18 · Issued: 2025-12-26 (December 2025, ديسمبر 2025) · Fee: 1378.5 · Share: 0.05",
+    "section": "1:13-18"
+   },
+   {
+    "label": "Register · rows 19–24",
+    "text": "Ref: TL-1018 · Holder: Holder 19 · Issued: 2025-12-27 (December 2025, ديسمبر 2025) · Fee: 1389 · Share: 0.05\nRef: TL-1019 · Holder: Holder 20 · Issued: 2025-12-28 (December 2025, ديسمبر 2025) · Fee: 1399.5 · Share: 0.05\nRef: TL-1020 · Holder: Holder 21 · Issued: 2025-12-29 (December 2025, ديسمبر 2025) · Fee: 1410 · Share: 0.05\nRef: TL-1021 · Holder: Holder 22 · Issued: 2025-12-30 (December 2025, ديسمبر 2025) · Fee: 1420.5 · Share: 0.05\nRef: TL-1022 · Holder: Holder 23 · Issued: 2025-12-31 (December 2025, ديسمبر 2025) · Fee: 1431 · Share: 0.05\nRef: TL-1023 · Holder: Holder 24 · Issued: 2026-01-01 (January 2026, يناير 2026) · Fee: 1441.5 · Share: 0.05",
+    "section": "1:19-24"
+   },
+   {
+    "label": "Register · rows 25–30",
+    "text": "Ref: TL-1024 · Holder: Holder 25 · Issued: 2026-01-02 (January 2026, يناير 2026) · Fee: 1452 · Share: 0.05\nRef: TL-1025 · Holder: Holder 26 · Issued: 2026-01-03 (January 2026, يناير 2026) · Fee: 1462.5 · Share: 0.05\nRef: TL-1026 · Holder: Holder 27 · Issued: 2026-01-04 (January 2026, يناير 2026) · Fee: 1473 · Share: 0.05\nRef: TL-1027 · Holder: Holder 28 · Issued: 2026-01-05 (January 2026, يناير 2026) · Fee: 1483.5 · Share: 0.05\nRef: TL-1028 · Holder: Holder 29 · Issued: 2026-01-06 (January 2026, يناير 2026) · Fee: 1494 · Share: 0.05\nRef: TL-1029 · Holder: Holder 30 · Issued: 2026-01-07 (January 2026, يناير 2026) · Fee: 1504.5 · Share: 0.05",
+    "section": "1:25-30"
+   },
+   {
+    "label": "Register · rows 31–36",
+    "text": "Ref: TL-1030 · Holder: Holder 31 · Issued: 2026-01-08 (January 2026, يناير 2026) · Fee: 1515 · Share: 0.05\nRef: TL-1031 · Holder: Holder 32 · Issued: 2026-01-09 (January 2026, يناير 2026) · Fee: 1525.5 · Share: 0.05\nRef: TL-1032 · Holder: Holder 33 · Issued: 2026-01-10 (January 2026, يناير 2026) · Fee: 1536 · Share: 0.05\nRef: TL-1033 · Holder: Holder 34 · Issued: 2026-01-11 (January 2026, يناير 2026) · Fee: 1546.5 · Share: 0.05\nRef: TL-1034 · Holder: Holder 35 · Issued: 2026-01-12 (January 2026, يناير 2026) · Fee: 1557 · Share: 0.05\nRef: TL-1035 · Holder: Holder 36 · Issued: 2026-01-13 (January 2026, يناير 2026) · Fee: 1567.5 · Share: 0.05",
+    "section": "1:31-36"
+   },
+   {
+    "label": "Register · rows 37–40",
+    "text": "Ref: TL-1036 · Holder: Holder 37 · Issued: 2026-01-14 (January 2026, يناير 2026) · Fee: 1578 · Share: 0.05\nRef: TL-1037 · Holder: Holder 38 · Issued: 2026-01-15 (January 2026, يناير 2026) · Fee: 1588.5 · Share: 0.05\nRef: TL-1038 · Holder: Holder 39 · Issued: 2026-01-16 (January 2026, يناير 2026) · Fee: 1599 · Share: 0.05\nRef: TL-1039 · Holder: Holder 40 · Issued: 2026-01-17 (January 2026, يناير 2026) · Fee: 1609.5 · Share: 0.05",
+    "section": "1:37-40"
+   },
+   {
+    "label": "Notes · Columns",
+    "text": "Notes. Columns: Topic, Note (2 rows)",
+    "section": "2:cols"
+   },
+   {
+    "label": "Notes · rows 1–2",
+    "text": "Topic: Renewal · Note: Due in March\nTopic: Fines · Note: Doubled after 30 days",
+    "section": "2:1-2"
+   }
+  ]
+ }
+}

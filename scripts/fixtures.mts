@@ -43,6 +43,95 @@ export async function buildXlsx(sheets: { name: string; rows: (string | number |
   return z.generateAsync({ type: 'nodebuffer' });
 }
 
+/**
+ * A cell as Excel and other writers store it: a value, a number format written into styles.xml the way every
+ * XML writer must (a quote as &quot;), a formula with or without the value it last worked out (openpyxl and
+ * pandas save none), and Excel's shared formulas (the first cell holds the text, the rest point at it).
+ */
+export type BookCell = string | number | null | { v?: string | number | null; fmt?: string; f?: string; shared?: { si: number; ref?: string }; str?: boolean };
+export interface BookSheet {
+  name: string;
+  rows: BookCell[][];
+  state?: 'hidden' | 'veryHidden';
+  /** Merged ranges such as "B1:C1". */
+  merges?: string[];
+  /** Write the rows from this Excel row number on (a title block can sit lower down). */
+  from?: number;
+}
+
+export async function buildWorkbook(sheets: BookSheet[]) {
+  const z = new JSZip();
+  const shared: string[] = [];
+  const si = (s: string) => {
+    let i = shared.indexOf(s);
+    if (i < 0) i = shared.push(s) - 1;
+    return i;
+  };
+  // Built-in format ids are written as numbers; anything else gets a custom id from 164 up, as Excel does.
+  const fmts: string[] = [];
+  const style = (fmt?: string) => {
+    if (!fmt) return 0;
+    let i = fmts.indexOf(fmt);
+    if (i < 0) i = fmts.push(fmt) - 1;
+    return i + 1;
+  };
+  // A whole package, as a spreadsheet program expects to open it, not only the parts Sullam reads.
+  const NS = 'http://schemas.openxmlformats.org/spreadsheetml/2006/main';
+  const REL = 'http://schemas.openxmlformats.org/officeDocument/2006/relationships';
+  const CT = 'application/vnd.openxmlformats-officedocument.spreadsheetml';
+  z.file(
+    '[Content_Types].xml',
+    `<?xml version="1.0" encoding="UTF-8"?><Types xmlns="http://schemas.openxmlformats.org/package/2006/content-types"><Default Extension="rels" ContentType="application/vnd.openxmlformats-package.relationships+xml"/><Default Extension="xml" ContentType="application/xml"/><Override PartName="/xl/workbook.xml" ContentType="${CT}.sheet.main+xml"/>${sheets.map((_, i) => `<Override PartName="/xl/worksheets/sheet${i + 1}.xml" ContentType="${CT}.worksheet+xml"/>`).join('')}<Override PartName="/xl/styles.xml" ContentType="${CT}.styles+xml"/><Override PartName="/xl/sharedStrings.xml" ContentType="${CT}.sharedStrings+xml"/></Types>`,
+  );
+  z.file('_rels/.rels', `<?xml version="1.0" encoding="UTF-8"?><Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships"><Relationship Id="rId1" Type="${REL}/officeDocument" Target="xl/workbook.xml"/></Relationships>`);
+  z.file(
+    'xl/workbook.xml',
+    `<?xml version="1.0" encoding="UTF-8"?><workbook xmlns="${NS}" xmlns:r="${REL}"><sheets>${sheets.map((s, i) => `<sheet name="${esc(s.name)}" sheetId="${i + 1}"${s.state ? ` state="${s.state}"` : ''} r:id="rId${i + 1}"/>`).join('')}</sheets></workbook>`,
+  );
+  z.file(
+    'xl/_rels/workbook.xml.rels',
+    `<?xml version="1.0" encoding="UTF-8"?><Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships">${sheets.map((_, i) => `<Relationship Id="rId${i + 1}" Type="${REL}/worksheet" Target="worksheets/sheet${i + 1}.xml"/>`).join('')}<Relationship Id="rId${sheets.length + 1}" Type="${REL}/styles" Target="styles.xml"/><Relationship Id="rId${sheets.length + 2}" Type="${REL}/sharedStrings" Target="sharedStrings.xml"/></Relationships>`,
+  );
+  sheets.forEach((s, i) => {
+    const at = s.from ?? 1;
+    const parts: string[] = [];
+    s.rows.forEach((r, ri) => {
+      const cells = r
+        .map((c, ci) => {
+          const ref = `${col(ci)}${ri + at}`;
+          if (c == null || c === '') return '';
+          const cell = typeof c === 'object' ? c : { v: c };
+          const st = style(cell.fmt);
+          const sAttr = st ? ` s="${st}"` : '';
+          const f = cell.shared
+            ? `<f t="shared" si="${cell.shared.si}"${cell.shared.ref ? ` ref="${cell.shared.ref}"` : ''}${cell.f ? `>${esc(cell.f)}</f>` : '/>'}`
+            : cell.f
+              ? `<f>${esc(cell.f)}</f>`
+              : '';
+          const v = cell.v;
+          // A formula with no value: openpyxl writes an empty <v/>; other writers leave it out.
+          if (v === '' && f) return `<c r="${ref}"${sAttr}>${f}<v></v></c>`;
+          if (v == null || v === '') return f ? `<c r="${ref}"${sAttr}>${f}</c>` : '';
+          if (typeof v === 'number') return `<c r="${ref}"${sAttr}>${f}<v>${v}</v></c>`;
+          if (cell.str || f) return `<c r="${ref}"${sAttr} t="str">${f}<v>${esc(v)}</v></c>`;
+          return `<c r="${ref}"${sAttr} t="s"><v>${si(v)}</v></c>`;
+        })
+        .join('');
+      parts.push(`<row r="${ri + at}">${cells}</row>`);
+    });
+    const merges = s.merges?.length ? `<mergeCells count="${s.merges.length}">${s.merges.map((m) => `<mergeCell ref="${m}"/>`).join('')}</mergeCells>` : '';
+    z.file(`xl/worksheets/sheet${i + 1}.xml`, `<?xml version="1.0" encoding="UTF-8"?><worksheet xmlns="${NS}" xmlns:r="${REL}"><sheetData>${parts.join('')}</sheetData>${merges}</worksheet>`);
+  });
+  const custom = fmts.map((f, i) => (/^\d+$/.test(f) ? '' : `<numFmt numFmtId="${164 + i}" formatCode="${esc(f)}"/>`)).join('');
+  const xfs = ['<xf numFmtId="0" fontId="0" fillId="0" borderId="0" xfId="0"/>', ...fmts.map((f, i) => `<xf numFmtId="${/^\d+$/.test(f) ? f : 164 + i}" fontId="0" fillId="0" borderId="0" xfId="0" applyNumberFormat="1"/>`)].join('');
+  z.file(
+    'xl/styles.xml',
+    `<?xml version="1.0" encoding="UTF-8"?><styleSheet xmlns="${NS}">${custom ? `<numFmts count="${fmts.filter((f) => !/^\d+$/.test(f)).length}">${custom}</numFmts>` : ''}<fonts count="1"><font><sz val="11"/><name val="Calibri"/></font></fonts><fills count="1"><fill><patternFill patternType="none"/></fill></fills><borders count="1"><border/></borders><cellStyleXfs count="1"><xf numFmtId="0" fontId="0" fillId="0" borderId="0"/></cellStyleXfs><cellXfs count="${fmts.length + 1}">${xfs}</cellXfs></styleSheet>`,
+  );
+  z.file('xl/sharedStrings.xml', `<?xml version="1.0" encoding="UTF-8"?><sst xmlns="${NS}" count="${shared.length}" uniqueCount="${shared.length}">${shared.map((s) => `<si><t xml:space="preserve">${esc(s)}</t></si>`).join('')}</sst>`);
+  return z.generateAsync({ type: 'nodebuffer' });
+}
+
 export async function buildPptx(slides: { title: string; bullets: string[]; notes?: string }[]) {
   const z = new JSZip();
   const para = (t: string) => `<a:p><a:r><a:t>${esc(t)}</a:t></a:r></a:p>`;

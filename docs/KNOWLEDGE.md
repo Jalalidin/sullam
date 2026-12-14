@@ -89,6 +89,17 @@ Code: `reading.ts` (settings and what is installed), `ocr.ts`, `transcribe.ts`, 
   has its lines rebuilt from the position of each piece of text, right to left, with spaces where
   the PDF only moves the pen. Pages without Arabic are read exactly as pdf.js joins them.
   `npm run test:reading` reads the Arabic fixtures in `scripts/fixtures` and prints the error rates.
+- **Spreadsheets** (`formats.ts`, `parseXlsx` in `ingest.ts`). Up to 20,000 rows of a sheet and 50,000
+  of a workbook are read (a later sheet still gets its first 1,000), and every sheet is read to its end
+  to count its rows: a longer one says "25001 rows; only the first 19999 were read" in its first
+  passage, on the attachment chip and on the document page, and the model is told to say an answer
+  covers only those. Hidden sheets are named, not read. A formula is shown after its value
+  (`20 [=B2*C2]`, once for a filled-down column), and one the file holds no value for (openpyxl,
+  pandas and many exports save none) as `[=B3+B4, not worked out in the file]`; formulas are left out
+  of the embedded text. A header of two rows, groups over sub-headers, gives joined names ("Q1
+  Actual"). A number format with a currency or unit in quotes ("AED" #,##0.00) is a number, not a
+  date; times read as times. Imports and the chat's table preview read values only.
+  `npm run test:sheets` runs `scripts/sheet-reading-check.mts`.
 - **Recordings.** MP3, WAV, M4A, AAC, OGG, Opus, FLAC, WMA, AMR, MP4, MOV, WebM, MKV, AVI, WMV and
   3GP. ffmpeg turns them into 16 kHz mono audio, read ten minutes at a time so memory stays flat
   however long the recording is; one recording is transcribed at a time. The timed passages are
@@ -108,7 +119,7 @@ Code: `reading.ts` (settings and what is installed), `ocr.ts`, `transcribe.ts`, 
   `reading.speech: off` in the config file) switch an engine off regardless.
 - **Limits.** Office files are refused before unpacking if they declare or turn out to hold more
   than 10,000 parts or 300 MB, or more than 64 MB of the text a reader holds whole (an Excel sheet
-  does not count: only its first rows are read). A Word file with more than 2 MB of text is read
+  does not count: it is read a row at a time, never held whole). A Word file with more than 2 MB of text is read
   paragraph by paragraph rather than by the converter, and a picture in it is kept as its
   description. PDF images above 40 megapixels are skipped. Big PDFs are read one
   page at a time.

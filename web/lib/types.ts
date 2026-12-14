@@ -104,7 +104,7 @@ export interface AttachmentBrief {
   libraryDoc: string | null;
   sent: boolean;
   threadId: string | null;
-  summary: { pages: number | null; slides: number | null; sheets: number | null; rows: number | null; passages: number | null; width: number | null; height: number | null; truncated: boolean; unread?: { notRead: number[]; failed: number[]; hard: number[]; off: boolean; picture: boolean } | null };
+  summary: { pages: number | null; slides: number | null; sheets: number | null; rows: number | null; passages: number | null; width: number | null; height: number | null; truncated: boolean; rowsRead?: number | null; unread?: { notRead: number[]; failed: number[]; hard: number[]; off: boolean; picture: boolean } | null };
   previewUrl: string | null;
   href: string | null;
   createdAt?: string;
