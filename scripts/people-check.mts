@@ -259,6 +259,8 @@ const count = (sql: string, ...p: any[]) => Number(get<any>(sql, ...p)?.n || 0);
     ['POST', '/api/modules/drafts/no-such-draft/install', {}],
     // …and those that ask for the administrator role in the route itself
     ['POST', '/api/workspace', { kind: 'team' }],
+    ['POST', '/api/admin/identity/check', { issuer: '' }],
+    ['POST', '/api/admin/identity/map', { groups: [] }],
     ['PUT', '/api/memory/brief', { scope: 'shared', text: 'A late shared brief.' }],
     ['PUT', '/api/resident/reach/chat-apps', { value: 'off' }],
     ['PUT', '/api/web', {}],
