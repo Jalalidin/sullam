@@ -189,8 +189,8 @@ export function LedgerPage({ route }: { route: Route }) {
     matching == null
       ? ''
       : matching > cap
-        ? t(`${entriesText(matching)} match · the file holds the first ${num(cap)}`, `${entriesText(matching)} مطابقة · يحمل الملف أول ${num(cap)}`)
-        : t(`${entriesText(matching)} match`, `${entriesText(matching)} مطابقة`);
+        ? t(`${entriesText(matching)} match · the file holds the first ${num(cap)}`, `القيود المطابقة: ${num(matching)} · يحمل الملف أول ${num(cap)}`)
+        : t(`${entriesText(matching)} match`, `القيود المطابقة: ${num(matching)}`);
 
   const groups = useMemo(() => {
     const g: [string, Entry[]][] = [];

@@ -14,8 +14,8 @@
 .ledger-search svg { position: absolute; inset-inline-start: 11px; top: 50%; transform: translateY(-50%); color: var(--ink-3); }
 .ledger-search .input { padding-inline-start: 34px; }
 .ledger-filters .select { width: auto; flex: 0 1 200px; min-width: 150px; }
-.ledger-dates { display: flex; align-items: center; gap: 6px; flex: 0 1 auto; flex-wrap: wrap; }
-.ledger-dates .input { width: auto; min-width: 140px; }
+.ledger-dates { display: flex; align-items: center; gap: 6px; flex: 0 0 auto; }
+.ledger-dates .input { width: auto; min-width: 130px; }
 .ledger-match { white-space: nowrap; }
 .ledger-day { margin-bottom: 18px; }
 .ledger-day-head { margin: 0 2px 8px; }
@@ -49,6 +49,7 @@
   .ledger-detail { padding-inline: 14px; }
   .ledger-line { align-items: flex-start; }
   .ledger-filters .select { flex: 1 1 140px; }
-  .ledger-dates { flex: 1 1 100%; }
+  .ledger-dates { flex: 1 1 100%; flex-wrap: wrap; }
+  .ledger-dates .select { flex: 1 1 100%; }
   .ledger-dates .input { flex: 1 1 120px; min-width: 0; }
 }
