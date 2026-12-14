@@ -47,7 +47,7 @@ import { canViewJob } from '../agent/harness.ts';
 import { ProactiveError, approveFinding, discardFindingDraft, editFindingDraft, mayEditDraft } from '../proactive/engine.ts';
 import { getFinding } from '../proactive/store.ts';
 import type { OutboxRow } from './store.ts';
-import { plainName } from '../invisible.ts';
+import { nameKey, plainName } from '../invisible.ts';
 
 const PROTECTED = new Set(['core', 'industry']);
 
@@ -114,9 +114,19 @@ modulesRouter.get('/', (c) => {
   return c.json({ installed: rows.filter((r) => r.installed), available: rows.filter((r) => !r.installed), canInstall: can(user, 'modules.install') });
 });
 
-modulesRouter.get('/people', (c) =>
-  c.json({ people: [...people().values()].filter((p) => !p.service).map((p) => ({ id: p.id, name: p.name, name_ar: p.name_ar || null, title: p.title || null, title_ar: p.title_ar || null })) }),
-);
+modulesRouter.get('/people', (c) => {
+  const list = [...people().values()].filter((p) => !p.service);
+  // Two people whose names read the same (in English or in Arabic) are told apart by their email wherever
+  // someone is picked; everyone else is listed by name only.
+  const keys = (p: any) => new Set([p.name, p.name_ar].filter(Boolean).map((n: string) => nameKey(n)).filter(Boolean));
+  const count = new Map<string, number>();
+  for (const p of list) for (const k of keys(p)) count.set(k, (count.get(k) || 0) + 1);
+  const twins = list.filter((p) => [...keys(p)].some((k) => (count.get(k) || 0) > 1)).map((p) => p.id);
+  const email = new Map(twins.length ? all<{ id: string; email: string }>(`SELECT id, email FROM users WHERE id IN (${twins.map(() => '?').join(',')})`, ...twins).map((r) => [r.id, r.email]) : []);
+  return c.json({
+    people: list.map((p) => ({ id: p.id, name: p.name, name_ar: p.name_ar || null, title: p.title || null, title_ar: p.title_ar || null, ...(email.get(p.id) ? { email: email.get(p.id) } : {}) })),
+  });
+});
 
 modulesRouter.post('/draft', async (c) => {
   const user = c.get('user');

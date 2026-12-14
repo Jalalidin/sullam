@@ -85,6 +85,17 @@ const tempPassword = (out: string) => /^ {4}([a-z2-9]{4}(?:-[a-z2-9]{4}){3})$/m.
   check('…and nobody is added until the administrator answers', !get('SELECT 1 FROM users WHERE email = ?', `twin.${stamp}@wadialnoor.example`));
   const yes = await add({ name: twinName, email: `twin.${stamp}@wadialnoor.example`, sameNameOk: true });
   check('…then the second person is added once they say it is someone else', yes.status === 200 && yes.body?.user?.name === twinName, yes.body);
+  // Wherever someone is picked, the two are told apart by their email; everyone else is listed by name only.
+  // The list is kept for ten seconds, so the person just added may take that long to appear in it.
+  let listed: any[] = [];
+  for (let i = 0; i < 30; i++) {
+    listed = ((await raw(NOURA, 'GET', '/api/modules/people')).body?.people || []) as any[];
+    if (listed.filter((p) => p.name === twinName).length === 2) break;
+    await new Promise((r) => setTimeout(r, 500));
+  }
+  const same = listed.filter((p) => p.name === twinName);
+  check('the people picker gives the email of each of two people whose names read the same', same.length === 2 && same.some((p) => p.email === emailOf(ADMIN)) && same.some((p) => p.email === `twin.${stamp}@wadialnoor.example`), same);
+  check('…and no email for anyone else', listed.filter((p) => p.name !== twinName).every((p) => !('email' in p)), listed.filter((p) => p.email && p.name !== twinName));
   const em = `ren\u00e9.${stamp}@wadialnoor.example`;
   const rene = await add({ name: 'Rene Example', email: em.normalize('NFD') });
   const apart = await byPassword(em.normalize('NFD'), pw);

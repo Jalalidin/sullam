@@ -77,10 +77,20 @@ export function FieldValue({ f, v, compact, badge, refTitle }: { f: FieldDef | u
     case 'user':
     case 'person': {
       const n = people.name(String(v));
+      // Someone whose name reads the same as another person's is shown with their email; a long one wraps.
+      const mail = people.email(String(v));
       return (
-        <span className="row gap-4 nowrap" style={{ gap: 6 }}>
+        <span className={cx('row gap-4', !mail && 'nowrap')} style={{ gap: 6, minWidth: 0 }}>
           <Avatar name={n} id={String(v)} size="sm" />
-          <span className={compact ? 'ellipsis' : undefined}>{n}</span>
+          <span className={compact ? 'ellipsis' : undefined} style={mail && !compact ? { overflowWrap: 'anywhere', minWidth: 0 } : undefined}>
+            <bdi>{n}</bdi>
+            {mail && (
+              <span className="subtle">
+                {' · '}
+                <bdi>{mail}</bdi>
+              </span>
+            )}
+          </span>
         </span>
       );
     }
@@ -243,7 +253,7 @@ export function FieldInput({ f, value, onChange, module, id }: { f: FieldDef; va
           <option value="">{t('Nobody', 'لا أحد')}</option>
           {people.list.map((p) => (
             <option key={p.id} value={p.id}>
-              {people.name(p.id)}
+              {people.label(p.id)}
             </option>
           ))}
         </select>
