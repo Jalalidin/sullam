@@ -17,6 +17,7 @@ import { micHelp } from '../../voice/mic-help.ts';
 import { openReadingSettings, unavailable } from '../../agent/dictation.tsx';
 import { askFromLine, clock, type Heard } from './meeting-words.ts';
 import { chatOnlyBody } from '../../shell/workMode.ts';
+import { setSideOpen } from '../../shell/panel.ts';
 
 interface Line {
   id: string;
@@ -495,6 +496,10 @@ function MeetingRoom({ id }: { id: string }) {
   return (
     <div className="mt">
       <header className="mt-head">
+        {/* On a narrow screen this is the only bar at the top, so it opens the menu (styles/phone.css). */}
+        <button type="button" className="btn icon ghost topbar-menu" onClick={() => setSideOpen(true)} aria-label={t('Menu', 'القائمة')}>
+          <Icon name="panel-left" />
+        </button>
         <span className={cx('mt-state', live && hear === 'on' && 'on')} aria-hidden>
           <Icon name={live ? (hear === 'on' ? 'mic' : 'mic-off') : 'users'} size={16} />
           {live && hear === 'on' && <span className="mt-level" style={{ transform: `scale(${1 + Math.min(1, level * 4) * 0.6})` }} />}

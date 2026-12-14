@@ -841,7 +841,10 @@ export function Composer({
           : ownPlaceholder
             ? ownPlaceholder
             : threadId
-              ? t('Reply, or ask for the next step…', 'ردّ أو اطلب الخطوة التالية…')
+              ? // On a phone the reply box is a narrow pill, where the long hint would be cut off.
+                narrow && compact
+                ? t('Reply…', 'ردّ…')
+                : t('Reply, or ask for the next step…', 'ردّ أو اطلب الخطوة التالية…')
               : t('Ask anything. Type / for skills, @ to mention', 'اسأل عن أي شيء. اكتب / للمهارات و@ للإشارة');
   // The compact box sits at the foot of a conversation, so its menus open upwards; the Home box
   // sits near the top of the page, so they open downwards and never run off the screen.

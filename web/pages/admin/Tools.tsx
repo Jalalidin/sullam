@@ -325,7 +325,7 @@ function BrowserCard({ personal }: { personal: boolean }) {
               <li>{d.canShow ? t('It never types passwords or card numbers: it shows you its window and you type them yourself.', 'لا يكتب كلمات المرور أو أرقام البطاقات أبدًا: يُظهر لك نافذته فتكتبها بنفسك.') : t('It never types passwords or card numbers. Sites that need you to sign in work in the Sullam app for Mac.', 'لا يكتب كلمات المرور أو أرقام البطاقات أبدًا. المواقع التي تحتاج تسجيل دخولك تعمل في تطبيق سُلّم لماك.')}</li>
             </ul>
             {capped && <span className="tiny muted">{t('Your IT team limits it on this computer.', 'يقيّده فريق التقنية على هذا الجهاز.')}</span>}
-            {d.canShow && d.mode !== 'off' && (
+            {d.canShow && d.mode !== 'off' && !onPhone() && (
               <div className="col gap-4">
                 <form
                   className="rules-add"
@@ -353,7 +353,7 @@ function BrowserCard({ personal }: { personal: boolean }) {
                   {d.prepareOnly.map((x) => (
                     <span key={x} className="badge outline" dir="ltr">
                       {x}
-                      {d.canEdit && (
+                      {d.canEdit && !onPhone() && (
                         <button type="button" className="ag-link" disabled={!!busy} onClick={() => void savePrep(d.prepareOnly.filter((y) => y !== x))} aria-label={t(`Take ${x} off`, `إزالة ${x}`)} title={t('Take it off (at the computer Sullam runs on)', 'إزالته (من الجهاز الذي يعمل عليه سُلّم)')}>
                           <Icon name="x" size={11} />
                         </button>

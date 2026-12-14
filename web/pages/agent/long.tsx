@@ -1,7 +1,7 @@
 // Long work: one request the agent keeps at for hours, in short parts. Each part starts from the saved
 // progress note; two parts in a row without progress stop it and ask the person whether to carry on.
 import { useState } from 'react';
-import { api, useApi, useEvents } from '../../lib/api.ts';
+import { api, onPhone, useApi, useEvents } from '../../lib/api.ts';
 import { useI18n } from '../../lib/i18n.tsx';
 import { useSession } from '../../lib/session.tsx';
 import { cx, Field, Icon, Loading, LoadError, toast, toastError } from '../../ui/index.tsx';
@@ -228,11 +228,14 @@ function LongRow({ r, agents, onChange }: { r: LongRun; agents: AgentInfo[]; onC
               <li key={i}>
                 <b>{p.what}</b>
                 <span className="tiny muted"> · {p.why}</span>
-                {p.site && (
-                  <button className="ag-link" disabled={!!busy} onClick={() => void openSite(p.site!)}>
-                    <Icon name="log-in" size={12} /> {t(`Open ${p.site}`, `افتح ${p.site}`)}
-                  </button>
-                )}
+                {p.site &&
+                  (onPhone() ? (
+                    <span className="tiny muted"> · {t(`open ${p.site} on your Mac`, `افتح ${p.site} على الماك`)}</span>
+                  ) : (
+                    <button className="ag-link" disabled={!!busy} onClick={() => void openSite(p.site!)}>
+                      <Icon name="log-in" size={12} /> {t(`Open ${p.site}`, `افتح ${p.site}`)}
+                    </button>
+                  ))}
               </li>
             ))}
           </ul>
