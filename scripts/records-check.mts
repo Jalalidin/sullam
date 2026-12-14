@@ -37,6 +37,24 @@ run('COMMIT');
   k.check('a record whose access list names her is listed for her, above her clearance is not', hers.some((r) => r.data.ref.startsWith('PG-H-')) && hers.every((r) => canSee(mariam, r.classification, r.acl)), hers.length);
 }
 
+// 1b. Issue 23: the counts on the app home and the list's status chips are what the reader may see too.
+{
+  const noura = getUserById('u_noura')!;
+  const mine = countRecords('licensing', 'application', undefined, noura);
+  const home = await k.raw('u_noura', 'GET', '/api/modules');
+  const shown = home.body?.installed?.find((m: any) => m.id === 'licensing')?.entities?.find((e: any) => e.id === 'application')?.count;
+  k.check('the app home counts the applications she may see, not all of them', shown === mine && mine < countRecords('licensing', 'application'), { shown, mine, all: countRecords('licensing', 'application') });
+  const one = await k.raw('u_noura', 'GET', '/api/modules/licensing');
+  const chips: Record<string, number> = one.body?.entities?.find((e: any) => e.id === 'application')?.statusCounts || {};
+  const sum = Object.values(chips).reduce((a, b) => a + b, 0);
+  const review = countRecords('licensing', 'application', ['in_review'], noura);
+  k.check('the status counts add up to what she may see', sum === mine, { sum, mine });
+  k.check('…and "In review" leaves out the 900 she may not see', chips.in_review === review && review < countRecords('licensing', 'application', ['in_review']), { chip: chips.in_review, review, all: countRecords('licensing', 'application', ['in_review']) });
+  const mariamHome = await k.raw('u_mariam', 'GET', '/api/modules');
+  const hersShown = mariamHome.body?.installed?.find((m: any) => m.id === 'licensing')?.entities?.find((e: any) => e.id === 'application')?.count;
+  k.check('someone the hidden ones are shared with counts them', hersShown === countRecords('licensing', 'application', undefined, getUserById('u_mariam')!) && hersShown > mine, { hersShown, mine });
+}
+
 // 2. Issue 394: the decision-limit check reads every application, not the first 5,000 by title.
 run('BEGIN');
 for (let i = 0; i < 5200; i++) createRecord({ module: 'licensing', entity: 'application', data: app(`BULK-${String(i).padStart(5, '0')}`, { status: 'new', submitted_at: '2026-12-13' }) }, quietly);
