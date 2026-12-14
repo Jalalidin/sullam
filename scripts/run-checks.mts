@@ -100,6 +100,7 @@ const STEPS: Step[] = [
   check('subtitle-check'),
   check('stream-check'),
   check('skills-check'),
+  check('download-log-check'),
   check('record-search-check'),
   check('engine-check'),
   check('calendar-check'),

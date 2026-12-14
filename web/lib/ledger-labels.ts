@@ -25,6 +25,7 @@ const EXACT: Record<string, Words> = {
   'code.ran': { en: 'Code ran', ar: 'تشغيل شيفرة' },
   'code.switched': { en: 'Running code', ar: 'تشغيل الشيفرة' },
   'file.made': { en: 'A file made', ar: 'إنشاء ملف' },
+  'library.downloaded': { en: 'A Library file downloaded', ar: 'تنزيل ملف من المكتبة' },
   'document.issued': { en: 'A document issued', ar: 'إصدار مستند' },
   'notice.published': { en: 'AI notice published', ar: 'نشر إشعار الذكاء الاصطناعي' },
   'notice.accepted': { en: 'AI notice read', ar: 'قراءة إشعار الذكاء الاصطناعي' },
