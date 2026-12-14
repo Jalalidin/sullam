@@ -2139,6 +2139,20 @@ function hasPart(user: User, job: S.JobRow): boolean {
   }
   return false;
 }
+/**
+ * A condition on jobs (as `j`) that holds for every piece of work the person could see: their own; all of it for
+ * those who may read all work; a helper's part (the work that asked for it decides); desk work (the desk's people
+ * are worked out per desk); work that waits on their approval. Never narrower than jobAccess, which still decides
+ * each piece: it only keeps work the person has no part in from filling a search's first places (issue 71).
+ */
+export function workScopeSql(user: User): { sql: string; params: string[] } {
+  if (can(user, 'admin') || can(user, 'ledger.read')) return { sql: '1', params: [] };
+  const mine = principals(user);
+  return {
+    sql: `(j.user_id = ? OR j.origin = 'helper' OR j.desk_id IS NOT NULL OR j.id IN (SELECT job_id FROM approvals WHERE assignee IN (${mine.map(() => '?').join(', ')})))`,
+    params: [user.id, ...mine],
+  };
+}
 export function canViewJob(user: User, job: S.JobRow): boolean {
   const a = jobAccess(user, job);
   return a === 'own' || a === 'view';

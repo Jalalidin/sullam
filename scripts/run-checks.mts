@@ -208,6 +208,7 @@ const STEPS: Step[] = [
   // Alone: they time things.
   check('speed-check', { alone: true }),
   check('record-index-check', { alone: true }),
+  check('search-speed-check', { alone: true }),
   // How long a backup and a full check of the activity record may hold the server (50 and 100 ms): run beside
   // other checks, CI's machines went past those limits now and then (#984).
   check('backup-check', { alone: true }),

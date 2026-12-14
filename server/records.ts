@@ -24,6 +24,22 @@ CREATE INDEX record_history_rec ON record_history(record_id);
 `,
 );
 
+// A record made with an Idempotency-Key (issue 732): the same person sending the same request again within a day gets
+// the record the first one made, not a second one. Kept per person: one person's key says nothing about another's.
+registerMigration(
+  '335_record_create_keys',
+  `CREATE TABLE IF NOT EXISTS record_create_keys (user_id TEXT NOT NULL, key TEXT NOT NULL, request TEXT NOT NULL, record_id TEXT NOT NULL, at TEXT NOT NULL, PRIMARY KEY (user_id, key));
+CREATE INDEX IF NOT EXISTS record_create_keys_at ON record_create_keys(at);`,
+);
+const KEY_HOURS = 24;
+/** What this person's key made, if they sent it within the last day: the request's fingerprint and the record. */
+export function madeWithKey(userId: string, key: string): { request: string; record_id: string } | undefined {
+  run('DELETE FROM record_create_keys WHERE at < ?', new Date(Date.now() - KEY_HOURS * 3_600_000).toISOString());
+  return get<{ request: string; record_id: string }>('SELECT request, record_id FROM record_create_keys WHERE user_id = ? AND key = ?', userId, key);
+}
+export const keepKey = (userId: string, key: string, request: string, recordId: string) =>
+  run('INSERT OR REPLACE INTO record_create_keys (user_id, key, request, record_id, at) VALUES (?, ?, ?, ?, ?)', userId, key, request, recordId, now());
+
 // What a list's search box matches: the title and every value, folded (server/fold.ts), so مستشفي الهدي finds
 // مستشفى الهدى and 44712 finds ٤٤٧١٢ (issue 395). Kept on every write; existing records are folded here once.
 registerMigration('328_records_search_text', () => {

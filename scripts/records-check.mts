@@ -1,6 +1,7 @@
 // Record lists (server/records.ts): who may see a record is decided in SQL, before a page is cut, so pages are full,
 // "more" is right and counts are what the reader may see (issue 23); and checks that read a whole list read all of it
-// rather than its first 5,000 records by title, saying so when a run is cut short (issue 394). Offline; no model.
+// rather than its first 5,000 records by title, saying so when a run is cut short (issue 394); and a new record sent
+// again with the same Idempotency-Key is made once (issue 732). Offline; no model.
 // Usage: node --import tsx scripts/records-check.mts
 import { bootKit } from './kit.mts';
 
@@ -70,6 +71,32 @@ run('COMMIT');
   const capped = evaluate(def, '2026-12-14');
   delete process.env.SULLAM_CHECK_MAX_RECORDS;
   k.check('when a run is cut short at its limit, it says how many it read of how many', capped.cut?.read === 3000 && (capped.cut?.of || 0) > 5200, capped.cut);
+}
+
+// 4. Issue 732: a new record sent again with the same Idempotency-Key, by a retry or a second tap, answers with the
+//    record the first one made. The key is the person's own, lasts a day, and cannot be reused for another request.
+{
+  const post = async (who: string, data: any, key?: string) => {
+    const res = await k.app.fetch(new Request('http://x/api/modules/licensing/application/records', { method: 'POST', headers: { 'content-type': 'application/json', cookie: await k.login(who), ...(key !== undefined ? { 'idempotency-key': key } : {}) }, body: JSON.stringify({ data }) }));
+    return { status: res.status, replayed: res.headers.get('idempotent-replayed') === 'true', body: (await res.json().catch(() => null)) as any };
+  };
+  const { all } = await import('../server/db.ts');
+  const made = (ref: string) => all<any>("SELECT id FROM records WHERE module = 'licensing' AND entity = 'application' AND json_extract(data_json, '$.ref') = ?", ref).length;
+  const [a, b] = await Promise.all([post('u_khalid', app('IK-0001'), 'save-0001'), post('u_khalid', app('IK-0001'), 'save-0001')]);
+  k.check('the same request sent twice at once with one key makes one record, and both answers name it', a.status === 200 && b.status === 200 && a.body?.record?.id === b.body?.record?.id && made('IK-0001') === 1, { a: [a.status, a.body?.record?.id], b: [b.status, b.body?.record?.id], n: made('IK-0001') });
+  const again = await post('u_khalid', app('IK-0001'), 'save-0001');
+  k.check('sent again later, it answers with the first record and says it is a replay', again.status === 200 && again.replayed && again.body?.record?.id === a.body?.record?.id && made('IK-0001') === 1, again);
+  const other = await post('u_khalid', app('IK-0002'), 'save-0001');
+  k.check('the same key with a different request is refused in both languages, naming what it made', other.status === 422 && !!other.body?.error_ar && other.body?.record?.id === a.body?.record?.id && made('IK-0002') === 0, other);
+  const hers = await post('u_aisha', app('IK-0003'), 'save-0001');
+  k.check('another person’s key of the same name is theirs alone', hers.status === 200 && !hers.replayed && hers.body?.record?.id !== a.body?.record?.id, hers.status);
+  const bad = await post('u_khalid', app('IK-0004'), 'two words');
+  k.check('a key with spaces is refused in both languages, and nothing is made', bad.status === 400 && !!bad.body?.error_ar && made('IK-0004') === 0, bad);
+  run("UPDATE record_create_keys SET at = '2020-01-01T00:00:00.000Z' WHERE key = 'save-0001' AND user_id = 'u_khalid'");
+  const late = await post('u_khalid', app('IK-0005'), 'save-0001');
+  k.check('after a day the key is forgotten, and a new request with it makes a new record', late.status === 200 && !late.replayed && made('IK-0005') === 1, late.status);
+  const none = [await post('u_khalid', app('IK-0006')), await post('u_khalid', app('IK-0007'))];
+  k.check('without a key, each request makes its own record, as before', none.every((r) => r.status === 200 && !r.replayed) && made('IK-0006') === 1 && made('IK-0007') === 1);
 }
 
 k.done('records-check');

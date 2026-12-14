@@ -321,6 +321,8 @@ export function RecordForm({
   const fields = entity.fields.filter((f) => !isAutomatic(f) || (record && !empty(record.data[f.id])));
   const changed = useMemo(() => (record ? Object.keys(data).filter((k) => JSON.stringify(data[k] ?? null) !== JSON.stringify(record.data[k] ?? null)) : Object.keys(data)), [data, record]);
 
+  // One key for this form's new record (issue 732): a save sent twice makes it once.
+  const createKey = useRef(`form-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 12)}`);
   const save = async () => {
     setBusy(true);
     setErrors({});
@@ -329,7 +331,7 @@ export function RecordForm({
       const payload = Object.fromEntries(changed.map((k) => [k, data[k] === '' ? null : data[k]]));
       const r = record
         ? await api<{ record: { id: string; title: string } }>(`records/${record.id}`, { method: 'PATCH', body: { patch: payload, ...(base != null ? { version: base } : {}) } })
-        : await api<{ record: { id: string; title: string } }>(`modules/${module}/${entity.id}/records`, { body: { data: payload } });
+        : await api<{ record: { id: string; title: string } }>(`modules/${module}/${entity.id}/records`, { body: { data: payload }, headers: { 'Idempotency-Key': createKey.current } });
       onSaved(r.record);
     } catch (e) {
       const d = e instanceof ApiError ? e.data : null;

@@ -400,7 +400,7 @@ async function dropImport(userId: string, importId: string, keepWork: boolean) {
         // nothing said since the removal began (already indexed as it was said) is there twice.
         const tree = JSON.stringify(S.threadTree(id));
         run(`DELETE FROM messages_fts WHERE thread_id ${IN_LIST}`, tree);
-        run(`INSERT INTO messages_fts (content, message_id, thread_id) SELECT content, id, thread_id FROM messages WHERE thread_id ${IN_LIST} AND content IS NOT NULL AND content != ''`, tree);
+        run(`INSERT INTO messages_fts (content, message_id, thread_id, owner) SELECT m.content, m.id, m.thread_id, 'o' || lower(hex(t.user_id)) FROM messages m JOIN threads t ON t.id = m.thread_id WHERE m.thread_id ${IN_LIST} AND m.content IS NOT NULL AND m.content != ''`, tree);
         return false;
       });
       return S.deleteThreads(these, keepWork, { skipFts: true });

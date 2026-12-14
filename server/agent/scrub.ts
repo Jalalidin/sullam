@@ -33,7 +33,7 @@ export function scrubWords(owner: string | null, words: string[], marker: string
       for (const id of said) {
         run('UPDATE messages SET content = replace(content, ?, ?) WHERE id = ?', w, marker, id);
         run('DELETE FROM messages_fts WHERE message_id = ?', id);
-        run("INSERT INTO messages_fts (content, message_id, thread_id) SELECT content, id, thread_id FROM messages WHERE id = ? AND content IS NOT NULL AND content != ''", id);
+        run("INSERT INTO messages_fts (content, message_id, thread_id, owner) SELECT m.content, m.id, m.thread_id, 'o' || lower(hex(t.user_id)) FROM messages m JOIN threads t ON t.id = m.thread_id WHERE m.id = ? AND m.content IS NOT NULL AND m.content != ''", id);
       }
       changed += said.length;
     }
