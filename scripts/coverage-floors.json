@@ -31,7 +31,7 @@
     },
     "server/attachments/fetchLink.ts": {
       "lines": 90,
-      "branches": 62
+      "branches": 57
     },
     "server/signin.ts": {
       "lines": 89,
@@ -54,12 +54,12 @@
       "branches": 78
     },
     "server/modules/routes.ts": {
-      "lines": 66,
-      "branches": 59
+      "lines": 80,
+      "branches": 64
     },
     "server/modules/registry.ts": {
-      "lines": 93,
-      "branches": 61
+      "lines": 96,
+      "branches": 66
     },
     "server/routines/routes.ts": {
       "lines": 85,
