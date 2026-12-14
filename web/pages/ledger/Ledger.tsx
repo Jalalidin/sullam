@@ -212,7 +212,7 @@ export function LedgerPage({ route }: { route: Route }) {
         sub={personal ? t('Everything Sullam and you did here, in order. Nothing in it can be changed afterwards.', 'كل ما فعلته أنت وسُلّم هنا بالترتيب، ولا يمكن تغيير شيء منه بعد ذلك.') : t('Every action by people and agents, in order, and who approved it.', 'كل إجراء قام به الأشخاص والوكلاء بالترتيب، ومن وافق عليه.')}
         actions={
           list.data?.canExport && (
-            <div className="row" style={{ gap: 10 }}>
+            <div className="ledger-export">
               {exportNote && <span className="small muted ledger-match">{exportNote}</span>}
               {matching ? (
                 <a className="btn" href={`/api/ledger/export?${filter}`} download onClick={() => toast(t(`Exporting ${entriesText(Math.min(matching, cap))}`, `جارٍ تصدير ${entriesText(Math.min(matching, cap))}`))}>
