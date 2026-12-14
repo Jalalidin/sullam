@@ -6,12 +6,14 @@
 // paired phones, notification subscriptions, Telegram links, workflow web addresses, passwords (each person keeps
 // the one they last chose), people removed or switched off, and an emergency stop that is on. What the restore
 // gives back instead (a clearance or role changed since, a person who joined since) is listed in the record and
-// told to the administrators, for them to set again.
+// told to the administrators, for them to set again. Memory notes forgotten since the backup stay forgotten
+// (restore-carry.ts: features add what they keep away).
 import fs from 'node:fs';
 import { DatabaseSync } from 'node:sqlite';
 import { all, db, get, getSetting, now, P, run, setSetting } from './db.ts';
 import { endAccess, markRemoved } from './admin/access.ts';
 import { rotateHookToken } from './routines/store.ts';
+import { carries } from './restore-carry.ts';
 
 type Row = Record<string, any>;
 type Who = { id: string; name: string };
@@ -27,6 +29,8 @@ export interface Carried {
   removed: Who[];
   disabled: Who[];
   emergencyStop: boolean;
+  /** Memory notes forgotten since the backup, forgotten again. */
+  forgotten: number;
 }
 
 export interface RolledBack {
@@ -66,7 +70,7 @@ const from = (d: DatabaseSync, sql: string, ...args: any[]): Row[] => {
 const roles = (r: Row | undefined) => P<string[]>(r?.roles_json, []).slice().sort();
 
 export function afterRestore(keptFile: string): AfterRestore {
-  const carried: Carried = { sessions: 0, tokens: 0, phones: 0, subscriptions: 0, telegram: 0, passwords: 0, webAddresses: 0, removed: [], disabled: [], emergencyStop: false };
+  const carried: Carried = { sessions: 0, tokens: 0, phones: 0, subscriptions: 0, telegram: 0, passwords: 0, webAddresses: 0, removed: [], disabled: [], emergencyStop: false, forgotten: 0 };
   // First, and whatever else happens: nobody stays signed in across a restore.
   carried.sessions = Number(run('DELETE FROM sessions').changes);
   run('DELETE FROM oidc_states');
@@ -171,6 +175,15 @@ export function afterRestore(keptFile: string): AfterRestore {
       carried.emergencyStop = true;
     }
 
+    // What features keep away themselves (restore-carry.ts): memory notes forgotten since the backup.
+    for (const carry of carries) {
+      try {
+        carried.forgotten += carry(kept).forgotten || 0;
+      } catch (e) {
+        console.error('[sullam] after the restore, a feature could not keep what it took away:', (e as Error).message);
+      }
+    }
+
     // What the restore gave back, for the administrators to set again if they meant it.
     const undone: Undone[] = [];
     const now_ = new Map(all<Row>('SELECT * FROM users').map((r) => [r.id as string, r]));
@@ -231,6 +244,7 @@ export function restoreWords(a: AfterRestore): string {
   if (c.removed.length) parts.push(`Still removed: ${names(c.removed)}.`);
   if (c.disabled.length) parts.push(`Still switched off: ${names(c.disabled)}.`);
   if (c.emergencyStop) parts.push('The emergency stop stays on.');
+  if (c.forgotten) parts.push(`Still forgotten: ${n(c.forgotten, 'memory note')}.`);
   if (a.undone.length) parts.push(`Undone by the restore: ${a.undone.map((u) => `${u.name}, ${u.what.join(' and ')}`).join('; ')}.`);
   return parts.join(' ');
 }
