@@ -13,7 +13,7 @@ import { all as allRows, get, getSetting, setSetting, uid } from './db.ts';
 import { countLedger, dayStart, exportLedger, fullCheck, listLedger, verifyChain, record, type LedgerFilter } from './ledger.ts';
 import { entryFor } from './ledger-view.ts';
 import { can, canSee, ROLE_INFO, RUNG_LABEL } from './policy.ts';
-import { searchAll } from './search.ts';
+import { searchKinds, type SearchKind } from './search.ts';
 import { listNotifications, unreadCount, markRead } from './notify.ts';
 import { mePayload } from './me.ts';
 import { DAMAGED_DB_ANSWER, stopIfDamagedDb } from './crash.ts';
@@ -501,10 +501,13 @@ api.post('/notifications/read', requireUser, async (c) => {
 });
 
 // ---- global search (⌘K) ---------------------------------------------------
+// kind= one kind alone, for the palette's type tabs; more= the kinds with further hits than limit.
+const SEARCH_KINDS: SearchKind[] = ['chat', 'project', 'desk', 'document', 'record', 'routine', 'job', 'person', 'module', 'action', 'skill'];
 api.get('/search', requireUser, async (c) => {
   const q = (c.req.query('q') || '').trim();
   const limit = Math.min(50, Math.max(1, Number(c.req.query('limit')) || 8));
-  return c.json({ hits: await searchAll(c.get('user'), q, limit) });
+  const kind = SEARCH_KINDS.find((k) => k === c.req.query('kind'));
+  return c.json(await searchKinds(c.get('user'), q, { limit, kind }));
 });
 
 export { can };
