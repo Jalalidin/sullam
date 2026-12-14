@@ -110,8 +110,9 @@ button.mt-text:hover { background: var(--surface-2); }
 }
 @media (max-width: 560px) {
   .mt-head { flex-wrap: wrap; padding: 8px 12px; row-gap: 4px; }
-  .mt-title { order: 1; flex-basis: calc(100% - 44px); }
-  .mt-state { order: 0; }
+  .mt-title { order: 1; flex-basis: calc(100% - 92px); }
+  .mt-state, .mt-head .topbar-menu { order: 0; }
+  .mt-head .topbar-menu { margin-inline-start: -6px; }
   .mt-class { order: 2; }
   .mt-when { order: 2; flex: 1; }
   .mt-actions { order: 3; }

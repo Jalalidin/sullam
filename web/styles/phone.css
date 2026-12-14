@@ -35,7 +35,7 @@ html.kb-open { --safe-b: 0px; }
   .signin-art { padding-top: calc(22px + var(--safe-t)); }
   .signin-panel { padding-bottom: calc(36px + var(--safe-b)); }
   /* One bar at the top, not two: a page with its own bar (a conversation) carries the menu button itself. */
-  .main.flush:has(.topbar) > .mobile-bar { display: none; }
+  .main.flush:has(.topbar, .mt-head) > .mobile-bar { display: none; }
   .topbar-menu { display: inline-flex !important; }
   .topbar { padding-inline: 8px 10px; }
 }
@@ -52,7 +52,7 @@ html.kb-open { --safe-b: 0px; }
   :root .set-row > :is(.select, .input, .set-name) { width: 100%; flex: 1 1 100%; }
   /* Quiet hours: from and to stay on one row. */
   :root .set-row.reach-times { flex-wrap: nowrap; }
-  :root .set-row.reach-times > .input { flex: 1 1 0; width: auto; min-width: 0; }
+  :root .set-row.reach-times > :is(.input, .select) { flex: 1 1 0; width: auto; min-width: 0; }
   :root .set-row.reach-times > svg { display: none; }
 
   /* What Sullam remembers: the words get the full width; pin, edit and delete sit under them
@@ -112,16 +112,27 @@ html.kb-open { --safe-b: 0px; }
   .mobile-bar { min-height: 52px; }
 
   /* Small controls keep their look and get a fingertip of room around them: the switch, the rows of
-     the message box's menu, suggestion chips, colour swatches and the short links beside a sentence. */
-  .switch::before { inset: -12px -6px; }
-  .pm-row { height: auto; min-height: 44px; }
-  .agent-chip { height: 36px; padding-inline: 13px; }
-  .admin-swatches { gap: 14px; }
-  .admin-swatches button { position: relative; width: 30px; height: 30px; }
-  .admin-swatches button::after { content: ""; position: absolute; inset: -7px; }
-  .home-connect-more, .subs-link { padding-block: 10px; margin-block: -10px; }
-  .set-txt a, .admin-callout a { padding-block: 10px; }
-  .mem-acts .btn { min-width: 40px; }
+     the message box's menu, suggestion chips, colour swatches, the short links beside a sentence and the
+     × that takes a chip away. `:root` because a page's own styles load after this file and would win. */
+  :root .switch::before { inset: -12px -6px; }
+  :root .pm-row { height: auto; min-height: 44px; }
+  :root .agent-chip { height: 36px; padding-inline: 13px; }
+  :root .admin-swatches { gap: 14px; }
+  :root .admin-swatches button { position: relative; width: 30px; height: 30px; }
+  :root .admin-swatches button::after { content: ""; position: absolute; inset: -7px; }
+  :root :is(.home-connect-more, .subs-link) { padding-block: 10px; margin-block: -10px; }
+  :root :is(.set-txt a, .admin-callout a) { padding-block: 10px; }
+  :root .mem-acts .btn { min-width: 40px; }
+  :root .badge > .ag-link { position: relative; }
+  :root .badge > .ag-link::after { content: ""; position: absolute; inset: -14px -10px; }
+  /* A new assistant's picture colours, the + beside "Assistants", a run's open button, a file's class
+     shield and the key chips when connecting a model: the same look, more room for a finger. */
+  :root .pic-tones { gap: 12px; }
+  :root .pic-tone::before { content: ""; position: absolute; inset: -6px; }
+  :root .side-add { width: 36px; height: 36px; margin: -11px -8px; }
+  :root .chat-run-open { width: 36px; height: 36px; margin: -6px; }
+  :root .att-cls { padding: 10px 6px; margin: -10px -6px; }
+  :root .connect-chip { min-height: 36px; }
 
   /* A hint about a key means nothing without a keyboard. */
   .kbd, .side-kbd, .pm-kbd, .cm-keys, .cm-dict-key, .palette-foot, .ap-kbd { display: none !important; }
@@ -149,6 +160,8 @@ html.kb-open { --safe-b: 0px; }
   .overlay { place-items: end stretch; padding: calc(12px + var(--safe-t)) 0 0; }
   .modal, .modal.wide { width: 100%; max-height: 100%; border-radius: var(--r-l) var(--r-l) 0 0; border-width: 1px 0 0; padding-bottom: var(--safe-b); animation: sheet-up 280ms var(--ease-spring) both; }
   .modal-foot { border-radius: 0; flex-wrap: wrap; }
+  /* A card's buttons wrap the same way, instead of pushing the page sideways. */
+  :root .card-foot { flex-wrap: wrap; }
   .modal-foot .btn { flex: 1 1 auto; }
   .sheet-overlay { align-items: flex-end; padding-top: calc(12px + var(--safe-t)); }
   .sheet { width: 100% !important; height: auto; max-height: 100%; padding-top: 0; border-radius: var(--r-l) var(--r-l) 0 0; border-inline-start: 0; border-top: 1px solid var(--edge); animation: sheet-up 280ms var(--ease-spring) both; }
@@ -190,7 +203,7 @@ html.kb-open { --safe-b: 0px; }
   :root .chat:not(.chat-side) > .chat-top > .chat-rename { height: 40px; border-radius: var(--r-pill); }
   :root .chat:not(.chat-side) > .chat-top > .badge { width: 36px; height: 36px; padding: 0; gap: 0; justify-content: center; font-size: 0; border: 0; background: var(--glass-bar); box-shadow: var(--shadow-1), 0 0 0 1px var(--edge); }
   :root .chat:not(.chat-side) > .chat-top > .badge > .ellipsis { display: none; }
-  :root .chat:not(.chat-side) .chat-scroll .chat-col { padding-top: 66px; }
+  :root .chat:not(.chat-side):not(.chat-agent) .chat-scroll .chat-col { padding-top: 66px; }
 }
 
 /* ---------- The tab bar (shell/TabBar.tsx) ---------- */
@@ -206,6 +219,11 @@ html.kb-open { --safe-b: 0px; }
 html.kb-open .tabbar, .app.side-open > .tabbar { display: none; }
 /* What scrolls under it can still be reached: the last row clears the bar. */
 .app.with-tabs .page, .app.with-tabs .hp { padding-bottom: calc(96px + var(--safe-b)); }
+/* The Assistant page is one conversation under the bar: its message box sits above the bar, and goes back
+   down while the keyboard is up, when the bar hides. */
+html:not(.kb-open) .app.with-tabs .chat-agent > .chat-foot { padding-bottom: calc(80px + var(--safe-b)); }
+/* Its details and files open over the page, under the bar: their last row clears it too. */
+.app.with-tabs :is(.agp-pane-body, .agp-files) { padding-bottom: calc(110px + var(--safe-b)); }
 body:has(.tabbar) .toasts { bottom: calc(86px + var(--safe-b)); }
 
 /* ---------- The menu (drawer) on a phone ---------- */

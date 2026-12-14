@@ -184,7 +184,7 @@ function Level() {
       {why && (
         <p className="tiny muted" role="status">
           {why}{' '}
-          {view?.paused && (
+          {view?.paused && !onPhone() && (
             <button type="button" className="ag-link" disabled={busy} onClick={() => void choose('act')}>
               {t('Start it again', 'شغّله من جديد')}
             </button>

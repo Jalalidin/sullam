@@ -425,13 +425,16 @@ three questions: how wide is it (layout), is the pointer a finger (sizes), and i
 app (the screen's own edges). How the phone reaches Sullam at all is in `docs/PHONE.md`.
 
 - **One bar at the top.** The menu button, the page's name, the call button, the bell and New chat. A
-  conversation uses its own floating bar instead and carries the menu button and the call button itself.
+  conversation uses its own floating bar instead and carries the menu button and the call button itself;
+  a meeting's header carries the menu button the same way.
 - **A tab bar on the four main pages.** Chats (Home), Agent, Activity (with the count of what needs
   you) and Library, in a floating pill over the bottom edge on frosted glass (`web/shell/TabBar.tsx`).
   The chosen place is a filled pill. It is shown on those four pages only: never in a conversation,
   in Settings, behind a dialog or the menu, or while the keyboard is up, because there the message
   box, the keyboard and the home bar own the bottom edge. The menu keeps everything else, the chat
-  history above all, which no tab bar can hold. Pages under it leave room for it at the end.
+  history above all, which no tab bar can hold. Pages under it leave room for it at the end. The Agent
+  page is one conversation, so its message box sits just above the bar and goes back down when the
+  keyboard is up and the bar hides.
 - **The menu (drawer).** Search is a pill at the top and New chat the ink pill under it; then the
   places, the projects, the chats with their Needs you, Working and Unread chips, and you and the
   bell in a soft card at the foot.

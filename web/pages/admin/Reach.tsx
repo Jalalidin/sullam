@@ -287,7 +287,12 @@ function Rules() {
           <option value="loud">{t('Tell me more', 'أخبرني أكثر')}</option>
           <option value="quiet">{t('Tell me less', 'أخبرني أقل')}</option>
         </select>
-        {effect === 'loud' && <Switch on={night} onChange={setNight} label={t('Even at night', 'حتى ليلًا')} />}
+        {effect === 'loud' && (
+          <label className="row gap-4 small">
+            <Switch on={night} onChange={setNight} label={t('Even at night', 'حتى ليلًا')} />
+            <span>{t('Even at night', 'حتى ليلًا')}</span>
+          </label>
+        )}
         <button className="btn sm" disabled={busy || text.trim().length < 3} onClick={() => void add()}>
           {t('Add', 'إضافة')}
         </button>

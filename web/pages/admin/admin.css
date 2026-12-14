@@ -745,6 +745,9 @@ button.admin-chip { font-family: inherit; cursor: pointer; }
 @media (max-width: 560px) {
   .set-row:has(> .chat-import-acts) { flex-wrap: wrap; }
   .set-row:has(> .chat-import-acts) > .set-txt { flex-basis: 100%; }
+  /* An import's remove button, and Apply beside Keep as is on an offered rule: under the words, not beside them. */
+  .set-row:has(> .chat-import-ico, > .btn + .btn) { flex-wrap: wrap; }
+  .set-row:has(> .chat-import-ico, > .btn + .btn) > .set-txt { flex-basis: calc(100% - 40px); }
 }
 
 /* Settings → Incidents: the facts beside their names, the checklist's stages, the notice template, the timeline. */
