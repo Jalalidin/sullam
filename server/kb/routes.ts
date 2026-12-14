@@ -126,7 +126,8 @@ router.get('/documents/:id', (c) => {
         // Machine-read text: which engine read it and how sure it was, so people check before quoting.
         ...(meta.ocr ? { ocr: meta.ocr } : {}),
         ...(meta.speech ? { speech: meta.speech, media: meta.media } : {}),
-        ...(d.kind === 'xlsx' ? { sheets: meta.sheets, columns: meta.columns, rows: meta.rows, totalRows: meta.totalRows } : {}),
+        // And what a workbook left out: rows past the limit (in each sheet's rowsRead), hidden sheets, formulas with no value (issue 222).
+        ...(d.kind === 'xlsx' ? { sheets: meta.sheets, columns: meta.columns, rows: meta.rows, totalRows: meta.totalRows, hiddenSheets: meta.hiddenSheets, formulas: meta.formulas } : {}),
         ...(d.kind === 'pptx' ? { slides: meta.slides } : {}),
         // What an Office file hides from its reader, labelled in its text (#383).
         ...(meta.hidden ? { hidden: meta.hidden } : {}),

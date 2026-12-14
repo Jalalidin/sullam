@@ -124,8 +124,8 @@ function storeFile(u: User, name: string, ext: string, buf: Buffer) {
 /** Meta worth keeping: counts and names, not the table rows the Library keeps for its own view. */
 function slimMeta(meta: Record<string, any>) {
   const out: Record<string, any> = {};
-  for (const k of ['pages', 'slides', 'cues', 'duration', 'speakers', 'pageTitle', 'description', 'pageLang', 'mail', 'width', 'height', 'columns', 'totalRows', 'ocr', 'speech', 'media']) if (meta[k] != null) out[k] = meta[k];
-  if (Array.isArray(meta.sheets)) out.sheets = meta.sheets.map((s: any) => ({ name: s.name, columns: s.columns, totalRows: s.totalRows }));
+  for (const k of ['pages', 'slides', 'cues', 'duration', 'speakers', 'pageTitle', 'description', 'pageLang', 'mail', 'width', 'height', 'columns', 'totalRows', 'ocr', 'speech', 'media', 'truncated', 'hiddenSheets', 'formulas']) if (meta[k] != null) out[k] = meta[k];
+  if (Array.isArray(meta.sheets)) out.sheets = meta.sheets.map((s: any) => ({ name: s.name, columns: s.columns, totalRows: s.totalRows, ...(s.rowsRead != null ? { rowsRead: s.rowsRead } : {}) }));
   return out;
 }
 
@@ -584,6 +584,8 @@ export function attachmentBrief(a: A.AttachmentRow) {
       duration: m.duration ?? null,
       machineRead: m.ocr?.engine || m.speech?.engine || null,
       truncated: !!m.truncated || !!m.speech?.truncated,
+      /** Rows read, when a sheet was longer than the reading limit: "the first 20,000 of 26,001 rows". */
+      rowsRead: m.sheets?.some((s: any) => s.rowsRead != null) ? m.sheets.reduce((n: number, s: any) => n + (s.rowsRead ?? s.totalRows ?? 0), 0) : null,
       unread: unreadOf(m),
     },
     previewUrl: a.path || originalOf(a) ? `/api/attachments/${a.id}/file` : a.library_doc ? `/api/library/file/${a.library_doc}` : null,
@@ -715,6 +717,23 @@ function unreadOf(m: Record<string, any>): { notRead: number[]; failed: number[]
   return picture || out.notRead.length || out.failed.length || out.hard.length ? out : null;
 }
 
+/**
+ * What was not read from a workbook, in the words the model reads with it (issue 222): rows past the reading limit,
+ * hidden sheets, and formulas the file holds no value for. So no answer passes a sample off as the whole sheet, and
+ * a missing total is said to be missing rather than guessed. Empty when the workbook was read whole.
+ */
+export function sheetFacts(m: Record<string, any>): string {
+  const bits: string[] = [];
+  const sheets: any[] = Array.isArray(m?.sheets) ? m.sheets : [];
+  for (const s of sheets.filter((x) => x.rowsRead != null))
+    bits.push(`only the first ${s.rowsRead} of ${s.totalRows} rows${sheets.length > 1 ? ` of sheet "${s.name}"` : ''} were read, so an answer about all its rows must say it covers only those`);
+  const hidden: string[] = Array.isArray(m?.hiddenSheets) ? m.hiddenSheets : [];
+  if (hidden.length) bits.push(`${hidden.length === 1 ? 'a hidden sheet was' : 'hidden sheets were'} not read (${hidden.join(', ')})`);
+  const unworked = Number(m?.formulas?.notWorkedOut) || 0;
+  if (unworked) bits.push(`${unworked === 1 ? '1 formula has' : `${unworked} formulas have`} no value saved in the file (marked "not worked out"): say a figure is missing when an answer needs one`);
+  return bits.join('; ');
+}
+
 const KIND_WORD: Record<string, string> = { pdf: 'PDF', docx: 'Word document', odt: 'OpenDocument text', rtf: 'rich text', html: 'web page', eml: 'email', json: 'JSON', pptx: 'slide deck', csv: 'table', xlsx: 'spreadsheet', vtt: 'transcript', md: 'text', txt: 'text', image: 'image', audio: 'recording', video: 'video recording' };
 
 function describe(a: A.AttachmentRow) {
@@ -725,6 +744,8 @@ function describe(a: A.AttachmentRow) {
   if (m.sheets?.length > 1) bits.push(`${m.sheets.length} sheets`);
   const rows = m.sheets ? m.sheets.reduce((n: number, s: any) => n + (s.totalRows || 0), 0) : m.totalRows;
   if (rows) bits.push(`${rows} rows`);
+  const sheets = sheetFacts(m);
+  if (sheets) bits.push(sheets);
   if (m.width) bits.push(`${m.width}×${m.height}`);
   if (m.duration) bits.push(`${Math.floor(m.duration / 60)}:${String(Math.round(m.duration % 60)).padStart(2, '0')} long`);
   // Tell the model which text a machine read, so it treats names and numbers in it with care.

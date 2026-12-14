@@ -63,6 +63,9 @@ export function useAttText() {
     if (s.slides) bits.push(lang === 'ar' ? arCount(s.slides, num, 'شريحة واحدة', 'شريحتان', 'شرائح', 'شريحة') : `${num(s.slides)} ${s.slides === 1 ? 'slide' : 'slides'}`);
     if (s.sheets && s.sheets > 1) bits.push(lang === 'ar' ? arCount(s.sheets, num, 'ورقة واحدة', 'ورقتان', 'أوراق', 'ورقة') : `${num(s.sheets)} sheets`);
     if (s.rows) bits.push(lang === 'ar' ? arCount(s.rows, num, 'صف واحد', 'صفّان', 'صفوف', 'صفًا') : `${num(s.rows)} ${s.rows === 1 ? 'row' : 'rows'}`);
+    // A sheet longer than the reading limit says how much of it was read (issue 222). The count is the
+    // workbook's, so it does not say "the first": a short second sheet was read whole.
+    if (s.rowsRead != null && s.rows) bits.push(t(`Read: ${num(s.rowsRead)}`, `قُرئ ${num(s.rowsRead)} منها فقط`));
     if (s.width && s.height) bits.push(`${num(s.width)}×${num(s.height)}`);
     if (a.kind === 'text') bits.push(word);
     if (bits.length < 2 && a.size && a.kind === 'file') bits.push(fileSize(a.size, lang));
@@ -568,7 +571,19 @@ export function AttachmentPreview({ id, focus }: { id: string; focus?: number })
       {a.summary.truncated && (
         <div className="att-note attention">
           <Icon name="scissors" size={14} />
-          <span>{t('This is very long, so Sullam read only the first part. Attach the section you need for the rest.', 'الملف طويل جدًا، فقرأ سُلّم الجزء الأول فقط. أرفق القسم الذي تحتاجه لبقية المحتوى.')}</span>
+          <span>
+            {a.summary.rowsRead != null && a.summary.rows
+              ? (a.summary.sheets ?? 1) > 1
+                ? t(
+                    `Sullam read ${num(a.summary.rowsRead)} of the ${num(a.summary.rows)} rows, each sheet from its top, and answers about the whole workbook say so. Attach the other rows as a file of their own to ask about them.`,
+                    `قرأ سُلّم ${num(a.summary.rowsRead)} من ${num(a.summary.rows)} صفًا، كل ورقة من أولها، والإجابات عن الملف كله تذكر ذلك. أرفق بقية الصفوف في ملف مستقل للسؤال عنها.`,
+                  )
+                : t(
+                    `Sullam read the first ${num(a.summary.rowsRead)} of ${num(a.summary.rows)} rows, and answers about the whole sheet say so. Attach the other rows as a file of their own to ask about them.`,
+                    `قرأ سُلّم أول ${num(a.summary.rowsRead)} من ${num(a.summary.rows)} صفًا، والإجابات عن الورقة كلها تذكر ذلك. أرفق بقية الصفوف في ملف مستقل للسؤال عنها.`,
+                  )
+              : t('This is very long, so Sullam read only the first part. Attach the section you need for the rest.', 'الملف طويل جدًا، فقرأ سُلّم الجزء الأول فقط. أرفق القسم الذي تحتاجه لبقية المحتوى.')}
+          </span>
         </div>
       )}
 

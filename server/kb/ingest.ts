@@ -14,7 +14,7 @@ import type { DataClass } from '../config.ts';
 import { HASH_MODEL, hashEmbed, toBlob } from './embed.ts';
 import { indexText, plain, slug } from './text.ts';
 import { docById, ensureCollection, invalidate, MD_KINDS, TABLE_KINDS, type DocRow, type Kind } from './store.ts';
-import { extractDocx, extractEml, extractOdt, extractPptx, extractRtf, extractXlsx, hiddenWordPart, htmlToMarkdown, looksLikeText, openZip, srtToVtt, takeHiddenWord } from './formats.ts';
+import { extractDocx, extractEml, extractOdt, extractPptx, extractRtf, formulaPattern, hiddenWordPart, htmlToMarkdown, looksLikeText, openZip, readWorkbook, type Sheet, srtToVtt, takeHiddenWord } from './formats.ts';
 import { imageCoverage, ocrEnabled, pageImages, recognize, type OcrResult } from './ocr.ts';
 import { pageText } from './pdftext.ts';
 import { readingSettings } from './reading.ts';
@@ -519,36 +519,149 @@ function parseCsv(src: string, lang?: string | null, delim = detectCsvDelimiter(
   return { chunks: tableChunks(header, body, lang), meta: { columns: header, rows: body.slice(0, 2000), totalRows: body.length } };
 }
 
+// How much of a workbook is read: up to 20,000 rows of a sheet and 50,000 in all, with at least 1,000 for
+// each sheet after the budget is spent, so a summary sheet behind a long register is still read (issue 222).
+const SHEET_ROWS = 20_000;
+const BOOK_ROWS = 50_000;
+const SHEET_FLOOR = 1_000;
+
+/** A cell that reads as a value (a number, an amount, a date) rather than a word. A year can head a column. */
+const looksLikeValue = (v: string) => !/^(19|20)\d{2}$/.test(v) && /^[-+(]?[\d٠-٩.,٫٬\s]+%?\)?$|^\d{4}-\d{2}-\d{2}/.test(v);
+
+/**
+ * The column names: the header row, or two rows joined when the second is a sub-header under groups (issue 608),
+ * so "Q1" over "Plan" and "Actual" gives "Q1 Plan" and "Q1 Actual". The second row is a sub-header only when it is
+ * all words, and either a cell of the first row is merged across columns above some of them (and the second row is
+ * blank under a column that is not in a group, or its words repeat), or, with no merged cells, the first row's gaps
+ * sit above its words and those words repeat (Plan, Actual, Plan, Actual). Otherwise one row, as before.
+ */
+export function headerOf(s: Pick<Sheet, 'rows' | 'merges'>, hi: number, width: number): { names: string[]; rows: number } {
+  const top = Array.from({ length: width }, (_, j) => s.rows[hi]?.[j]?.trim() || '');
+  const one = { names: top.map((n, j) => n || `Column ${j + 1}`), rows: 1 };
+  const next = s.rows[hi + 1];
+  if (!next) return one;
+  const sub = Array.from({ length: width }, (_, j) => next[j]?.trim() || '');
+  const words = sub.filter(Boolean);
+  if (words.length < 2 || words.some(looksLikeValue)) return one;
+  const seen = new Map<string, number>();
+  for (const w of words) seen.set(w, (seen.get(w) || 0) + 1);
+  const repeats = [...seen.values()].some((n) => n > 1);
+  const across = [...top];
+  const grouped = new Set<number>();
+  let merged = false;
+  for (const m of s.merges || []) {
+    if (m.r1 !== hi || m.c2 <= m.c1 || m.c1 >= width) continue;
+    for (let j = m.c1; j <= Math.min(m.c2, width - 1); j++) {
+      grouped.add(j);
+      if (!across[j]) across[j] = top[m.c1];
+    }
+    if (top[m.c1] && sub.slice(m.c1, m.c2 + 1).some(Boolean)) merged = true;
+  }
+  if (merged) {
+    const blankUnderPlain = top.some((t, j) => t && !grouped.has(j) && !sub[j]);
+    if (!repeats && !blankUnderPlain) return one;
+  } else {
+    const gaps = top.map((t, j) => !t && !!sub[j]);
+    if (!gaps.some(Boolean) || !repeats) return one;
+    for (let j = 1; j < width; j++) if (gaps[j] && across[j - 1]) across[j] = across[j - 1];
+  }
+  const names = across.map((t, j) => (t && sub[j] && t !== sub[j] ? `${t} ${sub[j]}` : t || sub[j] || `Column ${j + 1}`));
+  return { names, rows: 2 };
+}
+
+/**
+ * What a sheet's formulas add to its rows (issue 222): "[=B2*C2]" after the value where a formula starts, not again
+ * on the rows below that repeat it (a filled-down column says it once), and "[=B3+B4, not worked out in the file]"
+ * wherever the writer saved no value, which would otherwise be an empty cell.
+ */
+function formulaNotes(s: Sheet, start: number, ar: boolean) {
+  const notes = new Map<number, Map<number, string>>();
+  // Formula cells in each column, to name the columns worked out row by row (not a totals row's).
+  const columns = new Map<number, number>();
+  if (!s.formulas) return { notes, columns };
+  const last = new Map<number, { row: number; pattern: string }>();
+  for (const [key, text] of s.formulas) {
+    const [r, c] = key.split(':').map(Number);
+    if (r < start) continue;
+    const b = r - start;
+    columns.set(c, (columns.get(c) || 0) + 1);
+    const pattern = formulaPattern(text, s.rowNumbers?.[r] ?? r + 1, c);
+    const prev = last.get(c);
+    last.set(c, { row: b, pattern });
+    const unworked = !!s.uncalculated?.has(key);
+    if (!unworked && prev && prev.row === b - 1 && prev.pattern === pattern) continue;
+    if (!notes.has(b)) notes.set(b, new Map());
+    notes.get(b)!.set(c, unworked ? (ar ? `[=${text}، لم تُحسب في الملف]` : `[=${text}, not worked out in the file]`) : `[=${text}]`);
+  }
+  return { notes, columns };
+}
+
 /** Excel: the same row groups per sheet. Sections are "<sheet>:<from>-<to>" when there are several sheets. */
 async function parseXlsx(buf: Buffer, lang?: string | null): Promise<{ chunks: ChunkIn[]; meta: any }> {
-  const sheets = await extractXlsx(buf);
+  const book = await readWorkbook(buf, { countAll: true, formulas: true, maxRows: (before) => Math.min(SHEET_ROWS, Math.max(SHEET_FLOOR, BOOK_ROWS - before)) });
+  const sheets = book.sheets;
   const many = sheets.length > 1;
   const chunks: ChunkIn[] = [];
   const ar = lang === 'ar';
   let hiddenRows = 0;
   let hiddenColumns = 0;
+  let formulaCells = 0;
+  let unworked = 0;
   const meta = sheets.map((s, i) => {
     // The header is the first row with at least two filled cells (titles above a table are common).
     const hi = Math.max(0, s.rows.findIndex((r) => r.filter((c) => c.trim()).length >= 2));
     const above = s.rows.slice(0, hi).map((r) => r.filter(Boolean).join(' ')).filter(Boolean);
     const width = Math.max(...s.rows.map((r) => r.length));
+    const head = headerOf(s, hi, width);
     // A column or row Excel hides is labelled wherever its values appear (#383).
-    const header = Array.from({ length: width }, (_, j) => {
-      const name = s.rows[hi]?.[j]?.trim() || `Column ${j + 1}`;
-      return s.hiddenColumns?.has(j) ? `${name} (${ar ? 'عمود مخفي' : 'hidden column'})` : name;
-    });
-    const body = s.rows.slice(hi + 1).map((r) => Array.from({ length: width }, (_, j) => r[j] ?? ''));
-    const hiddenBody = new Map([...(s.hiddenRows || [])].filter(([at]) => at > hi).map(([at, n]) => [at - hi - 1, n] as [number, number]));
+    const header = head.names.map((name, j) => (s.hiddenColumns?.has(j) ? `${name} (${ar ? 'عمود مخفي' : 'hidden column'})` : name));
+    const start = hi + head.rows;
+    const body = s.rows.slice(start).map((r) => Array.from({ length: width }, (_, j) => r[j] ?? ''));
+    const hiddenBody = new Map([...(s.hiddenRows || [])].filter(([at]) => at >= start).map(([at, n]) => [at - start, n] as [number, number]));
     hiddenRows += hiddenBody.size;
     hiddenColumns += [...(s.hiddenColumns || [])].filter((j) => j < width).length;
-    chunks.push(...tableChunks(header, body, lang, many ? { name: s.name, n: i + 1 } : undefined, above.join(' · '), hiddenBody));
-    return { name: s.name, columns: header, rows: body.slice(0, 1000), totalRows: body.length };
+    const { notes, columns } = formulaNotes(s, start, ar);
+    const worked = [...columns].filter(([j, n]) => n >= 2 && n * 2 >= body.filter((r) => r[j]?.trim()).length).map(([j]) => j);
+    const sheetUnworked = [...(s.uncalculated || [])].filter((k) => Number(k.split(':')[0]) >= start).length;
+    formulaCells += [...(s.formulas?.keys() || [])].filter((k) => Number(k.split(':')[0]) >= start).length;
+    unworked += sheetUnworked;
+    // The sheet's true size, and what was left out of it, said where the model and the reader start reading.
+    const total = Math.max(body.length, (s.total ?? s.rows.length) - start);
+    const facts: string[] = [];
+    if (worked.length) facts.push(`${ar ? 'أعمدة محسوبة بصيغ' : 'Worked out by formula'}: ${worked.sort((a, b) => a - b).map((j) => header[j]).join(ar ? '، ' : ', ')}.`);
+    if (sheetUnworked)
+      facts.push(ar ? `${sheetUnworked} من خلايا الصيغ بلا قيمة محفوظة في الملف (لم تُحسب).` : `${sheetUnworked} formula ${sheetUnworked === 1 ? 'cell has' : 'cells have'} no value saved in the file (not worked out).`);
+    if (i === 0 && book.hiddenSheets.length) facts.push(`${ar ? 'أوراق مخفية لم تُقرأ' : book.hiddenSheets.length === 1 ? 'Hidden sheet, not read' : 'Hidden sheets, not read'}: ${book.hiddenSheets.join(ar ? '، ' : ', ')}.`);
+    chunks.push(...tableChunks(header, body, lang, many ? { name: s.name, n: i + 1 } : undefined, above.join(' · '), hiddenBody, { notes, total, facts }));
+    // The Library's table shows a formula nobody worked out instead of an empty cell.
+    const shown = body.slice(0, 1000).map((r, b) => (s.uncalculated ? r.map((v, j) => (!v && s.uncalculated!.has(`${b + start}:${j}`) ? `=${s.formulas?.get(`${b + start}:${j}`) ?? ''}` : v)) : r));
+    return { name: s.name, columns: header, rows: shown, totalRows: total, ...(s.cut ? { rowsRead: body.length } : {}) };
   });
   const hidden = { ...(hiddenRows ? { rows: hiddenRows } : {}), ...(hiddenColumns ? { columns: hiddenColumns } : {}) };
-  return { chunks, meta: { sheets: meta, columns: meta[0].columns, rows: meta[0].rows, totalRows: meta[0].totalRows, ...(hiddenRows || hiddenColumns ? { hidden } : {}) } };
+  return {
+    chunks,
+    meta: {
+      sheets: meta,
+      columns: meta[0].columns,
+      rows: meta[0].rows,
+      totalRows: meta[0].totalRows,
+      ...(hiddenRows || hiddenColumns ? { hidden } : {}),
+      ...(meta.some((m) => m.rowsRead != null) ? { truncated: true } : {}),
+      ...(book.hiddenSheets.length ? { hiddenSheets: book.hiddenSheets } : {}),
+      ...(formulaCells ? { formulas: { cells: formulaCells, ...(unworked ? { notWorkedOut: unworked } : {}) } } : {}),
+    },
+  };
 }
 
-function tableChunks(header: string[], body: string[][], lang?: string | null, sheet?: { name: string; n: number }, caption = '', hiddenRows?: Map<number, number>): ChunkIn[] {
+function tableChunks(
+  header: string[],
+  body: string[][],
+  lang?: string | null,
+  sheet?: { name: string; n: number },
+  caption = '',
+  hiddenRows?: Map<number, number>,
+  more: { notes?: Map<number, Map<number, string>>; total?: number; facts?: string[] } = {},
+): ChunkIn[] {
   // Small tables get small groups so one row can win a search; big ones stay in blocks of 12.
   const per = body.length <= 30 ? 3 : body.length <= 120 ? 6 : 12;
   const out: ChunkIn[] = [];
@@ -563,18 +676,34 @@ function tableChunks(header: string[], body: string[][], lang?: string | null, s
   };
   const pre = sheet ? `${sheet.name} · ` : '';
   const cols = lang === 'ar' ? 'الأعمدة' : 'Columns';
+  // Rows past the reading limit are counted and said, never passed off as the whole sheet (issue 222).
+  const total = Math.max(more.total ?? body.length, body.length);
+  const size =
+    total > body.length
+      ? lang === 'ar'
+        ? `${total} صفًا؛ قُرئ أول ${body.length} منها فقط`
+        : `${total} rows; only the first ${body.length} were read`
+      : `${body.length} ${lang === 'ar' ? 'صفًا' : 'rows'}`;
   out.push({
     label: `${pre}${cols}`,
     heading: sheet?.name ?? null,
     section: sheet ? `${sheet.n}:cols` : null,
-    text: `${sheet ? `${sheet.name}. ` : ''}${caption ? `${caption}. ` : ''}${cols}: ${header.map(humanise).join(', ')} (${body.length} ${lang === 'ar' ? 'صفًا' : 'rows'})`,
+    text: `${sheet ? `${sheet.name}. ` : ''}${caption ? `${caption}. ` : ''}${cols}: ${header.map(humanise).join(', ')} (${size})${more.facts?.length ? ` ${more.facts.join(' ')}` : ''}`,
   });
   // Blank cells are left out so wide sheets stay readable.
   for (let i = 0; i < body.length; i += per) {
     const part = body.slice(i, i + per);
     const text = part
       .map((r, k) => {
-        const line = header.map((h, j) => ((r[j] ?? '').trim() ? `${humanise(h)}: ${cell(r[j])}` : '')).filter(Boolean).join(' · ');
+        const notes = more.notes?.get(i + k);
+        const line = header
+          .map((h, j) => {
+            const v = (r[j] ?? '').trim() ? cell(r[j]) : '';
+            const note = notes?.get(j);
+            return v || note ? `${humanise(h)}: ${[v, note].filter(Boolean).join(' ')}` : '';
+          })
+          .filter(Boolean)
+          .join(' · ');
         const n = hiddenRows?.get(i + k);
         return n ? `${lang === 'ar' ? `صف مخفي (${n} في Excel)` : `Hidden row (${n} in Excel)`} · ${line}` : line;
       })
@@ -1011,6 +1140,25 @@ export function removeDoc(id: string) {
   invalidate();
 }
 
+/** A passage without the formula notes a sheet's rows carry ("[=VLOOKUP(A2,Rates!A:B,2,FALSE)]"), brackets inside them and all. */
+export function withoutFormulas(text: string) {
+  let out = '';
+  for (let i = 0; i < text.length; i++) {
+    if (text[i] === '[' && text[i + 1] === '=') {
+      let depth = 0;
+      let j = i;
+      for (; j < text.length; j++) {
+        if (text[j] === '[') depth++;
+        else if (text[j] === ']' && --depth === 0) break;
+      }
+      i = j;
+      continue;
+    }
+    out += text[i];
+  }
+  return out;
+}
+
 /**
  * Text of a passage as embedded: document title, section heading, then the passage. The title
  * gives short or numeric passages (table rows, transcript cues) the context they lack alone.
@@ -1019,7 +1167,8 @@ export function embedTextOf(c: { heading: string | null; text: string; title?: s
   let body = MD_KINDS.has(kind) ? plain(c.text) : c.text;
   // Table rows are mostly numbers, which say nothing about meaning; keep column and month names,
   // and both titles, since a table answers questions in either language.
-  if (TABLE_KINDS.has(kind)) body = body.replace(/(?<![\p{L}])\d+(?:[-.,:/]\d+)*(?![\p{L}])/gu, ' ').replace(/\s+/g, ' ');
+  // A sheet's formulas ([=SUM(D2:D3)]) are for reading, not meaning: cell references would only blur it.
+  if (TABLE_KINDS.has(kind)) body = withoutFormulas(body).replace(/(?<![\p{L}])\d+(?:[-.,:/]\d+)*(?![\p{L}])/gu, ' ').replace(/\s+/g, ' ');
   return [c.title, TABLE_KINDS.has(kind) ? c.title_alt : null, c.heading, body].filter(Boolean).join('\n').trim();
 }
 

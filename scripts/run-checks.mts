@@ -184,6 +184,9 @@ const STEPS: Step[] = [
   check('ocr-check'),
   // Arabic PDFs and scans read against fixtures, with error rates per way of reading (#215, #216, #225).
   check('arabic-reading-check'),
+  // Spreadsheets: amounts with a currency in their format, two-row headers, a sheet's true size, hidden sheets
+  // and formulas (#222, #602, #608).
+  check('sheet-reading-check'),
   check('secret-key-check'),
   check('sealed-headers-check'),
   check('crash-check'),

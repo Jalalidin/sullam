@@ -128,6 +128,24 @@ export interface Sheet {
   hiddenRows?: Map<number, number>;
   /** Columns Excel hides, counted from 0. */
   hiddenColumns?: Set<number>;
+  /** Rows with something in them in the whole sheet, when it was read to its end (issue 222). */
+  total?: number;
+  /** Rows after the limit were left out. */
+  cut?: boolean;
+  /** Merged ranges, as indexes into `rows` and columns from 0, when the sheet was read to its end (issue 608). */
+  merges?: { r1: number; c1: number; r2: number; c2: number }[];
+  /** Formulas by "row:column" (indexes into `rows`), without the "=", a shared formula written out for its own cell. */
+  formulas?: Map<string, string>;
+  /** Formula cells with no value saved: the writer did not work them out (openpyxl, pandas, many exports). */
+  uncalculated?: Set<string>;
+  /** Excel's row number of each row in `rows`, when the sheet has formulas (their references count in those). */
+  rowNumbers?: number[];
+}
+
+export interface Workbook {
+  sheets: Sheet[];
+  /** Sheets Excel hides from its reader, by name: not read, but said (issue 222). */
+  hiddenSheets: string[];
 }
 
 const isOn = (v: string | null) => v === '1' || v === 'true';
@@ -139,8 +157,85 @@ const colIndex = (ref: string) => {
   return n - 1;
 };
 
-// Built-in number formats that are dates (14-22, 45-47) plus custom ones that look like dates.
-const DATE_FMT_IDS = new Set([14, 15, 16, 17, 18, 19, 20, 21, 22, 45, 46, 47]);
+
+/**
+ * Whether a number format shows a date, a time of day, or elapsed time ([h]:mm), or none of them. The code comes
+ * from styles.xml, where a quote is written &quot;, so it is decoded first. Then everything shown as written is
+ * taken out before looking for date letters: quoted text ("AED", "days"), a backslash and the character after it,
+ * _ and * with theirs, and [...] blocks (currency and locale such as [$AED-4C09], colours, conditions), except the
+ * elapsed-time ones. Only the first section counts: the others are for negatives, zero and text. A scientific
+ * format's E (0.00E+00) is not a date letter. Issue 602: "AED" #,##0.00 was read as a date because of the D in AED.
+ */
+export function dateKind(id: number, code: string): 'date' | 'time' | 'elapsed' | null {
+  if ((id >= 14 && id <= 17) || id === 22) return 'date';
+  if ((id >= 18 && id <= 21) || id === 45 || id === 47) return 'time';
+  if (id === 46) return 'elapsed';
+  const raw = decodeEntities(code || '');
+  let s = '';
+  let elapsed = false;
+  for (let i = 0; i < raw.length; i++) {
+    const ch = raw[i];
+    if (ch === '"') {
+      const end = raw.indexOf('"', i + 1);
+      i = end < 0 ? raw.length : end;
+    } else if (ch === '\\' || ch === '_' || ch === '*') i++;
+    else if (ch === '[') {
+      const end = raw.indexOf(']', i + 1);
+      if (/^(h+|m+|s+)$/i.test(raw.slice(i + 1, end < 0 ? raw.length : end))) elapsed = true;
+      i = end < 0 ? raw.length : end;
+    } else if (ch === ';') break;
+    else s += ch;
+  }
+  s = s.replace(/general/gi, '').replace(/e[+-]/gi, '');
+  if (/[dy]/i.test(s)) return 'date';
+  if (elapsed) return 'elapsed';
+  if (/[hs]/i.test(s)) return 'time';
+  // m alone is a month (mmm, mmmm); beside h or s it is minutes, handled above.
+  return /m/i.test(s) ? 'date' : null;
+}
+export const isDateFormat = (id: number, code: string) => dateKind(id, code) != null;
+
+/** A time of day ("09:30"), or hours that run past a day for elapsed time ("36:00"), with seconds when the format has them. */
+function excelTime(serial: number, elapsed: boolean, seconds: boolean) {
+  const all = Math.round(serial * 86400);
+  const pad = (n: number) => String(n).padStart(2, '0');
+  const h = Math.floor(all / 3600);
+  return `${pad(elapsed ? h : h % 24)}:${pad(Math.floor(all / 60) % 60)}${seconds ? `:${pad(all % 60)}` : ''}`;
+}
+
+// Cell references in a formula, outside quoted text: A1, $A$1, Sheet!B2. Not a function name (LOG10(), not a
+// sheet name (Q11!B2), not part of a longer name.
+const REF = /(?<![A-Za-z0-9_.$])(\$?)([A-Z]{1,3})(\$?)(\d{1,7})(?![A-Za-z0-9_(!])/g;
+
+/** Rewrites each cell reference in a formula, leaving text in quotes ("..." strings, '...' sheet names) alone. */
+function mapRefs(formula: string, fn: (colAbs: boolean, col: number, rowAbs: boolean, row: number) => string) {
+  return formula
+    .split(/("(?:[^"]|"")*"|'(?:[^']|'')*')/)
+    .map((part, i) => (i % 2 ? part : part.replace(REF, (_, ca: string, c: string, ra: string, r: string) => fn(!!ca, colIndex(c), !!ra, Number(r)))))
+    .join('');
+}
+
+const colName = (i: number) => {
+  let s = '';
+  for (let n = i + 1; n > 0; n = Math.floor((n - 1) / 26)) s = String.fromCharCode(65 + ((n - 1) % 26)) + s;
+  return s;
+};
+
+/** A shared formula as it reads in another cell of its range: relative references move with the cell. */
+export function shiftFormula(formula: string, rows: number, cols: number) {
+  return mapRefs(formula, (ca, c, ra, r) => {
+    const col = ca ? c : c + cols;
+    const row = ra ? r : r + rows;
+    // A reference moved off the sheet is what Excel shows as #REF!.
+    if (col < 0 || row < 1) return '#REF!';
+    return `${ca ? '$' : ''}${colName(col)}${ra ? '$' : ''}${row}`;
+  });
+}
+
+/** The formula with each relative reference written as an offset from its cell, so a filled-down column reads as one. */
+export function formulaPattern(formula: string, row: number, col: number) {
+  return mapRefs(formula, (ca, c, ra, r) => `${ra ? `R${r}` : `R[${r - row}]`}${ca ? `C${c}` : `C[${c - col}]`}`);
+}
 function excelDate(serial: number, withTime: boolean) {
   const ms = Math.round((serial - 25569) * 86400 * 1000);
   const d = new Date(ms);
@@ -152,8 +247,9 @@ function excelDate(serial: number, withTime: boolean) {
 /**
  * Hands each row of a worksheet to `each` as the part is unpacked, until `each` says it has enough, so a long
  * sheet is never held whole: only the rows not yet handed on, and never one row larger than the text limit.
+ * When the part is read to its end, `tail` gets what follows the rows (the merged cells are there).
  */
-async function eachRow(z: JSZip, part: string, each: (inner: string, head: string) => boolean, top?: (head: string) => void) {
+async function eachRow(z: JSZip, part: string, each: (inner: string, head: string) => boolean, top?: (head: string) => void, tail?: (xml: string) => void) {
   const f = z.file(part);
   if (!f) return;
   // An empty row is written <row r="2"/>: it is a match of its own, so the next row keeps its own attributes.
@@ -194,20 +290,43 @@ async function eachRow(z: JSZip, part: string, each: (inner: string, head: strin
       rest = rest.slice(used);
     })
       .on('error', (e: Error) => reject(e))
-      .on('end', () => resolve())
+      .on('end', () => {
+        if (!done) tail?.(rest);
+        resolve();
+      })
       .resume();
   });
 }
 
+/** A range such as "B1:C2" as rows from 1 and columns from 0. */
+const rangeOf = (ref: string) => {
+  const [a, b = a] = ref.split(':');
+  const row = (x: string) => Number(x.match(/\d+/)?.[0]) || 0;
+  return { r1: row(a), c1: colIndex(a), r2: row(b), c2: colIndex(b) };
+};
+
+export interface ReadOptions {
+  /** The most rows to keep from a sheet, or a function of the rows kept from the sheets before it. */
+  maxRows?: number | ((keptBefore: number) => number);
+  /** Read every sheet to its end, past the limit, to count its rows and find its merged cells. */
+  countAll?: boolean;
+  /** Collect the formulas, and keep a row whose only content is formulas nobody worked out. Values only otherwise, as imports want. */
+  formulas?: boolean;
+}
+
 export async function extractXlsx(buf: Buffer, maxRows = 5000): Promise<Sheet[]> {
+  return (await readWorkbook(buf, { maxRows })).sheets;
+}
+
+export async function readWorkbook(buf: Buffer, opts: ReadOptions = {}): Promise<Workbook> {
   const z = await zip(buf, { held: (name) => isXml(name) && !/^xl\/worksheets\//i.test(name) });
   const wb = await read(z, 'xl/workbook.xml');
   if (!wb) throw new Error('This is not an Excel workbook (.xlsx).');
   const shared: string[] = [];
   const ss = await read(z, 'xl/sharedStrings.xml');
   if (ss) for (const si of ss.matchAll(/<si\b[^>]*>([\s\S]*?)<\/si>/g)) shared.push(decodeEntities([...si[1].matchAll(/<t\b[^>]*>([\s\S]*?)<\/t>/g)].map((t) => t[1]).join('')));
-  // Which cell styles are dates, so serial numbers can be shown as dates.
-  const dateStyles = new Set<number>();
+  // Which cell styles are dates or times, so serial numbers can be shown as such.
+  const dateStyles = new Map<number, { kind: 'date' | 'time' | 'elapsed'; seconds: boolean }>();
   const styles = await read(z, 'xl/styles.xml');
   if (styles) {
     const custom = new Map<number, string>();
@@ -215,51 +334,109 @@ export async function extractXlsx(buf: Buffer, maxRows = 5000): Promise<Sheet[]>
     const xfs = styles.match(/<cellXfs\b[^>]*>([\s\S]*?)<\/cellXfs>/)?.[1] || '';
     [...xfs.matchAll(/<xf\b[^>]*>/g)].forEach((m, i) => {
       const id = Number(attr(m[0], 'numFmtId') || 0);
-      const code = (custom.get(id) || '').replace(/"[^"]*"|\[[^\]]*\]/g, '');
-      if (DATE_FMT_IDS.has(id) || /[dy]/i.test(code) || /m{1,4}.*[dy]|[dy].*m{1,4}/i.test(code)) dateStyles.add(i);
+      const code = custom.get(id) || '';
+      const kind = dateKind(id, code);
+      if (kind) dateStyles.set(i, { kind, seconds: [19, 21, 45, 46, 47].includes(id) || /(^|[^"\\])s/i.test(decodeEntities(code).replace(/"[^"]*"|\[[^\]]*\]/g, '')) });
     });
   }
   const relMap = await rels(z, 'xl/_rels/workbook.xml.rels', 'xl');
   const sheets: Sheet[] = [];
+  const hiddenSheets: string[] = [];
+  let kept = 0;
+  let n = 0;
   for (const m of wb.matchAll(/<sheet\b[^>]*>/g)) {
-    const name = decodeEntities(attr(m[0], 'name') || `Sheet${sheets.length + 1}`);
+    n++;
+    const name = decodeEntities(attr(m[0], 'name') || `Sheet${n}`);
     const rid = attr(m[0], 'r:id');
-    if (attr(m[0], 'state') === 'hidden' || attr(m[0], 'state') === 'veryHidden') continue;
+    if (attr(m[0], 'state') === 'hidden' || attr(m[0], 'state') === 'veryHidden') {
+      hiddenSheets.push(name);
+      continue;
+    }
     const part = (rid && relMap.get(rid)?.target) || `xl/worksheets/sheet${sheets.length + 1}.xml`;
+    const maxRows = typeof opts.maxRows === 'function' ? opts.maxRows(kept) : (opts.maxRows ?? 5000);
     const rows: string[][] = [];
     const hiddenRows = new Map<number, number>();
     const hiddenColumns = new Set<number>();
+    const formulas = new Map<string, string>();
+    const uncalculated = new Set<string>();
+    // Excel's row number of each row kept, for the merged cells; and each shared formula's first cell.
+    const rowAt = new Map<number, number>();
+    const rowNumbers: number[] = [];
+    const sharedF = new Map<string, { text: string; row: number; col: number }>();
+    let excelRow = 0;
+    let total = 0;
+    let cut = false;
+    let stoppedEarly = false;
+    let merges: Sheet['merges'];
     await eachRow(
       z,
       part,
       (inner, head) => {
-      const row: string[] = [];
-      for (const c of inner.matchAll(/<c\b([^>]*?)(?:\/>|>([\s\S]*?)<\/c>)/g)) {
-        const head = `<c${c[1]}>`;
-        const ref = attr(head, 'r');
-        const type = attr(head, 't');
-        const style = Number(attr(head, 's') || -1);
-        const inner = c[2] || '';
-        const v = inner.match(/<v>([\s\S]*?)<\/v>/)?.[1];
-        let val = '';
-        if (type === 's') val = shared[Number(v)] ?? '';
-        else if (type === 'inlineStr') val = decodeEntities([...inner.matchAll(/<t\b[^>]*>([\s\S]*?)<\/t>/g)].map((t) => t[1]).join(''));
-        else if (type === 'b') val = v === '1' ? 'TRUE' : 'FALSE';
-        else if (v != null) {
-          val = decodeEntities(v);
-          const n = Number(val);
-          if ((type === null || type === 'n') && dateStyles.has(style) && Number.isFinite(n) && n > 0 && n < 2958466) val = excelDate(n, true);
-          else if (Number.isFinite(n) && /\.\d{6,}/.test(val)) val = String(Math.round(n * 1e6) / 1e6);
+        excelRow = Number(attr(head, 'r')) || excelRow + 1;
+        if (rows.length >= maxRows) {
+          // Past the limit: only counted, so the true size can be said.
+          if (/<v>[^<]|<t\b[^>]*>[^<]|<f\b/.test(inner)) {
+            total++;
+            cut = true;
+          }
+          return !!opts.countAll;
         }
-        const i = ref ? colIndex(ref) : row.length;
-        while (row.length < i) row.push('');
-        row[i] = val;
-      }
-      if (row.some((x) => x.trim())) {
-        if (isOn(attr(head, 'hidden'))) hiddenRows.set(rows.length, Number(attr(head, 'r')) || rows.length + 1);
-        rows.push(row);
-      }
-      return rows.length < maxRows;
+        const row: string[] = [];
+        const here = new Map<number, string>();
+        const unworked = new Set<number>();
+        for (const c of inner.matchAll(/<c\b([^>]*?)(?:\/>|>([\s\S]*?)<\/c>)/g)) {
+          const head = `<c${c[1]}>`;
+          const ref = attr(head, 'r');
+          const type = attr(head, 't');
+          const style = Number(attr(head, 's') || -1);
+          const inner = c[2] || '';
+          const v = inner.match(/<v>([\s\S]*?)<\/v>/)?.[1];
+          const i = ref ? colIndex(ref) : row.length;
+          // The formula, if any: its own text, or the shared formula it points at, moved to this cell.
+          const fm = opts.formulas ? inner.match(/<f\b([^>]*?)(?:\/>|>([\s\S]*?)<\/f>)/) : null;
+          if (fm) {
+            const fHead = `<f${fm[1]}>`;
+            let text = decodeEntities(fm[2] || '').trim();
+            const si = attr(fHead, 'si');
+            if (attr(fHead, 't') === 'shared' && si != null) {
+              if (text) sharedF.set(si, { text, row: excelRow, col: i });
+              else {
+                const first = sharedF.get(si);
+                if (first) text = shiftFormula(first.text, excelRow - first.row, i - first.col);
+              }
+            }
+            if (text) here.set(i, text.length > 300 ? `${text.slice(0, 299)}…` : text);
+            // No value saved (openpyxl writes an empty <v/>): the writer never worked it out. An empty text result is a value.
+            if (text && (v == null || (v === '' && type !== 'str'))) unworked.add(i);
+          }
+          let val = '';
+          if (type === 's') val = shared[Number(v)] ?? '';
+          else if (type === 'inlineStr') val = decodeEntities([...inner.matchAll(/<t\b[^>]*>([\s\S]*?)<\/t>/g)].map((t) => t[1]).join(''));
+          else if (type === 'b') val = v === '1' ? 'TRUE' : 'FALSE';
+          else if (v != null) {
+            val = decodeEntities(v);
+            const n = Number(val);
+            const dk = dateStyles.get(style);
+            if ((type === null || type === 'n') && val !== '' && dk && Number.isFinite(n) && n >= 0 && n < 2958466) val = dk.kind === 'date' ? (n > 0 ? excelDate(n, true) : val) : excelTime(n, dk.kind === 'elapsed', dk.seconds);
+            else if (Number.isFinite(n) && /\.\d{6,}/.test(val)) val = String(Math.round(n * 1e6) / 1e6);
+          }
+          while (row.length < i) row.push('');
+          row[i] = val;
+        }
+        // A row whose only content is formulas nobody worked out still counts: its formulas are what it says.
+        if (row.some((x) => x.trim()) || unworked.size) {
+          const at = rows.length;
+          if (isOn(attr(head, 'hidden'))) hiddenRows.set(at, excelRow);
+          rowAt.set(excelRow, at);
+          rowNumbers.push(excelRow);
+          for (const [j, text] of here) formulas.set(`${at}:${j}`, text);
+          for (const j of unworked) uncalculated.add(`${at}:${j}`);
+          rows.push(row);
+          total++;
+        }
+        if (rows.length < maxRows || opts.countAll) return true;
+        stoppedEarly = true;
+        return false;
       },
       (top) => {
         for (const c of top.matchAll(/<col\b[^>]*>/g)) {
@@ -269,11 +446,39 @@ export async function extractXlsx(buf: Buffer, maxRows = 5000): Promise<Sheet[]>
           for (let j = from; j <= to; j++) hiddenColumns.add(j - 1);
         }
       },
+      (tail) => {
+        const found: NonNullable<Sheet['merges']> = [];
+        for (const mc of tail.matchAll(/<mergeCell\b[^>]*>/g)) {
+          const ref = attr(mc[0], 'ref');
+          if (!ref) continue;
+          const r = rangeOf(ref);
+          const r1 = rowAt.get(r.r1);
+          if (r1 == null || r.c2 < r.c1) continue;
+          // The last kept row inside the range (an empty row in it was not kept).
+          let r2 = r1;
+          for (let x = r.r1 + 1; x <= Math.min(r.r2, r.r1 + 1000); x++) if (rowAt.has(x)) r2 = rowAt.get(x)!;
+          found.push({ r1, c1: r.c1, r2, c2: Math.min(r.c2, r.c1 + 16384) });
+          if (found.length >= 10_000) break;
+        }
+        if (found.length) merges = found;
+      },
     );
-    if (rows.length) sheets.push({ name, rows, ...(hiddenRows.size ? { hiddenRows } : {}), ...(hiddenColumns.size ? { hiddenColumns } : {}) });
+    kept += rows.length;
+    if (rows.length)
+      sheets.push({
+        name,
+        rows,
+        ...(hiddenRows.size ? { hiddenRows } : {}),
+        ...(hiddenColumns.size ? { hiddenColumns } : {}),
+        ...(stoppedEarly ? {} : { total }),
+        ...(cut ? { cut } : {}),
+        ...(merges ? { merges } : {}),
+        ...(formulas.size ? { formulas, rowNumbers } : {}),
+        ...(uncalculated.size ? { uncalculated } : {}),
+      });
   }
-  if (!sheets.length) throw new Error('The workbook has no visible sheets with data.');
-  return sheets;
+  if (!sheets.length) throw new Error(hiddenSheets.length ? `The workbook has no visible sheets with data (its hidden ${hiddenSheets.length === 1 ? 'sheet is' : 'sheets are'} not read: ${hiddenSheets.join(', ')}).` : 'The workbook has no visible sheets with data.');
+  return { sheets, hiddenSheets };
 }
 
 // ---- PowerPoint (.pptx) ----------------------------------------------------------------------

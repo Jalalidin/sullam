@@ -76,7 +76,11 @@ export interface DocDetail extends DocSummary {
     columns?: string[];
     rows?: string[][];
     totalRows?: number;
-    sheets?: { name: string; columns: string[]; rows: string[][]; totalRows?: number }[];
+    sheets?: { name: string; columns: string[]; rows: string[][]; totalRows?: number; rowsRead?: number }[];
+    /** Sheets the workbook hides, by name: not read (issue 222). */
+    hiddenSheets?: string[];
+    /** Formula cells, and how many have no value saved in the file. */
+    formulas?: { cells: number; notWorkedOut?: number };
     cues?: Cue[];
     notes?: string[];
     duration?: number;
@@ -1048,6 +1052,32 @@ function Details({ data, collectionName }: { data: DocResponse; collectionName: 
   if (d.kind === 'pdf' && d.meta.pages) rows.push([t('Pages', 'الصفحات'), num(d.meta.pages)]);
   if (d.kind === 'pptx' && d.meta.slides) rows.push([t('Slides', 'الشرائح'), num(d.meta.slides)]);
   if (d.kind === 'xlsx' && d.meta.sheets?.length) rows.push([t('Sheets', 'الأوراق'), <span dir="auto">{d.meta.sheets.map((s) => s.name).join(' · ')}</span>]);
+  // What a workbook left out (issue 222): rows past the reading limit, hidden sheets, formulas the file holds no value for.
+  for (const s of d.meta.sheets || [])
+    if (s.rowsRead != null && s.totalRows)
+      rows.push([
+        d.meta.sheets!.length > 1 ? t(`Rows read in ${s.name}`, `الصفوف المقروءة في ${s.name}`) : t('Rows read', 'الصفوف المقروءة'),
+        <span className="lib-hidden">
+          {t(`The first ${num(s.rowsRead)} of ${num(s.totalRows)}`, `أول ${num(s.rowsRead)} من ${num(s.totalRows)}`)}
+          <span className="tiny muted"> · {t('the rest was not read, and answers say so', 'لم يُقرأ الباقي، وتذكر الإجابات ذلك')}</span>
+        </span>,
+      ]);
+  if (d.meta.hiddenSheets?.length)
+    rows.push([
+      t('Hidden sheets', 'أوراق مخفية'),
+      <span className="lib-hidden">
+        <span dir="auto">{d.meta.hiddenSheets.join(' · ')}</span>
+        <span className="tiny muted"> · {t('not read', 'لم تُقرأ')}</span>
+      </span>,
+    ]);
+  if (d.meta.formulas?.notWorkedOut)
+    rows.push([
+      t('Formulas', 'الصيغ'),
+      <span className="lib-hidden">
+        {t(`${num(d.meta.formulas.notWorkedOut)} with no value saved in the file`, `${num(d.meta.formulas.notWorkedOut)} بلا قيمة محفوظة في الملف`)}
+        <span className="tiny muted"> · {t('shown as the formula; open and save the file in Excel to work them out', 'تظهر بصيغتها؛ افتح الملف واحفظه في Excel لتُحسب')}</span>
+      </span>,
+    ]);
   const hid = d.meta.hidden;
   if (hid && (hid.text || hid.rows || hid.columns || hid.slides))
     rows.push([
