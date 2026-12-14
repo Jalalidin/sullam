@@ -82,8 +82,11 @@ export function runChild(args: string[], o: RunOptions): Promise<Ran> {
     const child = spawn(process.execPath, args, { cwd: o.cwd, env: o.env, stdio: ['ignore', 'pipe', 'pipe'], detached: !onWindows });
     running.add(child);
     let out = '';
-    child.stdout!.on('data', (d) => (out += d));
-    child.stderr!.on('data', (d) => (out += d));
+    // Read as UTF-8 across reads: a letter whose bytes land in two reads would otherwise become U+FFFD (#570).
+    child.stdout!.setEncoding('utf8');
+    child.stderr!.setEncoding('utf8');
+    child.stdout!.on('data', (d: string) => (out += d));
+    child.stderr!.on('data', (d: string) => (out += d));
     let timedOut = false;
     let ended = false;
     const timers: ReturnType<typeof setTimeout>[] = [];
