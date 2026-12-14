@@ -119,6 +119,7 @@ const STEPS: Step[] = [
   check('stale-save-check'),
   check('attention-check'),
   check('list-mine-check'),
+  check('list-sort-check'),
   check('notice-words-check'),
   check('usage-check'),
   check('number-check'),
