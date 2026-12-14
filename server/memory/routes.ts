@@ -217,9 +217,13 @@ for (const [verb, fn] of [
   ['undo', undoDream],
 ] as const)
   memoryRouter.post(`/dreams/:id/${verb}`, async (c) => {
+    // Someone else's review answers as a missing one does, as it does when read: 409 is for one of the caller's own
+    // that is no longer waiting.
+    const own = getDream(c.req.param('id'));
+    if (!own || own.owner !== c.get('user').id) return c.json({ error: 'Review not found.' }, 404);
     const b = await body(c);
     const picks = Array.isArray(b.picks) ? b.picks.map(Number) : undefined;
-    const d = verb === 'apply' ? applyDream(c.get('user'), c.req.param('id'), picks) : fn(c.get('user'), c.req.param('id'));
+    const d = verb === 'apply' ? applyDream(c.get('user'), own.id, picks) : fn(c.get('user'), own.id);
     if (!('id' in d)) return c.json(d, 409);
     return c.json({ dream: d });
   });

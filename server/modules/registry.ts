@@ -645,9 +645,11 @@ export function duplicatesOf(user: User, r: RecordRow) {
 
 export class MergeError extends Error {
   ar: string;
-  constructor(en: string, ar: string) {
+  status: 400 | 404;
+  constructor(en: string, ar: string, status: 400 | 404 = 400) {
     super(en);
     this.ar = ar;
+    this.status = status;
   }
 }
 
@@ -659,7 +661,8 @@ export class MergeError extends Error {
 export function mergeRecords(a: Actor, dupId: string, intoId: string, basis: string) {
   const dup = getRecordFor(a.user, dupId);
   const into = getRecordFor(a.user, intoId);
-  if (!dup || !into) throw new MergeError('Both records must exist and be open to you.', 'يجب أن يكون السجلان موجودين ومتاحين لك.');
+  // A record closed to the caller answers as a missing one does.
+  if (!dup || !into) throw new MergeError('Both records must exist and be open to you.', 'يجب أن يكون السجلان موجودين ومتاحين لك.', 404);
   const e = entityFor(dup.module, dup.entity);
   if (!e?.merge) throw new MergeError(`${e?.plural.en || 'These records'} cannot be merged.`, 'لا يمكن دمج سجلات هذه القائمة.');
   if (dup.id === into.id || dup.module !== into.module || dup.entity !== into.entity) throw new MergeError('Pick another record of the same kind to keep.', 'اختر سجلًا آخر من النوع نفسه للإبقاء عليه.');
