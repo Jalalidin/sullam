@@ -55,8 +55,9 @@ const jobHits = async (who: string, q: string) => ((await k.raw(who, 'GET', `/ap
   run('ANALYZE');
 
   // Seven runs each. The median for the two index reads; for the whole search, which also runs every other search
-  // provider, the fastest, so a busy CI machine does not fail it (20.4 ms once against 20) while a search that is
-  // slow every time still does.
+  // provider, the fastest. The bounds leave room for CI, which runs under coverage on a machine about 2.5 times slower
+  // than a Mac (the whole search took 21 ms there against 8.7 ms here, both under c8). Before #1072 these took 28, 34
+  // and 36 ms on the Mac, so each bound still fails that code anywhere.
   const timed = async (f: () => Promise<unknown> | unknown) => {
     const ms: number[] = [];
     for (let i = 0; i < 7; i++) {
@@ -76,9 +77,9 @@ const jobHits = async (who: string, q: string) => ((await k.raw(who, 'GET', `/ap
   const { getUserById } = await import('../server/auth.ts');
   const work = await median(() => searchWork(getUserById('u_noura')!, 'circular', 9));
   console.log(`  60,000 messages and 30,000 jobs, a word in a third of them: what was said ${chats.toFixed(1)} ms, work ${work.toFixed(1)} ms, the whole search ${whole.toFixed(1)} ms (median of 7; the whole search, fastest of 7)`);
-  k.check('a common word is matched in the person’s own messages in under 8 ms', chats < 8, chats);
-  k.check('…and in the work they could see in under 8 ms', work < 8, work);
-  k.check('the whole search answers in under 20 ms', whole < 20, whole);
+  k.check('a common word is matched in the person’s own messages in under 12 ms', chats < 12, chats);
+  k.check('…and in the work they could see in under 12 ms', work < 12, work);
+  k.check('the whole search answers in under 30 ms', whole < 30, whole);
 }
 
 k.done('search-speed-check');
