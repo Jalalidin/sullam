@@ -399,15 +399,18 @@ export function ModulePage({ moduleId, entityId, route }: { moduleId: string; en
   const imp = useImports(moduleId, d?.module.installed ? ent?.id : undefined);
   const imports = imp.data?.imports || [];
 
-  // Live: any change to this app's records refreshes the list and the counts (debounced).
+  // Live: any change to this app's records refreshes the list and the counts (debounced). The reload is the one
+  // for the list on screen when the timer fires: a filter chosen meanwhile is not overwritten by the list before it.
   const timer = useRef<any>(null);
+  const latest = useRef({ rs, s });
+  latest.current = { rs, s };
   useEvents(['records'], (ev) => {
     const m = ev.data?.record?.module;
     if (m && m !== moduleId) return;
     clearTimeout(timer.current);
     timer.current = setTimeout(() => {
-      rs.reload(true);
-      s.reload(true);
+      latest.current.rs.reload(true);
+      latest.current.s.reload(true);
     }, 300);
   });
   useEvents(['global'], (ev) => ev.type === 'modules.changed' && ev.data?.id === moduleId && s.reload(true));

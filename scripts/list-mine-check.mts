@@ -50,6 +50,11 @@ else {
   };
   const rows = (page: any) => page.locator('.apps-table tbody tr').count();
   const settle = (page: any) => page.waitForTimeout(700);
+  // Waits until the list shows `n` rows (it reloads after a chip is pressed), up to 15 seconds under load.
+  const rowsBecome = async (page: any, n: number) => {
+    for (let i = 0; i < 150 && (await rows(page)) !== n; i++) await page.waitForTimeout(100);
+    return rows(page);
+  };
 
   // Sara, a new officer: her inquiries in one click from the list.
   const sara = await as('u_sara', 'en');
@@ -62,11 +67,11 @@ else {
   check('the list offers a "Mine" chip', hasMine);
   if (hasMine) {
     await mineBtn.click();
-    await settle(sara);
+    await rowsBecome(sara, saras);
     check('"Mine" shows only the reader’s records, and the address keeps it', (await rows(sara)) === saras && saras > 0 && /f\.assigned_to=u_sara/.test(sara.url()) && (await mineBtn.getAttribute('aria-pressed')) === 'true', { rows: await rows(sara), saras, url: sara.url() });
     await sara.reload({ waitUntil: 'load' });
     await sara.waitForSelector('.apps-table tbody tr', { timeout: 20_000 }).catch(() => {});
-    await settle(sara);
+    await rowsBecome(sara, saras);
     check('…and it is still on after a reload', (await rows(sara)) === saras && (await sara.getByRole('button', { name: 'Mine' }).getAttribute('aria-pressed')) === 'true', await rows(sara));
   }
 
@@ -79,7 +84,7 @@ else {
   check('the status chips offer "Open" with how many are open', hasOpen && (await openChip.textContent())?.replace(/\D/g, '') === String(openN), hasOpen ? await openChip.textContent() : null);
   if (hasOpen) {
     await openChip.click();
-    await settle(khalid);
+    await rowsBecome(khalid, openN);
     check('"Open" lists every record not yet decided', (await rows(khalid)) === openN && /status=new%2Cin_review%2Cneeds_info%2Cdrafted|status=new,in_review,needs_info,drafted/.test(khalid.url()), { rows: await rows(khalid), openN, url: khalid.url() });
   }
   await khalid.getByRole('radio', { name: 'Board' }).click();
@@ -89,6 +94,7 @@ else {
   check('the board can be grouped by the person field', hasGroup);
   if (hasGroup) {
     await group.getByRole('radio', { name: 'Assigned to' }).click();
+    await khalid.waitForSelector('.apps-board .apps-col header .avatar, .apps-board .apps-col header img', { timeout: 15_000 }).catch(() => {});
     await settle(khalid);
     const cols = await khalid.locator('.apps-board .apps-col').evaluateAll((els) => els.map((e) => ({ who: e.querySelector('header b')?.textContent, n: Number(e.querySelector('.apps-col-n')?.textContent) })));
     check('grouped by person, each person has a column with their open records, and the columns add up', cols.length >= 2 && cols.some((c) => /Noura/.test(c.who || '')) && cols.reduce((n, c) => n + c.n, 0) === openN && /group=person/.test(khalid.url()), cols);
