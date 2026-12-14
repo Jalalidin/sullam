@@ -476,16 +476,20 @@ recordsRouter.post('/:id/merge', async (c) => {
     const out = mergeRecords(userActor(user), c.req.param('id'), String(body.into || ''), String(body.basis || ''));
     return c.json({ survivor: slimRecord(out.survivor), moved: out.moved, count: out.count });
   } catch (e) {
-    if (e instanceof MergeError) return c.json({ error: e.message, ar: e.ar }, 400);
+    if (e instanceof MergeError) return c.json({ error: e.message, ar: e.ar }, e.status);
     return fail(c, e);
   }
 });
 
 recordsRouter.post('/:id/notes', async (c) => {
   const user = c.get('user');
+  // A record closed to the caller answers as a missing one does; one they may only read is refused (issue 534).
+  const r = getRecordFor(user, c.req.param('id'));
+  if (!r) return c.json({ error: 'Record not found.' }, 404);
+  if (!canWrite(user, r.classification, r.acl)) return c.json({ error: 'Your role can read this record but not add notes to it.' }, 403);
   const body = await c.req.json().catch(() => ({}));
   try {
-    const note = addNoteAs(userActor(user), c.req.param('id'), String(body.body || ''));
+    const note = addNoteAs(userActor(user), r.id, String(body.body || ''));
     return c.json({ note: { ...note, byName: bothNames(note.by) } });
   } catch (e) {
     return fail(c, e);
