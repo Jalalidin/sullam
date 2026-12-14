@@ -26,6 +26,8 @@ const EXACT: Record<string, Words> = {
   'code.switched': { en: 'Running code', ar: 'تشغيل الشيفرة' },
   'file.made': { en: 'A file made', ar: 'إنشاء ملف' },
   'library.downloaded': { en: 'A Library file downloaded', ar: 'تنزيل ملف من المكتبة' },
+  'record.erased': { en: 'A record erased', ar: 'محو سجل' },
+  'record.field_erased': { en: 'A value erased from a record', ar: 'محو قيمة من سجل' },
   'attachment.downloaded': { en: 'A file from a chat downloaded', ar: 'تنزيل ملف من محادثة' },
   'proof.downloaded': { en: 'A proof of work downloaded', ar: 'تنزيل إثبات عمل' },
   'chat.exported': { en: 'A conversation copied, saved or printed', ar: 'نسخ محادثة أو حفظها أو طباعتها' },

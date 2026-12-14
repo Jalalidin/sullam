@@ -27,6 +27,7 @@
   "docker-check": 42,
   "document-copies-check": 11,
   "download-log-check": 19,
+  "erase-check": 14,
   "e2e": 258,
   "engine-check": 14,
   "env-keys-check": 53,

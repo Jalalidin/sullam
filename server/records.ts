@@ -375,6 +375,48 @@ export function deleteRecord(id: string, meta: WriteMeta) {
   afterWrite?.(cur, Object.keys(cur.data), cur.data, true);
 }
 
+/**
+ * Erasure (issue 577). eraseRecordRows takes a record and its history out for good. eraseFieldValue takes one field's
+ * value out of the record and out of every line of its history, the line that made it included, and returns the
+ * values the field ever held, so what was written about the record elsewhere can be cleared of them too.
+ */
+export function eraseRecordRows(id: string) {
+  run('DELETE FROM record_create_keys WHERE record_id = ?', id);
+  run('DELETE FROM record_history WHERE record_id = ?', id);
+  run('DELETE FROM records WHERE id = ?', id);
+}
+export function eraseFieldValue(id: string, field: string, by: string): { values: any[]; record: RecordRow } | null {
+  const cur = getRecord(id);
+  if (!cur) return null;
+  const values: any[] = [cur.data[field]];
+  for (const r of all<any>('SELECT id, change_json FROM record_history WHERE record_id = ?', id)) {
+    const ch: Record<string, any> = P(r.change_json, {});
+    let hit = false;
+    if (ch.created && typeof ch.created === 'object' && field in ch.created) {
+      values.push(ch.created[field]);
+      delete ch.created[field];
+      hit = true;
+    }
+    if (field in ch && field !== 'created') {
+      values.push(ch[field]?.from, ch[field]?.to);
+      ch[field] = { from: null, to: null, erased: true };
+      hit = true;
+    }
+    if (hit) run('UPDATE record_history SET change_json = ? WHERE id = ?', J(ch), r.id);
+  }
+  // A create key keeps a hash of what was sent, the erased value included: it goes too, so a retry makes a new record.
+  run('DELETE FROM record_create_keys WHERE record_id = ?', id);
+  const data = { ...cur.data };
+  delete data[field];
+  // A title made from the erased field is not kept: the record is then named by its id.
+  const title = deriveTitle(cur.module, cur.entity, data, '') || cur.id;
+  const version = cur.version + 1;
+  const at = now();
+  run('UPDATE records SET data_json=?, title=?, status=?, search_text=?, version=?, updated_at=?, updated_by=? WHERE id=?', J(data), title, deriveStatus(cur.module, cur.entity, data), foldValues(title, data), version, at, by, id);
+  run('INSERT INTO record_history (record_id, version, at, by, by_type, job_id, change_json, note) VALUES (?,?,?,?,?,?,?,?)', id, version, at, by, 'user', null, J({ [field]: { from: null, to: null, erased: true } }), null);
+  return { values: values.filter((v) => v != null && v !== ''), record: getRecord(id)! };
+}
+
 export function recordHistory(id: string) {
   return all('SELECT * FROM record_history WHERE record_id = ? ORDER BY version DESC', id).map((r: any) => ({ ...r, change: P(r.change_json, {}) }));
 }

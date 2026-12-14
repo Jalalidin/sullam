@@ -22,6 +22,8 @@ interface Detail {
   module: { id: string; name: Bi; icon: string; installed: boolean };
   entity: EntityDef;
   canWrite: boolean;
+  /** An administrator: may erase the record, or one field's value, for good (issue 577). */
+  canErase?: boolean;
   actions: { id: string; toolName: string; title: Bi; risk: string; param: string; draftField: string | null; hasText: boolean; to: string | null }[];
   history: { version: number; at: string; by: string; byType: string; byName: Bi; jobId: string | null; change: any; note: string | null }[];
   notes: { id: string; body: string; body_ar: string | null; by: string; by_type: string; at: string; run_id: string | null; job_id: string | null; byName: Bi }[];
@@ -148,7 +150,9 @@ function Change({ ent, change, refs }: { ent: EntityDef; change: any; refs: Deta
         return (
           <li key={k}>
             <span className="muted">{f ? tx(f.label) : k}</span>
-            {long ? (
+            {change[k]?.erased ? (
+              <span className="small">{t('value erased for good', 'مُحيت القيمة نهائيًا')}</span>
+            ) : long ? (
               <span className="small">{change[k]?.to ? t('updated', 'حُدِّث') : t('cleared', 'مُسح')}</span>
             ) : (
               <span className="row wrap gap-4">
@@ -402,6 +406,81 @@ function Related({ d }: { d: Detail }) {
         </section>
       ))}
     </>
+  );
+}
+
+// ---- erasure (issue 577) ------------------------------------------------------------------------------
+/** For a request to erase personal data: the whole record, or one field's value, for good, with what stays said plainly. */
+function EraseSheet({ d, onDone }: { d: Detail; onDone: (gone: boolean) => void }) {
+  const { t, tx } = useI18n();
+  const [what, setWhat] = useState('');
+  const [reason, setReason] = useState('');
+  const [busy, setBusy] = useState(false);
+  const r = d.record;
+  const filled = d.entity.fields.filter((f) => !f.compute && r.data[f.id] != null && r.data[f.id] !== '');
+  const f = filled.find((x) => x.id === what);
+  const go = async () => {
+    const ok = await confirmDialog({
+      title: f ? t(`Erase the value of ${f.label.en} for good?`, `محو قيمة «${f.label.ar || f.label.en}» نهائيًا؟`) : t(`Erase ${r.title} for good?`, `محو ${r.title} نهائيًا؟`),
+      body: <p className="subtle">{t('This cannot be undone.', 'لا يمكن التراجع عن ذلك.')}</p>,
+      confirm: t('Erase', 'محو'),
+      danger: true,
+    });
+    if (!ok) return;
+    setBusy(true);
+    try {
+      if (f) await api(`records/${r.id}/erase-field`, { body: { field: f.id, reason } });
+      else await api(`records/${r.id}`, { method: 'DELETE', body: { reason } });
+      closeSheet();
+      toast(f ? t('Erased. The record keeps a line saying the value was erased.', 'تم المحو. يحتفظ السجل بسطر يذكر أن القيمة مُحيت.') : t('The record was erased.', 'مُحي السجل.'), { tone: 'ok' });
+      onDone(!f);
+    } catch (e) {
+      toastError(e);
+    } finally {
+      setBusy(false);
+    }
+  };
+  return (
+    <div className="stack gap-12">
+      <p className="small">{t('For a request to erase personal data. What is erased cannot be brought back.', 'لطلب محو بيانات شخصية. ما يُمحى لا يمكن استعادته.')}</p>
+      <label className="field">
+        <span className="label">{t('What to erase', 'ما يُمحى')}</span>
+        <select className="select" value={what} onChange={(e) => setWhat(e.target.value)}>
+          <option value="">{t('The whole record', 'السجل كله')}</option>
+          {filled.map((x) => (
+            <option key={x.id} value={x.id}>
+              {t(`The value of ${x.label.en}`, `قيمة «${x.label.ar || x.label.en}»`)}
+            </option>
+          ))}
+        </select>
+      </label>
+      <div className="small subtle stack gap-8">
+        <p>
+          <strong>{t('Goes:', 'يُمحى:')}</strong>{' '}
+          {f
+            ? t('the value, from the record, from every line of its history, and from its notes and messages wherever it was written out.', 'القيمة، من السجل ومن كل سطر في سجل تغييراته، ومن ملاحظاته ورسائله حيثما كُتبت.')
+            : t('the record, its history, its notes, its messages and its files.', 'السجل وسجل تغييراته وملاحظاته ورسائله وملفاته.')}
+        </p>
+        <p>
+          <strong>{t('Stays:', 'يبقى:')}</strong>{' '}
+          {t(
+            'the activity record, whose lines name the record by its title and say which fields changed, never their values; letters and desk items, workflow runs and findings about it; chats and work that mentioned it; and backups, until they expire.',
+            'سجل التدقيق، وأسطره تذكر السجل بعنوانه والحقول التي تغيّرت دون قيمها؛ والخطابات وبنود المكاتب وتشغيلات سير العمل والملاحظات الاستباقية المتعلقة به؛ والمحادثات والأعمال التي ذكرته؛ والنسخ الاحتياطية حتى تنتهي مدتها.',
+          )}
+        </p>
+      </div>
+      <label className="field">
+        <span className="label">{t('Why', 'السبب')}</span>
+        <input className="input" value={reason} onChange={(e) => setReason(e.target.value)} placeholder={t('The request it answers, such as DP-0412', 'الطلب الذي يستجيب له، مثل DP-0412')} />
+      </label>
+      <p className="tiny muted">{t('The reason is kept in the activity record, so write no personal data in it.', 'يُحفظ السبب في سجل التدقيق، فلا تكتب فيه بيانات شخصية.')}</p>
+      <div className="row gap-8">
+        <button className="btn danger solid" disabled={busy || reason.trim().length < 3} onClick={go}>
+          {busy ? <Spinner /> : <Icon name="trash-2" />}
+          {f ? t('Erase the value', 'محو القيمة') : t('Erase the record', 'محو السجل')}
+        </button>
+      </div>
+    </div>
   );
 }
 
@@ -913,6 +992,12 @@ export function RecordPage({ id }: { id: string }) {
             {tx(a.title)}
           </button>
         ))}
+      {d.canErase && (
+        <button className="btn danger" onClick={() => openSheet({ title: t('Erase personal data', 'محو البيانات الشخصية'), render: () => <EraseSheet d={d} onDone={(gone) => (gone ? navigate(`/apps/${d.module.id}/${d.entity.id}`) : s.reload(true))} /> })}>
+          <Icon name="trash-2" />
+          {t('Erase…', 'محو…')}
+        </button>
+      )}
     </>
   );
 
