@@ -102,6 +102,7 @@ const STEPS: Step[] = [
   check('record-search-check'),
   check('engine-check'),
   check('calendar-check'),
+  check('field-limits-check'),
   check('systems-check'),
   check('systems-reconnect-check'),
   check('system-risk-check'),

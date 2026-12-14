@@ -187,7 +187,7 @@ export function FieldInput({ f, value, onChange, module, id }: { f: FieldDef; va
   const str = value == null ? '' : String(value);
   switch (f.type) {
     case 'longtext':
-      return <textarea id={id} className="textarea" rows={4} value={str} dir="auto" onChange={(e) => onChange(e.target.value)} />;
+      return <textarea id={id} className="textarea" rows={4} value={str} dir="auto" maxLength={f.maxLength ?? 50_000} onChange={(e) => onChange(e.target.value)} />;
     case 'number':
       return <input id={id} className="input" type="number" inputMode="decimal" value={str} onChange={(e) => onChange(e.target.value === '' ? null : Number(e.target.value))} />;
     case 'money':
@@ -253,13 +253,13 @@ export function FieldInput({ f, value, onChange, module, id }: { f: FieldDef; va
     case 'file':
       return <FileInput value={value} onChange={onChange} id={id} />;
     case 'email':
-      return <input id={id} className="input" type="email" dir="ltr" value={str} onChange={(e) => onChange(e.target.value)} />;
+      return <input id={id} className="input" type="email" dir="ltr" value={str} maxLength={f.maxLength} onChange={(e) => onChange(e.target.value)} />;
     case 'phone':
-      return <input id={id} className="input" type="tel" dir="ltr" value={str} onChange={(e) => onChange(e.target.value)} />;
+      return <input id={id} className="input" type="tel" dir="ltr" value={str} maxLength={f.maxLength} onChange={(e) => onChange(e.target.value)} />;
     case 'url':
-      return <input id={id} className="input" type="url" dir="ltr" placeholder="https://" value={str} onChange={(e) => onChange(e.target.value)} />;
+      return <input id={id} className="input" type="url" dir="ltr" placeholder="https://" value={str} maxLength={f.maxLength} onChange={(e) => onChange(e.target.value)} />;
     default:
-      return <input id={id} className="input" value={str} dir="auto" onChange={(e) => onChange(e.target.value)} />;
+      return <input id={id} className="input" value={str} dir="auto" maxLength={f.maxLength ?? 500} onChange={(e) => onChange(e.target.value)} />;
   }
 }
 

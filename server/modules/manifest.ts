@@ -63,6 +63,13 @@ export interface FieldDef {
   help?: Bi;
   /** Written by people outside the organisation (a citizen's question, an applicant's description): reading it is outside text. */
   outside?: boolean;
+  /** The least and greatest value it may hold (issue 755): a number for number and money, a day or "today" for a date. */
+  min?: number | string;
+  max?: number | string;
+  /** The longest text it takes, in characters. A text field without one takes 500. */
+  maxLength?: number;
+  /** A date field this date cannot come before (a lease that ends before the application was made). */
+  after?: string;
 }
 
 /**
@@ -255,6 +262,7 @@ function normField(raw: any): FieldDef {
   if (raw.help) f.help = bi(raw.help);
   if (typeof raw.outside === 'boolean') f.outside = raw.outside;
   if (type === 'money') f.currency = raw.currency || 'AED';
+  limitsOf(raw, f);
   if (type === 'ref') {
     const [a, b] = String(raw.entity || '').split('.');
     if (b) (f.module = slug(a)), (f.entity = slug(b));
@@ -296,6 +304,37 @@ function normField(raw: any): FieldDef {
   return f;
 }
 
+const DAY = /^\d{4}-\d{2}-\d{2}$/;
+
+/** A field's limits as the pack writes them, checked here so a mistaken limit stops the pack, not every save (issue 755). */
+function limitsOf(raw: any, f: FieldDef) {
+  const where = `Field "${f.id}"`;
+  for (const k of ['min', 'max'] as const) {
+    if (raw[k] == null || raw[k] === '') continue;
+    if (f.type === 'number' || f.type === 'money') {
+      const n = Number(raw[k]);
+      if (!Number.isFinite(n)) throw new Error(`${where}: ${k} must be a number.`);
+      f[k] = n;
+    } else if (f.type === 'date') {
+      const v = String(raw[k]).trim();
+      if (v !== 'today' && !(DAY.test(v) && new Date(`${v}T00:00:00Z`).toISOString().startsWith(v))) throw new Error(`${where}: ${k} must be a day (YYYY-MM-DD) or today.`);
+      f[k] = v;
+    } else throw new Error(`${where}: ${k} is for number, money and date fields.`);
+  }
+  if (typeof f.min === 'number' && typeof f.max === 'number' && f.min > f.max) throw new Error(`${where}: min (${f.min}) is more than max (${f.max}).`);
+  if (typeof f.min === 'string' && typeof f.max === 'string' && f.min !== 'today' && f.max !== 'today' && f.min > f.max) throw new Error(`${where}: min (${f.min}) is after max (${f.max}).`);
+  if (raw.maxLength != null && raw.maxLength !== '') {
+    const n = Number(raw.maxLength);
+    if (!['text', 'longtext', 'email', 'phone', 'url'].includes(f.type)) throw new Error(`${where}: maxLength is for text fields.`);
+    if (!Number.isInteger(n) || n < 1) throw new Error(`${where}: maxLength must be a whole number of characters.`);
+    f.maxLength = n;
+  }
+  if (raw.after != null && raw.after !== '') {
+    if (f.type !== 'date') throw new Error(`${where}: after is for date fields.`);
+    f.after = slug(raw.after);
+  }
+}
+
 /** The field that drives the board and the status stepper, if the entity has one. */
 export function detectStatusField(e: { statusField?: string; fields: FieldDef[]; views?: ViewDef[] }): string | undefined {
   const has = (id?: string) => !!id && e.fields.some((f) => f.id === id && f.options?.length);
@@ -315,6 +354,10 @@ function normEntity(raw: any, moduleClass: DataClass): EntityDef {
   for (const f of fields) {
     if (seen.has(f.id)) throw new Error(`Field "${f.id}" appears twice in ${id}.`);
     seen.add(f.id);
+  }
+  for (const f of fields) {
+    const other = f.after ? fields.find((x) => x.id === f.after) : undefined;
+    if (f.after && (!other || other.type !== 'date' || other.id === f.id)) throw new Error(`Field "${f.id}": after names "${f.after}", which is not another date field of ${id}.`);
   }
   if (!fields.length) throw new Error(`Entity "${id}" has no fields.`);
   const views: ViewDef[] = (Array.isArray(raw.views) ? raw.views : []).map((v: any, i: number) => ({
