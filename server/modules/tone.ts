@@ -16,3 +16,12 @@ export function toneOf(id: string, explicit?: Tone): Tone {
   for (const [re, tone] of TONE_RULES) if (re.test(id)) return tone;
   return 'neutral';
 }
+
+/**
+ * A status a record ends in (approved, rejected, closed, answered…), read from the meaning of its id whatever
+ * colour the pack gives it. Every other status is open work: what a list's "Open" chip shows (#579).
+ */
+export function isFinalStatus(id: string): boolean {
+  const tone = toneOf(id);
+  return tone === 'ok' || tone === 'danger';
+}
