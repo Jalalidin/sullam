@@ -9,8 +9,8 @@ import { newPasswordFirst, registerSignIn, signInInfo, signInWays, workspaceKind
 import { examples } from './workspace.ts';
 import { subscribe, topicAllowed, topicView, registerTopicGuard, registerTopicView } from './events.ts';
 import { config, APP_VERSION } from './config.ts';
-import { get, getSetting, setSetting, uid } from './db.ts';
-import { fullCheck, listLedger, verifyChain, record } from './ledger.ts';
+import { all as allRows, get, getSetting, setSetting, uid } from './db.ts';
+import { countLedger, dayStart, exportLedger, fullCheck, listLedger, verifyChain, record, type LedgerFilter } from './ledger.ts';
 import { entryFor } from './ledger-view.ts';
 import { can, canSee, ROLE_INFO, RUNG_LABEL } from './policy.ts';
 import { searchKinds, type SearchKind } from './search.ts';
@@ -348,11 +348,35 @@ registerTopicView('ledger', (u) => (ev) => {
   const e = entryFor(user, ev.data);
   return e === ev.data ? ev : { ...ev, data: e };
 });
-api.get('/ledger', requireUser, (c) => {
-  const u = c.get('user');
-  const q = c.req.query();
-  const all = readsAll(u);
-  const entries = listLedger({ jobId: q.job, deskId: q.desk, action: q.action, q: q.q, before: q.before ? Number(q.before) : undefined, limit: Math.min(q.limit ? Number(q.limit) : 200, 500), forUser: all ? undefined : u.id });
+const canExportLedger = (u: any) => can(u, 'ledger.export') || can(u, 'admin');
+/** The most entries one export holds; a wider filter is cut there, and the file says so. */
+const exportCap = () => Math.max(1, Number(process.env.SULLAM_LEDGER_EXPORT_CAP) || 50_000);
+const DAY = /^\d{4}-\d{2}-\d{2}$/;
+const zoneOr = (tz: string | undefined) => {
+  const fallback = Intl.DateTimeFormat().resolvedOptions().timeZone || 'UTC';
+  if (!tz) return fallback;
+  try {
+    return new Intl.DateTimeFormat('en', { timeZone: tz }).resolvedOptions().timeZone;
+  } catch {
+    return fallback;
+  }
+};
+const nextDay = (day: string) => new Date(Date.parse(`${day}T00:00:00Z`) + 86_400_000).toISOString().slice(0, 10);
+/**
+ * The filter a request asks for, inside the reader's scope (issue 498). from and to are days in the reader's time
+ * zone (tz), both included; actor is a person, '@agent' or '@system'. Someone who does not read the whole record
+ * keeps their own scope whatever they ask for.
+ */
+function ledgerFilterOf(u: any, q: Record<string, string>) {
+  const tz = zoneOr(q.tz);
+  const from = DAY.test(q.from || '') ? q.from : '';
+  const to = DAY.test(q.to || '') ? q.to : '';
+  const actor = q.actor && q.actor.length <= 120 ? q.actor : '';
+  const f: LedgerFilter = { jobId: q.job, deskId: q.desk, action: q.action, q: q.q, since: from ? dayStart(from, tz) : undefined, until: to ? dayStart(nextDay(to), tz) : undefined, actor: actor || undefined, forUser: readsAll(u) ? undefined : u.id };
+  return { f, tz, from, to, actor };
+}
+/** Entries as a reader is shown them: the actor's name, the work's title, and what is above their clearance withheld. */
+function shownEntries(u: any, entries: any[], q: Record<string, string>) {
   const names = new Map<string, any>();
   // A job line names the work by its kind; while the work is still there, its title is shown beside it.
   const titles = new Map<string, string | null>();
@@ -370,7 +394,86 @@ api.get('/ledger', requireUser, (c) => {
     })
     // A search names no entry it matched only by what is withheld.
     .filter((e) => !(q.q && e.withheld));
-  return c.json({ entries: named, scope: all ? 'all' : 'mine', canExport: can(u, 'ledger.export') || can(u, 'admin') });
+  return named;
+}
+api.get('/ledger', requireUser, (c) => {
+  const u = c.get('user');
+  const q = c.req.query();
+  const all = readsAll(u);
+  const { f } = ledgerFilterOf(u, q);
+  const entries = listLedger({ ...f, before: q.before ? Number(q.before) : undefined, limit: Math.min(q.limit ? Number(q.limit) : 200, 500) });
+  const named = shownEntries(u, entries, q);
+  const canExport = canExportLedger(u);
+  // How many entries the export would hold, said beside its button before anything is downloaded.
+  const matching = canExport && !q.before ? countLedger(f) : undefined;
+  return c.json({ entries: named, scope: all ? 'all' : 'mine', canExport, matching, exportCap: canExport ? exportCap() : undefined });
+});
+// The people who acted in the record, for its person filter: only for those who read the whole record.
+api.get('/ledger/people', requireUser, (c) => {
+  const u = c.get('user');
+  if (!readsAll(u)) return c.json({ people: [] });
+  const ids = allRows<{ actor: string }>("SELECT DISTINCT actor FROM ledger WHERE actor_type = 'user'").map((r) => r.actor);
+  const people = ids
+    .map((id) => getUserById(id))
+    .filter(Boolean)
+    .map((p: any) => ({ id: p.id, name: p.name, name_ar: p.name_ar || null }))
+    .sort((a, b) => a.name.localeCompare(b.name));
+  return c.json({ people });
+});
+// Every entry the filter matches, up to the cap, not only the ones loaded on the page (issue 498). The file opens
+// with what it covers: who exported it and when, the filters, how many entries, whether it is complete, the first
+// and last entry, and for those who read the whole record the chain's newest fingerprint. Each line is what the
+// person exporting is shown on screen, and a cell that a spreadsheet would run as a formula is made plain text.
+api.get('/ledger/export', requireUser, (c) => {
+  const u = c.get('user');
+  if (!canExportLedger(u)) return c.json({ error: 'Your role cannot export the activity record.', error_ar: 'لا يسمح دورك بتصدير سجل النشاط.' }, 403);
+  const q = c.req.query();
+  const { f, tz, from, to, actor } = ledgerFilterOf(u, q);
+  const cap = exportCap();
+  const { rows, cut } = exportLedger(f, cap);
+  const shown = shownEntries(u, rows, q);
+  const ar = u.locale === 'ar';
+  const L = (en: string, a: string) => (ar ? a : en);
+  const cell = (v: unknown) => {
+    let s = String(v ?? '').replace(/\r?\n/g, ' ');
+    if (/^[=+\-@\t\r]/.test(s)) s = `'${s}`;
+    return `"${s.replace(/"/g, '""')}"`;
+  };
+  const line = (...v: unknown[]) => v.map(cell).join(',');
+  const who = actor === '@agent' ? L('Sullam', 'سُلّم') : actor === '@system' ? L('System', 'النظام') : actor ? `${getUserById(actor)?.name || actor} (${actor})` : '';
+  const filters = [
+    from || to ? `${L('Dates', 'التاريخ')}: ${from || '…'} – ${to || '…'} (${tz})` : '',
+    who ? `${L('Person', 'الشخص')}: ${who}` : '',
+    f.action ? `${L('Type', 'النوع')}: ${f.action}` : '',
+    f.deskId ? `${L('Desk', 'المكتب')}: ${f.deskId}` : '',
+    f.jobId ? `${L('Work', 'العمل')}: ${f.jobId}` : '',
+    f.q ? `${L('Search', 'البحث')}: ${f.q}` : '',
+  ].filter(Boolean);
+  const scope = f.forUser ? L('Your own actions and the work done for you', 'إجراءاتك والعمل المنجز لصالحك') : L('The whole record', 'السجل كاملًا');
+  const head = f.forUser ? null : get<{ hash: string }>('SELECT hash FROM ledger ORDER BY seq DESC LIMIT 1')?.hash;
+  const at = new Date().toISOString();
+  const lines = [
+    line(L('Sullam activity record', 'سجل نشاط سُلّم')),
+    line(L('Exported at', 'وقت التصدير'), at),
+    line(L('Exported by', 'صدّره'), `${u.name} (${u.id})`),
+    line(L('Covers', 'يشمل'), scope),
+    line(L('Filters', 'عوامل التصفية'), filters.length ? filters.join('; ') : L('None: every entry', 'لا شيء: كل القيود')),
+    line(L('Entries', 'عدد القيود'), shown.length),
+    line(L('Complete', 'كامل'), cut ? L(`No: cut at ${cap} entries. Narrow the dates to export the rest.`, `لا: اقتُطع عند ${cap} قيد. ضيّق التاريخ لتصدير الباقي.`) : L('Yes', 'نعم')),
+    line(L('First entry', 'أول قيد'), rows[0] ? `#${rows[0].seq}` : ''),
+    line(L('Last entry', 'آخر قيد'), rows.length ? `#${rows[rows.length - 1].seq}` : ''),
+    ...(head ? [line(L('Newest fingerprint in the chain', 'أحدث بصمة في السلسلة'), head)] : []),
+    '',
+    line('seq', 'at', 'actor', 'actor_name', 'actor_type', 'action', 'subject', 'desk', 'job', 'summary', 'prev_hash', 'hash'),
+    ...shown.map((e: any) => line(e.seq, e.at, e.actor, (ar ? e.actor_name_ar || e.actor_name : e.actor_name) || '', e.actor_type, e.action, e.subject, e.desk_id, e.job_id, e.summary, e.prev_hash, e.hash)),
+  ];
+  record({ actor: u.id, actorType: 'user', action: 'ledger.exported', summary: `${u.name} exported ${shown.length} activity ${shown.length === 1 ? 'entry' : 'entries'}${cut ? ` (cut at ${cap})` : ''}`, data: { count: shown.length, cut, from: from || null, to: to || null, tz, actor: actor || null, action: f.action || null, desk: f.deskId || null, job: f.jobId || null, q: f.q || null, scope: f.forUser ? 'mine' : 'all' } });
+  const name = `sullam-activity-${from || to ? `${from || 'start'}_${to || at.slice(0, 10)}` : at.slice(0, 10)}.csv`;
+  return c.body('\ufeff' + lines.join('\r\n') + '\r\n', 200, {
+    'Content-Type': 'text/csv; charset=utf-8',
+    'Content-Disposition': `attachment; filename="${name}"`,
+    'Cache-Control': 'no-store',
+  });
 });
 // Checking the whole record is for those who read it all; `full` checks from the first entry (one check at a time).
 api.get('/ledger/verify', requireUser, async (c) => {
