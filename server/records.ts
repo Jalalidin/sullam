@@ -5,6 +5,7 @@ import { registerMigration, all, get, run, now, uid, J, P } from './db.ts';
 import { publish } from './events.ts';
 import { canSee, principals, type User } from './policy.ts';
 import { classRank, DATA_CLASSES, type DataClass } from './config.ts';
+import { fold, foldValues } from './fold.ts';
 
 registerMigration(
   '020_records',
@@ -22,6 +23,24 @@ CREATE TABLE record_history (
 CREATE INDEX record_history_rec ON record_history(record_id);
 `,
 );
+
+// What a list's search box matches: the title and every value, folded (server/fold.ts), so مستشفي الهدي finds
+// مستشفى الهدى and 44712 finds ٤٤٧١٢ (issue 395). Kept on every write; existing records are folded here once.
+registerMigration('328_records_search_text', () => {
+  run('ALTER TABLE records ADD COLUMN search_text TEXT');
+  foldMissing();
+});
+
+/** Folds the records that have no search text yet (those from before it, or written by hand). Returns how many. */
+export function foldMissing() {
+  let n = 0;
+  for (;;) {
+    const rows = all<{ id: string; title: string | null; data_json: string }>('SELECT id, title, data_json FROM records WHERE search_text IS NULL LIMIT 2000');
+    if (!rows.length) return n;
+    for (const r of rows) run('UPDATE records SET search_text = ? WHERE id = ?', foldValues(r.title, P(r.data_json, {})), r.id);
+    n += rows.length;
+  }
+}
 
 export interface RecordRow {
   id: string;
@@ -138,9 +157,10 @@ export function listRecords(user: User | null, query: RecordQuery): RecordRow[] 
     where.push(`status IN (${query.status.map(() => '?').join(',')})`);
     params.push(...query.status);
   }
-  if (query.q) {
-    where.push('(title LIKE ? OR data_json LIKE ?)');
-    params.push(`%${query.q}%`, `%${query.q}%`);
+  const q = query.q ? fold(query.q).trim() : '';
+  if (q) {
+    where.push('(instr(search_text, ?) > 0 OR (search_text IS NULL AND (title LIKE ? OR data_json LIKE ?)))');
+    params.push(q, `%${query.q}%`, `%${query.q}%`);
   }
   for (const [k, v] of Object.entries(query.where || {})) {
     where.push(`json_extract(data_json, ?) = ?`);
@@ -197,14 +217,16 @@ export function createRecord(
   const id = input.id || uid('rec_');
   if (deriver) input = { ...input, data: deriver(input.module, input.entity, input.data, true, id) };
   const at = meta.at || now();
+  const title = deriveTitle(input.module, input.entity, input.data, id);
   run(
-    'INSERT INTO records (id, module, entity, title, status, data_json, classification, acl_json, version, created_at, updated_at, created_by, updated_by) VALUES (?,?,?,?,?,?,?,?,1,?,?,?,?)',
+    'INSERT INTO records (id, module, entity, title, status, data_json, search_text, classification, acl_json, version, created_at, updated_at, created_by, updated_by) VALUES (?,?,?,?,?,?,?,?,?,1,?,?,?,?)',
     id,
     input.module,
     input.entity,
-    deriveTitle(input.module, input.entity, input.data, id),
+    title,
     deriveStatus(input.module, input.entity, input.data),
     J(input.data),
+    foldValues(title, input.data),
     input.classification || em.classification || 'internal',
     J(input.acl ?? em.acl ?? null),
     at,
@@ -228,17 +250,19 @@ export function updateRecord(id: string, patch: Record<string, any>, meta: Write
   const data = deriver ? deriver(cur.module, cur.entity, { ...cur.data, ...patch }, false, id) : { ...cur.data, ...patch };
   for (const k of new Set([...Object.keys(patch), ...Object.keys(data)])) if (JSON.stringify(cur.data[k] ?? null) !== JSON.stringify(data[k] ?? null)) diff[k] = { from: cur.data[k] ?? null, to: data[k] ?? null };
   if (!Object.keys(diff).length) return { record: cur, diff };
+  const title = deriveTitle(cur.module, cur.entity, data, cur.title);
   if (meta.rewrite) {
-    run('UPDATE records SET data_json=?, title=?, status=? WHERE id=?', J(data), deriveTitle(cur.module, cur.entity, data, cur.title), deriveStatus(cur.module, cur.entity, data), id);
+    run('UPDATE records SET data_json=?, title=?, status=?, search_text=? WHERE id=?', J(data), title, deriveStatus(cur.module, cur.entity, data), foldValues(title, data), id);
     return { record: getRecord(id)!, diff };
   }
   const version = cur.version + 1;
   const at = now();
   run(
-    'UPDATE records SET data_json=?, title=?, status=?, version=?, updated_at=?, updated_by=? WHERE id=?',
+    'UPDATE records SET data_json=?, title=?, status=?, search_text=?, version=?, updated_at=?, updated_by=? WHERE id=?',
     J(data),
-    deriveTitle(cur.module, cur.entity, data, cur.title),
+    title,
     deriveStatus(cur.module, cur.entity, data),
+    foldValues(title, data),
     version,
     at,
     meta.by,
