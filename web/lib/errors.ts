@@ -69,6 +69,7 @@ const KNOWN_AR: [RegExp, string | ((m: RegExpMatchArray) => string)][] = [
   [/^Only an? (?:administrator|admin)\b/, 'هذا متاح للمسؤول فقط.'],
   [/^Your role cannot add documents to the library/, 'لا يسمح دورك بإضافة مستندات إلى المكتبة.'],
   [/^Your role cannot do this/, 'لا يسمح دورك بهذا.'],
+  [/^Your role can read this record but not add notes to it/, 'يسمح لك دورك بقراءة هذا السجل دون إضافة ملاحظات إليه.'],
   [/^Using a subscription is turned off here/, 'استخدام الاشتراك متوقف هنا. اسأل المسؤول.'],
   [/^Your administrator has turned off personal AI accounts/, 'أوقف المسؤول حسابات الذكاء الاصطناعي الشخصية.'],
   [/^That model is not available to you/, 'هذا النموذج غير متاح لك.'],
