@@ -126,6 +126,10 @@ if (p0.status !== 200) throw new Error(`prefs: ${JSON.stringify(p0.body)}`);
 const c = await raw(ME, 'POST', '/api/resident/reach/telegram', { token: TOKEN });
 updates.push({ update_id: ++updateId, message: { message_id: 2, chat: { id: 555, type: 'private' }, from: { id: 555, first_name: 'Owner' }, text: `/start ${c.body.telegram.pairCode}` } });
 await until(() => (all<any>(`SELECT value_json AS value FROM settings WHERE key = 'resident.telegram.${ME}'`)[0]?.value || '').includes('"chatId":555'), 'pairing');
+// Pairing then sends two messages of its own: the notice that a chat was connected, and the bot's reply in the chat.
+// On a busy machine they can land after the chat id is saved and inside the first round, where they were counted
+// with its notices (7 or 8 for 6). Wait for both first.
+await until(() => sent.some((x) => /A Telegram chat was connected|رُبطت محادثة على تيليجرام/.test(x.text || '')) && sent.some((x) => /^(Connected|تم الاتصال)/.test(x.text || '')), 'the messages pairing sends');
 
 // ---- one conversation of each class, with work in it ----------------------------------------------------------
 type Cls = 'internal' | 'confidential' | 'secret';
