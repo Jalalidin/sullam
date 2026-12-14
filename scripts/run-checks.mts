@@ -206,6 +206,7 @@ const STEPS: Step[] = [
   // other checks, CI's machines went past those limits now and then (#984).
   check('backup-check', { alone: true }),
   check('ledger-check', { alone: true }),
+  check('ledger-filter-check'),
   check('soak-check', { alone: true, limitMin: 15 }),
   check('presence-check', { env: {}, alone: true }),
   check('voice-local-check', { env: {}, alone: true }),

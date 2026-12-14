@@ -69,10 +69,16 @@ const TONE: [RegExp, string][] = [
 ];
 const toneOf = (a: string) => TONE.find(([re]) => re.test(a))?.[1] || 'outline';
 // Entries are stored in UTC; group them by the reader's own calendar day.
-const localDay = (iso: string) => {
-  const d = new Date(iso);
-  return `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}`;
-};
+const ymd = (d: Date) => `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}`;
+const localDay = (iso: string) => ymd(new Date(iso));
+// Quick picks for the date range, on the reader's own calendar (issue 498).
+const PICKS: { id: string; en: string; ar: string; range: (today: Date) => [string, string] }[] = [
+  { id: 'today', en: 'Today', ar: 'اليوم', range: (d) => [ymd(d), ymd(d)] },
+  { id: '7d', en: 'Last 7 days', ar: 'آخر 7 أيام', range: (d) => [ymd(new Date(d.getFullYear(), d.getMonth(), d.getDate() - 6)), ymd(d)] },
+  { id: 'month', en: 'This month', ar: 'هذا الشهر', range: (d) => [ymd(new Date(d.getFullYear(), d.getMonth(), 1)), ymd(d)] },
+  { id: 'last', en: 'Last month', ar: 'الشهر الماضي', range: (d) => [ymd(new Date(d.getFullYear(), d.getMonth() - 1, 1)), ymd(new Date(d.getFullYear(), d.getMonth(), 0))] },
+];
+const ZONE = Intl.DateTimeFormat().resolvedOptions().timeZone || 'UTC';
 
 export function LedgerPage({ route }: { route: Route }) {
   const { t, tx, num, lang, date, dateTime } = useI18n();
@@ -80,6 +86,10 @@ export function LedgerPage({ route }: { route: Route }) {
   const personal = useSession().me?.workspace?.kind === 'personal';
   const action = route.query.get('type') || '';
   const deskId = route.query.get('desk') || '';
+  const day = (k: string) => (/^\d{4}-\d{2}-\d{2}$/.test(route.query.get(k) || '') ? route.query.get(k)! : '');
+  const from = day('from');
+  const to = day('to');
+  const person = route.query.get('person') || '';
   const [q, setQ] = useState(route.query.get('q') || '');
   const [term, setTerm] = useState(q);
   const [older, setOlder] = useState<Entry[]>([]);
@@ -95,19 +105,40 @@ export function LedgerPage({ route }: { route: Route }) {
     return () => clearTimeout(id);
   }, [q]);
 
-  const params = new URLSearchParams({ limit: '100' });
-  if (action) params.set('action', action);
-  if (deskId) params.set('desk', deskId);
-  if (term) params.set('q', term);
-  const list = useApi<{ entries: Entry[]; scope: 'all' | 'mine'; canExport: boolean }>(`ledger?${params}`, [action, deskId, term]);
+  // The filters, kept in the address so a view can be shared; dates are days on the reader's calendar.
+  const filter = new URLSearchParams();
+  if (action) filter.set('action', action);
+  if (deskId) filter.set('desk', deskId);
+  if (term) filter.set('q', term);
+  if (from) filter.set('from', from);
+  if (to) filter.set('to', to);
+  if (person) filter.set('actor', person);
+  if (from || to) filter.set('tz', ZONE);
+  const params = new URLSearchParams(filter);
+  params.set('limit', '100');
+  const list = useApi<{ entries: Entry[]; scope: 'all' | 'mine'; canExport: boolean; matching?: number; exportCap?: number }>(`ledger?${params}`, [action, deskId, term, from, to, person]);
   // The chain is checked for those who read the whole record (auditors and administrators).
   const wholeRecord = list.data?.scope === 'all';
   const verify = useApi<Verify>(wholeRecord ? 'ledger/verify' : null, [wholeRecord]);
   const desks = useApi<{ desks: { id: string; name: any }[] }>('desks');
+  const people = useApi<{ people: { id: string; name: string; name_ar: string | null }[] }>(wholeRecord ? 'ledger/people' : null, [wholeRecord]);
   useEffect(() => {
     setOlder([]);
     setMore(true);
-  }, [action, deskId, term]);
+  }, [action, deskId, term, from, to, person]);
+  const pick = PICKS.find((p) => p.range(new Date()).join() === `${from},${to}`)?.id || (from || to ? 'custom' : '');
+  const setRange = (f: string, t2: string) => {
+    setQuery('from', f || null);
+    setQuery('to', t2 || null);
+  };
+  const filtered = !!(action || deskId || term || from || to || person);
+  const clearAll = () => {
+    for (const k of ['type', 'desk', 'q', 'from', 'to', 'person']) setQuery(k, null);
+    setQ('');
+  };
+  // "3 entries" in both languages, with Arabic's number forms.
+  const entriesText = (n: number) =>
+    lang !== 'ar' ? `${num(n)} ${n === 1 ? 'entry' : 'entries'}` : n === 1 ? 'قيد واحد' : n === 2 ? 'قيدان' : n % 100 >= 3 && n % 100 <= 10 ? `${num(n)} قيود` : `${num(n)} قيدًا`;
 
   // New entries slide in at the top; the chain check follows.
   const timer = useRef<any>(null);
@@ -151,18 +182,15 @@ export function LedgerPage({ route }: { route: Route }) {
     setTimeout(() => setVerifying(false), 500);
   };
 
-  const exportCsv = () => {
-    const head = ['seq', 'at', 'actor', 'actor_type', 'action', 'subject', 'desk', 'job', 'summary', 'prev_hash', 'hash'];
-    const esc = (v: any) => `"${String(v ?? '').replace(/"/g, '""')}"`;
-    const rows = entries.map((e) => [e.seq, e.at, e.actor, e.actor_type, e.action, e.subject, e.desk_id, e.job_id, e.summary, e.prev_hash, e.hash].map(esc).join(','));
-    const blob = new Blob(['\ufeff' + [head.join(','), ...rows].join('\n')], { type: 'text/csv;charset=utf-8' });
-    const a = document.createElement('a');
-    a.href = URL.createObjectURL(blob);
-    a.download = `sullam-ledger-${new Date().toISOString().slice(0, 10)}.csv`;
-    a.click();
-    URL.revokeObjectURL(a.href);
-    toast(t(`Exported ${entries.length} entries`, `تم تصدير ${entries.length} قيدًا`));
-  };
+  // The server writes the file: every entry the filters match, not only the ones loaded here (issue 498).
+  const matching = list.data?.matching;
+  const cap = list.data?.exportCap || 0;
+  const exportNote =
+    matching == null
+      ? ''
+      : matching > cap
+        ? t(`${entriesText(matching)} match · the file holds the first ${num(cap)}`, `${entriesText(matching)} مطابقة · يحمل الملف أول ${num(cap)}`)
+        : t(`${entriesText(matching)} match`, `${entriesText(matching)} مطابقة`);
 
   const groups = useMemo(() => {
     const g: [string, Entry[]][] = [];
@@ -184,10 +212,20 @@ export function LedgerPage({ route }: { route: Route }) {
         sub={personal ? t('Everything Sullam and you did here, in order. Nothing in it can be changed afterwards.', 'كل ما فعلته أنت وسُلّم هنا بالترتيب، ولا يمكن تغيير شيء منه بعد ذلك.') : t('Every action by people and agents, in order, and who approved it.', 'كل إجراء قام به الأشخاص والوكلاء بالترتيب، ومن وافق عليه.')}
         actions={
           list.data?.canExport && (
-            <button className="btn" onClick={exportCsv} disabled={!entries.length}>
-              <Icon name="download" />
-              {t('Export CSV', 'تصدير CSV')}
-            </button>
+            <div className="row" style={{ gap: 10 }}>
+              {exportNote && <span className="small muted ledger-match">{exportNote}</span>}
+              {matching ? (
+                <a className="btn" href={`/api/ledger/export?${filter}`} download onClick={() => toast(t(`Exporting ${entriesText(Math.min(matching, cap))}`, `جارٍ تصدير ${entriesText(Math.min(matching, cap))}`))}>
+                  <Icon name="download" />
+                  {t('Export CSV', 'تصدير CSV')}
+                </a>
+              ) : (
+                <button className="btn" disabled>
+                  <Icon name="download" />
+                  {t('Export CSV', 'تصدير CSV')}
+                </button>
+              )}
+            </div>
           )
         }
       />
@@ -267,6 +305,41 @@ export function LedgerPage({ route }: { route: Route }) {
               </option>
             ))}
           </select>
+        )}
+        {wholeRecord && (
+          <select className="select" value={person} onChange={(e) => setQuery('person', e.target.value || null)} aria-label={t('Person', 'الشخص')}>
+            <option value="">{t('Everyone', 'الجميع')}</option>
+            <option value="@agent">{t('Sullam', 'سُلّم')}</option>
+            <option value="@system">{t('System', 'النظام')}</option>
+            {(people.data?.people || []).map((p) => (
+              <option key={p.id} value={p.id}>
+                {lang === 'ar' ? p.name_ar || p.name : p.name}
+              </option>
+            ))}
+            {person && !person.startsWith('@') && !people.data?.people.some((p) => p.id === person) && <option value={person}>{person}</option>}
+          </select>
+        )}
+        <div className="ledger-dates" role="group" aria-label={t('Dates', 'التاريخ')}>
+          <select className="select" value={pick} onChange={(e) => (e.target.value ? setRange(...PICKS.find((p) => p.id === e.target.value)!.range(new Date())) : setRange('', ''))} aria-label={t('Dates', 'التاريخ')}>
+            <option value="">{t('Any time', 'أي وقت')}</option>
+            {PICKS.map((p) => (
+              <option key={p.id} value={p.id}>
+                {t(p.en, p.ar)}
+              </option>
+            ))}
+            {pick === 'custom' && <option value="custom" disabled>{t('Chosen dates', 'تواريخ محددة')}</option>}
+          </select>
+          <input className="input" type="date" value={from} max={to || undefined} onChange={(e) => setQuery('from', e.target.value || null)} aria-label={t('From', 'من')} />
+          <span className="muted small" aria-hidden>
+            –
+          </span>
+          <input className="input" type="date" value={to} min={from || undefined} onChange={(e) => setQuery('to', e.target.value || null)} aria-label={t('To', 'إلى')} />
+        </div>
+        {filtered && (
+          <button className="btn ghost sm" onClick={clearAll}>
+            <Icon name="x" />
+            {t('Clear filters', 'مسح عوامل التصفية')}
+          </button>
         )}
       </div>
 
