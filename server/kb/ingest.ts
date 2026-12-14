@@ -18,6 +18,7 @@ import { extractDocx, extractEml, extractOdt, extractPptx, extractRtf, extractXl
 import { imageCoverage, ocrEnabled, pageImages, recognize, type OcrResult } from './ocr.ts';
 import { readingSettings } from './reading.ts';
 import { speechEnabled, toVtt, transcribe } from './transcribe.ts';
+import { plainTitle } from '../invisible.ts';
 
 export interface ChunkIn {
   section?: string | null;
@@ -894,6 +895,8 @@ function uniqueId(base: string) {
 }
 
 export async function ingest(input: IngestInput): Promise<DocRow> {
+  // A title holds no character nobody sees, whether it came from a file's name, a web page or a person.
+  input = { ...input, title: plainTitle(input.title) || 'Untitled', title_ar: input.title_ar ? plainTitle(input.title_ar) || null : input.title_ar };
   const buf = fs.readFileSync(input.file);
   const parsed = await parseFile(input.file, buf, input);
   const searchable = parsed.chunks.filter((c) => c.searchable !== false && c.text.trim());

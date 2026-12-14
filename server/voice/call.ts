@@ -50,6 +50,7 @@ import { BusyError, canViewJob, isLive, partialText, stopJob, titleThread } from
 import * as S from '../agent/store.ts';
 import { dictationEngine } from '../kb/transcribe.ts';
 import { asksFirst } from '../agent/always.ts';
+import { webSettings } from '../web/search.ts';
 import { streamSSE } from 'hono/streaming';
 import { findProgram, toolStatus } from '../providers/cli.ts';
 import { downloadState, downloadVoiceModels, LOCAL_VOICES, stopVoiceDownload, VOICE_DOWNLOAD_BYTES, voiceModelDirs, type LocalVoiceId } from './local/models.ts';
@@ -352,8 +353,18 @@ const realtimeTools = () =>
  * The server listens for turns (the person can cut in by speaking), the person's words are transcribed
  * for captions, and the model speaks 24 kHz sound the page plays as it arrives.
  */
+/**
+ * Whether Grok may search the web itself in this call: web search is on, the organisation does not take
+ * search words only from what people type (the model would write its own), the person did not ask to be asked
+ * first, and the conversation is below Confidential, as for the web_search tool.
+ */
+export function voiceMaySearch(u: Pick<User, 'id'>, threadId: string | null): boolean {
+  const w = webSettings();
+  return w.enabled && !w.typedOnly && !asksFirst(u.id, 'web_search') && classRank(callClass(threadId)) < classRank('confidential');
+}
+
 function xaiSession(u: User, s: VoiceSettings, threadId: string | null) {
-  const web = !asksFirst(u.id, 'web_search');
+  const web = voiceMaySearch(u, threadId);
   return {
     instructions: talkerInstructions(u, s, web, threadId),
     voice: s.xaiVoice,

@@ -54,8 +54,9 @@ export interface OidcConfig {
   autoCreate: boolean;
   syncRoles: boolean; // people created by SSO get their roles from groups at every sign-in
   domains: string; // comma-separated email domains allowed to sign in; blank allows any
-  // Link a sign-in to an account already in Sullam by its email even when the provider does not say it checked
-  // that email (some never send email_verified). Off: only an email the provider says it checked links.
+  // Use the email a sign-in says even when the provider does not say it checked it (some never send email_verified):
+  // to link it to an account already in Sullam, and for the allowed domains. Off: only an email the provider says it
+  // checked links or passes the domains.
   trustEmail: boolean;
   discovery?: Discovery | null;
 }
@@ -573,18 +574,28 @@ function emailOf(cfg: OidcConfig, claims: any) {
   const email = typeof claims.email === 'string' ? claims.email.trim().toLowerCase() : '';
   // The provider says it checked the address (some send it as text), or the administrator chose to trust what it sends.
   const checked = !!email && (claims.email_verified === true || claims.email_verified === 'true' || (cfg.trustEmail && claims.email_verified !== false && claims.email_verified !== 'false'));
-  return { email, said: !!email && claims.email_verified !== false, checked };
+  return { email, checked };
 }
 
-/** Only the allowed email domains sign in, when some are set. */
+/**
+ * Only the allowed email domains sign in, when some are set, and only on an email the provider says it checked (or,
+ * when the administrator chose to trust what it sends, one it does not say it left unchecked): the rule for linking.
+ */
 function withinDomains(cfg: OidcConfig, claims: any) {
-  const { email, said } = emailOf(cfg, claims);
+  const { email, checked } = emailOf(cfg, claims);
   const domains = cfg.domains
     .split(',')
     .map((s) => s.trim().toLowerCase().replace(/^@/, ''))
     .filter(Boolean);
-  if (domains.length && !(said && domains.some((d) => email.endsWith(`@${d}`))))
-    throw new SignInRefused(`Only ${domains.map((d) => '@' + d).join(', ')} accounts may sign in here.`, `يُسمح بتسجيل الدخول لحسابات ${domains.map((d) => '@' + d).join('، ')} فقط.`);
+  if (!domains.length) return;
+  const en = domains.map((d) => '@' + d).join(', ');
+  const ar = domains.map((d) => '@' + d).join('، ');
+  if (!domains.some((d) => email.endsWith(`@${d}`))) throw new SignInRefused(`Only ${en} accounts may sign in here.`, `يُسمح بتسجيل الدخول لحسابات ${ar} فقط.`);
+  if (!checked)
+    throw new SignInRefused(
+      `Only ${en} accounts may sign in here, and your sign-in service did not say it checked your email. Ask the platform admin.`,
+      `يُسمح بتسجيل الدخول لحسابات ${ar} فقط، ولم تذكر خدمة الدخول أنها تحقّقت من بريدكم. تواصلوا مع مسؤول المنصة.`,
+    );
 }
 
 /** An account a sign-in may become only when its owner links it, signed in with their password (see /link). */

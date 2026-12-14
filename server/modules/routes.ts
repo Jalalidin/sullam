@@ -47,6 +47,7 @@ import { canViewJob } from '../agent/harness.ts';
 import { ProactiveError, approveFinding, discardFindingDraft, editFindingDraft, mayEditDraft } from '../proactive/engine.ts';
 import { getFinding } from '../proactive/store.ts';
 import type { OutboxRow } from './store.ts';
+import { plainName } from '../invisible.ts';
 
 const PROTECTED = new Set(['core', 'industry']);
 
@@ -273,7 +274,8 @@ recordsRouter.post('/files', async (c) => {
   const f = (body as any).file;
   if (!f || typeof f === 'string') return c.json({ error: 'Choose a file to upload.' }, 400);
   if (f.size > 15 * 1024 * 1024) return c.json({ error: 'Files are limited to 15 MB in this demo.' }, 400);
-  const name = f.name || 'file';
+  // The name is kept as it reads: without the characters nobody sees, so its order and its type are what show.
+  const name = plainName(f.name || '') || 'file';
   const saved = saveFile(name, typeOfName(name), new Uint8Array(await f.arrayBuffer()), user.id);
   return c.json({ file: saved });
 });

@@ -157,6 +157,23 @@ const plainNo = await ssoAs('idp-other', { email: 'latifa.admin@example.org', em
 check('…nor an email the provider says it did not check', plainNo.status === 403 && !plainNo.me, plainNo.status);
 await page(bareJar, 'PUT', '/api/admin/identity', { trustEmail: false });
 
+// ---- allowed email domains: decided on an email the provider says it checked, as linking is -----------------
+await page(bareJar, 'PUT', '/api/admin/identity', { domains: 'example.org' });
+const domUnsaid = await ssoAs('idp-dom-unsaid', { email: 'dom.unsaid@example.org', name: 'Dom Unsaid' });
+check('with allowed domains, an email the provider does not say it checked is refused, and no account is made', domUnsaid.status === 403 && !domUnsaid.me && !get<any>('SELECT 1 AS x FROM users WHERE lower(email) = ?', 'dom.unsaid@example.org'), domUnsaid.status);
+check('…the page says why, in English and Arabic', /did not say it checked your email/.test(domUnsaid.text) && /لم تذكر خدمة الدخول/.test(domUnsaid.text), domUnsaid.text.slice(0, 300));
+const domText = await ssoAs('idp-dom-text', { email: 'dom.text@example.org', email_verified: 'false', name: 'Dom Text' });
+check('…and so is one it says it did not check, written as text', domText.status === 403 && !domText.me, domText.status);
+const domOther = await ssoAs('idp-dom-other', { email: 'dom@elsewhere.example', email_verified: true, name: 'Dom Other' });
+check('…and a checked email of another domain', domOther.status === 403 && !domOther.me, domOther.status);
+const domOk = await ssoAs('idp-dom-ok', { email: 'dom.ok@example.org', email_verified: true, name: 'Dom Ok' });
+check('…while a checked email of an allowed domain signs in', domOk.status === 302 && domOk.me?.email === 'dom.ok@example.org', domOk.status);
+await page(bareJar, 'PUT', '/api/admin/identity', { trustEmail: true });
+const domTrusted = await ssoAs('idp-dom-trusted', { email: 'dom.trusted@example.org', name: 'Dom Trusted' });
+const domStillNo = await ssoAs('idp-dom-text', { email: 'dom.text@example.org', email_verified: 'false', name: 'Dom Text' });
+check('trusting the provider\'s email lets an allowed domain in without email_verified, but not one it says it did not check', domTrusted.status === 302 && !!domTrusted.me && domStillNo.status === 403, { trusted: domTrusted.status, no: domStillNo.status });
+await page(bareJar, 'PUT', '/api/admin/identity', { trustEmail: false, domains: '' });
+
 // ---- the owner links their own account, signed in with their password --------------------------------------
 const meBefore = (await page(bareJar, 'GET', '/api/me')).body;
 check('the account page knows single sign-on is on and this account is not linked yet', meBefore?.signIn?.sso === true && meBefore?.ssoLinked === false, { sso: meBefore?.signIn, linked: meBefore?.ssoLinked });
