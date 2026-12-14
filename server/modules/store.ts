@@ -217,6 +217,30 @@ export function deleteFile(id: string) {
   run('DELETE FROM record_files WHERE id = ?', id);
 }
 
+/** Erasure (issue 577): a record's notes, messages and files go with it. */
+export function eraseRecordExtras(recordId: string, fileIds: string[]) {
+  run('DELETE FROM record_notes WHERE record_id = ?', recordId);
+  run('DELETE FROM record_outbox WHERE record_id = ?', recordId);
+  for (const f of fileIds) deleteFile(f);
+}
+/** One field's erased values, taken out of what was written about the record: its notes and its messages. */
+export function scrubRecordText(recordId: string, values: string[]) {
+  const words = [...new Set(values.map((v) => v.trim()).filter((v) => v.length >= 3))].sort((a, b) => b.length - a.length);
+  if (!words.length) return 0;
+  const clear = (s: string | null) => (s == null ? s : words.reduce((x, w) => x.split(w).join('[erased]'), s));
+  let changed = 0;
+  for (const n of all<any>('SELECT id, body, body_ar FROM record_notes WHERE record_id = ?', recordId)) {
+    const body = clear(n.body)!;
+    const bodyAr = clear(n.body_ar);
+    if (body !== n.body || bodyAr !== n.body_ar) changed += Number(run('UPDATE record_notes SET body = ?, body_ar = ? WHERE id = ?', body, bodyAr, n.id).changes);
+  }
+  for (const o of all<any>('SELECT id, to_addr, subject, body, body_ar, data_json FROM record_outbox WHERE record_id = ?', recordId)) {
+    const next = [clear(o.to_addr), clear(o.subject), clear(o.body), clear(o.body_ar), clear(o.data_json)];
+    if (next.some((v, i) => v !== [o.to_addr, o.subject, o.body, o.body_ar, o.data_json][i])) changed += Number(run('UPDATE record_outbox SET to_addr = ?, subject = ?, body = ?, body_ar = ?, data_json = ? WHERE id = ?', ...next, o.id).changes);
+  }
+  return changed;
+}
+
 // ---- drafts -----------------------------------------------------------------------------------
 export function saveDraft(prompt: string, manifest: Manifest, model: any, by: string) {
   const id = uid('mdr_');

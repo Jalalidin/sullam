@@ -35,6 +35,8 @@ import {
   isOneOf,
   entityFor,
   ValidationError,
+  eraseRecordAs,
+  eraseFieldAs,
   type Actor,
 } from './registry.ts';
 import { listNotes, listOutbox, saveFile, getFile, saveDraft, getDraft, markDraftInstalled, setSamples, type ModuleRow } from './store.ts';
@@ -361,6 +363,36 @@ function linkedJobs(r: RecordRow, user: User) {
     .slice(0, 12);
 }
 
+// Erasure (issue 577): an administrator who may see the record erases it, or one field's value, for good, saying why.
+// Who may see it is asked first, then whether they are an administrator, and only then what the request says.
+function eraser(c: any): { user: User; r: RecordRow; res?: undefined } | { res: Response } {
+  const user = c.get('user');
+  const r = getRecordFor(user, c.req.param('id'));
+  if (!r) return { res: c.json({ error: 'Record not found.', error_ar: 'السجل غير موجود.' }, 404) };
+  if (!can(user, 'admin')) return { res: c.json({ error: 'Only an administrator can erase a record or its values.', error_ar: 'لا يمحو السجل أو قيمه إلا مسؤول.' }, 403) };
+  return { user, r };
+}
+const whyErased = (b: any) => (typeof b?.reason === 'string' ? b.reason.trim().slice(0, 300) : '');
+const NO_REASON = { error: 'Say in a few words why it is erased, such as the request it answers.', error_ar: 'اذكر بكلمات قليلة سبب المحو، مثل الطلب الذي يستجيب له.' };
+recordsRouter.delete('/:id', async (c) => {
+  const a = eraser(c);
+  if (a.res) return a.res;
+  const reason = whyErased(await c.req.json().catch(() => ({})));
+  if (reason.length < 3) return c.json(NO_REASON, 400);
+  return c.json({ ok: true, ...eraseRecordAs(a.user, a.r.id, reason) });
+});
+recordsRouter.post('/:id/erase-field', async (c) => {
+  const a = eraser(c);
+  if (a.res) return a.res;
+  const b = await c.req.json().catch(() => ({}));
+  const field = entityFor(a.r.module, a.r.entity)?.fields.find((f) => f.id === b?.field);
+  if (!field) return c.json({ error: 'This list has no such field.', error_ar: 'لا يوجد هذا الحقل في هذه القائمة.' }, 400);
+  const reason = whyErased(b);
+  if (reason.length < 3) return c.json(NO_REASON, 400);
+  const done = eraseFieldAs(a.user, a.r.id, field, reason);
+  return c.json({ ok: true, cleared: done?.cleared ?? 0, record: done ? slimRecord(done.record) : null });
+});
+
 recordsRouter.get('/:id', (c) => {
   const user = c.get('user');
   const r = getRecordFor(user, c.req.param('id'));
@@ -441,6 +473,8 @@ recordsRouter.get('/:id', (c) => {
     module: { id: m.id, name: m.name, icon: m.icon, installed: row.installed },
     entity: e,
     canWrite: writable,
+    // An administrator may erase the record, or one field's value, for good (issue 577).
+    canErase: can(user, 'admin'),
     actions: m.tools
       .filter((t) => t.entity === e.id)
       .map((t) => {

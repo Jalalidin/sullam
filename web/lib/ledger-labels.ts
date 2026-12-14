@@ -26,6 +26,8 @@ const EXACT: Record<string, Words> = {
   'code.switched': { en: 'Running code', ar: 'تشغيل الشيفرة' },
   'file.made': { en: 'A file made', ar: 'إنشاء ملف' },
   'library.downloaded': { en: 'A Library file downloaded', ar: 'تنزيل ملف من المكتبة' },
+  'record.erased': { en: 'A record erased', ar: 'محو سجل' },
+  'record.field_erased': { en: 'A value erased from a record', ar: 'محو قيمة من سجل' },
   'document.issued': { en: 'A document issued', ar: 'إصدار مستند' },
   'notice.published': { en: 'AI notice published', ar: 'نشر إشعار الذكاء الاصطناعي' },
   'notice.accepted': { en: 'AI notice read', ar: 'قراءة إشعار الذكاء الاصطناعي' },

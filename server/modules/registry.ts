@@ -5,11 +5,11 @@ import { nameProblem } from '../invisible.ts';
 import { record as ledger } from '../ledger.ts';
 import { publish } from '../events.ts';
 import { canSee, principals, type User } from '../policy.ts';
-import { createRecord, updateRecord, getRecord, getRecordFor, setEntityMeta, countRecords, VersionConflict, type RecordRow } from '../records.ts';
+import { createRecord, updateRecord, getRecord, getRecordFor, setEntityMeta, countRecords, VersionConflict, eraseRecordRows, eraseFieldValue, type RecordRow } from '../records.ts';
 import { normalizeManifest, getEntity, getField, formatValue, optionOf, pick, isAutomatic, type Bi, type Manifest, type EntityDef, type FieldDef } from './manifest.ts';
 import { enableDerivedFields } from './derive.ts';
 import { matches } from './dashboard-def.ts';
-import { dbModules, dbModule, saveModuleRow, setInstalled, insertNote, type ModuleRow } from './store.ts';
+import { dbModules, dbModule, saveModuleRow, setInstalled, insertNote, eraseRecordExtras, scrubRecordText, deleteFile, type ModuleRow } from './store.ts';
 import { registerModuleTools, unregisterModuleTools } from './tools.ts';
 
 const known = new Map<string, ModuleRow>();
@@ -641,6 +641,45 @@ export function duplicatesOf(user: User, r: RecordRow) {
     if (matched.length) out.push({ id: o.id, title: o.title, matched });
   }
   return out;
+}
+
+// ---- erasure (issue 577) -------------------------------------------------------------------------
+/** The stored files a record's file fields hold. */
+const filesOf = (e: EntityDef | undefined, data: Record<string, any>) =>
+  (e?.fields || []).filter((f) => f.type === 'file').flatMap((f) => [data[f.id]].flat().map((v) => (v && typeof v === 'object' ? v.id : v)).filter((v): v is string => typeof v === 'string' && !!v));
+const textOf = (values: any[]): string[] => values.flat().flatMap((v) => (typeof v === 'string' || typeof v === 'number' ? [String(v)] : v && typeof v === 'object' && typeof v.name === 'string' ? [v.name] : []));
+/**
+ * A record erased for good, by an administrator who may see it (the route checks both): the record, its history, its
+ * notes, its messages and its files. The activity record keeps a line saying a record of this list was erased, by
+ * whom and why, with no value from it; its earlier lines name it by its title and which fields changed, never values.
+ */
+export function eraseRecordAs(user: User, id: string, reason: string) {
+  const cur = getRecord(id);
+  if (!cur) return null;
+  const e = entityFor(cur.module, cur.entity);
+  const files = filesOf(e, cur.data);
+  eraseRecordExtras(id, files);
+  eraseRecordRows(id);
+  ledger({ actor: user.id, actorType: 'user', action: 'record.erased', subject: id, summary: `${user.name} erased a record from ${e?.plural.en || cur.entity}.`, data: { module: cur.module, entity: cur.entity, classification: cur.classification, reason, files: files.length } });
+  publish('records', `${cur.module}.${cur.entity}.deleted`, { record: { id, module: cur.module, entity: cur.entity }, by: user.id });
+  return { files: files.length };
+}
+/**
+ * One field's value erased: from the record, from every line of its history, and from its notes and messages wherever
+ * a value it held was written out. A file field's files are deleted. The record keeps a history line saying the field
+ * was erased, and the activity record a line saying so, with no value.
+ */
+export function eraseFieldAs(user: User, id: string, field: FieldDef, reason: string) {
+  const cur = getRecord(id);
+  if (!cur) return null;
+  const e = entityFor(cur.module, cur.entity);
+  const r = eraseFieldValue(id, field.id, user.id);
+  if (!r) return null;
+  if (field.type === 'file') for (const f of filesOf(e, { [field.id]: r.values })) deleteFile(f);
+  const cleared = scrubRecordText(id, textOf(r.values));
+  ledger({ actor: user.id, actorType: 'user', action: 'record.field_erased', subject: id, summary: `${user.name} erased the value of ${field.label.en} on a record of ${e?.plural.en || cur.entity}.`, data: { module: cur.module, entity: cur.entity, field: field.id, reason, cleared } });
+  publish('records', `${cur.module}.${cur.entity}.updated`, { record: r.record, diff: { [field.id]: { erased: true } }, by: user.id, byType: 'user' });
+  return { record: r.record, cleared };
 }
 
 export class MergeError extends Error {
