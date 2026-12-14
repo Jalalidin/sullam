@@ -316,6 +316,32 @@ check('deleting the branch then removes the work it still showed', !S.getJob(q.j
   check('one letter searches nothing', (await as(NOURA, 'GET', '/api/threads/search?q=q')).hits.length === 0);
 }
 
+// 9b. What the person archived is still found by its words (#779), in the sidebar, the archive panel and ⌘K,
+// marked as archived; never another person's. The copy kept from before an edit repeats its conversation, so
+// only the archive panel finds it. Sullam's own recall of past chats still leaves archived ones out.
+{
+  const c = await say(NOURA, 'Archive search check: a haiku about the wombatfern of Dubai.');
+  await as(NOURA, 'PATCH', `/api/threads/${c.threadId}`, { archived: true });
+  const kept = S.createThread(NOURA, 'Before an edit', null, { kind: 'branch', versionOf: c.threadId });
+  S.touchThread(kept.id, { archived: 1 });
+  S.addMessage({ threadId: kept.id, role: 'user', content: 'An earlier wombatfern question.' });
+  const side = (await as(NOURA, 'GET', '/api/threads/search?q=wombatfern')).hits;
+  const hit = side.find((h: any) => h.id === c.threadId);
+  check('the sidebar search finds an archived chat by a word said in it, marked archived', !!hit && hit.archived === true && /wombatfern/i.test(hit.snippet), side);
+  check('the sidebar search leaves out the copy kept from before an edit', !side.some((h: any) => h.id === kept.id), side);
+  const panel = (await as(NOURA, 'GET', '/api/threads/search?archived=only&q=wombatfern')).hits.map((h: any) => h.id);
+  check('the archive panel finds archived chats and kept copies by their words', panel.includes(c.threadId) && panel.includes(kept.id), panel);
+  const live = await say(NOURA, 'Archive search check: a wombatfern that is not archived.');
+  check('the archive panel finds only what is archived', !(await as(NOURA, 'GET', '/api/threads/search?archived=only&q=wombatfern')).hits.some((h: any) => h.id === live.threadId));
+  const palette = (await as(NOURA, 'GET', '/api/search?q=wombatfern')).hits.filter((h: any) => h.kind === 'chat');
+  const ph = palette.find((h: any) => h.id === c.threadId);
+  check('⌘K finds it too, with an Archived label, and not the kept copy', !!ph && ['Archived', 'مؤرشفة'].includes(ph.badge) && !palette.some((h: any) => h.id === kept.id) && !palette.find((h: any) => h.id === live.threadId)?.badge, palette);
+  check("nobody else's search finds it", !(await as(ADMIN, 'GET', '/api/threads/search?q=wombatfern')).hits.length && !(await as(ADMIN, 'GET', '/api/threads/search?archived=only&q=wombatfern')).hits.length && !(await as(ADMIN, 'GET', '/api/search?q=wombatfern')).hits.some((h: any) => h.id === c.threadId));
+  check("Sullam's own recall of past chats leaves archived ones out", !S.searchMessages(NOURA, 'wombatfern').some((h) => h.thread_id === c.threadId || h.thread_id === kept.id));
+  await as(NOURA, 'PATCH', `/api/threads/${c.threadId}`, { archived: false });
+  check('once restored, it is found as an ordinary chat', (await as(NOURA, 'GET', '/api/threads/search?q=wombatfern')).hits.find((h: any) => h.id === c.threadId)?.archived === false);
+}
+
 // 10. The summary of a long conversation is written in the background. If the person edits an earlier
 // message meanwhile (which removes it and what follows, and new messages take their numbers), or deletes
 // the conversation, the summary read messages that are gone and is not kept.

@@ -59,21 +59,24 @@ registerTopicView('thread:', (u, id) => {
 registerSearchProvider('chats', (user, q, limit) => {
   const like = `%${q.replace(/[%_]/g, '')}%`;
   // Side chats belong to the conversation they were asked beside, so they are found there, not here.
+  // With words, what the person archived is found too, after the rest and marked so (#779), but not the copies kept
+  // from before an edit, which repeat their conversation. Without words, only the recent ones in the list.
   const rows = q
-    ? all<any>("SELECT id, title, updated_at, kind FROM threads WHERE user_id = ? AND archived = 0 AND kind != 'side' AND title LIKE ? ORDER BY updated_at DESC LIMIT ?", user.id, like, limit)
-    : all<any>("SELECT id, title, updated_at, kind FROM threads WHERE user_id = ? AND archived = 0 AND kind != 'side' ORDER BY updated_at DESC LIMIT ?", user.id, Math.min(limit, 5));
+    ? all<any>("SELECT id, title, updated_at, kind, archived FROM threads WHERE user_id = ? AND (archived = 0 OR version_of IS NULL) AND kind != 'side' AND title LIKE ? ORDER BY archived, updated_at DESC LIMIT ?", user.id, like, limit)
+    : all<any>("SELECT id, title, updated_at, kind, archived FROM threads WHERE user_id = ? AND archived = 0 AND kind != 'side' ORDER BY updated_at DESC LIMIT ?", user.id, Math.min(limit, 5));
+  const shelved = user.locale === 'ar' ? 'مؤرشفة' : 'Archived';
   const icon = (kind: string) => (kind === 'task' || kind === 'agent' ? 'bot' : kind === 'branch' ? 'git-branch' : kind === 'meeting' ? 'users' : 'message-square');
   // A meeting opens on its own page: the transcript beside the conversation.
   const href = (id: string, kind: string) => (kind === 'meeting' ? `#/meeting/${id}` : `#/chat/${id}`);
   // A conversation that holds more than the person's clearance now covers is not found by its words or title.
-  const found = rows.filter((r) => !ownLocked(user, r.id)).map((r) => ({ kind: 'chat' as const, id: r.id, title: r.title, subtitle: r.updated_at.slice(0, 10), href: href(r.id, r.kind), icon: icon(r.kind) }));
+  const found = rows.filter((r) => !ownLocked(user, r.id)).map((r) => ({ kind: 'chat' as const, id: r.id, title: r.title, subtitle: r.updated_at.slice(0, 10), href: href(r.id, r.kind), icon: icon(r.kind), ...(r.archived ? { badge: shelved } : {}) }));
   // Then conversations whose messages mention it, with the words around the match.
   if (q.trim().length >= 2 && found.length < limit) {
     const have = new Set(found.map((f) => f.id));
-    for (const h of searchMessages(user.id, q, { limit, prefix: true })) {
+    for (const h of searchMessages(user.id, q, { limit, prefix: true, archived: true })) {
       if (found.length >= limit) break;
       if (have.has(h.thread_id) || ownLocked(user, h.thread_id)) continue;
-      found.push({ kind: 'chat' as const, id: h.thread_id, title: h.title, subtitle: h.snippets[0]?.text || h.updated_at.slice(0, 10), href: href(h.thread_id, h.kind), icon: icon(h.kind) });
+      found.push({ kind: 'chat' as const, id: h.thread_id, title: h.title, subtitle: h.snippets[0]?.text || h.updated_at.slice(0, 10), href: href(h.thread_id, h.kind), icon: icon(h.kind), ...(h.archived ? { badge: shelved } : {}) });
     }
   }
   return found;

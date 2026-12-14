@@ -900,6 +900,8 @@ export interface ChatHit {
   updated_at: string;
   /** Brought in from another assistant's export: where it was written. */
   imported_from: ImportSource | null;
+  /** The person archived it (found only when the search asks for archived conversations too). */
+  archived: boolean;
   /** The passages that matched, best first; imported: the message was brought in from that assistant's export. */
   snippets: { role: 'user' | 'assistant'; text: string; at: string; imported: ImportSource | null }[];
 }
@@ -909,22 +911,26 @@ function ftsTerms(q: string) {
 }
 /**
  * A person's conversations whose messages match the words: all of the words first, any of them when
- * that finds nothing. Side chats and archived conversations are left out. `prefix` lets the last word
+ * that finds nothing. Side chats are left out, and archived conversations unless `archived` asks for them. `prefix` lets the last word
  * be the start of a word, for search-as-you-type.
  */
-export function searchMessages(userId: string, query: string, opts: { limit?: number; exceptThread?: string | null; prefix?: boolean } = {}): ChatHit[] {
+export function searchMessages(userId: string, query: string, opts: { limit?: number; exceptThread?: string | null; prefix?: boolean; archived?: boolean | 'only' } = {}): ChatHit[] {
+  // archived (#779): true finds what the person archived as well, but not the copies kept from before an edit, which
+  // repeat the conversation they came from; 'only' finds archived ones alone, those copies included (the archive
+  // panel lists them). Left out, as Sullam's own recall of past chats asks, archived conversations are not found.
+  const which = opts.archived === 'only' ? 't.archived = 1' : opts.archived ? '(t.archived = 0 OR t.version_of IS NULL)' : 't.archived = 0';
   const terms = ftsTerms(query);
   if (!terms.length) return [];
   if (opts.prefix) terms[terms.length - 1] += '*';
   const find = (match: string) => {
     try {
       return all<any>(
-        `SELECT messages_fts.thread_id AS thread_id, m.role AS role, m.created_at AS at, t.title AS title, t.kind AS kind, t.updated_at AS updated_at, t.imported_from AS imported_from, json_extract(m.meta_json, '$.imported') AS imported,
+        `SELECT messages_fts.thread_id AS thread_id, m.role AS role, m.created_at AS at, t.title AS title, t.kind AS kind, t.updated_at AS updated_at, t.imported_from AS imported_from, t.archived AS archived, json_extract(m.meta_json, '$.imported') AS imported,
                 snippet(messages_fts, 0, '', '', ' … ', 28) AS snip
          FROM messages_fts
          JOIN messages m ON m.id = messages_fts.message_id
          JOIN threads t ON t.id = messages_fts.thread_id
-         WHERE messages_fts MATCH ? AND t.user_id = ? AND t.archived = 0 AND t.kind != 'side' AND t.id != ?
+         WHERE messages_fts MATCH ? AND t.user_id = ? AND ${which} AND t.kind != 'side' AND t.id != ?
          ORDER BY bm25(messages_fts) LIMIT 80`,
         match,
         userId,
@@ -941,7 +947,7 @@ export function searchMessages(userId: string, query: string, opts: { limit?: nu
     let hit = byThread.get(r.thread_id);
     if (!hit) {
       if (byThread.size >= (opts.limit ?? 6)) continue;
-      hit = { thread_id: r.thread_id, title: r.title, kind: r.kind, updated_at: r.updated_at, imported_from: r.imported_from ?? null, snippets: [] };
+      hit = { thread_id: r.thread_id, title: r.title, kind: r.kind, updated_at: r.updated_at, imported_from: r.imported_from ?? null, archived: !!r.archived, snippets: [] };
       byThread.set(r.thread_id, hit);
     }
     if (hit.snippets.length < 2) hit.snippets.push({ role: r.role, text: String(r.snip || '').replace(/\s+/g, ' ').trim(), at: r.at, imported: r.imported ?? null });
