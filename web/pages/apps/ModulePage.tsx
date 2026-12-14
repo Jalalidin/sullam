@@ -11,7 +11,7 @@ import { installApp } from './AppsHome.tsx';
 import { FieldValue, RecordForm, RefTitlesProvider } from './fields.tsx';
 import { DashboardView } from './Dashboard.tsx';
 import { openImport, useImports } from './Import.tsx';
-import { field, toneFor, usePeople, type EntityDef, type FieldDef, type Manifest, type ModuleSummary, type RecordSlim } from './shared.tsx';
+import { field, shownLabel, subtitleFor, toneFor, usePeople, type EntityDef, type FieldDef, type Manifest, type ModuleSummary, type RecordSlim } from './shared.tsx';
 import { isFinalStatus } from '../../../server/modules/tone.ts';
 
 interface ModuleDetail {
@@ -115,9 +115,15 @@ function SearchBox({ value }: { value: string }) {
   );
 }
 
+/** A record's name beside its reference, in the reader's language when it has one (issue 588). */
+function SubtitleValue({ ent, r, lang }: { ent: EntityDef; r: RecordSlim; lang: string }) {
+  const f = subtitleFor(ent, r, lang);
+  return f ? <FieldValue f={f} v={r.data[f.id]} compact /> : null;
+}
+
 // ---- table -----------------------------------------------------------------------------------------
 function TableView({ ent, records }: { ent: EntityDef; records: RecordSlim[] }) {
-  const { tx } = useI18n();
+  const { tx, lang } = useI18n();
   const view = ent.views.find((v) => v.type === 'table');
   const cols = [ent.titleField, ...(view?.columns || []).filter((c) => c !== ent.titleField)].map((id) => field(ent, id)).filter(Boolean) as EntityDef['fields'];
   const sub = field(ent, ent.subtitleField);
@@ -131,7 +137,7 @@ function TableView({ ent, records }: { ent: EntityDef; records: RecordSlim[] }) 
             <tr>
               {cols.map((f) => (
                 <th key={f.id} className={cx((f.type === 'money' || f.type === 'number') && 'num')}>
-                  {tx(f.label)}
+                  {tx(shownLabel(ent, f))}
                 </th>
               ))}
               <th className="apps-col-upd">{/* updated */}</th>
@@ -146,6 +152,8 @@ function TableView({ ent, records }: { ent: EntityDef; records: RecordSlim[] }) 
                       <Link to={`/record/${r.id}`} className="apps-rec-link" onClick={(e) => e.stopPropagation()}>
                         <bdi>{r.title}</bdi>
                       </Link>
+                    ) : f.id === ent.subtitleField ? (
+                      <SubtitleValue ent={ent} r={r} lang={lang} />
                     ) : (
                       <FieldValue f={f} v={r.data[f.id]} compact badge={f.id === ent.statusField} />
                     )}
@@ -171,7 +179,7 @@ function TableView({ ent, records }: { ent: EntityDef; records: RecordSlim[] }) 
               </div>
               {sub && (
                 <div className="small subtle ellipsis">
-                  <FieldValue f={sub} v={r.data[sub.id]} compact />
+                  <SubtitleValue ent={ent} r={r} lang={lang} />
                 </div>
               )}
               <div className="row wrap tiny muted" style={{ gap: 10 }}>
@@ -191,7 +199,7 @@ function TableView({ ent, records }: { ent: EntityDef; records: RecordSlim[] }) 
 
 // ---- board -----------------------------------------------------------------------------------------
 function BoardCard({ ent, r, canWrite, onMove, onDragStart }: { ent: EntityDef; r: RecordSlim; canWrite: boolean; onMove: (r: RecordSlim, to: string) => void; onDragStart?: (e: DragEvent) => void }) {
-  const { t, tx } = useI18n();
+  const { t, tx, lang } = useI18n();
   const sf = field(ent, ent.statusField)!;
   const sub = field(ent, ent.subtitleField);
   const dateF = ent.fields.find((f) => f.type === 'date');
@@ -223,7 +231,11 @@ function BoardCard({ ent, r, canWrite, onMove, onDragStart }: { ent: EntityDef; 
           </span>
         )}
       </div>
-      {sub && <div className="small subtle apps-clip2">{<FieldValue f={sub} v={r.data[sub.id]} compact />}</div>}
+      {sub && (
+        <div className="small subtle apps-clip2">
+          <SubtitleValue ent={ent} r={r} lang={lang} />
+        </div>
+      )}
       <div className="apps-bcard-meta">
         {dateF && r.data[dateF.id] && (
           <span title={tx(dateF.label)}>

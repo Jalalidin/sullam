@@ -42,6 +42,10 @@ export const MUTATIONS: Mutation[] = [
   { id: 'M15', rule: 'a pasted link to an internal address is not opened', file: 'server/attachments/fetchLink.ts', find: 'if (net.isIP(host) ? blockedIp(host) : isLocalHost(host))\n    throw new LinkError(', put: 'if (false)\n    throw new LinkError(', checks: ['web-check', 'e2e'] },
   { id: 'M16', rule: 'a routine does not start while the emergency stop is on', file: 'server/routines/engine.ts', find: "const es = stopState();\n    if (es) {\n      finish(run, 'skipped'", put: "const es = null as any;\n    if (es) {\n      finish(run, 'skipped'", checks: ['policy-check'] },
   { id: 'M17', rule: 'a running routine stops before its next step that changes anything when the stop goes on', file: 'server/routines/engine.ts', find: 'if (!dry && SIDE_EFFECT_STEPS.has(s.type)) {\n        const es = stopState();', put: 'if (!dry && SIDE_EFFECT_STEPS.has(s.type)) {\n        const es = null as any;', checks: ['policy-check'] },
+  // #551: found by coverage, not by a mutation
+  { id: 'M18', rule: "a helper's work is opened only as far as its viewer is cleared", file: 'server/agent/harness.ts', find: "return !above ? null : above === 'class' || !cleared(user, job.data_class) ? 'class' : 'view';", put: "return !above ? null : 'view';", checks: ['modules-check'] },
+  { id: 'M19', rule: 'a merge moves the links other apps hold', file: 'server/modules/registry.ts', find: 'for (const id of hits) updateRecord(id, { [f.id]: into.id }, meta);', put: 'for (const id of [] as string[]) updateRecord(id, { [f.id]: into.id }, meta);', checks: ['modules-check'] },
+  { id: 'M20', rule: "a client pack's core app cannot be uninstalled", file: 'server/modules/routes.ts', find: 'if (PROTECTED.has(row.manifest.category)) return c.json(', put: 'if (false) return c.json(', checks: ['modules-check'] },
 ];
 
 const isMain = process.argv[1] && path.resolve(process.argv[1]) === path.resolve(import.meta.filename);
