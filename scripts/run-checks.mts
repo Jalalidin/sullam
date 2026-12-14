@@ -124,6 +124,8 @@ const STEPS: Step[] = [
   check('sso-check'),
   check('route-access-check'),
   check('policy-check'),
+  // Code that only coverage showed no check ran (#551): apps installed and removed, merges, helpers' work.
+  check('modules-check'),
   check('people-check'),
   check('setup-check'),
   check('identity-check'),

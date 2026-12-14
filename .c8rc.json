@@ -1,0 +1,8 @@
+{
+  "include": ["server/**"],
+  "all": true,
+  "reporter": ["json-summary", "text-summary"],
+  "report-dir": "coverage",
+  "temp-directory": "coverage/tmp",
+  "exclude-after-remap": true
+}
