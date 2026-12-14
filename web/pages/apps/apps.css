@@ -126,6 +126,8 @@ a.apps-file:hover { color: var(--accent); text-decoration: none; }
 .apps-filter.on { border-color: var(--accent); background-color: var(--accent-soft); }
 .apps-chips { display: flex; gap: 6px; overflow-x: auto; padding-bottom: 4px; margin-bottom: 12px; scrollbar-width: none; }
 .apps-chips .apps-chip { flex: none; }
+.apps-chips-set { display: flex; gap: 6px; flex: none; }
+.apps-chips-sep { flex: none; width: 1px; margin: 4px 2px; background: var(--line-2); }
 .apps-foot-note { margin-top: 10px; }
 
 .apps-table .table td { padding-block: 11px; }
