@@ -12,7 +12,7 @@ import YAML from 'yaml';
 const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
 // The readers share modules with the store, which opens a database on import: give it a scratch one.
 process.env.SULLAM_DATA_DIR = fs.mkdtempSync(path.join(os.tmpdir(), 'sullam-lint-'));
-const { normalizeManifest } = await import('../server/modules/manifest.ts');
+const { normalizeManifest, numberFieldTokens } = await import('../server/modules/manifest.ts');
 const { matches } = await import('../server/modules/dashboard-def.ts');
 const { formulaInputs, parseFormula } = await import('../server/modules/compute.ts');
 const { normalizeImport } = await import('../server/imports/types.ts');
@@ -170,6 +170,7 @@ for (const arg of process.argv.slice(2).length ? process.argv.slice(2) : ['packs
         if (f.unique) ok(!f.compute && !f.rollup && ['text', 'email', 'phone', 'number', 'date', 'url'].includes(f.type), `${where}.${f.id}: unique suits a typed text, number or date field, not a calculated one`);
         if (f.editors) ok(f.editors.every(principal) && !f.compute && !f.rollup, `${where}.${f.id}: editors must be people, groups or roles that exist, on a field people type`);
         if (f.notice) ok(['text', 'longtext'].includes(f.type), `${where}.${f.id}: a remark (notice) must be a text field`);
+        if (f.type === 'autonumber') for (const n of numberFieldTokens(f.format || '')) ok(['text', 'select'].includes(field(e, n)?.type), `${where}.${f.id}: {${n}} in the number pattern must be a text or choice field of this list, or one of {YYYY} {YY} {HYYYY} {MM} {DD} {seq}`);
         if (f.compute) for (const [, id] of f.compute.matchAll(/\bparam\(\s*['"]([^'"]*)['"]\s*\)/g)) ok(PARAMS.has(id), `${where}.${f.id}: reads param('${id}'), which pack.yaml does not declare`);
         if (f.compute) {
           // Each name a formula reads must be a field here, or a field of the record a link points to.

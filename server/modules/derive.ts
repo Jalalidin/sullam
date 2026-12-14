@@ -7,46 +7,101 @@ import { all, getSetting, setSetting } from '../db.ts';
 import { getRecord, setDeriver, updateRecord, type RecordRow } from '../records.ts';
 import { compiled, evaluate, heldParam, localToday, type Value } from './compute.ts';
 import { cmp, matches, type Cond } from './dashboard-def.ts';
-import { getEntity, type EntityDef, type FieldDef, type Manifest, type RollupDef } from './manifest.ts';
+import { getEntity, NUMBER_TOKEN, numberFieldTokens, type EntityDef, type FieldDef, type Manifest, type RollupDef } from './manifest.ts';
 
 let manifests: () => Manifest[] = () => [];
 
-const p2 = (n: number) => String(n).padStart(2, '0');
+// Reference numbers are dated in the organisation's time zone, not the server's: a record made at 01:30 on
+// 1 January in Dubai is numbered in the new year on a server set to UTC (#743).
+const ZONE = 'Asia/Dubai';
+const YEAR_TOKENS = ['YYYY', 'YY', 'HYYYY'];
 
-/** "INV-{YYYY}-{seq:5}" → "INV-2026-00042". */
-export function renderNumber(format: string, seq: number, d = new Date()) {
-  return format
-    .replace(/\{seq(?::(\d+))?\}/g, (_, w) => String(seq).padStart(Number(w) || 0, '0'))
-    .replace(/\{YYYY\}/g, String(d.getFullYear()))
-    .replace(/\{YY\}/g, String(d.getFullYear()).slice(2))
-    .replace(/\{MM\}/g, p2(d.getMonth() + 1))
-    .replace(/\{DD\}/g, p2(d.getDate()));
+function dayParts(d: Date): Record<string, string> {
+  const g = Object.fromEntries(new Intl.DateTimeFormat('en-CA', { timeZone: ZONE, year: 'numeric', month: '2-digit', day: '2-digit' }).formatToParts(d).map((p) => [p.type, p.value]));
+  const hijri = new Intl.DateTimeFormat('en-u-ca-islamic-umalqura-nu-latn', { timeZone: ZONE, year: 'numeric' }).formatToParts(d).find((p) => p.type === 'year')?.value || '';
+  return { YYYY: g.year, YY: g.year.slice(2), MM: g.month, DD: g.day, HYYYY: hijri };
 }
 
-function numberPattern(format: string) {
+/** A field's value as it goes into a number: its text, trimmed, at most 40 characters. */
+const fieldText = (v: unknown) => (v == null ? '' : String(v).trim().slice(0, 40));
+
+/**
+ * "INV-{YYYY}-{seq:5}" → "INV-2026-00042". {YYYY}, {YY}, {MM} and {DD} are the day in Asia/Dubai, {HYYYY} its
+ * Umm al-Qura year, and {name} the value in `fields` (the record's own fields the pattern reads). Any other
+ * {name} stays as written.
+ */
+export function renderNumber(format: string, seq: number, d = new Date(), fields: Record<string, string> = {}) {
+  const day = dayParts(d);
+  return format.replace(NUMBER_TOKEN, (all, name: string, w?: string) =>
+    name === 'seq' ? String(seq).padStart(Number(w) || 0, '0') : !w && Object.hasOwn(day, name) ? day[name] : !w && Object.hasOwn(fields, name) ? fields[name] : all,
+  );
+}
+
+/** A pattern for numbers made from `format`: tokens in `fixed` must have that value, other date tokens any. */
+function numberPattern(format: string, fixed: Record<string, string>) {
   const esc = (s: string) => s.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+  const width: Record<string, number> = { YYYY: 4, HYYYY: 4, YY: 2, MM: 2, DD: 2 };
   let src = '';
-  for (const part of format.split(/(\{[A-Za-z]+(?::\d+)?\})/)) {
-    if (/^\{seq(:\d+)?\}$/.test(part)) src += '(\\d+)';
-    else if (part === '{YYYY}') src += '\\d{4}';
-    else if (/^\{(YY|MM|DD)\}$/.test(part)) src += '\\d{2}';
-    else src += esc(part);
+  let at = 0;
+  for (const m of format.matchAll(NUMBER_TOKEN)) {
+    src += esc(format.slice(at, m.index));
+    at = m.index! + m[0].length;
+    const name = m[1];
+    if (name === 'seq') src += '(\\d+)';
+    else if (m[2]) src += esc(m[0]);
+    else if (Object.hasOwn(fixed, name)) src += esc(fixed[name]);
+    else if (width[name]) src += `\\d{${width[name]}}`;
+    else src += esc(m[0]);
   }
-  return new RegExp(`^${src}$`);
+  return new RegExp(`^${src + esc(format.slice(at))}$`);
 }
 
-/** Next number for an autonumber field: never reuses one, and continues after imported values. */
-export function nextNumber(module: string, entity: string, f: FieldDef) {
-  const key = `autonumber:${module}.${entity}.${f.id}`;
-  const re = numberPattern(f.format || '{seq:6}');
+/** The highest number already given for this pattern: in records still here, and in the counter (so a deleted record's is not reused). */
+function highest(key: string, re: RegExp, module: string, entity: string, f: FieldDef) {
   let max = Number(getSetting(key, 0)) || 0;
   for (const r of all<any>('SELECT json_extract(data_json, ?) AS v FROM records WHERE module = ? AND entity = ?', `$.${f.id}`, module, entity)) {
     const m = r.v != null ? re.exec(String(r.v)) : null;
     if (m) max = Math.max(max, Number(m[1]));
   }
+  return max;
+}
+
+/**
+ * Next number for an autonumber field: never reuses one, and continues after imported values. A pattern with
+ * a year ({YYYY}, {YY} or {HYYYY}) starts again each year unless the field says `restart: never`, and a
+ * pattern that reads a field ("{dept}/{YYYY}/{seq:4}") keeps one sequence for each value of it.
+ */
+export function nextNumber(module: string, entity: string, f: FieldDef, data: Record<string, any> = {}, at = new Date()) {
+  const format = f.format || '{seq:6}';
+  const ids = new Set((entityOf(module, entity)?.fields || []).map((x) => x.id));
+  const day = dayParts(at);
+  const fields: Record<string, string> = {};
+  for (const n of numberFieldTokens(format)) if (ids.has(n)) fields[n] = fieldText(data[n]);
+  const yearly = f.restart !== 'never' && [...format.matchAll(NUMBER_TOKEN)].some((m) => YEAR_TOKENS.includes(m[1]) && !m[2]);
+  const fixed: Record<string, string> = { ...fields };
+  if (yearly) for (const n of YEAR_TOKENS) if (format.includes(`{${n}}`)) fixed[n] = day[n];
+  // One counter for each year and field value. A pattern with neither keeps the single counter it always had.
+  const legacy = `autonumber:${module}.${entity}.${f.id}`;
+  const scope = Object.keys(fixed)
+    .sort()
+    .map((n) => `${n}=${fixed[n]}`)
+    .join('|');
+  const key = scope ? `${legacy}|${scope}` : legacy;
+  let max = highest(key, numberPattern(format, fixed), module, entity, f);
+  // Before #743 one counter ran on across years. The first number after the upgrade carries it on when the
+  // highest number given so far is from this year, so a number given and then deleted is not given again.
+  if (yearly && getSetting(key) == null && getSetting(legacy) != null) {
+    const anyYear = numberPattern(format, fields);
+    let top: { n: number; v: string } | undefined;
+    for (const r of all<any>('SELECT json_extract(data_json, ?) AS v FROM records WHERE module = ? AND entity = ?', `$.${f.id}`, module, entity)) {
+      const m = r.v != null ? anyYear.exec(String(r.v)) : null;
+      if (m && (!top || Number(m[1]) > top.n)) top = { n: Number(m[1]), v: String(r.v) };
+    }
+    if (top && numberPattern(format, fixed).test(top.v)) max = Math.max(max, Number(getSetting(legacy, 0)) || 0);
+  }
   const n = Math.max(max + 1, f.start ?? 1);
   setSetting(key, n);
-  return renderNumber(f.format || '{seq:6}', n);
+  return renderNumber(format, n, at, fields);
 }
 
 function entityOf(module: string, entity: string): EntityDef | undefined {
@@ -115,7 +170,7 @@ export function derive(module: string, entity: string, input: Record<string, any
   // frozen (history brought in) keeps the figures it brings and works out only the missing ones.
   const frozen = !!e.freeze?.length && matches(data, e.freeze);
   if (frozen && !creating) return data;
-  if (creating) for (const f of e.fields) if (f.type === 'autonumber' && (data[f.id] == null || data[f.id] === '')) data[f.id] = nextNumber(module, entity, f);
+  if (creating) for (const f of e.fields) if (f.type === 'autonumber' && (data[f.id] == null || data[f.id] === '')) data[f.id] = nextNumber(module, entity, f, data);
   const linked = new Map<string, RecordRow | undefined>();
   const look = (path: string[]): Value | undefined => {
     let rec: Record<string, any> = data;

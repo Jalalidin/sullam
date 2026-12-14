@@ -117,6 +117,7 @@ const STEPS: Step[] = [
   check('attention-check'),
   check('notice-words-check'),
   check('usage-check'),
+  check('number-check'),
   check('voice-check'),
   check('voice-egress-check'),
   check('voice-ready-check'),

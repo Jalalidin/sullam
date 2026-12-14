@@ -210,6 +210,7 @@ next to it. The organisation name in letters and prompts comes from `tenant`, ne
 ```yaml
 fields:
   - { id: number, type: autonumber, format: "INV-{YYYY}-{seq:5}", start: 1 }   # INV-2026-00001, never reused
+  - { id: outgoing_no, type: autonumber, format: "{dept}/{YYYY}/{seq:4}" }      # HR/2027/0001: one sequence per department, from 0001 each year
   - { id: contract, type: ref, entity: contracts.contract }                     # a record in another app
   - { id: rate, type: money, currency: AED }
   - { id: area_sqm, type: number }
@@ -234,7 +235,12 @@ fields:
   refused when the app is installed.
 - Calculated and numbered fields are read-only. They are filled on every create and update,
   including seed records, so a seed record must not carry a value for them.
-- **Numbering** (`autonumber`) needs `{seq}` (`{seq:5}` pads to five digits) and may use `{YYYY}`.
+- **Numbering** (`autonumber`) needs `{seq}` (`{seq:5}` pads to five digits). It may use `{YYYY}`,
+  `{YY}`, `{MM}` and `{DD}` (the day in Asia/Dubai, whatever the server's clock is set to), `{HYYYY}`
+  (the Umm al-Qura year), and `{field}` for a text or choice field of the same list, which keeps one
+  sequence for each value (`{dept}/{YYYY}/{seq:4}`). A pattern with a year starts again at `start`
+  each year (in the Hijri year for `{HYYYY}`); `restart: never` carries the sequence on instead. A
+  number is never given twice, even when its record is deleted.
 - **Summaries** (`rollup`) count or total the records in another list that link to this one:
 
   ```yaml
