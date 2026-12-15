@@ -424,7 +424,8 @@ and how to grow this into a vector database.
   **Open** previews it (a web page or drawing runs in a closed frame), **Save as…** keeps a copy, and
   in the desktop app Sullam can save it into a shared folder once you approve. It never replaces a
   file that is already there. A file takes the class of the work that made it, and its Library copy
-  keeps that class.
+  keeps that class. In an Excel workbook, amounts and dates written the usual way ("AED 45,000",
+  "١٬٢٥٠٫٥٠", "15/12/2026", day first) are real numbers and dates that add up, shown as written.
 - **Working things out with code.** For totals, statistics, a chart or a cleaned-up table, Sullam
   writes a short Python or JavaScript program and runs it on your computer in a closed box: no
   internet, it sees only its own folder, and it stops after a minute unless it asks for longer. It

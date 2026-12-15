@@ -21,6 +21,8 @@ export interface Made {
   text: string;
   /** For the step log: "3 sheets, 120 rows", "4 pages of text". */
   about: string;
+  /** What the model should look at before the person does: a text cell a formula reads as a number (issue 641). */
+  notes?: string[];
 }
 
 const csvCell = (v: Cell) => {
@@ -72,9 +74,10 @@ export async function makeFile(args: any, author?: string): Promise<Made> {
     const sheets = sheetsArg || (content.trim() ? sheetsFromText(content) : null);
     if (!sheets || !sheets.some((s) => s.rows.length)) throw new MakeError('Give sheets ([{ name, rows: [[…], …] }]) or content as CSV or a Markdown table.');
     if (cellCount(sheets) > MAX_CELLS) throw new MakeError(`That is more than ${MAX_CELLS.toLocaleString('en')} cells. Split it into more than one workbook.`);
-    const buf = await makeXlsx(sheets, { title: base, author });
+    const notes: string[] = [];
+    const buf = await makeXlsx(sheets, { title: base, author, notes });
     const rows = sheets.reduce((n, s) => n + s.rows.length, 0);
-    return { name, buf, text: sheets.map((s) => `## ${s.name || 'Sheet'}\n${toCsv(s.rows)}`).join('\n'), about: sheets.length > 1 ? `${sheets.length} sheets, ${rowWords(rows)}` : rowWords(rows) };
+    return { name, buf, text: sheets.map((s) => `## ${s.name || 'Sheet'}\n${toCsv(s.rows)}`).join('\n'), about: sheets.length > 1 ? `${sheets.length} sheets, ${rowWords(rows)}` : rowWords(rows), ...(notes.length ? { notes } : {}) };
   }
 
   let text = content;

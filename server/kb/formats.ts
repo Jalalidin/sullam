@@ -244,6 +244,131 @@ function excelDate(serial: number, withTime: boolean) {
   return withTime && serial % 1 ? `${iso.slice(0, 10)} ${iso.slice(11, 16)}` : iso.slice(0, 10);
 }
 
+// Number formats Excel has built in, by id, for showing a number as the file shows it.
+const BUILTIN_FORMATS: Record<number, string> = { 1: '0', 2: '0.00', 3: '#,##0', 4: '#,##0.00', 9: '0%', 10: '0.00%', 14: 'dd/mm/yyyy', 15: 'd mmm yy', 16: 'd mmm', 17: 'mmm yy', 18: 'h:mm AM/PM', 19: 'h:mm:ss AM/PM', 20: 'h:mm', 21: 'h:mm:ss', 22: 'dd/mm/yyyy h:mm', 37: '#,##0;(#,##0)', 38: '#,##0;(#,##0)', 39: '#,##0.00;(#,##0.00)', 40: '#,##0.00;(#,##0.00)', 45: 'mm:ss', 47: 'mm:ss' };
+const MONTH_NAMES = ['January', 'February', 'March', 'April', 'May', 'June', 'July', 'August', 'September', 'October', 'November', 'December'];
+const DAY_NAMES = ['Sunday', 'Monday', 'Tuesday', 'Wednesday', 'Thursday', 'Friday', 'Saturday'];
+
+/**
+ * A number as its format shows it in Excel ("AED 45,000", "(1,200)", "15%", "15/12/2026", "15 Dec 2026 09:30"), for
+ * the preview table, so a person sees what the file shows. Covers currency and other text in quotes or [$AED],
+ * grouping, decimals, percent, a section for negatives and for zero, and day, month, year, hour, minute and second
+ * patterns. Null for anything else (elapsed time, fractions, scientific), which is then shown as the plain value.
+ */
+export function showNumber(value: number, id: number, code: string): string | null {
+  const full = decodeEntities(code || BUILTIN_FORMATS[id] || '');
+  if (!full || /^general$/i.test(full.trim())) return null;
+  // The sections, split at ; outside quotes: positive;negative;zero;text.
+  const sections: string[] = [];
+  let cur = '';
+  for (let i = 0; i < full.length; i++) {
+    const ch = full[i];
+    if (ch === '"') {
+      const end = full.indexOf('"', i + 1);
+      cur += full.slice(i, end < 0 ? full.length : end + 1);
+      i = end < 0 ? full.length : end;
+    } else if (ch === '\\') (cur += full.slice(i, i + 2)), i++;
+    else if (ch === ';') sections.push(cur), (cur = '');
+    else cur += ch;
+  }
+  sections.push(cur);
+  let section = sections[0];
+  let v = value;
+  let minus = value < 0;
+  if (value < 0 && sections.length > 1 && sections[1]) (section = sections[1]), (v = -value), (minus = false);
+  else if (value === 0 && sections.length > 2 && sections[2]) section = sections[2];
+  // Pieces: text to show as it is, or pattern letters to fill in. A section with day, month, year, hour or second
+  // letters outside quotes is a date; otherwise 0 # . , % are the number's pattern.
+  const isDate = /[dmyhs]/i.test(section.replace(/"[^"]*"|\[[^\]]*\]|\\./g, ''));
+  const parts: { lit: boolean; s: string }[] = [];
+  const push = (lit: boolean, t: string) => (parts.length && parts[parts.length - 1].lit === lit ? (parts[parts.length - 1].s += t) : parts.push({ lit, s: t }));
+  for (let i = 0; i < section.length; i++) {
+    const ch = section[i];
+    if (ch === '"') {
+      const end = section.indexOf('"', i + 1);
+      push(true, section.slice(i + 1, end < 0 ? section.length : end));
+      i = end < 0 ? section.length : end;
+    } else if (ch === '\\') push(true, section[++i] ?? '');
+    else if (ch === '_') push(true, ' '), i++;
+    else if (ch === '*') i++;
+    else if (ch === '[') {
+      const end = section.indexOf(']', i + 1);
+      const inner = section.slice(i + 1, end < 0 ? section.length : end);
+      if (/^[hms]+$/i.test(inner)) return null; // elapsed time
+      const money = /^\$([^-\]]*)/.exec(inner);
+      if (money && money[1]) push(true, money[1]);
+      i = end < 0 ? section.length : end;
+    } else if (ch === '@') return null;
+    else if (isDate && /^(AM\/PM|A\/P)/i.test(section.slice(i))) {
+      const t = /^(AM\/PM|A\/P)/i.exec(section.slice(i))![0];
+      push(false, t);
+      i += t.length - 1;
+    } else if (isDate ? /[dmyhs]/i.test(ch) : /[0#.,%]/.test(ch)) push(false, ch);
+    else if (!isDate && /[?Ee/]/.test(ch)) return null; // fractions and scientific
+    else push(true, ch);
+  }
+  if (isDate) {
+    const t = dateText(v, parts);
+    return t == null ? null : (minus ? '-' : '') + t;
+  }
+  const pattern = parts.filter((p) => !p.lit).map((p) => p.s).join('');
+  // A section of text only ("-" for zero) shows that text.
+  if (!pattern) return parts.map((p) => p.s).join('').trim() || null;
+  if (!/[0#]/.test(pattern)) return null;
+  const percent = pattern.includes('%');
+  const n = percent ? v * 100 : v;
+  const dot = pattern.indexOf('.');
+  const decimals = dot < 0 ? 0 : (pattern.slice(dot + 1).match(/[0#]/g) || []).length;
+  const intPattern = dot < 0 ? pattern : pattern.slice(0, dot);
+  const grouped = /[0#],[0#]/.test(intPattern);
+  let [int, frac = ''] = Math.abs(n).toFixed(decimals).split('.');
+  if (grouped) int = int.replace(/\B(?=(\d{3})+(?!\d))/g, ',');
+  if (int === '0' && !intPattern.includes('0')) int = '';
+  // The number takes the place of its pattern; text before and after stays where it was written. A minus goes in
+  // front of it all, as Excel shows it ("-AED 1,200"), and not for a value that rounds to nothing.
+  let out = '';
+  let placed = false;
+  for (const p of parts) {
+    if (p.lit) out += p.s;
+    else if (!placed) (out += int + (frac ? '.' + frac : '') + (percent ? '%' : '')), (placed = true);
+  }
+  out = out.trim();
+  return out ? (minus && /[1-9]/.test(int + frac) ? '-' : '') + out : null;
+}
+
+/** A serial date and time as a date pattern shows it: d dd ddd dddd, m mm mmm mmmm, yy yyyy, h hh, mm (minutes), ss, AM/PM. */
+function dateText(serial: number, parts: { lit: boolean; s: string }[]): string | null {
+  if (!(serial >= 0 && serial < 2958466)) return null;
+  const ms = Math.round((serial - 25569) * 86400) * 1000;
+  const d = new Date(ms);
+  if (Number.isNaN(d.getTime())) return null;
+  const pad = (n: number) => String(n).padStart(2, '0');
+  const tokens = parts.flatMap((p) => (p.lit ? [{ lit: true, s: p.s }] : (p.s.match(/AM\/PM|A\/P|y+|m+|d+|h+|s+|./gi) || []).map((s) => ({ lit: false, s }))));
+  const twelve = tokens.some((t) => !t.lit && /^(AM\/PM|A\/P)$/i.test(t.s));
+  const hours = d.getUTCHours();
+  let out = '';
+  tokens.forEach((t, i) => {
+    if (t.lit) return void (out += t.s);
+    const s = t.s.toLowerCase();
+    // m is minutes after an hour or before a second, a month otherwise.
+    const prev = tokens.slice(0, i).reverse().find((x) => !x.lit);
+    const next = tokens.slice(i + 1).find((x) => !x.lit);
+    const minutes = s[0] === 'm' && s.length <= 2 && ((prev && /^h/i.test(prev.s)) || (next && /^s/i.test(next.s)));
+    if (s.startsWith('y')) out += s.length <= 2 ? pad(d.getUTCFullYear() % 100) : String(d.getUTCFullYear());
+    else if (minutes) out += s.length === 2 ? pad(d.getUTCMinutes()) : String(d.getUTCMinutes());
+    else if (s.startsWith('m')) out += s.length === 1 ? String(d.getUTCMonth() + 1) : s.length === 2 ? pad(d.getUTCMonth() + 1) : s.length === 3 ? MONTH_NAMES[d.getUTCMonth()].slice(0, 3) : MONTH_NAMES[d.getUTCMonth()];
+    else if (s.startsWith('d')) out += s.length === 1 ? String(d.getUTCDate()) : s.length === 2 ? pad(d.getUTCDate()) : s.length === 3 ? DAY_NAMES[d.getUTCDay()].slice(0, 3) : DAY_NAMES[d.getUTCDay()];
+    else if (s.startsWith('h')) {
+      const h = twelve ? hours % 12 || 12 : hours;
+      out += s.length === 1 ? String(h) : pad(h);
+    } else if (s.startsWith('s')) out += pad(d.getUTCSeconds());
+    else if (s === 'am/pm') out += hours < 12 ? 'AM' : 'PM';
+    else if (s === 'a/p') out += hours < 12 ? 'A' : 'P';
+    else out += t.s;
+  });
+  return out;
+}
+
 /**
  * Hands each row of a worksheet to `each` as the part is unpacked, until `each` says it has enough, so a long
  * sheet is never held whole: only the rows not yet handed on, and never one row larger than the text limit.
@@ -312,6 +437,8 @@ export interface ReadOptions {
   countAll?: boolean;
   /** Collect the formulas, and keep a row whose only content is formulas nobody worked out. Values only otherwise, as imports want. */
   formulas?: boolean;
+  /** Each number as the file's format shows it ("AED 45,000", "15/12/2026"), for a person to look at (the preview table). Plain values otherwise, which is what the model, search and imports read. */
+  shown?: boolean;
 }
 
 export async function extractXlsx(buf: Buffer, maxRows = 5000): Promise<Sheet[]> {
@@ -325,8 +452,9 @@ export async function readWorkbook(buf: Buffer, opts: ReadOptions = {}): Promise
   const shared: string[] = [];
   const ss = await read(z, 'xl/sharedStrings.xml');
   if (ss) for (const si of ss.matchAll(/<si\b[^>]*>([\s\S]*?)<\/si>/g)) shared.push(decodeEntities([...si[1].matchAll(/<t\b[^>]*>([\s\S]*?)<\/t>/g)].map((t) => t[1]).join('')));
-  // Which cell styles are dates or times, so serial numbers can be shown as such.
+  // Which cell styles are dates or times, so serial numbers can be shown as such; and each style's format, for `shown`.
   const dateStyles = new Map<number, { kind: 'date' | 'time' | 'elapsed'; seconds: boolean }>();
+  const formatOf = new Map<number, { id: number; code: string }>();
   const styles = await read(z, 'xl/styles.xml');
   if (styles) {
     const custom = new Map<number, string>();
@@ -336,6 +464,7 @@ export async function readWorkbook(buf: Buffer, opts: ReadOptions = {}): Promise
       const id = Number(attr(m[0], 'numFmtId') || 0);
       const code = custom.get(id) || '';
       const kind = dateKind(id, code);
+      if (opts.shown && (id || code)) formatOf.set(i, { id, code });
       if (kind) dateStyles.set(i, { kind, seconds: [19, 21, 45, 46, 47].includes(id) || /(^|[^"\\])s/i.test(decodeEntities(code).replace(/"[^"]*"|\[[^\]]*\]/g, '')) });
     });
   }
@@ -418,7 +547,10 @@ export async function readWorkbook(buf: Buffer, opts: ReadOptions = {}): Promise
             val = decodeEntities(v);
             const n = Number(val);
             const dk = dateStyles.get(style);
-            if ((type === null || type === 'n') && val !== '' && dk && Number.isFinite(n) && n >= 0 && n < 2958466) val = dk.kind === 'date' ? (n > 0 ? excelDate(n, true) : val) : excelTime(n, dk.kind === 'elapsed', dk.seconds);
+            const fmt = formatOf.get(style);
+            const shown = fmt && (type === null || type === 'n') && val !== '' && Number.isFinite(n) ? showNumber(n, fmt.id, fmt.code) : null;
+            if (shown != null) val = shown;
+            else if ((type === null || type === 'n') && val !== '' && dk && Number.isFinite(n) && n >= 0 && n < 2958466) val = dk.kind === 'date' ? (n > 0 ? excelDate(n, true) : val) : excelTime(n, dk.kind === 'elapsed', dk.seconds);
             else if (Number.isFinite(n) && /\.\d{6,}/.test(val)) val = String(Math.round(n * 1e6) / 1e6);
           }
           while (row.length < i) row.push('');
