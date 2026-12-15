@@ -182,6 +182,12 @@ applications missing a document, sign-offs waiting too long, unusual volume and 
 either tells people (`notify`), prepares an action and asks (`ask`), or does it up to its ladder
 rung and reports (`do`).
 
+A change to one record runs the watches that read that list. A watch about one record reads that
+record, so its finding appears or clears, and the others stay. A watch about the whole list, such
+as a decision limit or a week's volume, still reads the list. **Run every watch now**, and switching
+Proactive Sullam back on, queue the watches and return at once; the page updates as each one finishes.
+The first round, when Sullam opens, still finishes before it answers anyone.
+
 - **Morning briefing.** Every weekday at 07:30 each person gets "Needs your OK", "Done for you" and
   "For your information", plus a heartbeat line. Only high-severity findings may interrupt between
   briefings, never during the person's own quiet hours (Settings → Reaching you, 22:00–07:00 unless

@@ -89,6 +89,8 @@ interface DryRun {
   cut: Cut | null;
   found: { subject: string; title: Bi2; severity: string; recordId: string | null }[];
   quiet: { subject: string; recordId?: string; reason: Bi2 }[];
+  /** Every row kept quiet. `quiet` holds the reasons this screen lists. */
+  quietCount?: number;
   check: CheckView;
 }
 
@@ -155,18 +157,9 @@ export function Proactivity() {
   const runAll = async () => {
     setRunningAll(true);
     try {
-      const r = await api<{ runs: { ran: boolean; created: number; error: string | null }[] }>('proactive/checks/run', { body: {} });
-      const created = r.runs.reduce((a, x) => a + x.created, 0);
-      const failed = r.runs.filter((x) => x.error).length;
-      toast(
-        failed
-          ? t(`Ran every watch; ${failed} had a problem.`, `شُغّلت كل المراقبات؛ وواجهت ${num(failed)} منها مشكلة.`)
-          : created
-            ? t(`Ran every watch. ${created} new ${created === 1 ? 'finding' : 'findings'}.`, `شُغّلت كل المراقبات. ${num(created)} ملاحظات جديدة.`)
-            : t('Ran every watch. Nothing new to raise.', 'شُغّلت كل المراقبات. لا جديد يستحق التنبيه.'),
-        { tone: failed ? 'danger' : 'ok' },
-      );
-      reloadAll();
+      // issue 393: the request queues the watches and returns. This page updates as each one finishes.
+      await api<{ queued: boolean; checks: number }>('proactive/checks/run', { body: {} });
+      toast(t('Running every watch. This page updates as each one finishes.', 'جارٍ تشغيل كل المراقبات. تتحدث هذه الصفحة كلما انتهت واحدة.'), { tone: 'ok' });
     } catch (e) {
       toastError(e);
     } finally {
@@ -710,7 +703,7 @@ function CheckRow({ c, cap, onChanged }: { c: CheckView; cap: Settings['cap']; o
           <div className="pro-dry-head">
             <Icon name="flask-conical" size={14} />
             <b className="grow">
-              {t(`Dry run: looked at ${num(dry.looked)}, would raise ${num(dry.found.length)}, would keep ${num(dry.quiet.length)} quiet`, `تجربة: اطّلع على ${num(dry.looked)}، وسيثير ${num(dry.found.length)}، وسيُبقي ${num(dry.quiet.length)} دون تنبيه`)}
+              {t(`Dry run: looked at ${num(dry.looked)}, would raise ${num(dry.found.length)}, would keep ${num(dry.quietCount ?? dry.quiet.length)} quiet`, `تجربة: اطّلع على ${num(dry.looked)}، وسيثير ${num(dry.found.length)}، وسيُبقي ${num(dry.quietCount ?? dry.quiet.length)} دون تنبيه`)}
             </b>
             {dry.cut && <CutPill cut={dry.cut} />}
             <span className="tiny muted">{t('Nothing was saved or sent.', 'لم يُحفظ أو يُرسل شيء.')}</span>
@@ -748,7 +741,7 @@ function CheckRow({ c, cap, onChanged }: { c: CheckView; cap: Settings['cap']; o
                       </span>
                     </li>
                   ))}
-                  {dry.quiet.length > 12 && <li className="muted">{t(`and ${num(dry.quiet.length - 12)} more`, `و${num(dry.quiet.length - 12)} غيرها`)}</li>}
+                  {(dry.quietCount ?? dry.quiet.length) > 12 && <li className="muted">{t(`and ${num((dry.quietCount ?? dry.quiet.length) - 12)} more`, `و${num((dry.quietCount ?? dry.quiet.length) - 12)} غيرها`)}</li>}
                 </ul>
               ) : (
                 <p className="tiny muted">{t('Nothing.', 'لا شيء.')}</p>
