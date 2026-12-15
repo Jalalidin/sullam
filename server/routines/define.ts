@@ -62,6 +62,7 @@ export function normalizeTrigger(raw: any): Trigger {
   } else if (type === 'schedule') {
     t.cron = String(raw.cron || '').trim();
     if (!cronValid(t.cron)) throw new Error('The schedule needs five parts, for example “0 7 * * 1” (Mondays at 07:00).');
+    if (raw.catchUp === true || raw.catch_up === true) t.catchUp = true;
   }
   // Optional scope for record-less triggers (the digest reads this module).
   if (type !== 'event' && raw?.module && raw?.entity) Object.assign(t, { module: String(raw.module), entity: String(raw.entity) });

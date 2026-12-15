@@ -195,6 +195,8 @@ const STEPS: Step[] = [
   check('long-attachment-check'),
   // A changed record re-runs the watch on that record, and Run every watch now returns at once (#393).
   check('record-checks-check'),
+  // One office clock, and the slot a schedule missed while Sullam was off (#15, #475, #502, #16).
+  check('office-clock-check'),
   check('secret-key-check'),
   check('sealed-headers-check'),
   check('crash-check'),

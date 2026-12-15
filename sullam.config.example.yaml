@@ -27,6 +27,10 @@ dataDir: data                           # SULLAM_DATA_DIR
 # packs/demo-municipal is the demonstration with sample people and data.
 packDir: packs/starter                  # SULLAM_PACK_DIR
 
+# The office clock for schedules, quiet hours, the usage day and reference numbers.
+# Left out, Sullam uses the computer's zone (TZ, when set, wins). The Docker image sets TZ=Asia/Dubai.
+# timezone: Asia/Dubai          # SULLAM_TIMEZONE
+
 # Optional local models for search (embeddings and image search). Nothing is downloaded at run
 # time; fetch them once with `npm run models:fetch` or copy the folders in. See docs/KNOWLEDGE.md.
 modelsDir: models                       # SULLAM_MODELS_DIR

@@ -16,7 +16,9 @@ export interface Trigger {
   on?: RecordEvent;
   to?: string; // status_changed: only when the new state is this one; updated + field: only when the field becomes this value
   field?: string; // updated: only when this field changes
-  cron?: string; // schedule, Asia/Dubai time
+  cron?: string; // five cron parts, in the office time zone
+  /** Run the one missed slot when Sullam starts. Otherwise that slot is recorded and the owner is told. */
+  catchUp?: boolean;
   each?: boolean; // schedule with module/entity: run once for every record that passes the check
 }
 

@@ -236,7 +236,7 @@ fields:
 - Calculated and numbered fields are read-only. They are filled on every create and update,
   including seed records, so a seed record must not carry a value for them.
 - **Numbering** (`autonumber`) needs `{seq}` (`{seq:5}` pads to five digits). It may use `{YYYY}`,
-  `{YY}`, `{MM}` and `{DD}` (the day in Asia/Dubai, whatever the server's clock is set to), `{HYYYY}`
+  `{YY}`, `{MM}` and `{DD}` (the day on the office clock: Asia/Dubai in the Docker image, or `SULLAM_TIMEZONE` / `timezone` when set), `{HYYYY}`
   (the Umm al-Qura year), and `{field}` for a text or choice field of the same list, which keeps one
   sequence for each value (`{dept}/{YYYY}/{seq:4}`). A pattern with a year starts again at `start`
   each year (in the Hijri year for `{HYYYY}`); `restart: never` carries the sequence on instead. A

@@ -9,6 +9,7 @@ import { entityFor, namer, personName } from '../modules/registry.ts';
 import { formatValue, getField, type EntityDef } from '../modules/manifest.ts';
 import { deskMap, liveWaitingRuns, type RunRow } from './store.ts';
 import { longDate } from './templates.ts';
+import { localToDate, TIME_ZONE } from '../resident/when.ts';
 import type { ApprovalMode, ApprovalState, Bi, Condition, RoutineDef, Step } from './types.ts';
 
 /** The person-type field that says who handles a record (assigned_to, assignee, owner…). */
@@ -78,7 +79,7 @@ export function shownFields(step: Step, rec: RecordRow | null): { id: string; la
       if (!f) return null;
       const v = rec.data[id];
       // Dates read as people write them ("1 Dec 2026"), not as stored.
-      const show = (l: 'en' | 'ar') => (f.type === 'date' && /^\d{4}-\d{2}-\d{2}/.test(String(v ?? '')) ? longDate(new Date(`${String(v).slice(0, 10)}T12:00:00+04:00`), l) : formatValue(f, v, l, namer(l)));
+      const show = (l: 'en' | 'ar') => (f.type === 'date' && /^\d{4}-\d{2}-\d{2}/.test(String(v ?? '')) ? longDate(localToDate(`${String(v).slice(0, 10)}T12:00`)!, l) : formatValue(f, v, l, namer(l)));
       const en = show('en') || '—';
       return { id, label: f.label as Bi, value: { en, ar: show('ar') || en } };
     })
@@ -236,7 +237,7 @@ export function isApproverOf(user: User, run: RunRow) {
 }
 
 const when = (iso: string, lang: 'en' | 'ar') =>
-  new Date(iso).toLocaleString(lang === 'ar' ? 'ar-AE-u-nu-latn' : 'en-GB', { weekday: 'short', day: 'numeric', month: 'short', hour: '2-digit', minute: '2-digit', timeZone: 'Asia/Dubai' });
+  new Date(iso).toLocaleString(lang === 'ar' ? 'ar-AE-u-nu-latn' : 'en-GB', { weekday: 'short', day: 'numeric', month: 'short', hour: '2-digit', minute: '2-digit', timeZone: TIME_ZONE });
 
 /** Asks people to sign off: an attention notification that opens the record with the sign-off card. */
 export function notifyApprovers(ids: string[], o: { def: RoutineDef; step: Step; rec: RecordRow | null; runId: string; dueAt: string | null; reason: 'ask' | 'next' | 'escalated'; from?: string[] }) {

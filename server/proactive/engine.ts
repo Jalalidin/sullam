@@ -5,6 +5,7 @@ import { plainError } from '../errors.ts';
 import { contactOf } from '../modules/contact.ts';
 import { Cron } from 'croner';
 import { workingWeek } from '../calendar.ts';
+import { localToDate, TIME_ZONE } from '../resident/when.ts';
 import { now, run } from '../db.ts';
 import { publish, subscribe } from '../events.ts';
 import { record as ledger } from '../ledger.ts';
@@ -458,7 +459,7 @@ export function seenFinding(user: User, id: string) {
   return updateFinding(f.id, { seen: true });
 }
 
-const briefingInstant = (day: string, s: Settings) => new Date(`${day}T${s.briefing}:00+04:00`).toISOString();
+const briefingInstant = (day: string, s: Settings) => localToDate(`${day}T${s.briefing}:00`)!.toISOString();
 
 /** useful: noted · not_now: hidden until tomorrow's briefing · never: never again for this subject (or this check, for a group). */
 export function feedbackFinding(user: User, id: string, kind: string) {
@@ -488,7 +489,7 @@ export function applyTuning(user: User, checkId: string) {
 }
 
 // ---- telling people ---------------------------------------------------------------------------
-const dayStart = () => new Date(`${dubaiDate()}T00:00:00+04:00`).toISOString();
+const dayStart = () => localToDate(`${dubaiDate()}T00:00`)!.toISOString();
 
 /**
  * A push for urgent findings only: high severity, within the installation's daily budget, once. Each
@@ -663,7 +664,7 @@ function flushWaiting() {
 export function scheduleBriefing() {
   briefingCron?.stop();
   const [hh, mm] = getSettings().briefing.split(':').map(Number);
-  briefingCron = new Cron(`${mm || 0} ${hh || 7} * * ${workingWeek().cron}`, { timezone: 'Asia/Dubai', protect: true, unref: true }, () => {
+  briefingCron = new Cron(`${mm || 0} ${hh || 7} * * ${workingWeek().cron}`, { timezone: TIME_ZONE, protect: true, unref: true }, () => {
     try {
       sendBriefings();
     } catch (e) {

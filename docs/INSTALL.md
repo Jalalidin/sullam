@@ -193,6 +193,8 @@ to `docker-compose.yml` instead, for example `SULLAM_EGRESS=local-only`. The ima
 fixed for the container (Compose does not pass them from `.env`), so leave the file's host, port and
 folder settings out. `PORT`, where a platform sets it, wins over `SULLAM_PORT` and the file.
 
+The image's clock is Asia/Dubai (`TZ`). Schedules, quiet hours, the usage day and reference numbers follow one office clock: that zone, or `SULLAM_TIMEZONE` / `timezone` in the settings file when one is set. An explicit `TZ` is the clock when no office zone is set, so `-e TZ=UTC` is one UTC clock on purpose.
+
 Set `SULLAM_PUBLIC_URL` to the address people type to open Sullam, for example
 `SULLAM_PUBLIC_URL=http://sullam.example.lan:4310` in a `.env` file next to `docker-compose.yml`.
 Single sign-on, connector sign-in and links in messages use it. The default, `http://localhost:4310`,

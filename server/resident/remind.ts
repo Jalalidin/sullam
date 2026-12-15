@@ -16,7 +16,7 @@ import { registerPhoneAction } from './telegram.ts';
 import { threadsClass } from './outside.ts';
 import { awakeDeadline, inQuiet } from './reach.ts';
 import { highestClass } from '../agent/clearance.ts';
-import { addDays, dayBounds, localOf, localToDate } from './when.ts';
+import { addDays, dayBounds, localOf, localToDate, TIME_ZONE } from './when.ts';
 import { getEvent, logDecision, type EventRow } from './events.ts';
 import * as R from './store.ts';
 import { dayOf } from '../usage/store.ts';
@@ -30,14 +30,22 @@ const SEPARATE = 3;
 /** The brief goes out in this window after its time (the computer may have been asleep), never later. */
 const BRIEF_WINDOW_MIN = 180;
 const MAX_SNOOZES = 20;
+/** A reminder this late says when it was due. The 30s ticker does not mark a minute's delay. */
+const LATE_MIN = 5;
 
 const ar = (userId: string) => getUserById(userId)?.locale === 'ar';
 const Tx = (userId: string, en: string, arText: string) => (ar(userId) ? arText : en);
 const timeText = (userId: string, iso: string) => {
   const d = new Date(iso);
   const today = localOf(new Date()).date === localOf(d).date;
-  return new Intl.DateTimeFormat(ar(userId) ? 'ar-AE-u-nu-latn' : 'en-GB', today ? { hour: '2-digit', minute: '2-digit' } : { weekday: 'short', day: 'numeric', month: 'short', hour: '2-digit', minute: '2-digit' }).format(d);
+  const date = today ? { hour: '2-digit' as const, minute: '2-digit' as const } : { weekday: 'short' as const, day: 'numeric' as const, month: 'short' as const, hour: '2-digit' as const, minute: '2-digit' as const };
+  return new Intl.DateTimeFormat(ar(userId) ? 'ar-AE-u-nu-latn' : 'en-GB', { ...date, timeZone: TIME_ZONE }).format(d);
 };
+function withDue(userId: string, r: N.ReminderRow, at: Date): string {
+  if (at.getTime() - new Date(r.due_at).getTime() <= LATE_MIN * 60_000) return r.text;
+  const when = timeText(userId, r.due_at);
+  return `${r.text}\n${Tx(userId, `Was due ${when}.`, `كان موعده ${when}.`)}`;
+}
 
 // ---- marking a reminder ----------------------------------------------------------------------------------
 export class RemindError extends Error {}
@@ -83,7 +91,7 @@ async function deliver(userId: string, list: N.ReminderRow[], at: Date) {
   const one = list.length <= SEPARATE;
   for (const r of list) {
     N.setReminder(r.id, { status: 'sent', sent_at: at.toISOString() });
-    const [row] = notify(`user:${userId}`, { kind: 'reminder', title: Tx(userId, 'Reminder', 'تذكير'), body: r.text, href: r.thread_id ? `#/chat/${r.thread_id}` : '#/agent', attention: true, push: one, data: { reminderId: r.id } });
+    const [row] = notify(`user:${userId}`, { kind: 'reminder', title: Tx(userId, 'Reminder', 'تذكير'), body: withDue(userId, r, at), href: r.thread_id ? `#/chat/${r.thread_id}` : '#/agent', attention: true, push: one, data: { reminderId: r.id } });
     record({ actor: 'agent:reminders', actorType: 'agent', action: 'reminder.sent', subject: r.id, summary: `Reminded: ${r.text.slice(0, 120)}`, data: { push: !!row?.push, held: !!row?.held } });
   }
   if (!one) {

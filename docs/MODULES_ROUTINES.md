@@ -93,7 +93,7 @@ keeps a copy of the definition it started with, so editing a workflow never chan
 | `type` | Fields | Notes |
 |---|---|---|
 | `event` | `module, entity, on: created\|updated\|status_changed, to?, field?` | from the `records` events topic |
-| `schedule` | `cron` (5 parts, Asia/Dubai) | croner; runs only while the server is up, and missed runs are not made up |
+| `schedule` | `cron` (5 parts, office time zone), `catchUp?` | croner. On start, the latest slot missed while Sullam was off is recorded and the owner is told. `catchUp: true` runs that slot once and says how late. |
 | `webhook` | none | `POST /api/routines/:id/hook?token=…` or the header `x-sullam-token`; body `{ref?, recordId?, vars?}` |
 | `manual` | none | Run now, or a dry run |
 

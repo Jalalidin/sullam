@@ -105,6 +105,8 @@ export interface SullamConfig {
   desktop: boolean;
   // Sample data in a pack with demo.anchor moves with today ('follow'), or keeps its written dates ('fixed').
   demoDates: 'follow' | 'fixed';
+  /** Office clock (SULLAM_TIMEZONE, or timezone in the file). Null: the computer's zone, and TZ when one is set. */
+  timezone: string | null;
 }
 
 export interface LocalAgentDecl {
@@ -222,6 +224,21 @@ const list = (envValue: string | undefined, fileValue: any): string[] => {
 };
 /** A text from the environment or else the file; null when neither gives one. */
 const text = (envValue: string | undefined, fileValue: any): string | null => (given(envValue) ? String(envValue) : typeof fileValue === 'string' && fileValue.trim() ? fileValue.trim() : null);
+/** An IANA time zone from the environment or else the file. A bad value warns and counts as unset (the computer's zone). A bad environment value does not fall through to the file. */
+function timeZone(envKey: string, fileValue: any): string | null {
+  const fromEnv = given(env[envKey]);
+  const v = fromEnv ? env[envKey] : fileValue;
+  if (!given(v)) return null;
+  const name = String(v).trim();
+  try {
+    Intl.DateTimeFormat('en-US', { timeZone: name });
+    return name;
+  } catch {
+    const where = fromEnv ? envKey : 'timezone in the config file';
+    configWarnings.push(`${where} is "${name}", which is not a time zone. Use one like Asia/Dubai. The computer's own zone is used.`);
+    return null;
+  }
+}
 /** An engine switched off: the environment says "off", or (when it says nothing) the file says off or false. */
 const switchedOff = (envValue: string | undefined, fileValue: any) => (given(envValue) ? envValue === 'off' : fileValue === 'off' || fileValue === false);
 
@@ -339,12 +356,13 @@ export const config: SullamConfig = {
   },
   desktop: flag(env.SULLAM_DESKTOP, undefined, false),
   demoDates: choice('SULLAM_DEMO_DATES', 'demoDates', raw.demoDates, ['follow', 'fixed'], 'follow', false),
+  timezone: timeZone('SULLAM_TIMEZONE', raw.timezone),
 };
 
 // Keys the file may hold, by group: what this file reads. A key not among them is a typing slip (agentloop:,
 // actceiling:) that would otherwise leave its setting on the default without a word.
 const FILE_KEYS: Record<string, string[]> = {
-  '': ['tenant', 'server', 'dataDir', 'packDir', 'modelsDir', 'auth', 'bootstrapModels', 'egress', 'proactivity', 'followUps', 'voiceFetch', 'agentLoop', 'agents', 'memory', 'mcp', 'egressAllow', 'personalHosts', 'linkAllow', 'embedOrigins', 'trustedProxies', 'embedModel', 'reading', 'maxUploadMb', 'maxChatImportMb', 'backups', 'demoDates'],
+  '': ['tenant', 'server', 'dataDir', 'packDir', 'modelsDir', 'auth', 'bootstrapModels', 'egress', 'proactivity', 'followUps', 'voiceFetch', 'agentLoop', 'agents', 'memory', 'mcp', 'egressAllow', 'personalHosts', 'linkAllow', 'embedOrigins', 'trustedProxies', 'embedModel', 'reading', 'maxUploadMb', 'maxChatImportMb', 'backups', 'demoDates', 'timezone'],
   tenant: ['id', 'name', 'name_ar'],
   server: ['port', 'host', 'publicUrl'],
   auth: ['mode'],

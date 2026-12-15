@@ -12,6 +12,7 @@ import { isMember } from '../desks/engine.ts';
 import { stopActive } from './guard.ts';
 import { workingWeek } from '../calendar.ts';
 import { addDays, dubaiDate } from './dates.ts';
+import { localToDate } from '../resident/when.ts';
 import { everyMs } from './engine.ts';
 import { tuningSuggestions, visibleFindings } from './briefing.ts';
 import { getSettings, listChecks, listGrants } from './store.ts';
@@ -23,13 +24,14 @@ const plural = (n: number, one: string, many = `${one}s`) => `${n} ${n === 1 ? o
 type TodayRow = { id: string; kind: 'job' | 'acted' | 'waiting' | 'noticed' | 'round'; title: Bi; step: Bi; at: string; href: string | null; jobId?: string; canStop?: boolean };
 type UpcomingRow = { id: string; kind: 'briefing' | 'watch' | 'routine'; title: Bi; detail: Bi; at: string };
 
-/** The next working day at hh:mm, Dubai time: the same days the briefing runs (server/calendar.ts). */
+/** The next working day at hh:mm on the office clock: the same days the briefing runs (server/calendar.ts). */
 function nextBriefing(hhmm: string) {
   let day = dubaiDate();
   for (let i = 0; i < 8; i++) {
-    const at = new Date(`${day}T${hhmm}:00+04:00`);
-    const w = new Date(`${day}T12:00:00+04:00`).getUTCDay();
-    if (!workingWeek().weekend.includes(w) && at.getTime() > Date.now()) return at.toISOString();
+    const at = localToDate(`${day}T${hhmm}:00`);
+    // Weekday of the calendar date, not of noon in a zone that can cross a day.
+    const w = new Date(`${day}T12:00:00Z`).getUTCDay();
+    if (at && !workingWeek().weekend.includes(w) && at.getTime() > Date.now()) return at.toISOString();
     day = addDays(day, 1);
   }
   return null;

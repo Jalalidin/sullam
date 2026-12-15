@@ -14,6 +14,7 @@ import { notify } from '../notify.ts';
 import { publish } from '../events.ts';
 import { getRecord, listRecords, type RecordRow } from '../records.ts';
 import { personName, resolveRecord, updateRecordAs } from '../modules/registry.ts';
+import { TIME_ZONE } from '../resident/when.ts';
 import { getUserById } from '../auth.ts';
 import type { DraftEdit } from '../modules/outbox.ts';
 import { getDocumentFor, searchKnowledge, recordGap } from '../kb/api.ts';
@@ -48,7 +49,7 @@ const fail = (status: number, msg: string): never => {
 
 // ---- small helpers ----------------------------------------------------------------------------------
 export const pause = (ms: number) => (process.env.SULLAM_DEMO_FAST === '1' ? Promise.resolve() : new Promise<void>((r) => setTimeout(r, ms)));
-export const todayISO = () => new Intl.DateTimeFormat('en-CA', { timeZone: 'Asia/Dubai', year: 'numeric', month: '2-digit', day: '2-digit' }).format(new Date());
+export const todayISO = () => new Intl.DateTimeFormat('en-CA', { timeZone: TIME_ZONE, year: 'numeric', month: '2-digit', day: '2-digit' }).format(new Date());
 export const nameBi = (id?: string | null): Bi => {
   const en = (id && personName(id, 'en')) || id || '';
   return { en, ar: (id && personName(id, 'ar')) || en };
