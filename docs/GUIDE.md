@@ -461,8 +461,9 @@ filling the box.
   part it used, and the preview sheet opens at that place. Later messages in the same conversation
   can look back into earlier attachments.
 - **Limits.** 25 MB per file, 15 MB per link, 10 attachments per message, 200,000 pasted
-  characters. Very long files are read selectively: the opening, the parts that match the
-  question, and an even spread.
+  characters. A long file attached to a question is read selectively: the opening, the parts
+  that match the question, and an even spread. A request to translate, proofread or reformat a
+  long file is read from the start, in order, and the answer says which parts were left.
 - **Images.** A model that can see (Claude, GPT, Gemini, Grok, or a vision model on the client's
   own servers) looks at photos directly. The offline demo model says that it cannot.
 - **Links.** Sullam fetches the page or file itself. Addresses inside the organisation's network

@@ -63,6 +63,8 @@ export function useAttText() {
     if (s.slides) bits.push(lang === 'ar' ? arCount(s.slides, num, 'شريحة واحدة', 'شريحتان', 'شرائح', 'شريحة') : `${num(s.slides)} ${s.slides === 1 ? 'slide' : 'slides'}`);
     if (s.sheets && s.sheets > 1) bits.push(lang === 'ar' ? arCount(s.sheets, num, 'ورقة واحدة', 'ورقتان', 'أوراق', 'ورقة') : `${num(s.sheets)} sheets`);
     if (s.rows) bits.push(lang === 'ar' ? arCount(s.rows, num, 'صف واحد', 'صفّان', 'صفوف', 'صفًا') : `${num(s.rows)} ${s.rows === 1 ? 'row' : 'rows'}`);
+    // A long file says how many parts it was split into (issue 836). A short one already says its pages or rows.
+    if (s.passages != null && s.passages > 10) bits.push(lang === 'ar' ? arCount(s.passages, num, 'جزء واحد', 'جزءان', 'أجزاء', 'جزءًا') : `${num(s.passages)} ${s.passages === 1 ? 'part' : 'parts'}`);
     // A sheet longer than the reading limit says how much of it was read (issue 222). The count is the
     // workbook's, so it does not say "the first": a short second sheet was read whole.
     if (s.rowsRead != null && s.rows) bits.push(t(`Read: ${num(s.rowsRead)}`, `قُرئ ${num(s.rowsRead)} منها فقط`));
