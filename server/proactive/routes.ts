@@ -6,7 +6,7 @@ import { record as ledger } from '../ledger.ts';
 import { RUNGS, type Rung } from '../policy.ts';
 import { personName } from '../modules/registry.ts';
 import * as St from '../desks/store.ts';
-import { ProactiveError, applyTuning, approveFinding, discardFindingDraft, editFindingDraft, feedbackFinding, reconsider, runAll, runCheck, scheduleBriefing, seenFinding } from './engine.ts';
+import { ProactiveError, applyTuning, approveFinding, discardFindingDraft, editFindingDraft, feedbackFinding, queueChecks, queueDepth, reconsider, runCheck, scheduleBriefing, seenFinding } from './engine.ts';
 import { presenceFor } from './presence.ts';
 import { publish } from '../events.ts';
 import { INITIATIVES, LEVELS, getInitiative, initiativeRank, saveInitiative, setLevel, type Initiative, type Level } from '../initiative.ts';
@@ -160,8 +160,11 @@ proactiveRouter.patch(
     if (initChanged) {
       reconsider();
       publish('global', 'proactive.changed', { initiative: true });
-      // Back on: look again now rather than at the next round.
-      if (init.mode && init.mode !== 'off' && st.mode === 'off') runAll();
+      // Back on: look again now rather than at the next round. The watches queue and this request returns (issue 393).
+      if (init.mode && init.mode !== 'off' && st.mode === 'off') {
+        queueChecks(listChecks().filter((c) => c.enabled).map((c) => c.id));
+        return { ...settingsView(), rerun: 'queued' as const };
+      }
     }
     return settingsView();
   }),
@@ -189,7 +192,12 @@ proactiveRouter.get('/checks', admin, h(() => ({ checks: listChecks().map((c) =>
 proactiveRouter.post(
   '/checks/run',
   admin,
-  h(() => ({ runs: runAll({ manual: true }).map((r) => ({ check: r.check, ran: r.ran, created: r.created || 0, error: r.error || null })) })),
+  h(() => {
+    // issue 393: queue every watch and answer. The page updates as each one finishes.
+    const ids = listChecks().map((c) => c.id);
+    queueChecks(ids, { manual: true });
+    return { queued: true, checks: ids.length, pending: queueDepth() };
+  }),
 );
 proactiveRouter.post(
   '/checks/:id/run',
@@ -208,6 +216,7 @@ proactiveRouter.post(
       cut: res?.cut || null,
       found: (res?.found || []).map((x) => ({ subject: x.subject, title: x.title, severity: x.severity, recordId: x.recordId || null })),
       quiet: (res?.quiet || []).slice(0, 60),
+      quietCount: res?.quietCount ?? (res?.quiet || []).length,
       check: checkView(P(c, 'id')),
     };
   }),

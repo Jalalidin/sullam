@@ -84,6 +84,8 @@ export interface LastRun {
   looked: number;
   found: number;
   quiet: Quiet[];
+  /** Every row kept quiet. `quiet` holds the reasons a screen keeps, which can be fewer. */
+  quietCount?: number;
   error?: string;
   /** The run stopped at its limit: it read this many records of the list's whole number. */
   cut?: { read: number; of: number };
@@ -122,6 +124,8 @@ export interface Candidate {
 export interface CheckResult {
   found: Candidate[];
   quiet: Quiet[];
+  /** Every row kept quiet. `quiet` holds the reasons a screen keeps. */
+  quietCount?: number;
   looked: number;
   cut?: { read: number; of: number };
 }

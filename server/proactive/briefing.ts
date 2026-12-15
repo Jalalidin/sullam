@@ -163,7 +163,7 @@ export function briefingFor(user: User) {
       looked: runs.reduce((a, c) => a + (c.last!.looked || 0), 0),
       lastRun,
       worth: ask.length + done.length + notify.length,
-      quiet: runs.reduce((a, c) => a + (c.last!.quiet?.length || 0), 0),
+      quiet: runs.reduce((a, c) => a + (c.last!.quietCount ?? c.last!.quiet?.length ?? 0), 0),
       quietReasons: reasons.slice(0, 3),
     },
     settings: {

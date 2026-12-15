@@ -193,6 +193,8 @@ const STEPS: Step[] = [
   check('arabic-numbers-check'),
   // A long attachment asked for as a whole is read from the start, in order (#836).
   check('long-attachment-check'),
+  // A changed record re-runs the watch on that record, and Run every watch now returns at once (#393).
+  check('record-checks-check'),
   check('secret-key-check'),
   check('sealed-headers-check'),
   check('crash-check'),
