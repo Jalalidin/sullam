@@ -25,7 +25,7 @@ import { notify } from '../notify.ts';
 import { record as ledger } from '../ledger.ts';
 import { getUserById, stillFor } from '../auth.ts';
 import { chatAgent, defaultAgentBrief, setJobStarter, threadContext, type Effort, type SkillBrief, type StartJobInput, type StartedJob } from './api.ts';
-import { attachmentBrief, claimAttachments, earlierNote, linkToMessage, madeBy, prepareForModel } from '../attachments/service.ts';
+import { attachmentBrief, claimAttachments, earlierNote, linkToMessage, madeBy, prepareForModel, unreadAttachmentNote } from '../attachments/service.ts';
 import { getAttachment, threadAttachments, type AttachmentRow } from '../attachments/store.ts';
 import * as S from './store.ts';
 import * as Q from './queue.ts';
@@ -477,9 +477,11 @@ function readAttachments(rt: Runtime, aliasId: string | null) {
             : { en: `Not shown: ${x.imageNote}`, ar: 'لم تُعرض الصورة' }
       : x.shown === x.total
         ? { en: `Read all ${x.total} ${x.total === 1 ? 'part' : 'parts'}`, ar: `قُرئت الأجزاء كلها (${x.total})` }
-        : { en: `Used the ${x.shown} of ${x.total} parts that best match the question`, ar: `استُخدم ${x.shown} من ${x.total} جزءًا الأقرب إلى السؤال` };
+        : x.ordered
+          ? { en: `Parts ${x.from} to ${x.to} of ${x.total} shown, in order`, ar: `عُرضت الأجزاء من ${x.from} إلى ${x.to} من ${x.total} بالترتيب` }
+          : { en: `Used the ${x.shown} of ${x.total} parts that best match the question`, ar: `استُخدم ${x.shown} من ${x.total} جزءًا الأقرب إلى السؤال` };
     const st = addStep(rt, { kind: 'tool', verb: 'read', title: `${img ? 'Looked at' : 'Read'} ${x.a.name}`, titleAr: `${img ? 'عرض' : 'قراءة'} ${x.a.name}`, tool: 'read_attachment', args: { id: x.a.id }, detail: sum.en, status: 'done' });
-    editStep(rt, st.id, { result: { summary: sum, data: { attachmentId: x.a.id, shown: x.shown, total: x.total } }, citations: x.cites });
+    editStep(rt, st.id, { result: { summary: sum, data: { attachmentId: x.a.id, shown: x.shown, total: x.total, ...(x.ordered ? { parts: x.parts, ordered: true, from: x.from, to: x.to } : {}) } }, citations: x.cites });
   }
   const images = r.reads.filter((x) => x.image).map((x) => ({ type: 'image' as const, mime: x.image!.mime, data: x.image!.data }));
   return { text: r.text, images };
@@ -1415,6 +1417,13 @@ async function runLoop(rt: Runtime, st: LoopState) {
       ];
       for (const [head, items] of groups) if (items.length) final += `\n\n${head}\n${items.map(line).join('\n')}`;
     }
+    // A translation, proofread or reformat that did not reach the end of a long file says which parts are left (issue 836).
+    const readSpans = S.listSteps(job.id)
+      .filter((s) => s.tool === 'read_attachment')
+      .map((s) => s.result?.data)
+      .filter(Boolean);
+    const leftNote = unreadAttachmentNote(job.prompt, readSpans, inAr);
+    if (leftNote) final += `\n\n${leftNote}`;
     const citations = S.listCitations(job.id);
     if (job.thread_id) {
       // Files made on the way are shown as cards under the answer.

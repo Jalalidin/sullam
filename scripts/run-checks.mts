@@ -191,6 +191,8 @@ const STEPS: Step[] = [
   check('made-numbers-check'),
   // Dates, phones and ID numbers inside Arabic text, in an answer and in a Word file (#219, #738, #802, #209).
   check('arabic-numbers-check'),
+  // A long attachment asked for as a whole is read from the start, in order (#836).
+  check('long-attachment-check'),
   check('secret-key-check'),
   check('sealed-headers-check'),
   check('crash-check'),
