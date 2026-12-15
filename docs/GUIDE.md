@@ -426,6 +426,8 @@ and how to grow this into a vector database.
   file that is already there. A file takes the class of the work that made it, and its Library copy
   keeps that class. In an Excel workbook, amounts and dates written the usual way ("AED 45,000",
   "١٬٢٥٠٫٥٠", "15/12/2026", day first) are real numbers and dates that add up, shown as written.
+  In a Word file, and in an answer, a date, a phone number or an ID written inside Arabic text stays
+  in the order you wrote it.
 - **Working things out with code.** For totals, statistics, a chart or a cleaned-up table, Sullam
   writes a short Python or JavaScript program and runs it on your computer in a closed box: no
   internet, it sees only its own folder, and it stops after a minute unless it asks for longer. It

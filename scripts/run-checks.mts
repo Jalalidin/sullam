@@ -189,6 +189,8 @@ const STEPS: Step[] = [
   check('sheet-reading-check'),
   // Amounts and dates written the Gulf way in a workbook Sullam makes, and text cells a formula reads as numbers (#641).
   check('made-numbers-check'),
+  // Dates, phones and ID numbers inside Arabic text, in an answer and in a Word file (#219, #738, #802, #209).
+  check('arabic-numbers-check'),
   check('secret-key-check'),
   check('sealed-headers-check'),
   check('crash-check'),

@@ -7,6 +7,15 @@ Every finished update gets a version number, an entry here, a `vX.Y.Z` git tag a
 
 ## [Unreleased]
 
+### Fixed
+- Dates, phone numbers and ID numbers inside Arabic text came out reversed in Word files Sullam makes, and Arabic was set in Arial, which other programs drew with a fallback font (#219). Each number now stays in the order it was written, and Arabic text is set in Geeza Pro.
+- The same numbers were reversed in an answer (#738). A date, a phone number or an ID inside Arabic text now stays in the order it was written.
+- In a Word letter, a line that is mostly an English name, and the amount cells of an Arabic table, were laid out left to right (#802). A letter that is mostly Arabic now runs right to left, those lines included. A letter that is mostly English stays left to right.
+- An answer had one direction and one language for the whole reply (#209). Each paragraph, heading, list item and table cell now has its own. Code and links stay left to right.
+
+### Checked
+- Numbers inside Arabic text: `scripts/arabic-numbers-check.mts` (36 checks, in `test:core`; `npm run test:arabic-numbers` alone) makes an Arabic letter, an English note and a mixed note, and opens the Word file: each date, phone, ID, amount and name; the brackets around a phone; a code block left as written; the recipient line and the amount cells; the section direction; the Arabic font. It checks the same rules on the text an answer isolates, and that the answer sets a direction and a language on each block. With develop's code, 32 of the 36 fail.
+
 ## [0.12.0] - 2026-12-14 (pre-release)
 
 Sullam knows when to speak, can act and report back when you let it, and reads spreadsheets and Arabic documents better. Organisations get an AI-use notice, a register of AI uses, incidents and records of processing. The security review's fixes are in, and the phone app is tidier.
