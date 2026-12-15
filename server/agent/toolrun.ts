@@ -673,7 +673,7 @@ export async function runTool(rt: Runtime, call: ToolCall, callId: string | null
   // theirs to see: never the second check, a standing permission or "similar actions". In a mission it is set aside.
   let draftNow: Draft | null = null;
   try {
-    draftNow = t.draft?.(args, ctx) || null;
+    draftNow = (await t.draft?.(args, ctx)) || null;
   } catch {
     draftNow = null;
   }

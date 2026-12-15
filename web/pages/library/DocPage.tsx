@@ -89,7 +89,7 @@ export interface DocDetail extends DocSummary {
     slides?: number;
     /** What the file hides from its reader: Word's hidden passages, Excel's hidden rows and columns, hidden slides. */
     hidden?: { text?: number; rows?: number; columns?: number; slides?: number };
-    mail?: { subject?: string | null; from?: string | null; to?: string | null; cc?: string | null; date?: string | null; attachments?: string[] };
+    mail?: { subject?: string | null; from?: string | null; replyTo?: string | null; to?: string | null; cc?: string | null; date?: string | null; attachments?: string[] };
     pageTitle?: string | null;
     /** Where an imported document was read from (Library "From a link", or a chat attachment). */
     source?: { url?: string; finalUrl?: string; fetchedAt?: string; contentType?: string; attachment?: boolean };
@@ -1090,6 +1090,8 @@ function Details({ data, collectionName }: { data: DocResponse; collectionName: 
   const mail = d.meta.mail;
   if (d.kind === 'eml' && mail) {
     if (mail.from) rows.push([t('From', 'من'), <span className="lib-break" dir="auto">{mail.from}</span>]);
+    // Where answers are asked for, when that is not the sender (issue 806).
+    if (mail.replyTo) rows.push([t('Reply-To', 'الرد إلى'), <span className="lib-break" dir="auto">{mail.replyTo}</span>]);
     if (mail.to) rows.push([t('To', 'إلى'), <span className="lib-break" dir="auto">{mail.to}</span>]);
     if (mail.date) rows.push([t('Sent', 'أُرسلت'), <span dir="auto">{mail.date}</span>]);
     if (mail.attachments?.length) rows.push([t('Its attachments', 'مرفقاتها'), <span className="lib-break" dir="auto">{mail.attachments.join(', ')}</span>]);

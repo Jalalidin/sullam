@@ -259,7 +259,7 @@ export function imapRead(ref: string, owner: string): Promise<Message & { messag
       // Recipients from the parsed envelope where the server gives it (a display name may hold a comma or an address).
       const people = (e: any[] | undefined, s: string | null) => (Array.isArray(e) && e.length ? e.map(nameOf).filter(Boolean) : list(s));
       const h = headerOf(r.account, r.box, m);
-      return { ...h, to: people(m.envelope?.to, mail.to), cc: people(m.envelope?.cc, mail.cc), text: mail.body, attachments: mail.attachments, sensitivity: mail.sensitivity, messageId: m.envelope?.messageId, references: threadOf(Buffer.from(m.source)).join(' ') || m.envelope?.inReplyTo };
+      return { ...h, to: people(m.envelope?.to, mail.to), cc: people(m.envelope?.cc, mail.cc), replyTo: mail.replyTo, text: mail.body, attachments: mail.attachments, sensitivity: mail.sensitivity, messageId: m.envelope?.messageId, references: threadOf(Buffer.from(m.source)).join(' ') || m.envelope?.inReplyTo };
     } finally {
       lock.release();
     }
@@ -273,16 +273,74 @@ async function rawOf(a: MailAccount, m: Outgoing & { inReplyTo?: string; referen
   return info.message as Buffer;
 }
 
-export async function imapSend(a: MailAccount, m: Outgoing & { inReplyTo?: string; references?: string }) {
+/** Who the server took, and who it refused. A return with neither list is a full send (the stand-in used by mail-check). */
+export interface SendResult {
+  accepted: string[];
+  refused: { address: string; reason: string }[];
+}
+/** The mail server's own code stays off the page and out of the model's answer (issue 596). */
+function plainRefusal(text: string): string {
+  const s = String(text || '');
+  if (/552|mailbox full|over quota|quota exceeded|insufficient storage/i.test(s)) return 'the mailbox is full';
+  if (/550|5\.1\.1|mailbox unavailable|user unknown|does not exist|no such user|recipient address rejected|user not found/i.test(s)) return 'the mailbox does not exist';
+  return 'the server refused it';
+}
+function addressList(v: unknown): string[] {
+  if (!Array.isArray(v)) return [];
+  return v
+    .map((item) => (item && typeof item === 'object' && 'address' in item ? String((item as { address?: string }).address || '') : String(item || '')))
+    .map((x) => x.trim())
+    .filter(Boolean);
+}
+function refusalList(info: unknown): { address: string; reason: string }[] {
+  if (!info || typeof info !== 'object') return [];
+  const row = info as { rejected?: unknown; rejectedErrors?: unknown };
+  if (Array.isArray(row.rejectedErrors) && row.rejectedErrors.length) {
+    return row.rejectedErrors
+      .map((e) => {
+        const o = (e || {}) as { address?: string; response?: string; message?: string };
+        return { address: String(o.address || '').trim(), reason: plainRefusal(String(o.response || o.message || '')) };
+      })
+      .filter((x) => x.address);
+  }
+  return addressList(row.rejected).map((address) => ({ address, reason: plainRefusal('') }));
+}
+/** The copy kept in Sent names who was refused. The bytes already handed to the server are left as they were. */
+function noteUndelivered(raw: Buffer, refused: { address: string; reason: string }[]): Buffer {
+  const text = raw.toString('latin1');
+  const lines = refused.map((r) => `X-Sullam-Not-Delivered: ${r.address}: ${r.reason}`).join('\r\n');
+  const sep = text.match(/\r?\n\r?\n/);
+  if (!sep || sep.index == null) return Buffer.from(`${text}\r\n${lines}\r\n`, 'latin1');
+  return Buffer.from(text.slice(0, sep.index) + '\r\n' + lines + text.slice(sep.index), 'latin1');
+}
+
+export async function imapSend(a: MailAccount, m: Outgoing & { inReplyTo?: string; references?: string }): Promise<SendResult> {
   const raw = await rawOf(a, m);
   assertEgress(`https://${a.smtp_host}`);
-  await smtpFactory(a, unseal(a.password_sealed) || '').sendMail({ envelope: { from: a.address, to: [...m.to, ...(m.cc || []), ...(m.bcc || [])] }, raw });
-  // Gmail files what it sends by itself; other servers need the copy put in Sent.
+  const everyone = [...m.to, ...(m.cc || []), ...(m.bcc || [])];
+  let info: unknown;
+  try {
+    info = await smtpFactory(a, unseal(a.password_sealed) || '').sendMail({ envelope: { from: a.address, to: everyone }, raw });
+  } catch (e) {
+    const err = e as { rejected?: unknown; response?: string; message?: string };
+    const named = addressList(err.rejected);
+    const targets = named.length ? named : everyone;
+    const why = String(err.response || err.message || '');
+    if (named.length || /550|552|mailbox|recipient|user unknown|refused/i.test(why)) throw new Error(`Not delivered to ${targets.join(', ')}: ${plainRefusal(why)}.`);
+    throw e instanceof Error ? e : new Error('The message was not sent.');
+  }
+  const refused = refusalList(info);
+  const listed = info && typeof info === 'object' && Array.isArray((info as { accepted?: unknown }).accepted) ? ((info as { accepted: unknown[] }).accepted).map(String) : [];
+  const accepted = listed.length ? listed : everyone.filter((x) => !refused.some((r) => r.address.toLowerCase() === x.toLowerCase()));
+  // Every recipient refused: nothing is filed. The reason is plain words, with the server's code left out.
+  if (refused.length && !accepted.length) throw new Error(`Not delivered to ${refused.map((r) => r.address).join(', ')}: ${refused[0]?.reason || 'the server refused it'}.`);
+  // Gmail files what it sends by itself; other servers need the copy put in Sent. A partial send notes the refusals on that copy only.
   if (a.kind !== 'gmail')
     await session(a, async (c) => {
       const sent = (await boxes(c)).sent;
-      if (sent) await c.append(sent, raw, ['\\Seen']);
+      if (sent) await c.append(sent, refused.length ? noteUndelivered(raw, refused) : raw, ['\\Seen']);
     }).catch(() => {});
+  return { accepted, refused };
 }
 
 /** A draft in the account's Drafts: it shows on the iPhone and in every mail app on that account. */
