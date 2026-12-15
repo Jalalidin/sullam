@@ -5,8 +5,9 @@
 // review, scheduled workflows). Each person can cap Sullam's own work per day (300 to start with), and
 // everything (off to start with), and set a monthly spending limit in dollars for priced requests (round
 // 15, off to start with): told once at 80%, and at the limit new chats and Sullam's own work wait for the
-// 1st. The days and months are this computer's.
+// 1st. The days and months are the office clock (issue 475).
 import { all, get, getSetting, registerMigration, run, setSetting } from '../db.ts';
+import { TIME_ZONE } from '../resident/when.ts';
 
 registerMigration(
   '140_usage',
@@ -37,8 +38,8 @@ export interface Use {
   what: string;
 }
 
-/** Today on this computer's clock, as YYYY-MM-DD. */
-export const dayOf = (at = new Date()) => new Intl.DateTimeFormat('en-CA', { year: 'numeric', month: '2-digit', day: '2-digit' }).format(at);
+/** Today on the office clock, as YYYY-MM-DD. */
+export const dayOf = (at = new Date()) => new Intl.DateTimeFormat('en-CA', { timeZone: TIME_ZONE, year: 'numeric', month: '2-digit', day: '2-digit' }).format(at);
 
 export interface Limits {
   /** Requests a day for Sullam's own work; 0: no limit. */

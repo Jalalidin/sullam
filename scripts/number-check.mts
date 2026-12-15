@@ -1,10 +1,21 @@
-// Reference numbers by year (issue 743): a pattern with a year starts again each year, the year is the one in
-// Asia/Dubai whatever the server's clock is set to, {HYYYY} gives the Umm al-Qura year, a pattern can keep a
-// sequence for each value of a field ("{dept}/{YYYY}/{seq:3}"), and no number already given is given again.
-// The process runs in UTC, as a container does. Offline.
+// Reference numbers by year (issue 743): a pattern with a year starts again each year, the year is the office
+// zone's (Asia/Dubai here, while the process clock is UTC), {HYYYY} gives the Umm al-Qura year, a pattern can
+// keep a sequence for each value of a field ("{dept}/{YYYY}/{seq:3}"), and no number already given is given again.
+// Offline.
 // Usage: node --import tsx scripts/number-check.mts
-process.env.TZ = 'UTC';
-import { bootKit } from './kit.mts';
+import { spawnSync } from 'node:child_process';
+import path from 'node:path';
+import { fileURLToPath } from 'node:url';
+
+if (!process.env.NUMBER_CHECK_INNER) {
+  const file = fileURLToPath(import.meta.url);
+  const env: NodeJS.ProcessEnv = { ...process.env, NUMBER_CHECK_INNER: '1', TZ: 'UTC', SULLAM_TIMEZONE: 'Asia/Dubai' };
+  delete env.SULLAM_DATA_DIR;
+  const r = spawnSync(process.execPath, ['--import', 'tsx', file], { env, stdio: 'inherit', cwd: path.dirname(path.dirname(file)) });
+  process.exit(r.status ?? 1);
+}
+
+const { bootKit } = await import('./kit.mts');
 
 const k = await bootKit();
 const { upsertModule } = await import('../server/modules/registry.ts');

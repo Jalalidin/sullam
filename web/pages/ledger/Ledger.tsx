@@ -6,6 +6,7 @@ import { openJob } from '../../shell/panel.ts';
 import { cx, Cls, Icon, Avatar, Badge, Empty, Loading, LoadError, PageHead, Spinner, Mark, CopyButton, toast } from '../../ui/index.tsx';
 import { useSession } from '../../lib/session.tsx';
 import { actionLabel } from '../../lib/ledger-labels.ts';
+import { localDay } from '../../lib/local-day.ts';
 import { showHidden } from '../../../server/invisible.ts';
 
 interface Entry {
@@ -68,9 +69,8 @@ const TONE: [RegExp, string][] = [
   [/^(lesson|rung|review)\./, 'attention'],
 ];
 const toneOf = (a: string) => TONE.find(([re]) => re.test(a))?.[1] || 'outline';
-// Entries are stored in UTC; group them by the reader's own calendar day.
+// Entries are stored in UTC; group them by the reader's own calendar day (issue 502).
 const ymd = (d: Date) => `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}`;
-const localDay = (iso: string) => ymd(new Date(iso));
 // Quick picks for the date range, on the reader's own calendar (issue 498).
 const PICKS: { id: string; en: string; ar: string; range: (today: Date) => [string, string] }[] = [
   { id: 'today', en: 'Today', ar: 'اليوم', range: (d) => [ymd(d), ymd(d)] },

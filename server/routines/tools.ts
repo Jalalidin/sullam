@@ -12,10 +12,11 @@ import { normalizeSteps, normalizeTrigger } from './define.ts';
 import { describeCron } from './describe.ts';
 import { nextRunAt, refreshSchedules } from './engine.ts';
 import { getRoutine, insertRoutine, listRoutineRows } from './store.ts';
+import { TIME_ZONE } from '../resident/when.ts';
 
 const DAYS: Record<string, number> = { sunday: 0, monday: 1, tuesday: 2, wednesday: 3, thursday: 4, friday: 5, saturday: 6 };
 
-/** "every weekday at 8:30", "daily 07:00", "every Monday at 9am", "every hour" or five cron parts → cron (Asia/Dubai). */
+/** "every weekday at 8:30", "daily 07:00", "every Monday at 9am", "every hour" or five cron parts → cron in the office time zone. */
 export function cronFrom(input: string): string | null {
   const s = String(input || '').trim().toLowerCase();
   if (/^[\d*\/,\-]+(\s+[\d*\/,\-]+){4}$/.test(s)) return s;
@@ -48,7 +49,7 @@ const slug = (s: string) =>
 /** "Thu 12 Nov, 07:30" in the installation's time zone. */
 const whenText = (iso: string) => {
   const d = new Date(iso);
-  return Number.isNaN(d.getTime()) ? iso : d.toLocaleString('en-GB', { timeZone: 'Asia/Dubai', weekday: 'short', day: 'numeric', month: 'short', hour: '2-digit', minute: '2-digit' });
+  return Number.isNaN(d.getTime()) ? iso : d.toLocaleString('en-GB', { timeZone: TIME_ZONE, weekday: 'short', day: 'numeric', month: 'short', hour: '2-digit', minute: '2-digit' });
 };
 
 export function registerRoutineTools() {
@@ -61,7 +62,7 @@ export function registerRoutineTools() {
       type: 'object',
       properties: {
         title: { type: 'string', description: 'A short name for the task, e.g. “Morning cheque brief”.' },
-        schedule: { type: 'string', description: 'When it runs: plain words (“every weekday at 7:30”, “every Monday at 9”, “every hour”) or five cron parts. Asia/Dubai time.' },
+        schedule: { type: 'string', description: 'When it runs: plain words (“every weekday at 7:30”, “every Monday at 9”, “every hour”) or five cron parts, in the office time zone.' },
         instructions: { type: 'string', description: 'What Sullam should do on each run, as one self-contained request.' },
       },
       required: ['title', 'schedule', 'instructions'],

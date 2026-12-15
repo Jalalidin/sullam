@@ -89,6 +89,7 @@ an app brings automatically gives the agent tools to search, read and update tho
 the same permissions as a person.
 
 **Workflows** run on a schedule or when a record changes, with the same approvals and ledger.
+Schedules, quiet hours and the usage day follow one office clock: Asia/Dubai in the Docker image, or `SULLAM_TIMEZONE` / `timezone` in the settings file. A slot missed while Sullam was off is recorded and the owner is told. A workflow can ask to run that one slot instead, and a goal that has already run is run once for it.
 A department builds one in the step editor or describes it in a sentence, in English or Arabic.
 The menu beside the sentence says how sensitive it is (Internal unless chosen, never above your
 clearance), and the same holds when you describe an app: only a model allowed that class drafts it,

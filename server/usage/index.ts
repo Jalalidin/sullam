@@ -10,6 +10,7 @@ import { getSetting, get, setSetting } from '../db.ts';
 import { record } from '../ledger.ts';
 import { notify } from '../notify.ts';
 import { getConnection } from '../providers/store.ts';
+import { addDays, dayBounds, localOf } from '../resident/when.ts';
 import { byAccount, byWhat, costs, countToday, dayOf, getLimits, MONTH_WARN, monthCost, monthOf, ownBlocked, planLimits, setLimits, setOnReached, week } from './store.ts';
 import { factsFor } from '../providers/facts.ts';
 
@@ -60,11 +61,7 @@ function monthTold(userId: string, which: 'month80' | 'month', usd: number) {
 // The dirham is pegged to the dollar at this rate (Central Bank of the UAE), so the second figure needs no feed.
 const AED_PER_USD = 3.6725;
 
-const nextMidnight = () => {
-  const d = new Date();
-  d.setHours(24, 0, 0, 0);
-  return d.toISOString();
-};
+const nextMidnight = () => dayBounds(addDays(localOf(new Date()).date, 1)).start.toISOString();
 
 const router = new Hono<AppEnv>();
 router.use('*', requireUser);

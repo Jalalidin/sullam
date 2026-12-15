@@ -11,6 +11,7 @@ import { enableDerivedFields } from './derive.ts';
 import { matches } from './dashboard-def.ts';
 import { dbModules, dbModule, saveModuleRow, setInstalled, insertNote, eraseRecordExtras, scrubRecordText, deleteFile, type ModuleRow } from './store.ts';
 import { registerModuleTools, unregisterModuleTools } from './tools.ts';
+import { TIME_ZONE } from '../resident/when.ts';
 
 const known = new Map<string, ModuleRow>();
 enableDerivedFields(() => [...known.values()].map((r) => r.manifest));
@@ -200,8 +201,8 @@ export interface FieldError {
   record?: { id: string; title: string };
 }
 
-/** Today in the organisation's time (Dubai), as a date field holds it. */
-const today = () => new Intl.DateTimeFormat('en-CA', { timeZone: 'Asia/Dubai', year: 'numeric', month: '2-digit', day: '2-digit' }).format(new Date());
+/** Today on the office clock, as a date field holds it. */
+const today = () => new Intl.DateTimeFormat('en-CA', { timeZone: TIME_ZONE, year: 'numeric', month: '2-digit', day: '2-digit' }).format(new Date());
 
 /** A text field without its own maxLength takes this many characters; a long text field this many. */
 const TEXT_MAX = 500;

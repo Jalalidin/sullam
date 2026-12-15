@@ -106,7 +106,7 @@ export const holdsOutsideText = (e: Pick<EntityDef, 'fields' | 'outside'>, data:
   outsideFields(e).some((f) => data?.[f.id] != null && String(data[f.id]).trim() !== '');
 
 /** Fields Sullam fills in itself: people and the agent never type them. */
-/** Tokens a number pattern fills from the date (Asia/Dubai; HYYYY is the Umm al-Qura year). Any other {name} is a field of the record. */
+/** Tokens a number pattern fills from the date (the office clock; HYYYY is the Umm al-Qura year). Any other {name} is a field of the record. */
 export const NUMBER_DATE_TOKENS = ['YYYY', 'YY', 'HYYYY', 'MM', 'DD'];
 export const NUMBER_TOKEN = /\{([A-Za-z_][A-Za-z0-9_]*)(?::(\d+))?\}/g;
 /** The fields a number pattern reads, such as "dept" in "{dept}/{YYYY}/{seq:4}". */

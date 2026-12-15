@@ -10,6 +10,7 @@ import { cx, Icon, Avatar, Badge, RungBadge, RelTime, Elapsed, Empty, Loading, L
 import { StatusIcon, JobStatusBadge } from '../../agent/parts.tsx';
 import type { JobBrief } from '../../agent/useJob.ts';
 import { Briefing } from '../home/Briefing.tsx';
+import { localDay } from '../../lib/local-day.ts';
 
 type Job = JobBrief & { user_name?: string; user_name_ar?: string; steps: number; live: boolean };
 
@@ -57,14 +58,14 @@ export function ActivityPage({ route }: { route: Route }) {
   const runningList = filter(running.data?.jobs || []);
   const historyList = filter(history.data?.jobs || []);
   const needs = summary.needsYou || [];
-  const today = new Date().toISOString().slice(0, 10);
-  const doneToday = (history.data?.jobs || []).filter((j) => j.status === 'done' && (j.ended_at || '').slice(0, 10) === today).length;
+  const today = localDay(new Date().toISOString());
+  const doneToday = (history.data?.jobs || []).filter((j) => j.status === 'done' && !!j.ended_at && localDay(j.ended_at) === today).length;
   const waiting = (running.data?.jobs || []).filter((j) => j.status === 'waiting').length;
 
   const groups = useMemo(() => {
     const g = new Map<string, Job[]>();
     for (const j of historyList) {
-      const k = (j.ended_at || j.created_at).slice(0, 10);
+      const k = localDay(j.ended_at || j.created_at);
       g.set(k, [...(g.get(k) || []), j]);
     }
     return [...g.entries()];

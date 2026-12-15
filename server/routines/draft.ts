@@ -2,6 +2,7 @@
 // built-in demo model (or none) English and Arabic keyword rules find the list, the trigger, the check
 // and the steps, in the order the description mentions them.
 import { workingWeek } from '../calendar.ts';
+import { TIME_ZONE } from '../resident/when.ts';
 import { orgName } from '../modules/contact.ts';
 import { getSetting } from '../db.ts';
 import { complete } from '../providers/router.ts';
@@ -455,7 +456,7 @@ Any step except check may carry "when":[<conditions>] to run only for some recor
 Lists and fields:
 ${lists}
 Message templates: ${tpls}
-Use only these ids. Schedules are in Asia/Dubai time. Working days are ${week.text.en}: "every working day" or "weekdays" is day-of-week ${week.cron}, and "every week" is day ${week.first}. Arabic must be natural Modern Standard Arabic.`;
+Use only these ids. Schedules are in the office time zone (${TIME_ZONE}). Working days are ${week.text.en}: "every working day" or "weekdays" is day-of-week ${week.cron}, and "every week" is day ${week.first}. Arabic must be natural Modern Standard Arabic.`;
 }
 
 function firstJson(text: string) {

@@ -13,6 +13,7 @@ import { isMember } from '../desks/engine.ts';
 import { stopActive } from './guard.ts';
 import { deskOn, getInitiative, levelFor, selfImproving } from '../initiative.ts';
 import { dubaiDate } from './dates.ts';
+import { localToDate } from '../resident/when.ts';
 import { getSettings, listChecks, listFeedback, listFindings, pushesSince, type FeedbackRow } from './store.ts';
 import type { Bi, CheckRow, Evidence, FindingRow, Kind, Quiet } from './types.ts';
 import type { AttentionItem } from '../agent/attention.ts';
@@ -178,7 +179,7 @@ export function briefingFor(user: User) {
       capNote: s.capNote,
       budget: s.budget,
       briefing: s.briefing,
-      pushesToday: pushesSince(user.id, new Date(`${today}T00:00:00+04:00`).toISOString()),
+      pushesToday: pushesSince(user.id, localToDate(`${today}T00:00`)!.toISOString()),
       stop: stopActive(),
     },
   };
