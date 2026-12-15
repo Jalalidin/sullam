@@ -43,3 +43,10 @@ export function useMedia(query: string) {
 }
 /** The phone layout: one column, the message box at the bottom (styles/phone.css). */
 export const useNarrow = () => useMedia('(max-width: 720px)');
+
+/** How a scripted scroll moves: at once when the system asks for reduced motion, smoothly otherwise. Every
+ *  scrollIntoView and scrollTo that may glide takes its behavior from here, so a later choice in Settings
+ *  can follow it too (check-style part 8 fails on a smooth scroll written anywhere else). */
+export function scrollBehavior(): ScrollBehavior {
+  return typeof window !== 'undefined' && window.matchMedia?.('(prefers-reduced-motion: reduce)').matches ? 'auto' : 'smooth';
+}

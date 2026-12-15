@@ -144,6 +144,24 @@ export const countPending = (userId: string) => get<{ n: number }>("SELECT COUNT
 
 export class ReminderError extends Error {}
 
+/**
+ * Whatever set a reminder may withdraw it when it falls due, because what it was for no longer holds (an incident's
+ * second person who can no longer read incidents). The ticker asks before it sends; a check that answers true has
+ * the reminder cancelled instead. A check that fails lets the reminder go.
+ */
+type DueCheck = (r: ReminderRow) => boolean;
+const dueChecks: DueCheck[] = [];
+export const whenDue = (fn: DueCheck) => void dueChecks.push(fn);
+export const withdrawnWhenDue = (r: ReminderRow) =>
+  dueChecks.some((fn) => {
+    try {
+      return fn(r);
+    } catch (e) {
+      console.warn('[agent] reminder check', r.id, (e as Error).message);
+      return false;
+    }
+  });
+
 export function insertReminder(r: { userId: string; agentId?: string | null; text: string; dueAt: string; source: ReminderRow['source']; noticeId?: string | null; threadId?: string | null }): ReminderRow {
   if (countPending(r.userId) >= LIMITS.pendingReminders) throw new ReminderError(`There are ${LIMITS.pendingReminders} reminders waiting. Mark some done first.`);
   const id = uid('rm_');

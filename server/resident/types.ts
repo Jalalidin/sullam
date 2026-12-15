@@ -3,7 +3,9 @@
 // phone, "run now") and only dispatches; each worker runs one ticket in a conversation of its own under a
 // mandate that cannot change once the ticket exists; a watchdog stops work that stalls, loops or runs over
 // its time; and only what needs the person reaches them.
+import type { MissionTerms, Parked } from '../agent/missions.ts';
 import type { Rung } from '../policy.ts';
+import type { DataClass } from '../config.ts';
 
 export interface Bi {
   en: string;
@@ -49,6 +51,12 @@ export interface AgentRow {
   made_by: 'person' | 'assistant';
   /** The conversation it was made in, when the assistant made it. */
   made_in: string | null;
+  /** Its own conversation (agent-chat.ts), made the first time it is opened or does something. */
+  thread_id?: string | null;
+  /** Its picture: a shape and a tone, "shape:tone" (web/ui/agent-pic.tsx). Null: one is chosen from its id. */
+  pic?: string | null;
+  /** Listed first under Agents. */
+  pinned?: number;
   created_at: string;
   updated_at: string;
 }
@@ -66,7 +74,10 @@ export interface JournalRow {
   ticket_id: string | null;
   thread_id: string | null;
   due_at: string | null;
-  status: 'open' | 'closed';
+  /** pending: written after the work read outside text; the person keeps or drops it (its runs do not see it). */
+  status: 'open' | 'closed' | 'pending';
+  /** The class of the work that wrote it: only runs at that class or above, for someone cleared to it, read it. */
+  data_class: string;
   created_at: string;
   closed_at: string | null;
 }
@@ -91,6 +102,8 @@ export interface GoalRow {
   tools: string[] | null; // allow-list; null = every tool the person has
   max_minutes: number;
   quiet: number; // 1 = say nothing when there is nothing to report
+  /** 1 = what its watch finds is sorted first (sort.ts): only what matters starts work. On for new watch goals. */
+  sorted: number;
   status: GoalStatus;
   version: number; // goes up on every change; tickets keep the version they were made from
   created_at: string;
@@ -106,6 +119,12 @@ export interface Mandate {
   title: string;
   why: string; // what started this ticket
   found?: string; // what the watcher found, for the worker to read
+  /** The found items (resident_events) this ticket works on. */
+  events?: string[];
+  /** The highest level sorting gave them (sort.ts), when sorting is on for the goal. */
+  level?: 'now' | 'today';
+  /** One of them came under a loud rule of the person's marked "even at night", with a checked time. */
+  night?: boolean;
   rung: Rung;
   tools: string[] | null;
   maxMinutes: number;
@@ -117,6 +136,10 @@ export interface Mandate {
   long?: { id: string; part: number };
   /** Handed over by another agent: the conversation its report goes back to, and who handed it. */
   from?: { threadId: string; agent: string };
+  /** The class of the work it was handed on from (a hand-over, a mission's chat): its work starts at least there. */
+  dataClass?: DataClass;
+  /** What the conversation that handed it over had read from outside: the work starts marked with it. */
+  outside?: string[];
 }
 
 export type TicketSource = 'goal' | 'watch' | 'phone' | 'manual' | 'long';
@@ -162,6 +185,19 @@ export interface ProgressNote {
 export type LongStatus = 'running' | 'asking' | 'done' | 'stopped';
 /** finished: the agent said the goal is met. time: its hours ran out. stuck: two parts without progress, then stopped. */
 export type LongReason = 'finished' | 'time' | 'stuck' | 'person' | 'blocked';
+/** A mission (server/agent/missions.ts): long work with written terms, started from a chat. */
+export interface MissionPart {
+  terms: MissionTerms;
+  /** The person's own words from the chat it started in. */
+  words: string[];
+  level: 'act' | 'draft';
+  /** The chat it started in: the closing report goes there too. */
+  origin_thread: string | null;
+  /** How sensitive that chat was when the mission started: every part starts at least there. */
+  dataClass?: DataClass;
+  parked: Parked[];
+  sent: { day: string; n: number } | null;
+}
 export interface LongRow {
   id: string;
   user_id: string;
@@ -182,5 +218,9 @@ export interface LongRow {
   deadline_at: string;
   updated_at: string;
   ended_at: string | null;
+  /** Set when this long work is a mission. */
+  mission: MissionPart | null;
 }
 export const LONG_MAX_HOURS = 8;
+/** A mission may run longer than other long work: days, within its daily limits. */
+export const MISSION_MAX_HOURS = 72;

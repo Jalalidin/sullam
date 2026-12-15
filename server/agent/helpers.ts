@@ -10,6 +10,7 @@ import { asksFirst } from './always.ts';
 import * as S from './store.ts';
 import { config, type DataClass } from '../config.ts';
 import { record as ledger } from '../ledger.ts';
+import { cutText } from './text.ts';
 
 /** At most this many helpers in one call, and in one piece of work. */
 export const MAX_HELPERS = 6;
@@ -21,13 +22,13 @@ interface Task {
 }
 
 const oneLine = (s: string) => s.replace(/\s+/g, ' ').trim();
-const cut = (s: string, n: number) => (s.length > n ? s.slice(0, Math.max(0, n - 1)).trimEnd() + '…' : s);
+const cut = (s: string, n: number) => (s.length > n ? cutText(s, n - 1).trimEnd() + '…' : s);
 
 function tasksOf(args: any): Task[] {
   const raw: any[] = Array.isArray(args?.tasks) ? args.tasks : [];
   return raw
     .map((t) => (typeof t === 'string' ? { task: t, title: '' } : { task: String(t?.task ?? ''), title: String(t?.title ?? '') }))
-    .map((t) => ({ task: t.task.trim().slice(0, 4000), title: cut(oneLine(t.title) || oneLine(t.task), 90) }))
+    .map((t) => ({ task: cutText(t.task.trim(), 4000), title: cut(oneLine(t.title) || oneLine(t.task), 90) }))
     .filter((t) => t.task);
 }
 
@@ -221,10 +222,11 @@ export function registerHelperTool() {
       required: ['tasks'],
     },
     risk: 'read',
+    outside: false, // a helper's own reading is marked on this work too (markOutside)
     source: 'core',
     available: () => config.agentLoop.helpers > 0,
     promptNote: () =>
-      '- When the request splits into independent parts that each need several look-ups (several products, companies, places or questions to research), call ask_helpers once with one task per part instead of doing them one after another. Then compare their findings and answer, citing [n].',
+      '- When the request splits into independent parts that each need several look-ups (several products, companies or places to research), call ask_helpers once with one task per part, then compare their findings and answer, citing [n].',
     preview: (a) => {
       const ts = tasksOf(a);
       return ts.length ? `Ask ${ts.length} helper${ts.length === 1 ? '' : 's'}: ${cut(ts.map((t) => t.title).join('; '), 200)}` : 'Ask helpers';

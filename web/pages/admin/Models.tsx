@@ -60,7 +60,7 @@ export interface ModelFacts {
 interface AdminList {
   connections: (ConnView & { aliases: number })[];
   aliases: AliasView[];
-  policy: { userPicker: boolean; personalKeys: boolean; planSignIn: boolean };
+  policy: { userPicker: boolean; personalKeys: boolean; planSignIn: boolean; showThinking: boolean };
   personalCount: number;
   factsDate?: string;
 }
@@ -478,6 +478,26 @@ export function Models({ route, embedded }: { route: Route; embedded?: boolean }
       </section>
       )}
 
+      {!embedded && (
+        <section className="card">
+          <CardHead icon="brain" title={t('While a model works', 'أثناء عمل النموذج')} />
+          <div className="card-body pt-0">
+            <div className="admin-switch-row">
+              <Switch on={d?.policy.showThinking !== false} onChange={(v) => setPolicy({ showThinking: v })} disabled={!d} label={t('Show thinking', 'عرض التفكير')} />
+              <div className="grow">
+                <b>{t('Show a summary of the model’s thinking under the question', 'عرض ملخص لتفكير النموذج تحت السؤال')}</b>
+                <div className="small muted">
+                  {t(
+                    'Claude, OpenAI and Gemini send it only when asked, so the line under the question does not sit still. It is never part of the answer. Gemini charges for its thinking whether or not the summary is shown, so showing it adds nothing to the cost.',
+                    'لا يرسله Claude و OpenAI و Gemini إلا عند طلبه، فلا يبقى السطر تحت السؤال ساكنًا. ولا يكون جزءًا من الإجابة أبدًا. ويحاسب Gemini على تفكيره سواء عُرض الملخص أم لم يُعرض، فلا يزيد عرضه في التكلفة شيئًا.',
+                  )}
+                </div>
+              </div>
+            </div>
+          </div>
+        </section>
+      )}
+
       <Modal open={!!factsOf} onClose={() => setFactsOf(null)} title={factsOf ? t(`Size and price of ${factsOf.model}`, `حجم ${factsOf.model} وسعره`) : ''} icon={<Tile icon="ruler" size="sm" />}>
         {factsOf && (
           <FactsForm
@@ -618,6 +638,12 @@ function AliasForm({ alias, preset, conns, aliases, onSaved }: { alias?: AliasVi
   const [model, setModel] = useState(start.model || '');
   const conn = conns.find((c) => c.id === connectionId);
   const [maxClass, setMaxClass] = useState<DataClass>(start.maxClass || conn?.maxClass || 'internal');
+  // Up to what the connection allows, and no higher than the clearance of whoever sets it.
+  const mine = (useSession().me?.user?.clearance || 'secret') as DataClass;
+  const connTop = conn?.maxClass || 'secret';
+  const aboveMine = classRank(connTop) > classRank(mine);
+  const top = aboveMine ? mine : connTop;
+  const shown = classRank(maxClass) > classRank(top) ? top : maxClass;
   const [fallback, setFallback] = useState(start.fallbackAliasId || '');
   const [isDefault, setIsDefault] = useState(!!start.isDefault);
   const [saving, setSaving] = useState(false);
@@ -632,7 +658,7 @@ function AliasForm({ alias, preset, conns, aliases, onSaved }: { alias?: AliasVi
     setSaving(true);
     setErr('');
     try {
-      const body = { name, purpose, connectionId, model, maxClass, fallbackAliasId: fallback || null, isDefault };
+      const body = { name, purpose, connectionId, model, maxClass: shown, fallbackAliasId: fallback || null, isDefault };
       if (alias) await api(`models/aliases/${alias.id}`, { method: 'PATCH', body });
       else await api('models/aliases', { body });
       toast(t('Saved.', 'تم الحفظ.'), { tone: 'ok' });
@@ -682,8 +708,8 @@ function AliasForm({ alias, preset, conns, aliases, onSaved }: { alias?: AliasVi
       </div>
       <div className="field">
         <span className="label">{t('Most sensitive data it may receive', 'أعلى فئة بيانات يجوز أن يتلقاها')}</span>
-        <ClassPicker value={maxClass} onChange={setMaxClass} ceiling={conn?.maxClass || 'secret'} ceilingWhy={t('Above what this connection allows.', 'أعلى مما يسمح به هذا الاتصال.')} />
-        <span className="hint">{tx(CLASS_TEXT[maxClass].text)}</span>
+        <ClassPicker value={shown} onChange={setMaxClass} ceiling={top} ceilingWhy={aboveMine ? t('Above your own clearance.', 'أعلى من مستوى اطلاعكم.') : t('Above what this connection allows.', 'أعلى مما يسمح به هذا الاتصال.')} />
+        <span className="hint">{tx(CLASS_TEXT[shown].text)}</span>
       </div>
       <label className="field">
         <span className="label">{t('If this model is unavailable, use', 'إذا تعذّر هذا النموذج، استخدم')}</span>

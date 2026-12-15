@@ -60,6 +60,20 @@ function words(s: CallState, t: (en: string, ar: string) => string, lang: string
   return [t('Listening', 'يستمع'), s.heard ? tail(s.heard) : t('Just talk. Sullam answers out loud.', 'تحدّث فحسب، وسيجيبك سُلّم بصوت مسموع.')];
 }
 
+/** The call's state in a word or two, for the screen reader's live region (the bar, beside and full screen).
+ *  It speaks only when something changes that the person cannot hear for themselves: connecting, the microphone
+ *  to allow, paused, a decision or question waiting, muted. Speaking, thinking and listening come and go with
+ *  every exchange and Sullam's own voice already tells them; read out, they would talk over it, and the speakers
+ *  can carry the screen reader into the microphone. So all three are the same steady words, said once. The clock
+ *  and the words said and heard show outside the region. */
+export function callMoment(s: CallState, t: (en: string, ar: string) => string): string {
+  if (s.status === 'connecting') return s.asking ? t('Allow the microphone', 'اسمح بالميكروفون') : t('Connecting…', 'جارٍ الاتصال…');
+  if (s.paused) return t('Paused', 'متوقّف مؤقتًا');
+  if (s.waiting) return t('Needs you', 'بانتظارك');
+  if (s.muted) return t('Muted', 'مكتوم');
+  return t('In the call', 'في المكالمة');
+}
+
 export function CallBar({ floating }: { floating?: boolean }) {
   const s = useCall();
   const view = useCallView();
@@ -116,6 +130,14 @@ export function CallBar({ floating }: { floating?: boolean }) {
   const engine = s.engine === 'xai' ? 'Grok' : s.engine === 'gemini' ? 'Gemini' : s.engine === 'local' ? (onPhone() ? t("On your Mac", "على الماك") : t('On this computer', 'على هذا الحاسوب')) : '';
   // The server's reason when the realtime service turned the key down (server/voice/call.ts, liveToken).
   const keyRefused = !s.note && /refused the key/.test(s.fellBack);
+  // Why a better voice was passed over, in the words of the voice that took its place.
+  const passedOver = !s.fellBack
+    ? ''
+    : s.engine === 'gemini'
+      ? t('Grok Voice did not connect, so this call uses Gemini.', 'لم يتصل صوت Grok، لذا تستخدم هذه المكالمة Gemini.')
+      : keyRefused
+        ? t('The realtime voice key was refused, so this call uses the voice on this computer.', 'رُفض مفتاح الصوت الفوري، لذا تستخدم هذه المكالمة صوت هذا الحاسوب.')
+        : t('Realtime voice is not available right now, so this call uses the voice on this computer.', 'الصوت الفوري غير متاح الآن، لذا تستخدم هذه المكالمة صوت هذا الحاسوب.');
   return (
     <div className={cx('call-bar', s.status, s.waiting && 'waiting', floating && 'floating')} role="group" aria-label={t(`Call with ${s.name}`, `مكالمة مع ${s.name}`)}>
       {s.status === 'connecting' ? (
@@ -124,7 +146,10 @@ export function CallBar({ floating }: { floating?: boolean }) {
         // The presence at its smallest; a tap shows the call bigger.
         <Presence look="ladder" size={34} source="call" onTap={bringCallForward} label={t('Show the call bigger', 'عرض المكالمة أكبر')} />
       )}
-      <div className="call-text" role="status" aria-live="polite">
+      <div className="call-text">
+        <span className="sr-only" role="status">
+          {callMoment(s, t)}
+        </span>
         <span className="call-who">
           {who}
           {engine && <span className="call-engine"> · {engine}</span>}
@@ -136,10 +161,7 @@ export function CallBar({ floating }: { floating?: boolean }) {
         )}
         {(s.fellBack || s.note) && (
           <span className="call-note" dir="auto" title={s.fellBack || s.note}>
-            {s.note ||
-              (keyRefused
-                ? t('The realtime voice key was refused, so this call uses the voice on this computer.', 'رُفض مفتاح الصوت الفوري، لذا تستخدم هذه المكالمة صوت هذا الحاسوب.')
-                : t('Realtime voice is not available right now, so this call uses the voice on this computer.', 'الصوت الفوري غير متاح الآن، لذا تستخدم هذه المكالمة صوت هذا الحاسوب.'))}
+            {s.note || passedOver}
           </span>
         )}
       </div>

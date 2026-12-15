@@ -24,6 +24,7 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { FriendlyError, StoppedError } from './http.ts';
+import { wellFormedJson } from '../agent/text.ts';
 
 const SPARE_MS = Number(process.env.SULLAM_PLAN_SPARE_MS) || 90_000;
 const KEEP_MS = Number(process.env.SULLAM_PLAN_KEEP_MS) || 4 * 60_000;
@@ -78,7 +79,7 @@ export class PlanProc {
   /** One message; pictures go before its text as image blocks (Claude Code takes them this way, stage 7F). */
   send(text: string, pictures: { mime: string; data: string }[] = []) {
     if (this.dead) throw new FriendlyError('The model’s process had stopped.');
-    this.child.stdin!.write(`${JSON.stringify({ type: 'user', message: { role: 'user', content: [...pictureBlocks(pictures), { type: 'text', text }] } })}\n`);
+    this.child.stdin!.write(`${JSON.stringify({ type: 'user', message: { role: 'user', content: [...pictureBlocks(pictures), { type: 'text', text }] } }, wellFormedJson)}\n`);
   }
 
   /**

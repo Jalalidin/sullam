@@ -7,9 +7,15 @@ services:
     build: .
     image: sullam:0.1
     restart: unless-stopped
+    # A small init as the first process, so the programs Sullam starts (local agents, the speech helper) are reaped when they end.
+    init: true
     ports:
       - "4310:4310"
     environment:
+      # The address people type to open Sullam, e.g. SULLAM_PUBLIC_URL=http://sullam.example.lan:4310 in .env.
+      # Single sign-on, connector sign-in and links in messages use it. The default, localhost, works only on
+      # the computer running Docker, and the start-up log warns about it. Use https:// only behind a proxy
+      # that serves https: an https address makes the sign-in cookie Secure, which plain http pages drop.
       SULLAM_PUBLIC_URL: ${SULLAM_PUBLIC_URL:-http://localhost:4310}
       SULLAM_AUTH_MODE: ${SULLAM_AUTH_MODE:-auto}
       SULLAM_EGRESS: ${SULLAM_EGRESS:-open}
@@ -23,6 +29,11 @@ services:
       - sullam-data:/app/data
       - ./models:/app/models:ro
       # - ./packs/your-pack:/app/packs/your-pack:ro   # and set SULLAM_PACK_DIR=packs/your-pack
+      # Settings that only the file can set. Copy sullam.config.example.yaml to ./sullam.config.yaml first,
+      # then uncomment: if the file is missing, Docker makes a folder there and Sullam fails at start.
+      # The variables under environment: above and those the image sets (SULLAM_HOST, SULLAM_PORT,
+      # SULLAM_DATA_DIR, SULLAM_MODELS_DIR) win over the file: set the ones above in .env, e.g. SULLAM_EGRESS.
+      # - ./sullam.config.yaml:/app/sullam.config.yaml:ro
 
   ollama:
     image: ollama/ollama:latest

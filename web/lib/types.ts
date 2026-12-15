@@ -23,7 +23,7 @@ export interface Me {
   workspace?: { kind: 'personal' | 'team'; desks?: number; apps?: number };
   authMode: 'demo' | 'oidc' | 'both' | 'password';
   /** How people sign in here: pick a sample person (demo), email and password, single sign-on. */
-  signIn?: { personas: boolean; password: boolean };
+  signIn?: { personas: boolean; password: boolean; sso?: boolean };
   /** True only on a demonstration installation (sample people and data). Demo-only controls hide when false. */
   demo?: boolean;
   /** True until the first administrator has been created. */
@@ -31,6 +31,8 @@ export interface Me {
   /** First run on a server other computers can reach: the setup code from the server log is asked for. */
   setupCode?: boolean;
   hasPassword?: boolean;
+  /** This person's account is linked to a single sign-on account. */
+  ssoLinked?: boolean;
   /** Signed in with a temporary password an administrator set: a new one must be chosen first. */
   mustChangePassword?: boolean;
   desktop?: boolean;
@@ -44,6 +46,17 @@ export interface Me {
   roles: Record<string, { en: string; ar: string; can: string[] }>;
   rungs: Record<Rung, Bilingual>;
   sso: { enabled: boolean; label?: string; label_ar?: string } | null;
+  /** The organisation's AI-use notice, once an administrator has published one; shown until this person acknowledges it. */
+  aiNotice?: AiNotice | null;
+}
+
+export interface AiNotice {
+  version: number;
+  en: string;
+  ar: string;
+  publishedAt: string;
+  accepted: boolean;
+  acceptedAt: string | null;
 }
 
 export interface Citation {
@@ -83,13 +96,15 @@ export interface AttachmentBrief {
   local?: string | null;
   /** Sullam made it in the conversation (create_file). */
   made?: boolean;
+  /** The class a made file took from the work that made it, when above Internal: marking it lower asks why. */
+  inherited?: DataClass | null;
   /** Where it was saved in a shared folder ("Documents/Reports/plan.docx"), when it was. */
   saved?: string | null;
   classification: DataClass;
   libraryDoc: string | null;
   sent: boolean;
   threadId: string | null;
-  summary: { pages: number | null; slides: number | null; sheets: number | null; rows: number | null; passages: number | null; width: number | null; height: number | null; truncated: boolean };
+  summary: { pages: number | null; slides: number | null; sheets: number | null; rows: number | null; passages: number | null; width: number | null; height: number | null; truncated: boolean; rowsRead?: number | null; unread?: { notRead: number[]; failed: number[]; hard: number[]; off: boolean; picture: boolean } | null };
   previewUrl: string | null;
   href: string | null;
   createdAt?: string;

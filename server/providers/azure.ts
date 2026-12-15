@@ -42,6 +42,7 @@ export const azureAdapter: ProviderAdapter = {
       url: url(conn, api === 'chat' ? 'chat/completions' : 'responses', deployment),
       headers: headers(conn),
       label,
+      connId: conn.id,
       flavor: 'openai',
       model: deployment,
       streamUsage: conn.extra?.streamUsage !== false,

@@ -13,6 +13,7 @@ import { registerSearchProvider } from '../search.ts';
 import type { User } from '../policy.ts';
 import type { SkillBrief } from '../agent/api.ts';
 import { getTool, registerTool } from '../agent/tools.ts';
+import { cutText } from '../agent/text.ts';
 import { skillsRouter } from './routes.ts';
 import { registerProposeTool, startLearning } from './learn.ts';
 import { isTextPath, parseSkillMd, readSkillFolder, type ParsedSkill } from './package.ts';
@@ -175,7 +176,7 @@ const descOf = (s: Skill) => (s.description.en || s.description.ar || s.name.en)
 export function catalogue(u: User): string | null {
   const list = usableSkills(u);
   if (!list.length) return null;
-  const intro = '- Skills (ways of working set up here). When the request fits one, call load_skill with its name first and follow it within these rules; at most two:';
+  const intro = '- Skills (ways of working set up here): when the request fits one, call load_skill with its name first, then follow it within these rules (at most two):';
   const lines: string[] = [];
   let room = CATALOGUE_CHARS - intro.length - 1;
   let i = 0;
@@ -217,6 +218,7 @@ function registerSkillTools() {
     description: 'Load one of the skills listed in your instructions: its full instructions and the list of its files. Call it when the request matches the skill, before doing the work.',
     parameters: { type: 'object', properties: { name: { type: 'string', description: 'The skill\u2019s name from the list, e.g. one-page-brief.' } }, required: ['name'] },
     risk: 'read',
+    outside: false, // skills are installed or approved by a person
     source: 'core',
     usable: (u) => skillsFor(u).length > 0,
     promptNote: (u) => catalogue(u),
@@ -245,6 +247,7 @@ function registerSkillTools() {
     description: 'Read one file of a skill (from references/, assets/ or scripts/), when the skill\u2019s instructions point to it. Text files only.',
     parameters: { type: 'object', properties: { name: { type: 'string', description: 'The skill\u2019s name.' }, path: { type: 'string', description: 'The file\u2019s path inside the skill, e.g. references/forms.md.' } }, required: ['name', 'path'] },
     risk: 'read',
+    outside: false, // a file of a skill a person installed or approved
     source: 'core',
     usable: (u) => skillsFor(u).some((s) => listSkillFiles(s.id).length > 0),
     preview: (a) => `${String(a?.path || '').slice(0, 80)} from the ${String(a?.name || '').slice(0, 40)} skill`,
@@ -257,7 +260,7 @@ function registerSkillTools() {
       if (!isTextPath(f.path) || f.data.includes(0)) return { content: `${f.path} is not a text file (${Math.round(f.size / 1024)} KB), so it cannot be read here.`, summary: 'Not a text file', isError: true };
       const text = f.data.toString('utf8');
       const cut = text.length > 12000;
-      return { content: `<skill-file skill="${s.slug}" path="${f.path}">\n${text.slice(0, 12000)}\n</skill-file>${cut ? `\n(Only the first 12,000 of ${text.length.toLocaleString('en')} characters.)` : ''}`, summary: f.path, data: { skill: s.id, path: f.path } };
+      return { content: `<skill-file skill="${s.slug}" path="${f.path}">\n${cutText(text, 12000)}\n</skill-file>${cut ? `\n(Only the first 12,000 of ${text.length.toLocaleString('en')} characters.)` : ''}`, summary: f.path, data: { skill: s.id, path: f.path } };
     },
   });
 }

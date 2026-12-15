@@ -8,6 +8,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 import JSZip from 'jszip';
 import YAML from 'yaml';
+import { zip as measuredZip, ZipLimitError } from '../kb/formats.ts';
 import type { Bi, Skill } from './store.ts';
 
 /** The format's own rule for a name: lower-case letters, digits and single dashes, at most 64. */
@@ -152,9 +153,11 @@ export async function readPackage(data: Buffer, fileName = ''): Promise<ReadPack
   if (data.length > PACKAGE.bytes * 2) return { error: 'The zip is larger than 4 MB.' };
   let zip: JSZip;
   try {
-    zip = await JSZip.loadAsync(data);
-  } catch {
-    return { error: 'This is neither a zip nor a SKILL.md file.' };
+    // What it really unpacks to is measured first, stopping at the most its skills may hold together
+    // (kb/formats.ts), so no part is read into memory before the limits below can be checked.
+    zip = await measuredZip(data, { max: PACKAGE.bytes * PACKAGE.skills, xmlMax: PACKAGE.bytes * PACKAGE.skills, tooBig: `The zip unpacks to more than ${(PACKAGE.bytes * PACKAGE.skills) / 1024 / 1024} MB.` });
+  } catch (e) {
+    return { error: e instanceof ZipLimitError ? e.message : 'This is neither a zip nor a SKILL.md file.' };
   }
   const entries = Object.values(zip.files).filter((f) => !f.dir && !/(^|\/)(__MACOSX|\.DS_Store)(\/|$)/.test(f.name));
   if (entries.length > PACKAGE.files * PACKAGE.skills) return { error: 'The zip holds too many files.' };

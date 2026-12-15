@@ -1,8 +1,9 @@
 // Reads a web address a person pasted. Their links are untrusted input: the address must pass the
 // installation's outbound rule (integrations/egress.ts) and may not reach this machine or the
 // internal network (cloud metadata, admin consoles, databases) unless an administrator listed the
-// host in SULLAM_LINK_ALLOW. Every redirect is checked again, and the IP is checked when the
-// connection opens, so a name cannot resolve to a public address first and an internal one later.
+// host in SULLAM_LINK_ALLOW (linkAllow in the config file). Every redirect is checked again, and the
+// IP is checked when the connection opens, so a name cannot resolve to a public address first and an
+// internal one later.
 import http from 'node:http';
 import https from 'node:https';
 import dns from 'node:dns';
@@ -11,6 +12,8 @@ import path from 'node:path';
 import zlib from 'node:zlib';
 import type { Readable } from 'node:stream';
 import { egressCheck, isLocalHost } from '../integrations/egress.ts';
+import { ipKind } from '../integrations/ip.ts';
+import { config } from '../config.ts';
 
 export const LINK_MAX_BYTES = 15 * 1024 * 1024;
 const TIMEOUT_MS = 15_000;
@@ -35,24 +38,18 @@ export interface Fetched {
 }
 
 function allowList() {
-  return (process.env.SULLAM_LINK_ALLOW || '')
-    .split(',')
-    .map((s) => s.trim().toLowerCase())
-    .filter(Boolean);
+  return config.linkAllow.map((s) => s.toLowerCase());
 }
 export const allowedHost = (host: string) => allowList().some((a) => (a.startsWith('*.') ? host.endsWith(a.slice(1)) : host === a));
 
-/** Addresses a pasted link may never reach on its own: loopback, private, link-local, shared, unspecified, multicast. */
+/**
+ * Addresses a pasted link may never reach on its own: loopback, private, link-local, shared, unspecified,
+ * multicast, reserved, and any IPv6 address that carries one of those (or goes through a NAT64 gateway).
+ * The address is read into its bytes first (integrations/ip.ts), so every spelling of one is caught.
+ */
 export function blockedIp(ip: string) {
-  const v = net.isIP(ip);
-  if (!v) return false;
-  if (isLocalHost(ip)) return true;
-  if (v === 4) {
-    const [a] = ip.split('.').map(Number);
-    return a === 0 || a >= 224;
-  }
-  const s = ip.toLowerCase();
-  return s === '::' || s.startsWith('ff') || s.startsWith('::ffff:0.') || s.startsWith('64:ff9b:');
+  const kind = ipKind(ip);
+  return kind !== null && kind !== 'public';
 }
 
 /** Checks one address before any connection. Returns the parsed URL or throws LinkError. */
@@ -70,7 +67,7 @@ export function checkLink(raw: string): URL {
   if (!eg.ok) throw new LinkError(eg.reason, 403);
   if (allowedHost(host)) return u;
   if (net.isIP(host) ? blockedIp(host) : isLocalHost(host))
-    throw new LinkError(`${host} is inside this network. Sullam does not open internal addresses from pasted links unless an administrator allows the host (SULLAM_LINK_ALLOW).`, 403);
+    throw new LinkError(`${host} is inside this network. Sullam does not open internal addresses from pasted links unless an administrator allows the host (SULLAM_LINK_ALLOW, or linkAllow in the config file).`, 403);
   return u;
 }
 
@@ -141,7 +138,11 @@ async function readCapped(stream: Readable, encoding: string | undefined) {
   return Buffer.concat(parts);
 }
 
-export async function fetchLink(raw: string, outer?: AbortSignal): Promise<Fetched> {
+/**
+ * hop: asked before each redirect is followed, with where it leads and where it came from; it throws to
+ * refuse (read_page after outside text, server/web/tools.ts).
+ */
+export async function fetchLink(raw: string, outer?: AbortSignal, o: { hop?: (next: URL, from: URL) => void } = {}): Promise<Fetched> {
   let u = checkLink(raw);
   const ac = new AbortController();
   const timer = setTimeout(() => ac.abort(), TIMEOUT_MS);
@@ -162,7 +163,9 @@ export async function fetchLink(raw: string, outer?: AbortSignal): Promise<Fetch
       if (res.status >= 300 && res.status < 400 && res.headers.location) {
         res.body.resume();
         if (hop === MAX_REDIRECTS) throw new LinkError('The link redirects too many times.', 508);
-        u = checkLink(new URL(res.headers.location, u).href);
+        const next = checkLink(new URL(res.headers.location, u).href);
+        o.hop?.(next, u);
+        u = next;
         continue;
       }
       if (res.status === 401 || res.status === 403) {

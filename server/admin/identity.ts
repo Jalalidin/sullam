@@ -2,17 +2,21 @@
 // ID token checked against the issuer's published keys (jose). People are matched by
 // issuer+subject, then by verified email; otherwise created when the admin allows it.
 // Group-to-role rules give new SSO users their roles and clearance.
+import { clearGrants, narrowed } from '../agent/always.ts';
 import { plainError } from '../errors.ts';
 import crypto from 'node:crypto';
 import { Hono, type Context } from 'hono';
+import { getCookie, setCookie, deleteCookie } from 'hono/cookie';
 import { createRemoteJWKSet, customFetch, jwtVerify } from 'jose';
 import { config, DATA_CLASSES, classRank, type DataClass } from '../config.ts';
-import { all, get, run, now, J, P, setSetting } from '../db.ts';
-import { createSession, getUserById, requirePerm, upsertUser, type AppEnv } from '../auth.ts';
-import { ROLE_INFO } from '../policy.ts';
+import { all, get, run, now, J, P, getSetting, setSetting } from '../db.ts';
+import { actStatus, createSession, freshBody, getUserById, isActive, mayActOn, mustStillAct, otherActiveAdmins, requirePerm, upsertUser, type AppEnv } from '../auth.ts';
+import { notify } from '../notify.ts';
+import { ROLE_INFO, type User } from '../policy.ts';
+import { CLASS_INFO } from '../providers/catalog.ts';
 import { record } from '../ledger.ts';
 import { publish } from '../events.ts';
-import { assertEgress } from '../integrations/egress.ts';
+import { assertEgress, egressFetch as checkedFetch } from '../integrations/egress.ts';
 import { fetchJson, describeError, trimSlash } from '../providers/http.ts';
 import { getKv, setKv, getKvSecret, secretHint } from './store.ts';
 
@@ -50,6 +54,10 @@ export interface OidcConfig {
   autoCreate: boolean;
   syncRoles: boolean; // people created by SSO get their roles from groups at every sign-in
   domains: string; // comma-separated email domains allowed to sign in; blank allows any
+  // Use the email a sign-in says even when the provider does not say it checked it (some never send email_verified):
+  // to link it to an account already in Sullam, and for the allowed domains. Off: only an email the provider says it
+  // checked links or passes the domains.
+  trustEmail: boolean;
   discovery?: Discovery | null;
 }
 
@@ -71,6 +79,7 @@ export const DEFAULT_OIDC: OidcConfig = {
   autoCreate: true,
   syncRoles: true,
   domains: '',
+  trustEmail: false,
   discovery: null,
 };
 
@@ -96,7 +105,7 @@ export function clearIdentityCaches() {
 /** fetch for jose that honours the egress rule. */
 const egressFetch = (url: string, init: RequestInit) => {
   assertEgress(url);
-  return fetch(url, init);
+  return checkedFetch(url, init);
 };
 
 export async function discover(issuer: string, fresh = false): Promise<Discovery> {
@@ -150,6 +159,19 @@ export function groupsFrom(claims: any, path: string): string[] {
   return [];
 }
 
+/**
+ * Whether the token said which groups the person is in (#340). Microsoft Entra leaves the claim out for someone
+ * in more than 200 groups and marks the token instead (an "overage": _claim_names, hasgroups); a token without the
+ * claim at all says nothing either. "Not said" is not "in no group": nobody is lowered for it.
+ */
+export function groupsNotSaid(claims: any, path: string): false | 'overage' | 'missing' {
+  const v = claimPath(claims, path || 'groups');
+  if (v !== undefined && v !== null) return false;
+  const names = claims?._claim_names;
+  if ((names && typeof names === 'object' && (names.groups || names[path])) || claims?.hasgroups === true || claims?.hasgroups === 'true') return 'overage';
+  return 'missing';
+}
+
 const matches = (rule: string, group: string) => {
   const r = rule.trim().toLowerCase();
   const g = group.toLowerCase();
@@ -167,7 +189,20 @@ export function mapGroups(c: Pick<OidcConfig, 'rules' | 'defaultRoles' | 'defaul
 
 // ---- admin settings ---------------------------------------------------------
 
-class BadRequest extends Error {}
+class BadRequest extends Error {
+  constructor(
+    message: string,
+    public ar?: string,
+  ) {
+    super(message);
+  }
+}
+/** The settings changed while this save was being checked: answered 409, and nothing is saved. */
+class Changed extends BadRequest {
+  constructor() {
+    super('Someone changed the sign-in settings while this was being checked. Look at them again, then save.', 'غيّر أحدهم إعدادات الدخول أثناء التحقق من هذا الحفظ. راجعوها من جديد ثم احفظوا.');
+  }
+}
 const str = (v: any, max = 300) => (typeof v === 'string' ? v.trim().slice(0, max) : '');
 
 function readConfig(body: any, prev: OidcConfig): OidcConfig {
@@ -187,6 +222,7 @@ function readConfig(body: any, prev: OidcConfig): OidcConfig {
   if (!/\bopenid\b/.test(next.scopes)) next.scopes = `openid ${next.scopes}`.trim();
   if (body.autoCreate !== undefined) next.autoCreate = !!body.autoCreate;
   if (body.syncRoles !== undefined) next.syncRoles = !!body.syncRoles;
+  if (body.trustEmail !== undefined) next.trustEmail = !!body.trustEmail;
   if (body.defaultClearance !== undefined) {
     if (!DATA_CLASSES.includes(body.defaultClearance)) throw new BadRequest('Unknown clearance.');
     next.defaultClearance = body.defaultClearance;
@@ -205,6 +241,54 @@ function readConfig(body: any, prev: OidcConfig): OidcConfig {
   return next;
 }
 
+// What single sign-on gives a person who signs in is held to the same limits as giving it by hand in
+// Admin → People: no clearance above the editor's own, and the platform admin role only from a platform
+// admin. Settings saved earlier by someone with more rights stay as they are; only what changes is checked.
+// Pointing sign-in at another provider (issuer or client id) decides who can become anyone here, so only a
+// platform admin with the highest clearance does it, and the other administrators are told.
+
+const TOP = DATA_CLASSES[DATA_CLASSES.length - 1];
+const label = (c: DataClass | string) => CLASS_INFO[c as DataClass]?.label || { en: String(c), ar: String(c) };
+
+/** Throws when `next` gives more than `me` may give, in a part that changed from `prev`. */
+function withinEditorsRights(me: User, prev: OidcConfig, next: OidcConfig) {
+  const mine = label(me.clearance);
+  const tooHigh = (c: DataClass) =>
+    new BadRequest(
+      `Single sign-on can give clearance up to your own (${mine.en}), not ${label(c).en}. Ask an administrator cleared to ${label(c).en}.`,
+      `يمنح الدخول الموحّد تصريحًا حتى مستوى تصريحكم («${mine.ar}»)، لا «${label(c).ar}». اطلبوا ذلك من مسؤول يحمل تصريح «${label(c).ar}».`,
+    );
+  if (next.defaultClearance !== prev.defaultClearance && !mayActOn(me, next.defaultClearance)) throw tooHigh(next.defaultClearance);
+  const before = new Map(prev.rules.map((r) => [r.group, r]));
+  for (const r of next.rules) {
+    const was = before.get(r.group);
+    if (r.clearance && r.clearance !== was?.clearance && !mayActOn(me, r.clearance)) throw tooHigh(r.clearance);
+    if (r.roles.includes('admin') && !was?.roles.includes('admin') && !me.roles.includes('admin'))
+      throw new BadRequest('Only a platform admin can give the platform admin role, here as in Admin → People.', 'لا يمنح دور مسؤول المنصة إلا مسؤولُ منصة، هنا كما في صفحة الأشخاص.');
+  }
+  const moved = (next.issuer !== prev.issuer && !!prev.issuer) || (next.clientId !== prev.clientId && !!prev.clientId);
+  if (moved && !(me.roles.includes('admin') && me.clearance === TOP))
+    throw new BadRequest(
+      `Only a platform admin cleared to ${label(TOP).en} can point single sign-on at another provider or client.`,
+      `لا يوجّه الدخول الموحّد إلى مزوّد أو عميل آخر إلا مسؤولُ منصة يحمل تصريح «${label(TOP).ar}».`,
+    );
+}
+
+/** Rules that now give more than before: a new admin role, or a higher clearance, for a group or by default. */
+function raised(prev: OidcConfig, next: OidcConfig) {
+  const before = new Map(prev.rules.map((r) => [r.group, r]));
+  const out: string[] = [];
+  if (classRank(next.defaultClearance) > classRank(prev.defaultClearance)) out.push(`default clearance ${prev.defaultClearance} → ${next.defaultClearance}`);
+  if (next.trustEmail && !prev.trustEmail) out.push('an email the provider did not say it checked now links to the account with that email');
+  for (const r of next.rules) {
+    const was = before.get(r.group);
+    const more = r.roles.filter((x) => !was?.roles.includes(x));
+    if (more.length) out.push(`group "${r.group}" gives ${more.join(', ')}`);
+    if (r.clearance && classRank(r.clearance) > classRank(was?.clearance || DATA_CLASSES[0])) out.push(`group "${r.group}" gives clearance ${r.clearance}`);
+  }
+  return out;
+}
+
 function adminView() {
   const c = getOidc();
   return {
@@ -220,6 +304,12 @@ function adminView() {
   };
 }
 
+/** Said when single sign-on closes password sign-in: the way back in when the provider stops answering. */
+const RECOVERY = {
+  en: 'Password sign-in is now closed. If the identity provider stops answering, run "npm run admin -- disable-sso" on the server to open it again.',
+  ar: 'أُغلق الدخول بكلمة المرور. إن توقّف مزوّد الهوية عن الاستجابة، شغّلوا الأمر "npm run admin -- disable-sso" على الخادم لفتحه من جديد.',
+};
+
 export function identityAdminRoutes() {
   const r = new Hono<AppEnv>();
   r.use('*', requirePerm('identity'));
@@ -227,15 +317,27 @@ export function identityAdminRoutes() {
   r.get('/', (c) => c.json(adminView()));
 
   r.put('/', async (c) => {
-    const body = await c.req.json().catch(() => ({}));
-    const prev = getOidc();
     try {
+      const body = await freshBody(c);
+      const prev = getOidc();
       const next = readConfig(body, prev);
+      const u = c.get('user');
+      withinEditorsRights(u, prev, next);
       const secret = body.clearSecret ? null : str(body.clientSecret, 4000) || undefined;
       if (next.enabled && next.authMethod !== 'none' && !secret && (secret === null || !getKvSecret(KEY))) throw new BadRequest('Add the client secret, or choose "Public client (PKCE only)".');
+      // Turning single sign-on on, or pointing it at another provider, first reads that provider (#415): a
+      // mistyped or unreachable issuer would otherwise be saved and, with SULLAM_AUTH_MODE=oidc, lock everyone out.
+      if (next.enabled && (!prev.enabled || next.issuer !== prev.issuer)) {
+        const d = await discover(next.issuer, true);
+        if (!d.ok) throw new BadRequest(`Single sign-on stays off: Sullam could not read the identity provider at ${next.issuer}. ${d.error || ''}`.trim());
+        next.discovery = d;
+        // Reading the provider took a moment: the editor, and the settings this change was made against, must
+        // still be as they were, or nothing is saved.
+        mustStillAct(c);
+        if (JSON.stringify(getOidc()) !== JSON.stringify(prev)) throw new Changed();
+      }
       setKv(KEY, next, secret);
       publishSsoPublic(next);
-      const u = c.get('user');
       const what = prev.enabled !== next.enabled ? (next.enabled ? 'Turned on' : 'Turned off') : 'Updated';
       record({
         actor: u.id,
@@ -245,27 +347,57 @@ export function identityAdminRoutes() {
         summary: `${what} single sign-on${next.issuer ? ` (${new URL(next.issuer).host})` : ''}${secret ? ', new client secret' : ''}; ${next.rules.length} group rules.`,
         data: { enabled: next.enabled, issuer: next.issuer, clientId: next.clientId, rules: next.rules.length, autoCreate: next.autoCreate },
       });
+      // Who can become whom: another provider, or rules that give more, is written down before and after, and
+      // every other administrator is told.
+      const moved = next.issuer !== prev.issuer || next.clientId !== prev.clientId;
+      const more = raised(prev, next);
+      if ((moved && (prev.issuer || prev.clientId)) || more.length) {
+        const changes = [...(next.issuer !== prev.issuer ? [`issuer ${prev.issuer || '(none)'} → ${next.issuer || '(none)'}`] : []), ...(next.clientId !== prev.clientId ? [`client id ${prev.clientId || '(none)'} → ${next.clientId || '(none)'}`] : []), ...more];
+        record({
+          actor: u.id,
+          actorType: 'user',
+          action: 'identity.sso.widened',
+          subject: 'oidc',
+          summary: `${u.name} changed who single sign-on lets in, and as what: ${changes.join('; ')}.`,
+          data: { before: { issuer: prev.issuer, clientId: prev.clientId, defaultClearance: prev.defaultClearance, rules: prev.rules }, after: { issuer: next.issuer, clientId: next.clientId, defaultClearance: next.defaultClearance, rules: next.rules } },
+        });
+        for (const a of all<any>("SELECT id, locale FROM users WHERE id != ? AND roles_json LIKE '%\"admin\"%' AND source != 'removed' AND disabled_at IS NULL", u.id)) {
+          const ar = a.locale === 'ar';
+          notify(a.id, {
+            kind: 'info',
+            title: ar ? `غيّر ${u.name_ar || u.name} إعدادات الدخول الموحّد` : `${u.name} changed single sign-on`,
+            body: changes.join('; '),
+            href: '#/settings/identity',
+            attention: true,
+          });
+        }
+      }
       publish('global', 'sso.changed', { enabled: ssoReady(next) });
-      return c.json(adminView());
+      // With password sign-in closed while single sign-on is on, say how to get back in if the provider fails.
+      const closesPasswords = ssoReady(next) && !prev.enabled && config.auth.mode === 'oidc';
+      return c.json({ ...adminView(), ...(closesPasswords ? { recovery: RECOVERY } : {}) });
     } catch (e) {
-      return c.json({ error: plainError(e, undefined, 'sign-in settings') }, e instanceof BadRequest ? 400 : 500);
+      const ar = (e as { ar?: string } | null)?.ar;
+      return c.json({ error: plainError(e, undefined, 'sign-in settings'), ...(ar ? { error_ar: ar } : {}) }, actStatus(e) ?? (e instanceof Changed ? 409 : e instanceof BadRequest ? 400 : 500));
     }
   });
 
   /** Reads the provider's discovery document. Saves the result when it is the saved issuer. */
   r.post('/check', async (c) => {
-    const body = await c.req.json().catch(() => ({}));
-    const saved = getOidc();
-    const issuer = trimSlash(str(body.issuer, 400) || saved.issuer);
+    const body = await freshBody(c);
+    const issuer = trimSlash(str(body.issuer, 400) || getOidc().issuer);
     if (!issuer) return c.json({ ok: false, at: now(), error: 'Type the issuer address first.' });
     const d = await discover(issuer, true);
+    mustStillAct(c); // reading the provider waits too
+    // The settings as they are once the provider has answered: a save made meanwhile is kept, not overwritten.
+    const saved = getOidc();
     if (issuer === saved.issuer) setKv(KEY, { ...saved, discovery: d });
     return c.json(d);
   });
 
   /** "Try it": which roles and clearance a list of groups would get. */
   r.post('/map', async (c) => {
-    const body = await c.req.json().catch(() => ({}));
+    const body = await freshBody(c);
     const saved = getOidc();
     const groups = Array.isArray(body.groups) ? body.groups.map(String) : String(body.groups || '').split(/[\s,]+/).filter(Boolean);
     const cfg = body.rules ? readConfig({ rules: body.rules, defaultRoles: body.defaultRoles, defaultClearance: body.defaultClearance, enabled: false }, saved) : saved;
@@ -287,23 +419,36 @@ function failPage(c: Context, en: string, ar: string, status: 400 | 403 | 502 = 
   return c.html(html, status);
 }
 
+// The browser that starts a sign-in keeps a mark of its state in a short-lived cookie, and the return
+// is accepted only in that browser. Without it, someone could start a sign-in, sign in as themselves
+// and send the return address to someone else, whose browser would then be signed in to their account.
+// Lax, because the return is a top-level visit from the identity provider. __Host- on https, as the
+// session cookie (server/auth.ts).
+const SIGNIN_HTTPS = () => config.server.publicUrl.startsWith('https:');
+const signinCookie = () => (SIGNIN_HTTPS() ? '__Host-sullam_oidc' : 'sullam_oidc');
+const stateMark = (state: string) => crypto.createHash('sha256').update(state).digest('base64url');
+const sameMark = (a: string, b: string) => {
+  const x = Buffer.from(a);
+  const y = Buffer.from(b);
+  return x.length === y.length && crypto.timingSafeEqual(x, y);
+};
+
 const safeReturn = (v: string | undefined) => (v && /^\/(?!\/)[\w\-./?=&%#]*$/.test(v) ? v : '/');
 
 export function oidcAuthRoutes() {
   const r = new Hono<AppEnv>();
 
-  r.get('/start', async (c) => {
+  /** A sign-in at the provider, tied to this browser; `link` when someone signed in is linking their account. */
+  const begin = (c: Context<AppEnv>, authorize: string, returnTo: string, link?: { user: string; session: string }) => {
     const cfg = getOidc();
-    if (!ssoReady(cfg)) return failPage(c, 'Single sign-on is not turned on for this installation.', 'تسجيل الدخول الموحّد غير مفعّل في هذا التثبيت.', 403);
-    const d = await discover(cfg.issuer);
-    if (!d.ok || !d.authorization_endpoint) return failPage(c, d.error || 'The identity provider could not be reached.', 'تعذّر الوصول إلى مزوّد الهوية. يرجى المحاولة لاحقًا أو التواصل مع مسؤول المنصة.', 502);
     run('DELETE FROM oidc_states WHERE created_at < ?', new Date(Date.now() - STATE_TTL_MS).toISOString());
     const state = b64url(crypto.randomBytes(24));
     const nonce = b64url(crypto.randomBytes(24));
     const verifier = b64url(crypto.randomBytes(48));
     const challenge = b64url(crypto.createHash('sha256').update(verifier).digest());
-    run('INSERT INTO oidc_states (state, verifier, nonce, return_to, created_at) VALUES (?,?,?,?,?)', state, verifier, nonce, safeReturn(c.req.query('return')), now());
-    const url = new URL(d.authorization_endpoint);
+    run('INSERT INTO oidc_states (state, verifier, nonce, return_to, created_at, link_user, link_session) VALUES (?,?,?,?,?,?,?)', state, verifier, nonce, returnTo, now(), link?.user ?? null, link?.session ?? null);
+    setCookie(c, signinCookie(), stateMark(state), { httpOnly: true, secure: SIGNIN_HTTPS(), sameSite: 'Lax', path: '/', maxAge: STATE_TTL_MS / 1000 });
+    const url = new URL(authorize);
     url.searchParams.set('response_type', 'code');
     url.searchParams.set('client_id', cfg.clientId);
     url.searchParams.set('redirect_uri', redirectUri());
@@ -313,16 +458,50 @@ export function oidcAuthRoutes() {
     url.searchParams.set('code_challenge', challenge);
     url.searchParams.set('code_challenge_method', 'S256');
     if (c.req.query('lang') === 'ar') url.searchParams.set('ui_locales', 'ar en');
-    return c.redirect(url.toString(), 302);
+    return url.toString();
+  };
+
+  r.get('/start', async (c) => {
+    const cfg = getOidc();
+    if (!ssoReady(cfg)) return failPage(c, 'Single sign-on is not turned on for this installation.', 'تسجيل الدخول الموحّد غير مفعّل في هذا التثبيت.', 403);
+    const d = await discover(cfg.issuer);
+    if (!d.ok || !d.authorization_endpoint) return failPage(c, d.error || 'The identity provider could not be reached.', 'تعذّر الوصول إلى مزوّد الهوية. يرجى المحاولة لاحقًا أو التواصل مع مسؤول المنصة.', 502);
+    return c.redirect(begin(c, d.authorization_endpoint, safeReturn(c.req.query('return'))), 302);
+  });
+
+  // Someone signed in with their password links their single sign-on account to the account they are in: the
+  // way in for an account a sign-in never becomes by email alone (one with a password or administrator rights).
+  // A write from Sullam's own page (the origin rule), so no other site can start it for them.
+  r.post('/link', async (c) => {
+    const u = c.get('user');
+    const sid = c.get('session');
+    const cfg = getOidc();
+    const no = (en: string, ar: string, status: 400 | 401 | 403 | 502 = 400) => c.json({ error: en, error_ar: ar }, status);
+    if (!u || !sid) return no('Sign in first.', 'سجّلوا الدخول أولًا.', 401);
+    if (!ssoReady(cfg)) return no('Single sign-on is not turned on for this installation.', 'تسجيل الدخول الموحّد غير مفعّل في هذا التثبيت.', 403);
+    if (get<any>('SELECT via FROM sessions WHERE id = ?', sid)?.via !== 'password')
+      return no('Sign out, sign in again with your password, then link single sign-on.', 'سجّلوا الخروج ثم ادخلوا بكلمة المرور من جديد، ثم اربطوا الدخول الموحّد.', 403);
+    if (get<any>('SELECT external_id FROM users WHERE id = ?', u.id)?.external_id)
+      return no('Your account is already linked to a single sign-on account. Ask the platform admin to change it.', 'حسابكم مرتبط بحساب دخول موحّد. اطلبوا من مسؤول المنصة تغييره.');
+    const d = await discover(cfg.issuer);
+    if (!d.ok || !d.authorization_endpoint) return no(d.error || 'The identity provider could not be reached.', 'تعذّر الوصول إلى مزوّد الهوية. يرجى المحاولة لاحقًا أو التواصل مع مسؤول المنصة.', 502);
+    return c.json({ url: begin(c, d.authorization_endpoint, '/settings/general', { user: u.id, session: sid }) });
   });
 
   r.get('/callback', async (c) => {
     const q = c.req.query();
     const st = q.state ? get<any>('SELECT * FROM oidc_states WHERE state = ?', q.state) : undefined;
     if (st) run('DELETE FROM oidc_states WHERE state = ?', q.state); // single use
+    const mark = getCookie(c, signinCookie()) || '';
+    deleteCookie(c, signinCookie(), { path: '/', secure: SIGNIN_HTTPS() });
     if (q.error) return failPage(c, `The identity provider said: ${q.error_description || q.error}.`, 'رفض مزوّد الهوية الطلب. حاولوا مرة أخرى أو تواصلوا مع مسؤول المنصة.', 403);
     if (!st || Date.now() - Date.parse(st.created_at) > STATE_TTL_MS) return failPage(c, 'This sign-in link has expired or was already used. Start again.', 'انتهت صلاحية رابط تسجيل الدخول أو استُخدم من قبل. ابدؤوا من جديد.');
+    if (!sameMark(mark, stateMark(st.state)))
+      return failPage(c, 'This sign-in was started in another browser or tab. Start again here.', 'بدأ تسجيل الدخول هذا في متصفح أو علامة تبويب أخرى. ابدؤوا من جديد هنا.', 403);
     if (!q.code) return failPage(c, 'The identity provider did not return a code.', 'لم يُرجع مزوّد الهوية رمز التفويض.');
+    // A link returns to the browser session that started it, still signed in as the same person.
+    if (st.link_user && (c.get('session') !== st.link_session || c.get('user')?.id !== st.link_user))
+      return failPage(c, 'You are no longer signed in as the person who started linking. Sign in with your password and start again.', 'لم تعودوا مسجّلين بحساب الشخص الذي بدأ الربط. سجّلوا الدخول بكلمة المرور وابدؤوا من جديد.', 403);
     const cfg = getOidc();
     if (!ssoReady(cfg)) return failPage(c, 'Single sign-on was turned off.', 'تم إيقاف تسجيل الدخول الموحّد.', 403);
     try {
@@ -356,6 +535,10 @@ export function oidcAuthRoutes() {
         }
       }
 
+      if (st.link_user) {
+        linkAccount(cfg, c.get('user')!, String(payload.iss), String(payload.sub), claims);
+        return c.redirect(`/#${st.return_to || '/'}`, 302);
+      }
       const user = matchUser(cfg, String(payload.iss), String(payload.sub), claims);
       createSession(c, user.id, 'oidc');
       record({ actor: user.id, actorType: 'user', action: 'session.started', subject: user.id, summary: `${user.name} signed in with single sign-on.`, data: { via: 'oidc', issuer: payload.iss } });
@@ -387,29 +570,81 @@ function displayName(claims: any) {
 }
 
 /** Finds or creates the person behind a verified ID token. */
-export function matchUser(cfg: OidcConfig, iss: string, sub: string, claims: any) {
-  const ext = `${iss}|${sub}`;
+/** The email a sign-in says, lower-cased, and whether it may link to an account already in Sullam. */
+function emailOf(cfg: OidcConfig, claims: any) {
   const email = typeof claims.email === 'string' ? claims.email.trim().toLowerCase() : '';
-  const emailOk = !!email && claims.email_verified !== false;
+  // The provider says it checked the address (some send it as text), or the administrator chose to trust what it sends.
+  const checked = !!email && (claims.email_verified === true || claims.email_verified === 'true' || (cfg.trustEmail && claims.email_verified !== false && claims.email_verified !== 'false'));
+  return { email, checked };
+}
+
+/**
+ * Only the allowed email domains sign in, when some are set, and only on an email the provider says it checked (or,
+ * when the administrator chose to trust what it sends, one it does not say it left unchecked): the rule for linking.
+ */
+function withinDomains(cfg: OidcConfig, claims: any) {
+  const { email, checked } = emailOf(cfg, claims);
   const domains = cfg.domains
     .split(',')
     .map((s) => s.trim().toLowerCase().replace(/^@/, ''))
     .filter(Boolean);
-  if (domains.length && !(emailOk && domains.some((d) => email.endsWith(`@${d}`))))
-    throw new SignInRefused(`Only ${domains.map((d) => '@' + d).join(', ')} accounts may sign in here.`, `يُسمح بتسجيل الدخول لحسابات ${domains.map((d) => '@' + d).join('، ')} فقط.`);
+  if (!domains.length) return;
+  const en = domains.map((d) => '@' + d).join(', ');
+  const ar = domains.map((d) => '@' + d).join('، ');
+  if (!domains.some((d) => email.endsWith(`@${d}`))) throw new SignInRefused(`Only ${en} accounts may sign in here.`, `يُسمح بتسجيل الدخول لحسابات ${ar} فقط.`);
+  if (!checked)
+    throw new SignInRefused(
+      `Only ${en} accounts may sign in here, and your sign-in service did not say it checked your email. Ask the platform admin.`,
+      `يُسمح بتسجيل الدخول لحسابات ${ar} فقط، ولم تذكر خدمة الدخول أنها تحقّقت من بريدكم. تواصلوا مع مسؤول المنصة.`,
+    );
+}
+
+/** An account a sign-in may become only when its owner links it, signed in with their password (see /link). */
+const ownerLinksOnly = (row: any) => P<string[]>(row.roles_json, []).some((r) => r === 'admin' || r === 'security_admin') || !!get('SELECT 1 FROM user_secrets WHERE user_id = ?', row.id);
+
+export function matchUser(cfg: OidcConfig, iss: string, sub: string, claims: any) {
+  const ext = `${iss}|${sub}`;
+  withinDomains(cfg, claims);
+  const { email, checked } = emailOf(cfg, claims);
 
   const groups = groupsFrom(claims, cfg.groupsClaim);
   const mapped = mapGroups(cfg, groups);
   const locale = typeof claims.locale === 'string' && claims.locale.toLowerCase().startsWith('ar') ? 'ar' : undefined;
+  // Groups matter only when rules map them; then a token that does not say them changes nobody's access (#340).
+  const notSaid = cfg.rules.length ? groupsNotSaid(claims, cfg.groupsClaim) : false;
 
   let row = get<any>('SELECT * FROM users WHERE external_id = ?', ext);
-  if (!row && emailOk) {
-    row = get<any>('SELECT * FROM users WHERE lower(email) = ?', email);
-    if (row?.external_id && row.external_id !== ext)
+  refuseInactive(row);
+  // A sign-in Sullam has not seen whose email is already an account's: it becomes that account only when the
+  // provider says it checked the email, and never when the account has a password or administrator rights. It
+  // never becomes a new account under the same email either (that would take the existing one over).
+  if (!row && email) {
+    const same = get<any>('SELECT * FROM users WHERE lower(email) = ?', email);
+    refuseInactive(same);
+    if (same?.external_id && same.external_id !== ext)
       throw new SignInRefused('This email is already linked to a different sign-in account. Ask the platform admin.', 'هذا البريد مرتبط بحساب دخول آخر. تواصلوا مع مسؤول المنصة.');
-    if (row) {
-      run('UPDATE users SET external_id = ? WHERE id = ?', ext, row.id);
-      record({ actor: 'system', actorType: 'system', action: 'identity.user.linked', subject: row.id, summary: `${row.name} was linked to their single sign-on account by verified email.` });
+    if (same) {
+      const why = !checked ? 'unchecked' : ownerLinksOnly(same) ? 'owner' : '';
+      if (why) {
+        record({
+          actor: 'system',
+          actorType: 'system',
+          action: 'identity.link.refused',
+          subject: same.id,
+          summary:
+            why === 'unchecked'
+              ? `A single sign-on account with ${same.name}'s email was not linked to them: the identity provider did not say it checked the email.`
+              : `A single sign-on account with ${same.name}'s email was not linked to them: an account with a password or administrator rights is linked only by its owner, signed in with their password.`,
+          data: { via: 'oidc', issuer: iss, reason: why, emailVerified: claims.email_verified ?? null },
+        });
+        throw new SignInRefused(
+          'Sullam already has an account with this email. To use single sign-on for it, sign in with your password, then choose “Link single sign-on” in Settings → General. Or ask the platform admin.',
+          'لدى سُلّم حساب بهذا البريد. لاستخدام الدخول الموحّد معه، سجّلوا الدخول بكلمة المرور ثم اختاروا «ربط الدخول الموحّد» في الإعدادات ← عام، أو تواصلوا مع مسؤول المنصة.',
+        );
+      }
+      run('UPDATE users SET external_id = ? WHERE id = ?', ext, same.id);
+      record({ actor: 'system', actorType: 'system', action: 'identity.user.linked', subject: same.id, summary: `${same.name} was linked to their single sign-on account by ${claims.email_verified === true || claims.email_verified === 'true' ? 'verified' : 'trusted'} email.`, data: { issuer: iss, emailVerified: claims.email_verified ?? null } });
+      row = get<any>('SELECT * FROM users WHERE id = ?', same.id);
     }
   }
 
@@ -419,12 +654,19 @@ export function matchUser(cfg: OidcConfig, iss: string, sub: string, claims: any
       const sets = ['name = ?', 'last_seen = ?'];
       const args: any[] = [displayName(claims), now()];
       if (email) sets.push('email = ?'), args.push(email);
-      if (cfg.syncRoles) {
+      let lessAccess = false;
+      if (notSaid && cfg.syncRoles) groupsNotRead(row, notSaid, cfg, 'kept');
+      else if (cfg.syncRoles) {
         sets.push('roles_json = ?', 'groups_json = ?', 'clearance = ?');
-        const keepAdmin = P<string[]>(row.roles_json, []).includes('admin') && !mapped.roles.includes('admin') && lastAdmin(row.id);
-        args.push(J(keepAdmin ? [...mapped.roles, 'admin'] : mapped.roles), J(groups), mapped.clearance);
+        const keepAdmin = P<string[]>(row.roles_json, []).includes('admin') && !mapped.roles.includes('admin') && !otherActiveAdmins(row.id);
+        const roles = keepAdmin ? [...mapped.roles, 'admin'] : mapped.roles;
+        args.push(J(roles), J(groups), mapped.clearance);
+        lessAccess = narrowed({ roles: P<string[]>(row.roles_json, []), clearance: row.clearance }, { roles, clearance: mapped.clearance });
       }
       run(`UPDATE users SET ${sets.join(', ')} WHERE id = ?`, ...args, row.id);
+      // The identity provider gave less access than before: the "Always allow" choices given with more go (#434).
+      const grants = lessAccess ? clearGrants(row.id) : 0;
+      if (grants) record({ actor: 'system', actorType: 'system', action: 'tools.always.cleared', subject: row.id, summary: `${row.name} signed in with less access from single sign-on, so their ${grants} "Always allow" ${grants === 1 ? 'choice was' : 'choices were'} taken back.`, data: { grants } });
     }
     return getUserById(row.id)!;
   }
@@ -432,11 +674,53 @@ export function matchUser(cfg: OidcConfig, iss: string, sub: string, claims: any
   if (!cfg.autoCreate) throw new SignInRefused(`There is no Sullam account for ${email || 'this person'} yet. Ask the platform admin to add you.`, 'لا يوجد حساب في سُلّم لهذا المستخدم بعد. اطلبوا من مسؤول المنصة إضافتكم.');
   const u = upsertUser({ name: displayName(claims), email: email || undefined, roles: mapped.roles, groups, clearance: mapped.clearance, locale, source: 'oidc', external_id: ext });
   record({ actor: 'system', actorType: 'system', action: 'identity.user.created', subject: u.id, summary: `${u.name} joined through single sign-on as ${mapped.roles.join(', ')} (clearance ${mapped.clearance}).`, data: { groups: groups.slice(0, 50), matched: mapped.matched } });
+  if (notSaid) groupsNotRead(u, notSaid, cfg, 'defaults');
   return u;
 }
 
-function lastAdmin(userId: string) {
-  return !all<any>("SELECT id FROM users WHERE id != ? AND roles_json LIKE '%\"admin\"%'", userId).length;
+/** Links a single sign-on account to the account of the person signed in with their password, who started it. */
+export function linkAccount(cfg: OidcConfig, me: User, iss: string, sub: string, claims: any) {
+  const ext = `${iss}|${sub}`;
+  withinDomains(cfg, claims);
+  const other = get<any>('SELECT id FROM users WHERE external_id = ? AND id != ?', ext, me.id);
+  if (other) throw new SignInRefused('That single sign-on account already belongs to someone else in Sullam. Ask the platform admin.', 'حساب الدخول الموحّد هذا مرتبط بشخص آخر في سُلّم. تواصلوا مع مسؤول المنصة.');
+  const had = get<any>('SELECT external_id FROM users WHERE id = ?', me.id)?.external_id;
+  if (had && had !== ext) throw new SignInRefused('Your account is already linked to a single sign-on account. Ask the platform admin to change it.', 'حسابكم مرتبط بحساب دخول موحّد. اطلبوا من مسؤول المنصة تغييره.');
+  run('UPDATE users SET external_id = ? WHERE id = ?', ext, me.id);
+  const { email } = emailOf(cfg, claims);
+  record({ actor: me.id, actorType: 'user', action: 'identity.user.linked', subject: me.id, summary: `${me.name} linked their account to single sign-on${email ? ` (${email})` : ''}, signed in with their password.`, data: { via: 'password', issuer: iss, email: email || null } });
+}
+
+/** A removed or switched-off person is refused, and the try is written down (#414). */
+function refuseInactive(row: any) {
+  if (!row || isActive(row)) return;
+  const removed = row.source === 'removed';
+  record({ actor: 'system', actorType: 'system', action: 'session.refused', subject: row.id, summary: `${row.name} tried to sign in with single sign-on, but ${removed ? 'was removed from Sullam' : 'is switched off'}.`, data: { via: 'oidc', removed } });
+  throw removed
+    ? new SignInRefused('This account was removed from Sullam. Ask the platform admin if that is a mistake.', 'أُزيل هذا الحساب من سُلّم. تواصلوا مع مسؤول المنصة إن كان ذلك خطأ.')
+    : new SignInRefused('This account is switched off in Sullam. Ask the platform admin.', 'هذا الحساب موقوف في سُلّم. تواصلوا مع مسؤول المنصة.');
+}
+
+/**
+ * The sign-in did not say which groups the person is in (#340). Nobody is lowered for it: a person Sullam knows
+ * keeps what they had, a new one gets the defaults. It is written down each time, and administrators hear of it
+ * once a day per person, with what to change at the provider.
+ */
+function groupsNotRead(person: { id: string; name: string }, why: 'overage' | 'missing', cfg: OidcConfig, outcome: 'kept' | 'defaults') {
+  const claim = cfg.groupsClaim || 'groups';
+  const cause = why === 'overage' ? 'the provider left them out because the person is in too many groups (Microsoft Entra does this above 200)' : `the sign-in carried no "${claim}" claim`;
+  const result = outcome === 'kept' ? 'Their roles and clearance were kept as they were.' : `They were given the default roles (${cfg.defaultRoles.join(', ') || 'staff'}) and clearance (${cfg.defaultClearance}).`;
+  record({ actor: 'system', actorType: 'system', action: 'identity.sso.groups_unread', subject: person.id, summary: `${person.name} signed in with single sign-on, but their groups could not be read: ${cause}. ${result}`, data: { why, claim, outcome } });
+  const key = `sso.groups_unread.${person.id}`;
+  const day = now().slice(0, 10);
+  if (getSetting(key, '') === day) return;
+  setSetting(key, day);
+  notify('role:admin', {
+    kind: 'info',
+    title: `${person.name}'s groups could not be read at sign-in`,
+    body: `${result} ${why === 'overage' ? 'For people in many groups, have the provider send app roles, or only the groups assigned to Sullam, and set the groups claim to match.' : `Check that the provider sends "${claim}" in the ID token or from userinfo.`}`,
+    href: '#/settings/identity',
+  });
 }
 
 /** Called by the admin feature on seed/reset so sso_public matches the stored config. */

@@ -6,6 +6,8 @@
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
+import v8 from 'node:v8';
+import vm from 'node:vm';
 
 process.env.SULLAM_DATA_DIR = fs.mkdtempSync(path.join(os.tmpdir(), 'sullam-soak-data-'));
 process.env.SULLAM_PACK_DIR ??= 'packs/demo-municipal';
@@ -25,6 +27,20 @@ globalThis.Date = new Proxy(RealDate, {
   },
 }) as DateConstructor;
 const setNow = (ms: number) => void (offset = ms - realNow());
+
+// Memory: what the server keeps in JavaScript (its heap and the buffers it holds), read after a full
+// collection, so garbage not yet collected is not counted; and the process's highest point over the week.
+// The process total alone at two moments was no measure: in every run it rose to 650 to 730 MB at some point
+// of the week while the heap stayed level, and whether that space was handed back by the last day changed from
+// run to run, so the check failed about one run in three on a Mac with nothing else running (#984).
+v8.setFlagsFromString('--expose-gc');
+const collect = vm.runInNewContext('gc') as () => void;
+const kept = () => {
+  collect();
+  const m = process.memoryUsage();
+  return m.heapUsed + m.external;
+};
+let rssPeak = 0;
 
 const { boot } = await import('../server/boot.ts');
 const app = await boot({ quiet: true });
@@ -114,7 +130,9 @@ const dateOf = (d: number) => localOf(new RealDate(START + d * DAY + 12 * 3_600_
 const at = (d: number, hhmm: string) => localToDate(`${dateOf(d)}T${hhmm}`)!.getTime();
 
 const pr = await api('PATCH', '/api/resident/prefs', { quiet: { on: true, from: '22:00', to: '07:00' }, dailyCap: 4, brief: { on: true, at: '07:00' }, noticing: false });
-check('prefs: quiet 22:00 to 07:00, four pushes a day, a brief at 07:00', pr.status === 200, pr.body);
+// Read back, each value as set (#145): a saved answer alone would pass with nothing kept.
+const back = (await api('GET', '/api/resident/prefs')).body?.prefs;
+check('prefs: quiet 22:00 to 07:00, four pushes a day, a brief at 07:00', pr.status === 200 && back?.quiet?.on === true && back.quiet.from === '22:00' && back.quiet.to === '07:00' && back.dailyCap === 4 && back.brief?.on === true && back.brief.at === '07:00' && back.noticing === false, { status: pr.status, back });
 
 const goals = {
   morning: R.insertGoal({ userId: ME, title: 'Morning news', brief: 'Tell me what is new on permits [R:report]', when: { kind: 'daily', at: '07:30' }, quiet: false }),
@@ -169,12 +187,13 @@ const watchdog: any[] = [];
 let longId = '';
 const seen: Record<string, any> = {};
 let sizeDay1 = 0;
-let rssDay1 = 0;
+let keptDay1 = 0;
 const t0 = realNow();
 
 for (let t = START; t < START + 7 * DAY; t += STEP) {
   setNow(t);
   const d = dayOf(t);
+  rssPeak = Math.max(rssPeak, process.memoryUsage.rss());
   // Scripted events.
   if (t === at(1, '00:00')) R.updateGoal(goals.flaky.id, { status: 'on' }), plan(goals.flaky.id, t - 1);
   if (t === at(1, '06:00')) {
@@ -202,7 +221,7 @@ for (let t = START; t < START + 7 * DAY; t += STEP) {
   }
   if (t === at(1, '00:00')) {
     sizeDay1 = UK.dbBytes();
-    rssDay1 = process.memoryUsage().rss;
+    keptDay1 = kept();
   }
   // Goals whose time has come.
   for (const [id, n] of [...next]) {
@@ -262,10 +281,12 @@ check('the connection concern clears once it answers again', !(seen.connAfter ||
 check('at the end of the week nothing is wrong', !concernKeys().length, concernKeys());
 
 const sizeEnd = UK.dbBytes();
-const rssEnd = process.memoryUsage().rss;
+const keptEnd = kept();
+rssPeak = Math.max(rssPeak, process.memoryUsage.rss());
 const view = UK.storageView();
 check('the database stays small: under 40 MB after a week, and it grew less than 20 MB over six days', sizeEnd < 40 * 1024 * 1024 && sizeEnd - sizeDay1 < 20 * 1024 * 1024, { day1: sizeDay1, end: sizeEnd });
-check('memory stays bounded: under 250 MB more than on day one', rssEnd - rssDay1 < 250 * 1024 * 1024, { day1: Math.round(rssDay1 / 1048576), end: Math.round(rssEnd / 1048576) });
+const mb = (n: number) => Math.round(n / 1048576);
+check('memory stays bounded: what the server keeps grew less than 50 MB from day one, and the process stayed under 1.5 GB all week', keptEnd - keptDay1 < 50 * 1024 * 1024 && rssPeak < 1536 * 1024 * 1024, { day1: mb(keptDay1), end: mb(keptEnd), peak: mb(rssPeak) });
 check('daily size samples give a growth figure', view.growthBytes != null && !view.pressure, { growth: view.growthBytes, pressure: view.pressure });
 console.log(`      a week in ${Math.round(weekMs / 1000)} s · ${tickets.length} tickets · ${calls} model calls · database ${(sizeEnd / 1048576).toFixed(1)} MB`);
 

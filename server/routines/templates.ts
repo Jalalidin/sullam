@@ -17,7 +17,8 @@ export interface Template {
 
 let cache: { at: number; list: Template[] } | null = null;
 
-function messageSection(md: string) {
+/** The letter text of a template file: its third section ("## 3 …"), or the whole file without its title. */
+export function messageSection(md: string) {
   const lines = md.replace(/\r/g, '').split('\n');
   const start = lines.findIndex((l) => /^##\s*3\b/.test(l));
   if (start < 0) return lines.filter((l) => !/^#\s/.test(l)).join('\n').trim();
@@ -56,7 +57,7 @@ export const getTemplate = (id: string) => listTemplates().find((t) => t.id === 
 /** Working days an applicant has to reply to a request for information; the desks' letters use the same. */
 export const RESPOND_WORKING_DAYS = 15;
 
-/** Adds n working days (Monday to Friday). */
+/** Adds n working days, skipping the working calendar's weekend and holidays. */
 export function addWorkingDays(from: Date, n: number) {
   const day = new Intl.DateTimeFormat('en-CA', { timeZone: 'Asia/Dubai', year: 'numeric', month: '2-digit', day: '2-digit' }).format(from);
   // Noon in Dubai, so the long date never slips a day whatever the server's time zone.

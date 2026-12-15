@@ -19,6 +19,7 @@ import readline from 'node:readline';
 import type { ChatRequest, Connection, ModelInfo, ProviderAdapter, StreamEvent } from './types.ts';
 import type { Effort } from './effort.ts';
 import { FriendlyError, StoppedError, guardStream, safeJson } from './http.ts';
+import { wellFormedJson } from '../agent/text.ts';
 import { ToolTagParser, plainTurns, transcript } from './custom.ts';
 import type { ChatMessage, ToolSpec } from './types.ts';
 import { PlanProc, dropKept, getKept, keepSpare, parkKept, pictureBlocks, procDir, sessionsOn, setKept, takeKept, takeSpare, type Kept } from './cli-session.ts';
@@ -150,8 +151,11 @@ export function runQuick(bin: string, args: string[], timeoutMs = 15_000, maxOut
       child.kill('SIGKILL');
       finish(null);
     }, timeoutMs);
-    child.stdout?.on('data', (b) => (out = (out + b).slice(-maxOut)));
-    child.stderr?.on('data', (b) => (err = (err + b).slice(-20_000)));
+    // Decoded as one stream, so a letter split between two reads of the pipe stays whole.
+    child.stdout?.setEncoding('utf8');
+    child.stderr?.setEncoding('utf8');
+    child.stdout?.on('data', (b: string) => (out = (out + b).slice(-maxOut)));
+    child.stderr?.on('data', (b: string) => (err = (err + b).slice(-20_000)));
     child.on('error', (e) => {
       err += e.message;
       finish(null);
@@ -519,10 +523,12 @@ export function startToolSignIn(id: ToolId): { started: boolean; url?: string; m
   signIns.get(id)?.kill();
   const child = spawn(bin, d.signIn, { env: cleanEnv(), stdio: ['ignore', 'pipe', 'pipe'], cwd: os.tmpdir(), windowsHide: true, shell: process.platform === 'win32' });
   const s: SignIn = { tool: id, startedAt: Date.now(), output: '', done: false, code: null, kill: () => child.kill() };
-  const take = (b: Buffer) => {
+  const take = (b: string) => {
     s.output = (s.output + b).slice(-8000);
     s.url ??= s.output.match(/https:\/\/[^\s"'<>]+/)?.[0];
   };
+  child.stdout?.setEncoding('utf8');
+  child.stderr?.setEncoding('utf8');
   child.stdout?.on('data', take);
   child.stderr?.on('data', take);
   child.on('error', (e) => {
@@ -573,10 +579,11 @@ async function* cliStream(conn: Connection, req: ChatRequest): AsyncGenerator<St
   const plan = d.plan_({ model: req.model, effort: req.effort, system, prompt, dir });
   // With pictures, the message goes as JSON with them in it (stage 7F).
   const args = pics.length && d.pictures ? d.pictures.oneOff(plan.args) : plan.args;
-  const stdin = pics.length ? `${JSON.stringify({ type: 'user', message: { role: 'user', content: [...pictureBlocks(pics), { type: 'text', text: plan.stdin ?? prompt }] } })}\n` : (plan.stdin ?? '');
+  const stdin = pics.length ? `${JSON.stringify({ type: 'user', message: { role: 'user', content: [...pictureBlocks(pics), { type: 'text', text: plan.stdin ?? prompt }] } }, wellFormedJson)}\n` : (plan.stdin ?? '');
   const child = spawn(bin, args, { env: cleanEnv(), stdio: ['pipe', 'pipe', 'pipe'], cwd: dir, windowsHide: true, shell: process.platform === 'win32' });
   let stderr = '';
-  child.stderr.on('data', (b) => (stderr = (stderr + b).slice(-4000)));
+  child.stderr.setEncoding('utf8');
+  child.stderr.on('data', (b: string) => (stderr = (stderr + b).slice(-4000)));
   child.stdin.on('error', () => {});
   child.stdin.end(stdin);
 
@@ -826,7 +833,8 @@ async function cliSearch(conn: Connection, model: string, query: string, o: WebS
   const onAbort = () => child.kill('SIGTERM');
   o.signal?.addEventListener('abort', onAbort, { once: true });
   try {
-    child.stderr.on('data', (b) => (stderr = (stderr + b).slice(-4000)));
+    child.stderr.setEncoding('utf8');
+    child.stderr.on('data', (b: string) => (stderr = (stderr + b).slice(-4000)));
     child.stdin.on('error', () => {});
     child.stdin.end(plan.stdin ?? '');
     const exit = new Promise<number | null>((resolve) => {

@@ -177,6 +177,27 @@ let secret = '';
 
   const forged = await phone({ sullam_device: `${deviceId}.${'A'.repeat(43)}` }, 'POST', '/api/phone/session');
   check('a made-up credential is refused', forged.status === 401, forged);
+
+  // Wrong credentials and wrong codes are counted apart, per device and per client: neither holds up pairing,
+  // nor a phone that holds the right credential.
+  for (let i = 0; i < 8; i++) await phone({ sullam_device: `ph_fake${i % 2}.${'B'.repeat(43)}` }, 'POST', '/api/phone/session');
+  for (let i = 0; i < 6; i++) await phone({ sullam_device: `${deviceId}.${'C'.repeat(43)}` }, 'POST', '/api/phone/session');
+  const junked = await phone({ sullam_device: `${deviceId}.${'C'.repeat(43)}` }, 'POST', '/api/phone/session');
+  check('wrong credentials naming one device wait after five', junked.status === 429 && junked.body?.retryInS > 0, junked.status);
+  const noted = all<any>("SELECT summary FROM ledger WHERE action = 'phone.refused' AND subject = ? AND summary LIKE '%tried five times%'", deviceId);
+  check('…and the record says so, once', noted.length === 1, noted);
+  const still = await phone(phoneJar, 'POST', '/api/phone/session');
+  check('…while the phone holding the right credential still renews its session', still.status === 200 && still.body?.user?.id === OWNER, still);
+  const code2 = await mac(macJar, 'POST', '/api/phone/pair-code');
+  const second = await phone({}, 'POST', '/api/phone/pair', { code: code2.body.code, name: 'Second phone' });
+  check('…and a second phone still pairs after them', second.status === 200 && !!second.body?.device?.id, second);
+  const code3 = await mac(macJar, 'POST', '/api/phone/pair-code');
+  const wrongCode = code3.body.code === '000000' ? '111111' : '000000';
+  const codes: number[] = [];
+  for (let i = 0; i < 10; i++) codes.push((await phone({}, 'POST', '/api/phone/pair', { code: wrongCode })).status);
+  const afterCodes = await phone(phoneJar, 'POST', '/api/phone/session');
+  check('ten wrong pairing codes from one client wait after five, and the paired phone still renews its session', codes.slice(0, 5).every((x) => x === 403) && codes.slice(5).every((x) => x === 429) && afterCodes.status === 200, { codes, renew: afterCodes.status });
+  await mac(macJar, 'DELETE', `/api/phone/devices/${second.body?.device?.id}`);
 }
 
 // ---- only the Mac can widen access ------------------------------------------------------------------
@@ -220,6 +241,18 @@ let secret = '';
     ['PUT', '/api/mac/access', { kind: 'notes', on: true }],
     ['POST', '/api/mac/open', { pane: 'calendar' }],
     ['PUT', '/api/mac/level', { level: 'free' }],
+    // How far Sullam goes in the person's own work, and allowing what the second check refused.
+    ['PUT', '/api/act/level', { level: 'act' }],
+    ['POST', '/api/reviews/rev_none/overrule'],
+    ['POST', '/api/ready/browser'],
+    ['POST', '/api/browser/window'],
+    // Taking a site off "prepare only" lets Sullam do more there.
+    ['PUT', '/api/browser/prepare-only', { sites: [] }],
+    // The person's own browser (stage 16): letting Sullam act on its pages is raised at the Mac.
+    ['PUT', '/api/mac/screen/browser', { mode: 'free' }],
+    ['PUT', '/api/mac/screen/browser', { mode: 'ask' }],
+    // What is off limits (round 19): taking a line away lets Sullam do more.
+    ['PUT', '/api/act/offlimits', { lines: [] }],
   ];
   const leaked: string[] = [];
   for (const [method, p, body] of macOnly) {
@@ -227,6 +260,14 @@ let secret = '';
     if (r.status !== 403 || r.body?.macOnly !== true) leaked.push(`${method} ${p} → ${r.status}`);
   }
   check(`a paired phone is refused all ${macOnly.length} things only the Mac may do`, leaked.length === 0, leaked);
+
+  // A card in a chat that switches something on (server/agent/ready.ts) is the Mac's to say yes to; anyone may say no.
+  const { insertApproval } = await import('../server/agent/store.ts');
+  const card = insertApproval({ job_id: 'job_none', step_id: null, tool: 'request_capability', args: { id: 'browser' }, preview: 'Switch on the browser', risk: 'write', reason: 'Switches on the browser.', assignee: `user:${OWNER}`, desk_id: null } as any);
+  const yes = await phone(phoneJar, 'POST', `/api/approvals/${card.id}`, { decision: 'approve' });
+  check('a phone cannot say yes to a card that switches something on', yes.status === 403 && yes.body?.macOnly === true, yes);
+  const no = await phone(phoneJar, 'POST', `/api/approvals/${card.id}`, { decision: 'reject' });
+  check('…but it can say no', !(no.status === 403 && no.body?.macOnly === true), no);
 
   const use: [string, string, any?][] = [
     ['GET', '/api/threads'],
@@ -237,7 +278,18 @@ let secret = '';
     ['PATCH', '/api/me/prefs', { phoneTest: true }],
     ['PUT', '/api/mac/access', { kind: 'notes', on: false }],
     ['PUT', '/api/mac/level', { level: 'off' }],
+    ['PUT', '/api/act/level', { level: 'draft' }],
+    ['GET', '/api/act/level'],
+    ['GET', '/api/act/offlimits'],
+    ['GET', '/api/act/never'],
+    ['GET', '/api/reviews'],
+    ['GET', '/api/ready'],
+    ['PUT', '/api/mac/screen/browser', { mode: 'look' }],
+    // Commands kept running (stage 17): seen and stopped from the phone.
+    ['GET', '/api/mac/commands'],
+    ['POST', '/api/mac/commands/c0/stop'],
     ['GET', '/api/mac'],
+    ['PUT', '/api/browser/prepare-only', { sites: ['indeed.com', 'linkedin.com', 'jobs.example'] }],
   ];
   const blocked: string[] = [];
   for (const [method, p, body] of use) {
@@ -245,7 +297,15 @@ let secret = '';
     if (r.status === 403 && r.body?.macOnly) blocked.push(`${method} ${p}`);
     if (r.status === 401) blocked.push(`${method} ${p} → 401`);
   }
-  check('…and is not refused the everyday ones: reading, approving, going back to "ask every time"', blocked.length === 0, blocked);
+  check('…and is not refused the everyday ones: reading, approving, going back to "ask every time", adding a "prepare only" site', blocked.length === 0, blocked);
+
+  // A step on the screen is approved at the Mac, where the person watches; declining works from the phone.
+  const S = await import('../server/agent/store.ts');
+  const job = S.insertJob({ user_id: OWNER, title: 'Screen', prompt: 'Screen', origin: 'chat', rung: 'act', mandate: { atMac: true } } as any);
+  const ap = S.insertApproval({ job_id: job.id, step_id: null, tool: 'screen_act', args: { action: 'press', item: 1 }, preview: 'Press 1 on github.com in Google Chrome', risk: 'write', reason: 'x', assignee: `user:${OWNER}`, desk_id: null, draft: null } as any);
+  const yep = await phone(phoneJar, 'POST', `/api/approvals/${ap.id}`, { decision: 'approve' });
+  const nope = await phone(phoneJar, 'POST', `/api/approvals/${ap.id}`, { decision: 'reject' });
+  check('a screen step cannot be approved from the phone, but can be declined there', yep.status === 403 && yep.body?.macOnly === true && !(nope.status === 403 && nope.body?.macOnly), [yep.status, yep.body, nope.status]);
 
   const stop = await phone(phoneJar, 'POST', '/api/admin/emergency', { active: true, reason: 'test from the phone' });
   check('the emergency stop can be turned on from the phone', stop.status === 200 && stop.body?.state?.active === true, stop);

@@ -16,6 +16,7 @@ const put = (rel: string, text = 'x') => {
 put('notes.md', '# Notes\nBudget meeting on Sunday.\n');
 put('Projects/site/index.html', '<h1>Hello</h1>\n');
 put('Projects/site/.git/config', '[core]\n');
+put('Projects/site/.git/HEAD', 'ref: refs/heads/main\n');
 put('Projects/budget 2026.csv', 'item,amount\nrent,100\n');
 put('Documents/plan.md', 'The plan.\n');
 put('Downloads/old installer.dmg', 'dmg');
@@ -43,7 +44,7 @@ const k = await bootKit({ env: { HOME: home, SULLAM_MAC_ACT: '1', SULLAM_FOLDERS
 const { toolsFor } = await import('../server/agent/toolrun.ts');
 const { getUserById } = await import('../server/auth.ts');
 const { setMacLevel } = await import('../server/mac/level.ts');
-const { resolvePath, grantsFor, setGuardedState } = await import('../server/folders/access.ts');
+const { resolvePath, grantsFor, setGuardedState, SECRET_DIRS } = await import('../server/folders/access.ts');
 const { markOutside } = await import('../server/agent/outside.ts');
 const { sweepUndo } = await import('../server/resident/upkeep.ts');
 const { config, rootDir } = await import('../server/config.ts');
@@ -80,10 +81,21 @@ k.check('list_folder looks in the home folder without asking', !listed.asked && 
 k.check('shell history is refused by name', /keys, passwords/.test(refused('~/.zsh_history')));
 k.check('a key folder is refused', !!refused('~/.ssh/id_ed25519'));
 k.check('the Library is refused', /system|Library|refused/.test(refused('~/Library/Mail/inbox.txt')));
-k.check('nothing is changed inside a .git folder', /\.git folder/.test(refused('~/Projects/site/.git/config', true)) && !refused('~/Projects/site/.git/config'));
+k.check('nothing is changed inside a .git folder', /\.git folder/.test(refused('~/Projects/site/.git/HEAD', true)) && !refused('~/Projects/site/.git/HEAD'));
+// A repository's own settings can hold a token in a remote's address: not read, like a sign-in file (issue 170).
+k.check('a repository’s settings (.git/config) are refused by name', /keys, passwords/.test(refused('~/Projects/site/.git/config')));
 k.check('nothing is changed inside an app', /inside an app/.test(refused('~/Applications/Tool.app/Contents/Info.plist', true)));
-await k.as(ME, 'POST', '/api/folders', { path: path.join(rootDir, 'docs') });
-k.check("Sullam's own program files are never changed, even in a folder the person shared", /own program files/.test(refused(path.join(rootDir, 'docs', 'TEST_PLAN.md'), true)));
+// A checkout that itself sits inside a folder Sullam refuses by name (a git worktree under .claude, say) cannot
+// be shared at all, so this part cannot be tried there: it says so and goes on. CI's checkout has no such folder
+// above it and always tries it.
+const refusedAbove = rootDir.split(path.sep).find((part) => SECRET_DIRS.has(part.toLowerCase()));
+if (refusedAbove) {
+  const r = await k.raw(ME, 'POST', '/api/folders', { path: path.join(rootDir, 'docs') });
+  k.check(`this checkout sits inside "${refusedAbove}", which Sullam refuses by name, so sharing it is refused (the program-files part is not tried here)`, r.status === 403 && /keys, passwords/.test(r.text), [r.status, r.text.slice(0, 200)]);
+} else {
+  await k.as(ME, 'POST', '/api/folders', { path: path.join(rootDir, 'docs') });
+  k.check("Sullam's own program files are never changed, even in a folder the person shared", /own program files/.test(refused(path.join(rootDir, 'docs', 'TEST_PLAN.md'), true)));
+}
 
 // ---- the folders macOS guards -----------------------------------------------------------------------------
 k.check('Documents is closed until it was checked at the Mac, and the reason says how', /Check folders/.test(refused('~/Documents/plan.md')));
@@ -114,7 +126,7 @@ k.check('at Free, a copy runs without asking', !copied.asked && fs.existsSync(pa
 const again = await run('copy_file', { from: '~/notes.md', to: '~/Projects' });
 k.check('a copy never replaces a file', again.step?.status === 'denied' && /already exists/.test(again.step?.detail || ''), again.step);
 const dir = await run('copy_file', { from: '~/Projects/site', to: '~/site copy' });
-k.check('a folder is copied whole', fs.existsSync(path.join(home, 'site copy', 'index.html')) && fs.existsSync(path.join(home, 'site copy', '.git', 'config')), dir.out);
+k.check('a folder is copied, all but a repository’s settings, and the result says so', fs.existsSync(path.join(home, 'site copy', 'index.html')) && fs.existsSync(path.join(home, 'site copy', '.git', 'HEAD')) && !fs.existsSync(path.join(home, 'site copy', '.git', 'config')) && /Left out[^.]*\.git\/config/.test(dir.out), dir.out);
 const back = await k.as(ME, 'POST', '/api/folders/undo', { stepId: copied.step.id });
 k.check('Take the copy away moves it into Sullam’s keeping, not gone', back.ok && !fs.existsSync(path.join(home, 'Projects', 'notes.md')) && fs.readdirSync(path.join(config.dataDir, 'folder-undo')).some((f) => f.endsWith('notes.md')));
 

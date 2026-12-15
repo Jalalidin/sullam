@@ -55,14 +55,7 @@
 .side-nav .side-new:hover { background: var(--fill-2); }
 .side-kbd { opacity: 0; transition: opacity 120ms; }
 .side-item:hover .side-kbd, .side-item:focus-visible .side-kbd { opacity: 1; }
-.side-agent { position: relative; display: grid; place-items: center; flex: none; width: 16px; height: 16px; }
-.side-agent-dot { position: absolute; inset-inline-end: -3px; bottom: -2px; width: 7px; height: 7px; border-radius: 50%; border: 1.5px solid var(--side-bg, var(--paper)); background: var(--ink-4); opacity: 0; transition: opacity 160ms, background 160ms; }
-.side-agent.has-goals .side-agent-dot, .side-agent:is(.is-working, .is-needs) .side-agent-dot { opacity: 1; }
-.side-agent.has-goals.is-idle .side-agent-dot { background: var(--ok); }
-.side-agent.is-working .side-agent-dot { background: var(--spark); animation: side-agent-breathe 1.6s ease-in-out infinite; }
-.side-agent.is-needs .side-agent-dot { background: var(--attention); }
 @keyframes side-agent-breathe { 50% { transform: scale(0.6); opacity: 0.55; } }
-@media (prefers-reduced-motion: reduce) { .side-agent.is-working .side-agent-dot { animation: none; } }
 .side-count { flex: none; min-width: 18px; padding: 0 5px; font-size: var(--fs-small); font-weight: 600; line-height: 18px; text-align: center; color: var(--ink-3); font-variant-numeric: tabular-nums; }
 .side-count.attn { border-radius: var(--r-pill); background: var(--accent); color: var(--accent-ink); font-size: var(--fs-micro); font-weight: 700; }
 /* The list under the links: the chat history, or the list of the page on screen. */
@@ -78,10 +71,10 @@
 .side-history { padding-top: 0; }
 .side-chat { gap: 7px; min-height: 31px; padding-block: 5px; }
 .side-chat svg { width: 13px; height: 13px; }
-.side-all { color: var(--ink-3); font-weight: 600; text-decoration: none; }
+.side-all { color: var(--ink-3); font-weight: 600; text-decoration: none; background: none; border: 0; padding: 0; font: inherit; cursor: pointer; }
 .side-caps-link { color: inherit; text-decoration: none; }
 .side-caps-link:hover { color: var(--ink); text-decoration: none; }
-.side-caps-link:focus-visible { outline: none; box-shadow: var(--focus); border-radius: var(--r-2xs); }
+.side-caps-link:focus-visible { border-radius: var(--r-2xs); }
 .side-all:hover { color: var(--ink); text-decoration: none; }
 .side-filter { height: 34px; margin: 12px 0 0; padding: 0 14px; border-color: transparent; border-radius: var(--r-pill); background: var(--fill); font-size: var(--fs-body); }
 .side-empty { margin: 16px 9px 0; font-size: var(--fs-small); line-height: 1.5; color: var(--ink-3); }
@@ -106,7 +99,6 @@
 .arch-row { display: flex; align-items: center; gap: 8px; padding: 4px 6px; border-radius: var(--r-s); }
 .arch-row:hover { background: var(--surface-2); }
 .arch-open { flex: 1; min-width: 0; display: flex; flex-direction: column; gap: 2px; padding: 4px; border: 0; border-radius: var(--r-xs); background: transparent; color: var(--ink); font: inherit; text-align: start; cursor: pointer; }
-.arch-open:focus-visible { outline: none; box-shadow: var(--focus); }
 .arch-title { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-weight: 550; }
 /* Moving a chat into a project (the conversation menu). */
 .pj-move { gap: 12px; }
@@ -177,7 +169,6 @@
 .dock-list > .caps { padding: 0 6px 6px; }
 .dock-row { display: flex; align-items: center; gap: 9px; width: 100%; min-width: 0; min-height: 34px; padding: 6px 8px; border: 0; border-radius: var(--r-xs); background: transparent; color: var(--ink-2); font: inherit; font-size: var(--fs-body); text-align: start; cursor: pointer; }
 .dock-row:hover { background: var(--surface-2); color: var(--ink); }
-.dock-row:focus-visible { outline: none; box-shadow: var(--focus); }
 .dock-row > svg { width: 15px; height: 15px; flex: none; color: var(--ink-3); }
 .dock-row > .tiny { flex: none; }
 .dock-file-txt { display: flex; flex-direction: column; min-width: 0; }
@@ -294,7 +285,6 @@ html.desktop .conn-bar { -webkit-app-region: no-drag; }
 .acct-item + .acct-item::before { content: ""; position: absolute; top: 0; inset-inline: 12px; height: 1px; background: var(--line); }
 .acct-main, .acct-item.other { display: flex; align-items: center; gap: 12px; width: 100%; min-height: 62px; padding: 9px 12px; border: 0; border-radius: var(--r-s); background: none; color: var(--ink); font: inherit; text-align: start; cursor: pointer; transition: background 120ms; }
 .acct-main:hover, .acct-item.other:hover { background: var(--surface-2); }
-.acct-main:focus-visible, .acct-item.other:focus-visible { outline: none; box-shadow: var(--focus); }
 .acct-main:disabled, .acct-item.other:disabled { cursor: default; }
 .acct-mail { direction: ltr; text-align: start; }
 :root[dir="rtl"] .acct-mail { text-align: end; }
@@ -319,7 +309,7 @@ html.desktop .conn-bar { -webkit-app-region: no-drag; }
 .acct-trigger { display: flex; align-items: center; gap: 11px; width: 100%; min-height: 58px; padding: 8px 12px; border: 1px solid var(--line-2); border-radius: var(--r-s); background: var(--surface); color: var(--ink); font: inherit; text-align: start; cursor: pointer; transition: border-color 140ms, box-shadow 140ms; }
 .acct-trigger:hover { border-color: var(--line-3); }
 .acct-trigger.on { border-color: var(--accent); box-shadow: var(--select-halo); }
-.acct-trigger:focus-visible { border-color: var(--accent); box-shadow: var(--focus); }
+.acct-trigger:focus-visible { border-color: var(--accent); }
 .acct-trigger > svg { color: var(--ink-3); flex: none; }
 .acct-who { flex: 1; min-width: 0; display: flex; flex-direction: column; gap: 1px; }
 .acct-who b { font-size: var(--fs-body); font-weight: 600; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
@@ -547,3 +537,52 @@ html.embed .main { padding-bottom: 0; }
 .side-state.on { background: var(--ink); border-color: var(--ink); color: var(--surface); }
 .side-state-n { font-variant-numeric: tabular-nums; opacity: 0.8; }
 
+/* ---------- Agents: their pictures, their rows in the sidebar, choosing a picture ----------
+   The tones of a picture are the one place colour is used outside "stopped" and "failed": they tell the
+   agents apart at a glance, and say nothing about state. */
+.agent-pic { flex: none; display: block; overflow: visible; }
+.agent-pic > path { stroke: color-mix(in oklab, var(--ink) 14%, transparent); stroke-width: 1px; vector-effect: non-scaling-stroke; }
+.agent-pic-face, .agent-pic-face rect { transform-box: fill-box; transform-origin: center; }
+/* Working: the rungs look side to side and blink now and then; a spark breathes. Still when motion is reduced. */
+.agent-pic.working .agent-pic-face { animation: agent-pic-scan 3.6s var(--ease) infinite; }
+.agent-pic.working .eye { animation: agent-pic-blink 3.6s linear infinite; }
+.agent-pic.working .spark { animation: pulse 1.6s ease-in-out infinite; }
+@keyframes agent-pic-scan { 0%, 12% { transform: translateX(0); } 28%, 42% { transform: translateX(1.6px); } 58%, 72% { transform: translateX(-1.6px); } 88%, 100% { transform: translateX(0); } }
+@keyframes agent-pic-blink { 0%, 90%, 100% { transform: scaleY(1); } 94% { transform: scaleY(0.15); } }
+.agent-pic.paused { filter: grayscale(1); opacity: 0.55; }
+@media (prefers-reduced-motion: reduce) { .agent-pic.working :is(.agent-pic-face, .eye, .spark) { animation: none; } }
+
+.side-agents > .caps { display: flex; align-items: center; }
+.side-agent-row .side-chat { gap: 9px; }
+.side-agent-row .side-chat :is(svg.agent-pic, .orb) { width: 20px; height: 20px; }
+.side-agent-row .side-chat .orb svg { width: 10px; height: 10px; }
+.side-agent-row.paused .side-chat .label { color: var(--ink-3); }
+.side-paused { flex: none; font-size: var(--fs-micro); color: var(--ink-3); }
+
+.pic-picker { display: flex; flex-direction: column; gap: 12px; }
+.pic-shapes { display: grid; grid-template-columns: repeat(8, minmax(0, 1fr)); gap: 4px; }
+.pic-opt { display: grid; place-items: center; aspect-ratio: 1; border: 0; border-radius: var(--r-s); background: transparent; cursor: pointer; transition: background 120ms; }
+.pic-opt:hover { background: var(--fill); }
+.pic-opt.on { background: var(--fill-2); box-shadow: inset 0 0 0 1.5px var(--ink); }
+.pic-tones { display: flex; flex-wrap: wrap; gap: 7px; }
+.pic-tone { position: relative; width: 24px; height: 24px; padding: 0; border: 0; border-radius: 50%; background: none; cursor: pointer; }
+.pic-tone svg { display: block; width: 100%; height: 100%; }
+.pic-tone::after { content: ""; position: absolute; inset: 0; border-radius: 50%; box-shadow: inset 0 0 0 1px color-mix(in oklab, var(--ink) 14%, transparent); }
+.pic-tone.on { box-shadow: 0 0 0 2px var(--surface), 0 0 0 3.5px var(--ink); }
+/* A chosen tone keeps its ink ring; the focus ring goes just outside it. */
+.pic-tone:focus-visible { outline-offset: 4px; }
+.pic-faces { align-self: flex-start; }
+.new-agent { display: flex; flex-direction: column; gap: 14px; }
+.new-agent-preview { display: flex; align-items: center; gap: 14px; padding: 12px 14px; border-radius: var(--r-l); background: var(--fill); }
+.new-agent-preview > span { display: flex; flex-direction: column; gap: 2px; min-width: 0; }
+.new-agent-preview b { font-size: var(--fs-read); font-weight: 600; overflow-wrap: anywhere; }
+
+/* Chat or Work, in the desktop app (Sidebar.tsx ModeTabs). */
+.side-mode { display: flex; flex-direction: column; gap: 5px; padding: 2px 10px 8px; }
+.side-mode .seg { display: flex; }
+.side-mode .seg button { flex: 1; justify-content: center; height: 28px; }
+.side-mode-note { padding-inline: 4px; }
+
+
+/* The AI-use notice (shell/AiNotice.tsx): set apart from the line above it. */
+.ai-notice-text { border-block-start: 1px solid var(--line); padding-block-start: 12px; }

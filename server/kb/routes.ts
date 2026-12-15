@@ -3,7 +3,7 @@ import { plainError } from '../errors.ts';
 import fs from 'node:fs';
 import path from 'node:path';
 import { Hono } from 'hono';
-import { requirePerm, requireUser, type AppEnv } from '../auth.ts';
+import { freshBody, mustStillAct, requirePerm, requireUser, type AppEnv } from '../auth.ts';
 import { config, classRank, DATA_CLASSES, type DataClass } from '../config.ts';
 import { getSetting, run, uid } from '../db.ts';
 import { publish } from '../events.ts';
@@ -25,7 +25,8 @@ import { slug, today } from './text.ts';
 export const router = new Hono<AppEnv>();
 router.use('*', requireUser);
 
-const MAX_UPLOAD = 25 * 1024 * 1024;
+/** The largest file the Library takes. The request around it is limited to this, and the form, in server/app.ts. */
+export const LIBRARY_MAX = 25 * 1024 * 1024;
 const UPLOAD_ROLES = ['admin', 'desk_owner', 'section_head', 'officer', 'security_admin'];
 export const canUpload = (u: User) => u.roles.some((r) => UPLOAD_ROLES.includes(r));
 const passages = (n = 0) => `${n} ${n === 1 ? 'passage' : 'passages'}`;
@@ -125,8 +126,11 @@ router.get('/documents/:id', (c) => {
         // Machine-read text: which engine read it and how sure it was, so people check before quoting.
         ...(meta.ocr ? { ocr: meta.ocr } : {}),
         ...(meta.speech ? { speech: meta.speech, media: meta.media } : {}),
-        ...(d.kind === 'xlsx' ? { sheets: meta.sheets, columns: meta.columns, rows: meta.rows, totalRows: meta.totalRows } : {}),
+        // And what a workbook left out: rows past the limit (in each sheet's rowsRead), hidden sheets, formulas with no value (issue 222).
+        ...(d.kind === 'xlsx' ? { sheets: meta.sheets, columns: meta.columns, rows: meta.rows, totalRows: meta.totalRows, hiddenSheets: meta.hiddenSheets, formulas: meta.formulas } : {}),
         ...(d.kind === 'pptx' ? { slides: meta.slides } : {}),
+        // What an Office file hides from its reader, labelled in its text (#383).
+        ...(meta.hidden ? { hidden: meta.hidden } : {}),
         ...(d.kind === 'eml' ? { mail: meta.mail } : {}),
         ...(d.kind === 'html' ? { pageTitle: meta.pageTitle, description: meta.description } : {}),
         // Where it came from: a web address, or "a conversation" (the attachment id itself stays private).
@@ -175,7 +179,7 @@ router.post('/upload', async (c) => {
   const body = await c.req.parseBody().catch(() => null);
   const file = body?.file as File | undefined;
   if (!file || typeof file === 'string') return c.json({ error: 'Choose a file to upload.' }, 400);
-  if (file.size > MAX_UPLOAD) return c.json({ error: 'Files must be 25 MB or smaller.' }, 413);
+  if (file.size > LIBRARY_MAX) return c.json({ error: 'Files must be 25 MB or smaller.' }, 413);
   const kind = kindOf(file.name);
   if (!kind) return c.json({ error: unsupportedReason(file.name) }, 415);
 
@@ -397,6 +401,11 @@ router.get('/file/:id', (c) => {
   const type = d.kind === 'image' || ext === '.pdf' || media ? MIME[ext] : texty ? 'text/plain; charset=utf-8' : MIME[ext] || 'application/octet-stream';
   // Only images, PDFs, recordings and text open in the browser; Office files and the rest always download.
   const inline = !c.req.query('download') && (d.kind === 'image' || ext === '.pdf' || texty || media);
+  // A file saved from the Library is written in the activity record (issue 399): who, which document and its class,
+  // never its title or content. Opening it in the page is not, nor a later part of the same download.
+  const range = c.req.header('range');
+  if (!inline && c.req.method === 'GET' && (!range || /^bytes=0-/.test(range)))
+    record({ actor: u.id, actorType: 'user', action: 'library.downloaded', subject: d.id, summary: `${u.name} downloaded a Library file`, data: { kind: d.kind, dataClass: d.classification } });
   return sendFile(c.req.raw, p, { type, name: d.file_name || path.basename(p), inline });
 });
 
@@ -421,8 +430,8 @@ function readingStatus() {
   const aliases = listAliases().filter((a) => !a.owner);
   return {
     settings: s,
-    // Switched off by the server's environment: the screen shows it and does not offer to change it.
-    locked: { ocr: process.env.SULLAM_OCR === 'off', speech: process.env.SULLAM_SPEECH === 'off' },
+    // Switched off by the server's environment or config file: the screen shows it and does not offer to change it.
+    locked: { ocr: config.reading.ocrOff, speech: config.reading.speechOff },
     ocr: { installed: tesseractInstalled(), languages: ocrLanguages() },
     speech: { ffmpeg: !!ffmpeg(), builtin: builtinSpeech(), known: SPEECH_MODELS.map((m) => m.name) },
     aliases: {
@@ -436,8 +445,8 @@ function readingStatus() {
 router.get('/reading', requirePerm('admin'), (c) => c.json(readingStatus()));
 
 router.put('/reading', requirePerm('admin'), async (c) => {
+  const b = await freshBody(c);
   const u = c.get('user');
-  const b = await c.req.json().catch(() => ({}));
   const before = readingSettings();
   const after = saveReadingSettings(b || {});
   const changed = (Object.keys(after) as (keyof ReadingSettings)[]).filter((k) => JSON.stringify(after[k]) !== JSON.stringify(before[k]));
@@ -457,9 +466,10 @@ router.put('/reading', requirePerm('admin'), async (c) => {
 router.post('/reading/try', requirePerm('admin'), async (c) => {
   const u = c.get('user');
   const body = await c.req.parseBody().catch(() => null);
+  mustStillAct(c); // a file can take long to arrive: the administrator is asked about again
   const file = body?.file as File | undefined;
   if (!file || typeof file === 'string') return c.json({ error: 'Choose a file to try.' }, 400);
-  if (file.size > MAX_UPLOAD) return c.json({ error: 'Files must be 25 MB or smaller.' }, 413);
+  if (file.size > LIBRARY_MAX) return c.json({ error: 'Files must be 25 MB or smaller.' }, 413);
   const kind = kindOf(file.name);
   if (!kind || !['pdf', 'image', 'audio', 'video'].includes(kind)) return c.json({ error: 'Try a scanned PDF, a photo of a document or a recording.' }, 415);
   const asked = typeof body?.classification === 'string' ? (body.classification as DataClass) : 'internal';

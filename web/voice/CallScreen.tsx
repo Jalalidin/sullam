@@ -11,7 +11,7 @@ import { useNarrow } from '../lib/viewport.ts';
 import { cx, Icon, Modal } from '../ui/index.tsx';
 import { call, useCall, type CallState } from './call.ts';
 import { CallAsk } from './CallAsk.tsx';
-import { Clock, tail } from './CallBar.tsx';
+import { callMoment, Clock, tail } from './CallBar.tsx';
 import { useLook } from './look.ts';
 import { askingText } from './mic-help.ts';
 import { LookPicker } from './LookPicker.tsx';
@@ -67,7 +67,7 @@ function WorkChip({ s, onAsk }: { s: CallState; onAsk: () => void }) {
       <button type="button" className="call-chip needs" onClick={onAsk}>
         <Icon name="hand" size={15} />
         <span>{s.waiting === 'question' ? t('Needs you · Answer', 'بانتظارك · أجب') : t('Needs you · Review', 'بانتظارك · راجِع')}</span>
-        <Icon name="chevron-right" size={15} className="flip-rtl" />
+        <Icon name="chevron-right" size={15} />
       </button>
     );
   if (!s.jobId) return <span className="call-chip-space" />;
@@ -151,7 +151,10 @@ export function CallScreen({ view }: { view: Exclude<CallView, 'bar'> }) {
     return (
       <div className="call-beside" role="group" aria-label={t(`Call with ${s.name}`, `مكالمة مع ${s.name}`)} {...(narrow ? stripDrag : drag)}>
         {presence}
-        <div className="call-beside-text" role="status" aria-live="polite">
+        <div className="call-beside-text">
+          <span className="sr-only" role="status">
+            {callMoment(s, t)}
+          </span>
           <span className="call-who">
             {s.name}
             <span className="call-engine">
@@ -159,7 +162,7 @@ export function CallScreen({ view }: { view: Exclude<CallView, 'bar'> }) {
               <Clock from={s.startedAt} />
             </span>
           </span>
-          <span className={cx('call-beside-line', cap.who)} dir="auto">
+          <span className={cx('call-beside-line', cap.who)} role="region" aria-label={t('Captions', 'الترجمة النصية')} dir="auto">
             {cap.text}
           </span>
           {(s.waiting || s.jobId) && <WorkChip s={s} onAsk={() => setAsking(true)} />}
@@ -212,11 +215,20 @@ export function CallScreen({ view }: { view: Exclude<CallView, 'bar'> }) {
 
       <div className="call-stage">{presence}</div>
 
-      <div className={cx('call-caption', cap.who)} role="status" aria-live="polite" dir="auto">
+      <span className="sr-only" role="status">
+        {callMoment(s, t)}
+      </span>
+      <div className={cx('call-caption', cap.who)} role="region" aria-label={t('Captions', 'الترجمة النصية')} dir="auto">
         {cap.text}
       </div>
       {free && <div className="call-note">{t('Google may review this call (free Gemini key).', 'قد تراجع Google هذه المكالمة (مفتاح Gemini مجاني).')}</div>}
-      {s.fellBack && !free && <div className="call-note">{t('Realtime voice is not available right now, so this call uses the voice on your Mac.', 'الصوت الفوري غير متاح الآن، لذا تستخدم هذه المكالمة صوت الماك.')}</div>}
+      {s.fellBack && !free && (
+        <div className="call-note">
+          {s.engine === 'gemini'
+            ? t('Grok Voice did not connect, so this call uses Gemini.', 'لم يتصل صوت Grok، لذا تستخدم هذه المكالمة Gemini.')
+            : t('Realtime voice is not available right now, so this call uses the voice on your Mac.', 'الصوت الفوري غير متاح الآن، لذا تستخدم هذه المكالمة صوت الماك.')}
+        </div>
+      )}
       {s.basic && !s.fellBack && (
         <div className="call-note">
           {s.basic === 'coming'

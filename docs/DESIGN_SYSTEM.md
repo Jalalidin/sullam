@@ -92,7 +92,7 @@ shows exactly one colour.
 Rules:
 
 - Category tiles (Apps, Routines, Library, desk icons) are neutral grey tiles. Only things Sullam made or did get the identity tint.
-- Selected filter chips use the soft tint, not a black fill. A selected option gets the neutral halo (`--select-halo`); the spark halo (`--focus`) is for the field being typed in and for keyboard focus.
+- Selected filter chips use the soft tint, not a black fill. A selected option gets the neutral halo (`--select-halo`); the spark halo (`--focus`) is only for the field being typed in, beside its accent border. Keyboard focus is the spark outline from `base.css` (2px, 2px out, or 2px in where a list clips its rows); a component never swaps it for the halo or removes it, so it reaches 3:1 and still shows in Windows high contrast.
 - Your own chat messages sit in a grey bubble.
 - **The mark sits on the black tile** (`--brand-deep`) wherever it has a background: the orb, Sullam's avatar, the sign-in card. The tile is the app icon in miniature and is the same in both themes, with the top rung in the spark at full strength (`--spark-on-dark`). A mark with no tile uses the surrounding text colour, top rung in `--spark`.
 - **The spark is a rung, a ring or something moving.** It is never a button, a badge, a banner or a fill with words on it, and it never sits beside a warning icon, so "alive" cannot be read as "careful". A mark that is switched off or stopped is one flat colour: no spark means not alive. Each stylesheet has a budget of spark uses in `scripts/check-colors.mts`; a new use is added there on purpose, with its reason.
@@ -219,7 +219,8 @@ The desktop app reuses every page; `web/styles/desktop.css` only changes the fra
   spark, top left. It is mixed from the palette, so a client's brand colour changes it too, and the
   dark theme uses a quieter mix. Content cards stay opaque on top.
 - **Home layout.** Home is the new-chat screen and nothing else: the greeting with the Sullam orb,
-  one quiet line when something needs the person or is running (it links to Activity), then the
+  one quiet line when something needs the person or is running (it links to Activity), a small
+  Chat | Work switch (Chat by default; Work changes the box's hint to what Work can do), then the
   chat box at the centre. Under it: up to four chips (one suggestion from the work waiting, then
   skills). With no model connected, one line under the box says so and links to Settings. The
   briefing and the Needs you / Running / Recent lists live on the Activity page. On a phone the
@@ -228,8 +229,9 @@ The desktop app reuses every page; `web/styles/desktop.css` only changes the fra
   inside the card (`.acct-pop`), with two-line rows (name; title and language) and only the
   data-class chip on the right. No list of people on the page itself.
 - **Chat box.** A rounded field with one bar under it: "+" on the left, then the model and
-  thinking picker, the microphone and send on the right. "Answer only" and the desk are chosen in
-  the "+" menu; each shows as a chip in the bar only while it is on. The same box is used on Home,
+  thinking picker, the microphone and send on the right. The desk is chosen in the "+" menu and
+  shows as a chip in the bar only while it is on. Answering only is not a switch in the box: in the
+  desktop app it is the Chat tab at the top of the sidebar. The same box is used on Home,
   in a conversation and in the quick-ask window. Skill chips sit above
   the text. Menus open **downwards on Home** (the box is near the top) and **upwards in a
   conversation** (the box is at the bottom), and every dropdown measures the room left in the
@@ -242,7 +244,7 @@ The desktop app reuses every page; `web/styles/desktop.css` only changes the fra
   Sullam's own copy arrives; the box empties at once and gets the words back if sending failed.
 - **Thinking shown.** A model that shows its thinking puts its latest sentence in the work line, in
   italic ink-3 with no shimmer, until the answer starts.
-- **Web.** "Search the web" sits in the + menu with Answer only; while it is on, a "Web" chip with a
+- **Web.** "Search the web" sits in the + menu; while it is on, a "Web" chip with a
   globe shows in the bar, like the other chips, and it switches itself off once the message is sent.
   On a phone the bar's gaps are 4 px so a chip, the model button, the microphone and Send share one row.
 - **Reaching you.** Settings → Reaching you opens with the rule as five numbered lines and today's count
@@ -353,6 +355,8 @@ Seven rules every page follows. A change that breaks one needs a reason written 
    the screen (a bottom sheet, the menu drawer on a phone) may take up to 280 ms, with no bounce; and
    something under a finger follows the finger. That last one is the only use of the Motion library
    (`web/ui/phone-sheet.tsx`), and it is fetched on a phone only. Everything else is plain CSS.
+   A scroll that a script starts takes its behaviour from `scrollBehavior()` (`web/lib/viewport.ts`),
+   which jumps under reduced motion; check-style fails `'smooth'` written anywhere else.
    One thing moves all the time, on purpose: **Sullam's presence during a call** (`web/voice/presence/`).
    It is the only frame loop in the app. It moves because a voice is moving it (springs and
    attack/release followers in `web/voice/dsp.ts`, never a fixed animation), it breathes slowly when
@@ -421,13 +425,16 @@ three questions: how wide is it (layout), is the pointer a finger (sizes), and i
 app (the screen's own edges). How the phone reaches Sullam at all is in `docs/PHONE.md`.
 
 - **One bar at the top.** The menu button, the page's name, the call button, the bell and New chat. A
-  conversation uses its own floating bar instead and carries the menu button and the call button itself.
+  conversation uses its own floating bar instead and carries the menu button and the call button itself;
+  a meeting's header carries the menu button the same way.
 - **A tab bar on the four main pages.** Chats (Home), Agent, Activity (with the count of what needs
   you) and Library, in a floating pill over the bottom edge on frosted glass (`web/shell/TabBar.tsx`).
   The chosen place is a filled pill. It is shown on those four pages only: never in a conversation,
   in Settings, behind a dialog or the menu, or while the keyboard is up, because there the message
   box, the keyboard and the home bar own the bottom edge. The menu keeps everything else, the chat
-  history above all, which no tab bar can hold. Pages under it leave room for it at the end.
+  history above all, which no tab bar can hold. Pages under it leave room for it at the end. The Agent
+  page is one conversation, so its message box sits just above the bar and goes back down when the
+  keyboard is up and the bar hides.
 - **The menu (drawer).** Search is a pill at the top and New chat the ink pill under it; then the
   places, the projects, the chats with their Needs you, Working and Unread chips, and you and the
   bell in a soft card at the foot.
@@ -445,10 +452,12 @@ app (the screen's own edges). How the phone reaches Sullam at all is in `docs/PH
 - **A conversation's bar floats.** Round buttons in the corners (the menu, the call, ⋯) and the
   title in a pill, all on frosted glass (`--glass-bar`); the conversation scrolls under them behind a
   fade from the page. A tap on the title opens the conversation's options. On a phone the steps of an
-  answer open in place; the work panel is in that menu.
+  answer open in place; the work panel is in that menu. On a wide screen the bar has a small Chat |
+  Work switch; on a phone the switch is the menu's first row, and Work alone shows a round mark in the
+  bar (Chat, the usual mode, shows nothing).
 - **The reply box rests as one pill**: +, the field, the microphone and Talk or Send. Tapping into
   the field opens the full box with the model chip; anything chosen for the message (a file, a skill,
-  Web, Answer only) keeps it open.
+  Web) keeps it open.
 - **Menus are action sheets.** Below 720 px every menu (`Dropdown` in `web/ui/overlays.tsx`) comes up
   from the bottom edge over a dimmed page, with a grip and 52 px rows, and can be pulled down like a
   dialog. It is placed in an overlay of its own, so a frosted bar around its button cannot clip it.

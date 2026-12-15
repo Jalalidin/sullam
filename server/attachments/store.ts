@@ -93,6 +93,11 @@ export function linkAttachment(id: string, threadId: string, messageId: string) 
 export function attachToThread(id: string, threadId: string) {
   run('UPDATE attachments SET thread_id = COALESCE(thread_id, ?), used_at = ? WHERE id = ?', threadId, now(), id);
 }
+/** What was read from it again (at a higher class), replacing what was read before. */
+export function setParts(id: string, docKind: string, chunks: Part[], meta: Record<string, any>) {
+  run('UPDATE attachments SET doc_kind = ?, chunks_json = ?, meta_json = ? WHERE id = ?', docKind, J(chunks), J(meta), id);
+  return getAttachment(id)!;
+}
 export function setClassification(id: string, c: string) {
   run('UPDATE attachments SET classification = ? WHERE id = ?', c, id);
   return getAttachment(id)!;
@@ -103,4 +108,7 @@ export function mergeMeta(id: string, add: Record<string, any>) {
   const a = getAttachment(id);
   if (a) run('UPDATE attachments SET meta_json = ? WHERE id = ?', J({ ...(a.meta || {}), ...add }), id);
 }
+/** Files read from the person's folders that still have a copy in Sullam's data folder (round 15's sweep). */
+export const localReadCopies = () => all("SELECT * FROM attachments WHERE kind = 'file' AND path IS NOT NULL AND json_extract(meta_json, '$.localPath') IS NOT NULL").map((r) => hydrate<AttachmentRow>(r));
+export const clearPath = (id: string) => run('UPDATE attachments SET path = NULL WHERE id = ?', id);
 export const deleteAttachmentRow =(id: string) => run('DELETE FROM attachments WHERE id = ?', id);

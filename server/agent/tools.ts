@@ -11,8 +11,11 @@ export interface ToolContext {
   deskId?: string | null;
   jobId?: string | null;
   threadId?: string | null;
-  /** Raise the data class of the conversation (e.g. after reading a confidential document). */
-  touchClass: (c: DataClass) => void;
+  /**
+   * Raise the data class of the conversation (e.g. after reading a confidential document). `why`, a whole clause
+   * in each language, is shown on the step and in a refusal when no model is approved for the new class.
+   */
+  touchClass: (c: DataClass, why?: { en: string; ar: string; found?: string[]; where?: string }) => void;
   /** Add a citation the final answer can refer to. Returns its number, e.g. 1 for [1]. */
   cite: (c: Citation) => number;
   signal?: AbortSignal;
@@ -20,6 +23,18 @@ export interface ToolContext {
   approved?: { draft: Draft; edited: boolean };
   /** A person approved this very call on its card (stage 14): what starts only with their OK checks it. */
   personApproved?: boolean;
+  /**
+   * The user id of the person who approved this very call on its card, or before a restart. Unset when the
+   * second check, "similar actions in this job" or "always allowed" let it go ahead: then no person saw it.
+   */
+  approvedBy?: string | null;
+  /** At "Act and report" the second check allowed this call in the person's place (server/agent/reviewer.ts). */
+  reviewed?: boolean;
+  /**
+   * This step is judged at "Act and report", with the second check standing in for the person
+   * (server/agent/rules.ts): a tool's own rule (asks) may then ask less, and say which steps the check may answer.
+   */
+  acting?: boolean;
 }
 
 export interface Citation {
@@ -50,6 +65,16 @@ export interface ToolResult {
    * sees pictures; another is told one was taken. They are not kept in the record of what the model saw.
    */
   images?: { mime: string; data: string }[];
+  /**
+   * This call changed which tools the work may use (something was switched on, server/agent/ready.ts): the
+   * list is worked out again before the next model turn.
+   */
+  retool?: boolean;
+  /**
+   * An error whose text is the outside source's own words (a server's error message, a system's error
+   * answer): it counts as outside text like a result does, so the conversation is marked (outside.ts).
+   */
+  fromSource?: boolean;
 }
 
 /** A place a tool call touches: what it touches (`value`) and what "Always allow" there would cover (`scope`). */
@@ -61,7 +86,16 @@ export interface Place {
   label: { en: string; ar: string }; // "on example.com", "in Documents/Reports"
 }
 
+/** A reason for asking: plain English, or both languages when the card should show it to the person. */
+export type Reason = string | { en: string; ar: string };
+
 export interface ToolDef {
+  /**
+   * A step that is the person's to look at every time it applies, whatever they allowed always: no standing
+   * permission, "similar actions" or second check covers it (a change to a file other programs run by
+   * themselves, server/folders/tools.ts). Returns the reason the card shows, or null.
+   */
+  holds?: (args: any, ctx: ToolContext) => { en: string; ar: string } | null;
   name: string; // snake_case, unique, e.g. search_knowledge or crm_account_create
   title: { en: string; ar?: string }; // plain words for the step log
   description: string; // for the model
@@ -70,6 +104,20 @@ export interface ToolDef {
   alwaysApprove?: boolean;
   /** The approval card offers "Always allow": once chosen, this person is not asked for this tool again. */
   remember?: boolean;
+  /**
+   * What a standing permission for this tool is stored under, when its name is not enough to say which tool
+   * it is (server/agent/always.ts). A connector's tool gives its server's id and the server's own name for
+   * it, so "Always allow" for one server's tool never covers a tool of another server that has the same name.
+   */
+  grant?: string;
+  /**
+   * After a conversation read outside text, no standing permission covers a step that changes something
+   * (server/agent/toolrun.ts). The one exception a tool may claim: 'place' keeps the person's "Always allow"
+   * for the place the call touches, and lets the card there offer it. Only for a tool whose every call follows
+   * outside text by its nature and that asks on its own before anything risky: a plain step on a page in
+   * Sullam's browser, on a site the person allowed (stage 5D). Never the tool everywhere.
+   */
+  afterOutside?: 'place';
   /**
    * The place this call touches (a folder, a web site), so "Always allow" can cover that place only and
    * an organisation rule can name it (server/agent/always.ts). Null when the call names no place.
@@ -80,7 +128,8 @@ export interface ToolDef {
   /**
    * Whether a finished call brought in outside text (server/agent/outside.ts): true names the tool, a
    * function names where (a site, an account), false says never. Left out, connectors, connected systems
-   * and the person's apps count, and so do the web and browser tools; other tools do not.
+   * and the person's apps count, and so do the web and browser tools; so does any other tool that only reads
+   * (risk 'read'), because it has not said its text is the person's own or Sullam's own.
    */
   outside?: boolean | ((args: any, res: ToolResult) => string | null);
   /**
@@ -88,6 +137,29 @@ export interface ToolDef {
    * person nor a tool's answer waits for them (server/agent/addresses.ts), unless they allowed that site always.
    */
   address?: (args: any) => string | null;
+  /**
+   * What this call sends to an outside party that the model chose (a live connected system's query values),
+   * the party's name, and the start of the tool names whose earlier steps went to that same party. After
+   * outside text, a value that party was not sent or shown before in this conversation waits for the person,
+   * as an address does (server/agent/addresses.ts): it could carry what was read there. Null when nothing
+   * leaves Sullam (a simulated system).
+   */
+  sends?: (args: any) => { values: string[]; to: { en: string; ar: string }; tools: string } | null;
+  /**
+   * The words this call sends out to be searched for (a web search). After outside text, words that came from
+   * what Sullam read here (a document, a record, a file, a note, a connected system) and from neither the person
+   * nor the web wait for the person, and so does an address in them that came from nowhere
+   * (server/agent/addresses.ts carriedWords).
+   */
+  words?: (args: any) => string | null;
+  /**
+   * The most sensitive class the party this call reaches may receive (an outside MCP server, a live
+   * connected system, a mail account Sullam writes to), and its name. Work more sensitive than that is
+   * refused before anything is sent; work above Internal and within it asks every time, whatever was
+   * allowed before (server/agent/toolrun.ts). `change` says how that can change, when an administrator
+   * cannot. Null when nothing leaves Sullam.
+   */
+  ceiling?: (args: any, user: { id: string }) => { max: DataClass; to: { en: string; ar: string }; change?: string } | null;
   moduleId?: string;
   /**
    * Whether this workspace has what the tool works on. A tool that answers false is left out of every
@@ -101,12 +173,30 @@ export interface ToolDef {
    */
   usable?: (u: User) => boolean;
   /**
+   * A core tool that has little to do for this person yet (list_folder with no folder shared): listed in one
+   * line under "More tools" instead of sent in full (round 15). Its note still tells the model why.
+   */
+  listed?: (u: User) => boolean;
+  /**
    * Whether this call needs the person's OK, decided per call instead of by the ladder alone: a reason
    * (shown on the card) to ask, or null when the person's own settings say it needs none. Reading-only
    * rungs and the emergency stop still refuse it first. Used where the rule depends on what the
    * conversation has read or on a setting (making an agent, server/resident/agent-tools.ts).
+   * Given in both languages, the reason is the card's own line in a personal workspace too (stage 16).
    */
-  asks?: (args: any, ctx: ToolContext) => string | null;
+  asks?: (args: any, ctx: ToolContext) => Reason | null;
+  /**
+   * For a tool with its own rule (asks): whether, at "Act and report", the second check may give the OK this
+   * call needs instead of the person (server/agent/rules.ts). Left out, the person is asked.
+   */
+  check?: (args: any, ctx: ToolContext) => boolean;
+  /**
+   * What else, beyond its input, makes two calls the same step: for a tool that works on something its
+   * input does not name (the page open in the browser), a short mark of that thing as it is now. With it,
+   * "click number 7" on a second page is a new step, not a repeat; and the call is never answered from an
+   * earlier result, since what it reads may have changed.
+   */
+  same?: (args: any, ctx: Pick<ToolContext, 'user' | 'jobId'>) => string | null;
   /** Optional extra permission check beyond risk. Return a reason string to deny. */
   guard?: (args: any, ctx: ToolContext) => string | null;
   /**
@@ -130,13 +220,45 @@ export interface ToolDef {
    * person and returns what the tool would have returned.
    */
   takeOver?: { can(jobId: string): boolean; run(args: any, ctx: ToolContext): Promise<ToolResult> };
+  /**
+   * A step only the person may do, even with their OK (round 19: paying). When it gives a reason, the card
+   * offers "I'll do it myself" or Decline, never Approve; an approval is refused; with no window to hand it
+   * over, the step is refused with the address; in a mission it is set aside for the person.
+   */
+  personDoes?: (args: any) => string | null;
+  /**
+   * Whether this step can be put back once done (round 19), said on the approval card: yes (the person can
+   * put it back, as with a file change), partly, or no. Left out, a step that reaches outside is "no" and
+   * anything else says nothing.
+   */
+  undo?: (args: any) => 'yes' | 'partly' | 'no' | null;
+  /**
+   * Looked at again just before an approved step runs, when the card was shown more than ten minutes earlier
+   * (round 19): a reason means the situation changed since (a newer message in the thread a reply answers),
+   * so the step is not done and the person is told why. `since` is when the card was shown.
+   */
+  recheck?: (args: any, ctx: ToolContext, since: string) => Promise<string | null>;
   handler: (args: any, ctx: ToolContext) => Promise<ToolResult>;
 }
 
 const tools = new Map<string, ToolDef>();
 
-export function registerTool(def: ToolDef) {
+/** Who a tool belongs to: Sullam itself, a module, or one tool of one connection. */
+const ownerOf = (t: ToolDef) => `${t.source}|${t.moduleId ?? ''}|${t.grant ?? ''}`;
+
+/**
+ * Adds a tool, or replaces its own earlier definition. A name another owner's tool already has is not
+ * taken over: that would hand calls (and anything allowed for the name) to a different server or module.
+ * Returns false then, and the caller says so.
+ */
+export function registerTool(def: ToolDef): boolean {
+  const had = tools.get(def.name);
+  if (had && ownerOf(had) !== ownerOf(def)) {
+    console.warn(`[tools] ${def.name} already belongs to ${had.moduleId || had.source}; ${def.moduleId || def.source} did not take it over.`);
+    return false;
+  }
   tools.set(def.name, def);
+  return true;
 }
 export function unregisterTools(predicate: (t: ToolDef) => boolean) {
   for (const [k, t] of tools) if (predicate(t)) tools.delete(k);

@@ -66,14 +66,14 @@ function Chain({ v }: { v: ApprovalView }) {
             </span>
             <span className="small">{tx(p.by.name)}</span>
           </span>
-          <Icon name="chevron-right" size={12} className="flip-rtl so-chain-arrow" />
+          <Icon name="chevron-right" size={12} className="so-chain-arrow" />
         </li>
       ))}
       {v.approvers.map((p, i) => {
         const st = p.decided === 'approve' ? 'ok' : p.decided === 'reject' ? 'no' : p.now ? 'now' : 'later';
         return (
           <li key={p.id} className={st}>
-            {v.mode === 'sequence' && i > 0 && <Icon name="chevron-right" size={12} className="flip-rtl so-chain-arrow" />}
+            {v.mode === 'sequence' && i > 0 && <Icon name="chevron-right" size={12} className="so-chain-arrow" />}
             <span className="so-person">
               <Avatar name={tx(p.name)} id={p.id} size="sm" />
               <span className="so-person-mark" aria-hidden>
@@ -86,7 +86,7 @@ function Chain({ v }: { v: ApprovalView }) {
       })}
       {v.escalated?.to.map((p) => (
         <li key={`e-${p.id}`} className="now esc">
-          <Icon name="corner-down-right" size={12} className="flip-rtl so-chain-arrow" />
+          <Icon name="corner-down-right" size={12} className="so-chain-arrow" />
           <span className="so-person">
             <Avatar name={tx(p.name)} id={p.id} size="sm" />
             <span className="small">{tx(p.name)}</span>
@@ -187,7 +187,7 @@ export function SignoffCard({ v, onDone, compact }: { v: ApprovalView; onDone?: 
 
       {v.escalated && (
         <p className="so-note attention tiny">
-          <Icon name="arrow-up-right" size={12} className="flip-rtl" />
+          <Icon name="arrow-up-right" size={12} />
           {t(
             `The deadline passed, so Sullam asked ${v.escalated.to.map((p) => p.name.en).join(', ')} as well. Nothing was approved automatically.`,
             `انقضى الموعد، فطلب سُلّم أيضًا من ${v.escalated.to.map((p) => p.name.ar || p.name.en).join('، ')}. لم يُعتمد شيء تلقائيًا.`,

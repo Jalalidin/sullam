@@ -21,6 +21,31 @@ export const AUTO_EFFORT: EffortSpec = { family: 'generic', levels: ['low', 'med
 
 const num = (s: string | undefined) => (s ? Number(s.replace('-', '.')) : 0);
 
+/**
+ * A Claude model's line and version from its id, however a vendor spells it ("anthropic.claude-opus-4-8",
+ * "claude-sonnet-4-6@default"). A date after the version is not part of it: "claude-sonnet-4-20250514" is 4.
+ */
+function claudeOf(model: string | null | undefined): { line: string; v: number } | null {
+  const c = (model || '').toLowerCase().match(/claude-(opus|sonnet|haiku|fable)-(\d+(?:[-.]\d{1,2})?)(?!\d)/);
+  return c ? { line: c[1], v: num(c[2]) } : null;
+}
+
+export type ClaudeThinking = 'default' | 'ask' | 'off';
+/**
+ * How a Claude model comes to think. 'default': it thinks when the request says nothing (the 5 family).
+ * 'ask': only when the request sets thinking {type: 'adaptive'} (Opus 4.6, 4.7, 4.8 and Sonnet 4.6).
+ * 'off': never here, since Sullam sends no thinking budget (Opus 4.5 and older, Sonnet 4.5, Haiku 4.5).
+ * null when the id is not one Sullam can read as Claude's.
+ * Source: Anthropic, "Thinking", behaviour with the thinking field left out.
+ */
+export function claudeThinking(model: string | null | undefined): ClaudeThinking | null {
+  const c = claudeOf(model);
+  if (!c) return null;
+  if (c.v >= 5) return 'default';
+  if ((c.line === 'opus' || c.line === 'sonnet') && c.v >= 4.6) return 'ask';
+  return 'off';
+}
+
 /** null when the model has no thinking control (most local and gateway models). */
 export function effortSpec(kind: ProviderKind | null | undefined, model: string | null | undefined): EffortSpec | null {
   const m = (model || '').toLowerCase().replace(/^.*\//, '');
@@ -31,12 +56,17 @@ export function effortSpec(kind: ProviderKind | null | undefined, model: string 
   // Claude on Google Cloud takes Claude's levels.
   if (kind === 'vertex' && m.startsWith('claude')) kind = 'anthropic';
   if (kind === 'anthropic' || kind === 'anthropic-compatible' || kind === 'bedrock') {
-    const c = m.match(/claude-(opus|sonnet|haiku|fable)-(\d+(?:[-.]\d+)?)/);
+    const c = claudeOf(m);
     if (!c) return null;
-    // Opus 4.5 introduced effort; the 5 family added Extra high and Max on every model.
-    if (num(c[2]) < 5) return c[1] === 'opus' && num(c[2]) >= 4.5 ? { family: 'anthropic', levels: ['low', 'medium', 'high'], default: 'high' } : null;
+    if (c.v < 5) {
+      // Opus 4.5 introduced effort (low to high); Opus 4.6 and Sonnet 4.6 added Max, and Opus 4.7 Extra high.
+      // All default to high.
+      if (c.line === 'opus' && c.v >= 4.7) return { family: 'anthropic', levels: ['low', 'medium', 'high', 'xhigh', 'max'], default: 'high' };
+      if ((c.line === 'opus' || c.line === 'sonnet') && c.v >= 4.6) return { family: 'anthropic', levels: ['low', 'medium', 'high', 'max'], default: 'high' };
+      return c.line === 'opus' && c.v >= 4.5 ? { family: 'anthropic', levels: ['low', 'medium', 'high'], default: 'high' } : null;
+    }
     // Opus and Haiku default to medium, Sonnet and Fable to high (Anthropic's model defaults).
-    return { family: 'anthropic', levels: ['low', 'medium', 'high', 'xhigh', 'max'], default: c[1] === 'opus' || c[1] === 'haiku' ? 'medium' : 'high' };
+    return { family: 'anthropic', levels: ['low', 'medium', 'high', 'xhigh', 'max'], default: c.line === 'opus' || c.line === 'haiku' ? 'medium' : 'high' };
   }
   if (kind === 'openai' || kind === 'azure-openai' || kind === 'chatgpt-plan') {
     const g = m.match(/^gpt-(\d+(?:\.\d+)?)(?:-(\w+))?/);

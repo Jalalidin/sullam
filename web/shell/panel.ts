@@ -61,6 +61,30 @@ export function useOpenJob() {
   return useSyncExternalStore(subscribe, () => (dock.open && dock.tab === 'work' ? dock.jobId : null));
 }
 
+// The waiting cards (a step to OK, a question) the chat on screen is showing right now, by the work they
+// belong to. The Work tab beside that chat leaves those cards to it and says so in one line, so nothing is
+// asked twice (agent/JobPanel.tsx). A card the chat does not show stays in the Work tab.
+const chatAsks = new Map<string, string[]>();
+/** One word for a waiting card, the same in the chat and in the Work tab. */
+export const askKey = (kind: 'approval' | 'question', id: string) => `${kind}:${id}`;
+/** The chat shows these waiting cards of this work (`keys`: their askKey words, a space between). Call what it returns when it stops showing them. */
+export function showAsksInChat(jobId: string, keys: string) {
+  chatAsks.set(jobId, [...(chatAsks.get(jobId) || []), keys]);
+  subs.forEach((f) => f());
+  return () => {
+    const rest = [...(chatAsks.get(jobId) || [])];
+    const i = rest.indexOf(keys);
+    if (i >= 0) rest.splice(i, 1);
+    if (rest.length) chatAsks.set(jobId, rest);
+    else chatAsks.delete(jobId);
+    subs.forEach((f) => f());
+  };
+}
+/** The waiting cards of this work that the chat on screen shows: their askKey words, a space between. Empty when it shows none. */
+export function useAsksInChat(jobId: string | null) {
+  return useSyncExternalStore(subscribe, () => (jobId ? (chatAsks.get(jobId) || []).join(' ') : ''));
+}
+
 // Command palette open state.
 let paletteOpen = false;
 const psubs = new Set<() => void>();

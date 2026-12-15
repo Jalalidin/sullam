@@ -15,16 +15,18 @@
 //     over at most three requests.
 import { registerTool, type ToolContext } from '../agent/tools.ts';
 import * as A from '../agent/store.ts';
+import { jobDataClass } from '../agent/harness.ts';
 import { all } from '../db.ts';
 import { publish } from '../events.ts';
 import { record } from '../ledger.ts';
 import { notify } from '../notify.ts';
-import { AgentError, agentCap, agentRoom, archiveAgent, getAgent, insertAgent, listAgents, listRoster, pauseAgent, updateAgent } from './agents.ts';
+import { AgentError, agentCap, agentRoom, archiveAgent, getAgent, insertAgent, listAgents, listRoster, movedText, pauseAgent, updateAgent, type MovedGoal } from './agents.ts';
 import { getPrefs } from './prefs.ts';
 import { submit } from './router.ts';
 import * as R from './store.ts';
 import { ticketForJob } from './store.ts';
 import { agentOfJob, outsideInThread } from './tools.ts';
+import { markOutside, outsideSources } from '../agent/outside.ts';
 import { onSettled } from './worker.ts';
 import { syncSchedules } from './schedule.ts';
 import type { AgentRow, When } from './types.ts';
@@ -72,23 +74,27 @@ const whenWords = (w: When) => (w.kind === 'every' ? `every ${w.hours} ${w.hours
 
 /** Why making an agent needs the person's OK now, or null when they said it does not. */
 function asksToMake(_args: unknown, ctx: ToolContext): string | null {
-  if (outsideInThread(ctx.threadId, ctx.jobId)) return 'This conversation read outside content (the web, a connected app or a system), so you decide whether a new agent is made.';
+  // At "Act and report" the second check decides this in the person's place (madeByCheck below).
+  if (outsideInThread(ctx.threadId, ctx.jobId)) return `This conversation read outside content (the web, a connected app or a system), so ${ctx.acting ? 'the second check looks at' : 'you decide'} whether a new agent is made.`;
+  // "Act and report": made directly; the person is told at once and can undo it.
+  if (ctx.acting) return null;
   return getPrefs(ctx.user.id).makeAgents === 'free' ? null : 'Sullam asks before it adds an agent. You can let it add them without asking on the Agent page.';
 }
 
 export function registerAgentTools() {
   registerTool({
     name: 'list_agents',
-    title: { en: 'Look at your agents', ar: 'عرض وكلائك' },
+    title: { en: 'Look at your assistants', ar: 'عرض مساعديك' },
     description: "List the person's agents: each one's name, the job it owns, whether it is on or paused, and how many more could be added. Use it before handing work over or proposing a new agent.",
     parameters: { type: 'object', properties: {} },
     risk: 'read',
+    outside: false, // the person's own assistants
     source: 'core',
     preview: () => 'Looked at your agents',
     // The roster rides with the tool, so whoever may use it already knows who owns what.
     promptNote: (u) => {
       const lines = rosterLines(u.id);
-      if (lines.length < 2) return `The person has one agent so far (${lines.length ? listRoster(u.id)[0].name : 'Sullam'}). When they describe a job that should be done regularly or watched over time, you may offer to make an agent that owns it with create_agent (up to ${agentCap(u.id)} agents).`;
+      if (lines.length < 2) return `The person has one agent so far (${lines.length ? listRoster(u.id)[0].name : 'Sullam'}). For a job to be done regularly or watched over time, you may offer to make an agent that owns it (create_agent, up to ${agentCap(u.id)} agents).`;
       return [
         "The person's agents and the one job each owns:",
         ...lines.slice(0, 12),
@@ -104,7 +110,7 @@ export function registerAgentTools() {
 
   registerTool({
     name: 'create_agent',
-    title: { en: 'Add an agent', ar: 'إضافة وكيل' },
+    title: { en: 'Add an assistant', ar: 'إضافة مساعد' },
     description:
       'Make a new agent that owns one standing job for the person (for example "watch my inbox and tell me each morning what matters"). Only for work that recurs or needs watching over time, never for a single task, and only when no existing agent owns that job (see list_agents). Give a short name, the job in one line, and instructions the agent will follow every time. When the job should run on a schedule, give when and at too: the agent then starts by itself at that time. Without a schedule the agent does nothing on its own until it is handed work or given a goal, and you must say so plainly.',
     parameters: {
@@ -122,6 +128,8 @@ export function registerAgentTools() {
     },
     risk: 'write',
     asks: asksToMake,
+    // After outside content, at "Act and report", the second check may answer in the person's place.
+    check: (_a, ctx) => !!ctx.acting,
     source: 'core',
     preview: (a) => {
       const w = readWhen(a);
@@ -140,9 +148,9 @@ export function registerAgentTools() {
       const tools = ((ctx.jobId ? (A.getJob(ctx.jobId)?.mandate as any)?.tools : null) as string[] | null) || null;
       try {
         const a = insertAgent({ userId: ctx.user.id, name, purpose: job, instructions: clip(args?.instructions, 4000), tools, madeBy: 'assistant', madeIn: ctx.threadId || null });
-        record({ actor: ctx.user.id, actorType: 'agent', action: 'agent.created', subject: a.id, jobId: ctx.jobId, summary: `Sullam added the agent ${a.name}: ${job}`, data: { by: 'assistant', asked: !!asksToMake(args, ctx) } });
+        record({ actor: ctx.user.id, actorType: 'agent', action: 'agent.created', subject: a.id, jobId: ctx.jobId, summary: `Sullam added the agent ${a.name}: ${job}`, data: { by: 'assistant', asked: !!ctx.personApproved } });
         // Made without a card: the person is told at once and can undo it there.
-        if (!asksToMake(args, ctx)) notify(`user:${ctx.user.id}`, { kind: 'agent.made', title: `Sullam added an agent: ${a.name}`, body: job, href: '#/agent', attention: false, data: { agentId: a.id } });
+        if (!ctx.personApproved) notify(`user:${ctx.user.id}`, { kind: 'agent.made', title: `Sullam added an assistant: ${a.name}`, body: job, href: `#/agent/${a.id}`, attention: false, data: { agentId: a.id } });
         // Its schedule is a goal of its own, which the person can change or switch off on the Agent page.
         if (when) {
           R.insertGoal({ userId: ctx.user.id, agentId: a.id, title: job.slice(0, 120), brief: clip(args?.instructions, 4000) || job, when, watch: null, tools: null, maxMinutes: 20, quiet: false });
@@ -152,7 +160,7 @@ export function registerAgentTools() {
         const runs = when
           ? `It runs ${whenWords(when)}; tell the person that time, and that they can change it on the Agent page.`
           : 'It has NO schedule: it does nothing on its own until it is handed work or given a goal. Say exactly that, do not say it "starts" at any time, and tell the person they can add a goal for it on the Agent page.';
-        return { content: `${a.name} now exists and owns: ${job}. ${runs} ${agentRoom(ctx.user.id)} places are left.`, summary: `${a.name}: ${job}`, data: { id: a.id, name: a.name, scheduled: !!when } };
+        return { content: `${a.name} now exists and owns: ${job}. ${runs} ${agentRoom(ctx.user.id)} places are left.`, summary: `${a.name}: ${job}`, data: { id: a.id, name: a.name, scheduled: !!when, direct: !ctx.personApproved } };
       } catch (e) {
         if (e instanceof AgentError) return { content: `${e.message} Tell the person; do not try another name to get around the limit.`, isError: true };
         throw e;
@@ -162,7 +170,7 @@ export function registerAgentTools() {
 
   registerTool({
     name: 'hand_to_agent',
-    title: { en: 'Hand it to an agent', ar: 'تسليمها إلى وكيل' },
+    title: { en: 'Hand it to an assistant', ar: 'تسليمها إلى مساعد' },
     description: "Give a request to the agent that owns that job. It works on its own in the background with its own instructions and notes, and its report comes back to this conversation when it is done. Write the whole request with every detail the person gave: the other agent does not see this conversation.",
     parameters: {
       type: 'object',
@@ -173,7 +181,7 @@ export function registerAgentTools() {
       },
       required: ['agent', 'request'],
     },
-    risk: 'read',
+    risk: 'own',
     source: 'core',
     preview: (a) => `Hand to ${clip(a?.agent, 40)}: ${clip(a?.title || a?.request, 70)}`,
     handler: async (args, ctx) => {
@@ -190,7 +198,11 @@ export function registerAgentTools() {
       if (mine?.mandate.from) return { content: 'This work was itself handed over, so it cannot be handed on. Finish it, or say in your report what is left for the person.', isError: true };
       const handed = ctx.jobId ? A.listSteps(ctx.jobId).filter((s: any) => s.tool === 'hand_to_agent' && s.status === 'done').length : 0;
       if (handed >= HANDED_PER_JOB) return { content: `You have handed over ${HANDED_PER_JOB} requests in this piece of work, which is the limit.`, isError: true };
-      const r = submit({ userId: ctx.user.id, source: 'manual', why: `Handed over by ${me.name}`, brief: request, title: clip(args?.title, 120) || request.slice(0, 80), agentId: to.id, from: ctx.threadId ? { threadId: ctx.threadId, agent: me.name } : undefined });
+      // What this conversation read from outside goes with the request: the other agent's work is held as this one is.
+      const outside = outsideSources(ctx.threadId, ctx.jobId);
+      // Never wider than the work that hands it over, as with an agent it makes.
+      const within = ((ctx.jobId ? (A.getJob(ctx.jobId)?.mandate as any)?.tools : null) as string[] | null) || null;
+      const r = submit({ userId: ctx.user.id, source: 'manual', within, why: `Handed over by ${me.name}`, dataClass: jobDataClass(ctx), brief: request, title: clip(args?.title, 120) || request.slice(0, 80), agentId: to.id, from: ctx.threadId ? { threadId: ctx.threadId, agent: me.name } : undefined, outside });
       if ('skipped' in r) return { content: `${to.name} could not take it: ${r.skipped.en}.`, isError: true };
       return { content: `Handed to ${to.name}. Its report will arrive in this conversation when it is done. Tell the person in one line and do not do the same work yourself.`, summary: `${to.name}: ${r.ticket.title}`, data: { ticketId: r.ticket.id, agentId: to.id } };
     },
@@ -198,7 +210,7 @@ export function registerAgentTools() {
 
   registerTool({
     name: 'change_agent',
-    title: { en: 'Change an agent', ar: 'تعديل وكيل' },
+    title: { en: 'Change an assistant', ar: 'تعديل مساعد' },
     description: "Pause, turn on, archive or rewrite one of the person's agents, when they ask for it. The first agent cannot be paused or archived.",
     parameters: {
       type: 'object',
@@ -212,19 +224,24 @@ export function registerAgentTools() {
     },
     risk: 'write',
     // Stopping or rewriting a standing agent is the person's decision every time.
-    asks: () => 'Changing one of your agents is always your decision.',
+    asks: (_a, ctx) => (ctx.acting ? 'Changing one of your agents: the second check looks at whether you asked for it.' : 'Changing one of your agents is always your decision.'),
+    check: (_a, ctx) => !!ctx.acting,
     source: 'core',
     preview: (a) => `${({ pause: 'Pause', resume: 'Turn on', archive: 'Archive', edit: 'Rewrite' } as Record<string, string>)[String(a?.action)] || 'Change'} the agent ${clip(a?.agent, 40)}`,
     handler: async (args, ctx) => {
       const a = find(ctx.user.id, args?.agent, true);
       if (!a) return { content: `No agent of theirs is called “${clip(args?.agent, 40)}”.`, isError: true };
       const action = String(args?.action || '');
+      let moved: MovedGoal[] = [];
       try {
         if (action === 'pause' || action === 'resume') {
           if (a.is_default) return { content: 'The first agent stays on.', isError: true };
           pauseAgent(a.id, action === 'pause');
         } else if (action === 'archive') {
-          if (!archiveAgent(a.id)) return { content: 'The first agent cannot be archived.', isError: true };
+          // Its goals keep its tool list and are paused (#654); the person is told which.
+          const r = archiveAgent(a.id);
+          if (!r) return { content: 'The first agent cannot be archived.', isError: true };
+          moved = r.goals;
         } else if (action === 'edit') {
           if (args?.job === undefined && args?.instructions === undefined) return { content: 'Give the new job or the new instructions.', isError: true };
           updateAgent(a.id, { ...(args?.job !== undefined ? { purpose: clip(args.job, 160) } : {}), ...(args?.instructions !== undefined ? { instructions: String(args.instructions).trim().slice(0, 4000) } : {}) });
@@ -234,9 +251,9 @@ export function registerAgentTools() {
         throw e;
       }
       syncSchedules();
-      record({ actor: ctx.user.id, actorType: 'agent', action: `agent.${action === 'edit' ? 'changed' : action === 'resume' ? 'resumed' : `${action}d`}`, subject: a.id, jobId: ctx.jobId, summary: `Sullam ${action === 'edit' ? 'rewrote' : `${action}d`} the agent ${a.name} at the person's request` });
+      record({ actor: ctx.user.id, actorType: 'agent', action: `agent.${action === 'edit' ? 'changed' : action === 'resume' ? 'resumed' : `${action}d`}`, subject: a.id, jobId: ctx.jobId, summary: `Sullam ${action === 'edit' ? 'rewrote' : `${action}d`} the agent ${a.name} at the person's request${movedText(moved, false)}` });
       publish(`user:${ctx.user.id}`, 'agent.changed', { id: a.id });
-      return { content: `Done: ${a.name} (${action}).`, summary: `${a.name}: ${action}` };
+      return { content: `Done: ${a.name} (${action}).${moved.length ? ` Its goals are paused, keeping its tools: ${moved.map((g) => g.title).join(', ')}.` : ''}`, summary: `${a.name}: ${action}` };
     },
   });
 
@@ -249,7 +266,11 @@ export function registerAgentTools() {
     const who = getAgent(t.agent_id || t.mandate.agent?.id || '')?.name || 'The agent';
     const body = t.status === 'done' ? String(t.report || '').trim().slice(0, 1800) || 'Done, with nothing to report.' : `It did not finish (${t.note?.en || t.status}).`;
     const link = t.thread_id ? `\n\n[Open ${who}'s work](#/chat/${t.thread_id})` : '';
+    // The report carries what the handed-over work read: the conversation is at least that sensitive from now on.
+    if (t.job_id) A.raiseThreadClass(thread.id, A.getJob(t.job_id)?.data_class);
     const msg = A.addMessage({ threadId: thread.id, role: 'assistant', content: `**${who}** on “${t.title}”:\n\n${body}${link}`, meta: { agent: { id: t.agent_id, name: who }, ticketId: t.id } as any });
+    // A report written after reading outside text brings that text into the conversation it lands in.
+    if (t.job_id) for (const src of outsideSources(null, t.job_id)) markOutside({ id: `${t.job_id}:report`, thread_id: thread.id }, src);
     publish(`thread:${thread.id}`, 'message.added', msg);
   });
 }

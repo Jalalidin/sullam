@@ -1,13 +1,13 @@
 // Sign-off steps: who is asked, who may decide now, and the card an approver sees. The engine
 // records decisions and escalations (engine.ts decide/escalate); a missed deadline escalates to
 // someone else and never approves by itself. Sullam drafts and checks; a person always decides.
-import { getUserById } from '../auth.ts';
+import { getActiveUser, getUserById } from '../auth.ts';
 import { notify, resolveTargets } from '../notify.ts';
 import { canSee, type User } from '../policy.ts';
 import { getRecord, type RecordRow } from '../records.ts';
 import { entityFor, namer, personName } from '../modules/registry.ts';
 import { formatValue, getField, type EntityDef } from '../modules/manifest.ts';
-import { liveWaitingRuns, type RunRow } from './store.ts';
+import { deskMap, liveWaitingRuns, type RunRow } from './store.ts';
 import { longDate } from './templates.ts';
 import type { ApprovalMode, ApprovalState, Bi, Condition, RoutineDef, Step } from './types.ts';
 
@@ -18,20 +18,22 @@ export function assigneeField(ent?: EntityDef) {
 }
 
 /** Approver targets → user ids in order (a sequence keeps it), only people allowed to see the record. */
-export function approverIds(targets: string[] | string | undefined, def: Pick<RoutineDef, 'owner'>, rec: RecordRow | null): string[] {
+export function approverIds(targets: string[] | string | undefined, def: Pick<RoutineDef, 'owner' | 'desk_id'>, rec: RecordRow | null): string[] {
   const list = Array.isArray(targets) ? targets : targets ? [targets] : [];
   const ent = rec ? entityFor(rec.module, rec.entity) : undefined;
   const out: string[] = [];
   for (const t of list) {
     let ids: string[];
-    if (t === 'owner') ids = [def.owner];
+    // An owner who left is not asked: the desk's owner answers for the workflow instead.
+    if (t === 'owner') ids = getActiveUser(def.owner) ? [def.owner] : [deskMap()[def.desk_id || '']?.owner].filter((id): id is string => !!id);
     else if (t === 'assignee') {
       const f = assigneeField(ent);
       const v = f && rec ? rec.data[f.id] : null;
       ids = v ? [String(v)] : [];
     } else ids = resolveTargets(t);
     for (const id of ids) {
-      const u = getUserById(id);
+      // Only people who can still sign in are asked to sign off.
+      const u = getActiveUser(id);
       if (u && (!rec || canSee(u, rec.classification, rec.acl)) && !out.includes(id)) out.push(id);
     }
   }
@@ -81,6 +83,42 @@ export function shownFields(step: Step, rec: RecordRow | null): { id: string; la
       return { id, label: f.label as Bi, value: { en, ar: show('ar') || en } };
     })
     .filter((x): x is { id: string; label: Bi; value: Bi } => !!x);
+}
+
+/**
+ * The fields a sign-off covers: those on its card and those its conditions read; where the card shows no
+ * field, the record's amounts (its money fields). When one of them changes afterwards, the sign-off is void
+ * (engine.ts voidSignoffs).
+ */
+export function boundFields(step: Step, rec: RecordRow | null): string[] {
+  if (!rec) return [];
+  const ent = entityFor(rec.module, rec.entity);
+  const ids = new Set<string>([...(step.show || []), ...(step.when || []).map((c) => c.field)]);
+  if (!step.show?.length) for (const f of ent?.fields || []) if (f.type === 'money') ids.add(f.id);
+  return [...ids].filter((id) => !!id && (!ent || !!getField(ent, id)));
+}
+
+/** The values of those fields as the approver sees them now, kept with the sign-off. */
+export function seenOf(step: Step, rec: RecordRow | null): Record<string, any> {
+  return Object.fromEntries(boundFields(step, rec).map((id) => [id, rec!.data[id] ?? null]));
+}
+
+const numeric = (v: any) => (typeof v === 'number' || (typeof v === 'string' && v.trim() !== '')) && Number.isFinite(Number(v));
+const same = (a: any, b: any) => JSON.stringify(a ?? null) === JSON.stringify(b ?? null) || (numeric(a) && numeric(b) && Number(a) === Number(b));
+
+/** Fields a sign-off covered whose value is no longer what the approver saw, each with its label and both values in words. */
+export function changedSince(seen: Record<string, any>, rec: RecordRow, only?: Set<string>): { id: string; label: Bi; from: Bi; to: Bi }[] {
+  const ent = entityFor(rec.module, rec.entity);
+  const out: { id: string; label: Bi; from: Bi; to: Bi }[] = [];
+  for (const id of Object.keys(seen)) {
+    if (only && !only.has(id)) continue;
+    if (same(seen[id], rec.data[id])) continue;
+    const f = ent ? getField(ent, id) : undefined;
+    const say = (v: any, l: 'en' | 'ar') => (v === null || v === undefined || v === '' ? '—' : formatValue(f, v, l, namer(l)) || String(v));
+    const label: Bi = f ? { en: f.label.en, ar: f.label.ar || f.label.en } : { en: id, ar: id };
+    out.push({ id, label, from: { en: say(seen[id], 'en'), ar: say(seen[id], 'ar') }, to: { en: say(rec.data[id], 'en'), ar: say(rec.data[id], 'ar') } });
+  }
+  return out;
 }
 
 export interface ApprovalView {

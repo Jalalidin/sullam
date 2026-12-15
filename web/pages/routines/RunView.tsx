@@ -1,8 +1,9 @@
 // One run, step by step (dry runs, live runs and history), and the run-history drawer.
 import { useEffect, useRef, useState } from 'react';
 import { api, useApi, useEvents } from '../../lib/api.ts';
-import { useI18n, isArabic } from '../../lib/i18n.tsx';
+import { useI18n, textLang } from '../../lib/i18n.tsx';
 import { Link } from '../../lib/router.tsx';
+import { scrollBehavior } from '../../lib/viewport.ts';
 import { openJob } from '../../shell/panel.ts';
 import { Empty, Icon, Loading, LoadError, RelTime, Seg, cx, openSheet, toast, toastError } from '../../ui/index.tsx';
 import { Markdown } from '../../ui/markdown.tsx';
@@ -52,7 +53,7 @@ function Preview({ p }: { p: NonNullable<StepResult['preview']> }) {
               <Markdown text={body} />
             </div>
           ) : (
-            <div className={cx('rt-preview-body', !open && 'clamp')} dir={isArabic(body) ? 'rtl' : 'ltr'}>
+            <div className={cx('rt-preview-body', !open && 'clamp')} {...textLang(body)}>
               {body}
             </div>
           )}
@@ -87,7 +88,7 @@ function StepRow({ s, index }: { s: StepResult; index: number }) {
         {s.preview && (s.preview.body || s.preview.subject) && <Preview p={s.preview} />}
         {s.data?.jobId && (
           <button type="button" className="rt-linkbtn tiny" onClick={() => openJob(s.data.jobId)}>
-            <Icon name="square-arrow-out-up-right" size={12} className="flip-rtl" />
+            <Icon name="square-arrow-out-up-right" size={12} />
             {t('Open the Sullam job', 'فتح مهمة سُلّم')}
           </button>
         )}
@@ -214,7 +215,7 @@ function History({ routineId, focus, canEdit, upcoming }: { routineId: string; f
     if (!focus || !s.data) return;
     const run = s.data.runs.find((r) => r.id === focus);
     if (run?.notApplicable) setShowNa(true);
-    setTimeout(() => document.getElementById(`run-${focus}`)?.scrollIntoView({ block: 'nearest', behavior: 'smooth' }), 60);
+    setTimeout(() => document.getElementById(`run-${focus}`)?.scrollIntoView({ block: 'nearest', behavior: scrollBehavior() }), 60);
   }, [focus, !!s.data]);
   const runs = s.data?.runs || [];
   const na = runs.filter((r) => r.notApplicable).length;
@@ -275,7 +276,7 @@ function History({ routineId, focus, canEdit, upcoming }: { routineId: string; f
                     )}
                     {r.status === 'waiting' && canEdit && !r.approval && (
                       <button type="button" className="btn sm" onClick={() => skip(r)}>
-                        <Icon name="fast-forward" className="flip-rtl" />
+                        <Icon name="fast-forward" />
                         {t('Skip the wait', 'تخطّي الانتظار')}
                       </button>
                     )}

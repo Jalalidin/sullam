@@ -14,6 +14,19 @@
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
+import { ENV_KEYS } from '../server/providers/envKeys.ts';
+
+/**
+ * Takes out of `env` the provider keys Sullam would connect on its own (ANTHROPIC_API_KEY, GEMINI_API_KEY
+ * and the others in server/providers/envKeys.ts), so a check runs as on a computer with none. A real key
+ * in the shell would add a cloud model: questions about prices or today get searched before the scripted
+ * model starts, a call on Automatic goes to Gemini, and the owner's money is spent. Call it before the
+ * server is imported. The check runner does the same for every check it starts.
+ */
+export function dropProviderKeys(env: NodeJS.ProcessEnv = process.env): NodeJS.ProcessEnv {
+  for (const k of ENV_KEYS) delete env[k.env];
+  return env;
+}
 
 export interface KitOptions {
   /** Pack folder, default packs/demo-municipal. */
@@ -44,6 +57,7 @@ type Answer = (kind: 'approval' | 'question', item: any) => any;
 
 export async function bootKit(o: KitOptions = {}) {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'sullam-kit-'));
+  dropProviderKeys(); // first, so a check can still set a made-up key of its own in o.env
   process.env.SULLAM_DATA_DIR = dir;
   process.env.SULLAM_PACK_DIR ??= o.pack || 'packs/demo-municipal';
   process.env.SULLAM_DEMO_FAST ??= '1';
@@ -54,7 +68,7 @@ export async function bootKit(o: KitOptions = {}) {
   const { boot } = await import('../server/boot.ts');
   const app = await boot({ quiet: true });
   const { getAdapter, registerAdapter } = await import('../server/providers/store.ts');
-  const { CHECK_HEAD, SUMMARY_HEAD } = await import('../server/agent/prompts.ts');
+  const { CHECK_HEAD, SUMMARY_HEAD, REVIEW_HEAD } = await import('../server/agent/prompts.ts');
 
   // ---- PASS / FAIL ----
   let failures = 0;
@@ -62,6 +76,8 @@ export async function bootKit(o: KitOptions = {}) {
     if (!ok) failures++;
     console.log(`${ok ? 'PASS' : 'FAIL'}  ${label}${!ok && extra !== undefined ? '  ' + JSON.stringify(extra).slice(0, 900) : ''}`);
   };
+  /** Checks that cannot run here: a SKIP line with the reason, which the runner counts apart from passes (#145). */
+  const skip = (label: string, why: string) => console.log(`SKIP  ${label} (${why})`);
   const done = (name: string) => {
     fs.rmSync(dir, { recursive: true, force: true });
     console.log(failures ? `\n${failures} check(s) failed` : `\n${name}: all passed`);
@@ -118,10 +134,34 @@ export async function bootKit(o: KitOptions = {}) {
   /** The last request each tag's job sent to the model (instructions, history, tools). */
   const sent: Record<string, any> = {};
   let callNo = 0;
+  // The second check (server/agent/reviewer.ts): a check script answers in its place and reads what it was shown.
+  type Reviewer = (shown: string, system: string) => any;
+  let reviewerFn: Reviewer | null = null;
+  /** Everything the second check was shown, one entry per call, in order. */
+  const reviews: string[] = [];
+  /**
+   * Stands in for the second check: return a verdict object, or a string to send as it is; null for the offline
+   * model's own answer. `{ reply, stopReason }` sends that reply and ends it so (`'length'`: cut off at the limit).
+   */
+  const reviewer = (fn: Reviewer | null) => {
+    reviewerFn = fn;
+  };
   registerAdapter({
     ...real,
     async *chat(conn, req) {
       const sys = req.messages[0]?.role === 'system' ? txt(req.messages[0]) : '';
+      if (sys.startsWith(REVIEW_HEAD)) {
+        const shown = txt(req.messages[req.messages.length - 1]);
+        reviews.push(shown);
+        const v = reviewerFn ? await reviewerFn(shown, sys) : null;
+        if (v == null) return yield* real.chat(conn, req);
+        const ended = v && typeof v === 'object' && typeof v.stopReason === 'string';
+        const reply = ended ? String(v.reply ?? '') : typeof v === 'string' ? v : JSON.stringify(v);
+        if (reply) yield { type: 'text' as const, delta: reply };
+        yield { type: 'usage', inputTokens: 100, outputTokens: 20 };
+        yield { type: 'done', stopReason: ended ? v.stopReason : 'stop' };
+        return;
+      }
       if (sys.startsWith(CHECK_HEAD) || sys.startsWith(SUMMARY_HEAD)) return yield* real.chat(conn, req);
       const tagOf = (s: string) => s.match(/\[K:(\w+)\]/)?.[1] || '';
       let at = -1;
@@ -185,5 +225,5 @@ export async function bootKit(o: KitOptions = {}) {
     return [sys, asked ? txt(asked).slice(txt(asked).indexOf('<request-context>')) : ''].filter(Boolean).join('\n');
   };
 
-  return { app, dir, check, done, login, raw, as, until, script, chat, sent, instructionsOf, failures: () => failures };
+  return { app, dir, check, skip, done, login, raw, as, until, script, chat, sent, instructionsOf, reviewer, reviews, failures: () => failures };
 }

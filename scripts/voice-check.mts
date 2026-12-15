@@ -4,7 +4,10 @@
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
+import { dropProviderKeys } from './kit.mts';
 
+// No AI key from the shell: a Gemini or Grok key would become a connection, and a call on Automatic would go to it.
+dropProviderKeys();
 const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'sullam-voice-'));
 process.env.SULLAM_DATA_DIR = tmp;
 process.env.SULLAM_PACK_DIR ??= 'packs/demo-municipal';
@@ -251,10 +254,51 @@ const xs = x1.body.live?.session;
 check('grok: the page gets a five-minute token, never the key', x1.status === 200 && x1.body.engine === 'xai' && /^xai-eph-/.test(x1.body.live?.token || '') && x1.body.live.url.startsWith('ws://127.0.0.1') && /model=grok-voice-latest/.test(x1.body.live.url) && !JSON.stringify(x1.body).includes('stand-in"') && lastX('token')?.hasKey === true && lastX('token')?.seconds === 300, { engine: x1.body.engine, url: x1.body.live?.url, token: lastX('token') });
 check('grok: the session carries the instructions, the voice, the tools and turn-taking by the server', !!xs && xs.instructions.length > 300 && xs.voice === 'eve' && xs.turn_detection?.type === 'server_vad' && xs.audio?.input?.format?.rate === 16000 && ['start_task', 'check_task', 'stop_task'].every((n) => xs.tools.some((t: any) => t.name === n)), xs && { voice: xs.voice, tools: xs.tools.map((t: any) => t.name || t.type) });
 await jsonCall('POST', '/api/voice/end', { callId: x1.body.callId });
+// Grok's own web search follows the organisation's web settings: none when search words come only from what
+// people type (Grok would write its own), none when web search is off.
+const hasWeb = (r: any) => (r.body.live?.session?.tools || []).some((t: any) => t.type === 'web_search') || /use `web_search` yourself/.test(r.body.live?.session?.instructions || '');
+check('grok: by default it may search the web itself', hasWeb(x1), x1.body.live?.session?.tools);
+for (const [label, set, back] of [
+  ['grok: with search words only from what people type, it has no web search of its own', { typedOnly: true }, { typedOnly: false }],
+  ['grok: with web search off, it has no web search of its own', { enabled: false }, { enabled: true }],
+] as const) {
+  await jsonCall('PUT', '/api/web', set, adminCookie);
+  const xw = await jsonCall('POST', '/api/voice/session', {});
+  check(label, xw.status === 200 && xw.body.engine === 'xai' && !hasWeb(xw), { status: xw.status, engine: xw.body.engine, tools: xw.body.live?.session?.tools });
+  await jsonCall('POST', '/api/voice/end', { callId: xw.body.callId });
+  await jsonCall('PUT', '/api/web', back, adminCookie);
+}
+const voiceMaySearch = (await import('../server/voice/call.ts')).voiceMaySearch as undefined | ((u: { id: string }, t: string | null) => boolean);
+const { run: classRun } = await import('../server/db.ts');
+const S2 = await import('../server/agent/store.ts');
+const ct = S2.createThread('u_omar', 'Tender notes');
+classRun('UPDATE threads SET data_class = ? WHERE id = ?', 'confidential', ct.id);
+check('grok: from a Confidential conversation it would not search the web itself', !!voiceMaySearch && voiceMaySearch({ id: 'u_omar' }, null) && !voiceMaySearch({ id: 'u_omar' }, ct.id));
 xai.state.mode.token = 'fail';
 const x2 = await jsonCall('POST', '/api/voice/session', {});
-check('grok: a refused key is reported with the reason', x2.status === 502 && /refused the key/.test(x2.body.error || ''), x2.body);
+check('grok: on Automatic a refused key is passed over for Gemini, with the reason, and the page is told which voice was passed over', x2.status === 200 && x2.body.engine === 'gemini' && !!x2.body.live?.token && /refused the key/.test(x2.body.note || '') && (x2.body.passedOver || []).join() === 'xai', { status: x2.status, engine: x2.body.engine, note: x2.body.note, passedOver: x2.body.passedOver });
+await jsonCall('POST', '/api/voice/end', { callId: x2.body.callId });
+await jsonCall('PUT', '/api/voice', { engine: 'xai' }, adminCookie);
+const x2b = await jsonCall('POST', '/api/voice/session', {});
+check('grok: chosen by name, its refused key is reported, never swapped for another voice', x2b.status === 502 && /refused the key/.test(x2b.body.error || ''), x2b.body);
+await jsonCall('PUT', '/api/voice', { engine: 'auto' }, adminCookie);
 xai.state.mode.token = 'ok';
+// Grok Voice that does not connect in the page: the same call moves on to Gemini, then to this computer.
+const m1 = await jsonCall('POST', '/api/voice/session', {});
+check('call: a Grok call on Automatic says another voice can take over', m1.status === 200 && m1.body.engine === 'xai' && m1.body.canFallBack === true, { engine: m1.body.engine, canFallBack: m1.body.canFallBack });
+const m2 = await jsonCall('POST', '/api/voice/session', { callId: m1.body.callId, skip: ['xai'], engine: 'local' });
+check('call: when Grok does not connect, the same call moves on to Gemini', m2.status === 200 && m2.body.callId === m1.body.callId && m2.body.engine === 'gemini' && !!m2.body.live?.token && /Grok Voice/.test(m2.body.note || '') && m2.body.canFallBack === anyLocal, { next: m2.body.engine, note: m2.body.note, canFallBack: m2.body.canFallBack });
+const m3 = await jsonCall('POST', '/api/voice/session', { callId: m1.body.callId, resume: 'handle-m' });
+check('call: reconnecting stays on the voice the call moved to', m3.status === 200 && m3.body.engine === 'gemini' && last('token').resume === 'handle-m', { engine: m3.body.engine, resume: last('token')?.resume });
+const m4 = await jsonCall('POST', '/api/voice/session', { callId: m1.body.callId, skip: ['xai', 'gemini', 'nonsense'], engine: 'local' });
+check('call: when no realtime voice connects, the call carries on with this computer, or ends with the reason', anyLocal ? m4.status === 200 && m4.body.engine === 'local' : m4.status === 409 && m4.body.reason === 'none', { status: m4.status, engine: m4.body.engine, reason: m4.body.reason });
+await jsonCall('POST', '/api/voice/end', { callId: m1.body.callId });
+await jsonCall('PUT', '/api/voice', { engine: 'xai' }, adminCookie);
+const m5 = await jsonCall('POST', '/api/voice/session', {});
+const m6 = await jsonCall('POST', '/api/voice/session', { callId: m5.body.callId, skip: ['xai'] });
+check('call: Grok chosen by name is never swapped for Gemini', m5.body.engine === 'xai' && m5.body.canFallBack === anyLocal && m6.body.engine !== 'gemini', { first: m5.body.engine, canFallBack: m5.body.canFallBack, next: m6.body.engine ?? m6.status });
+await jsonCall('POST', '/api/voice/end', { callId: m5.body.callId });
+await jsonCall('PUT', '/api/voice', { engine: 'auto' }, adminCookie);
 const xh = await jsonCall('POST', '/api/voice/session', { threadId: t7.body.threadId });
 check('grok: a conversation above its ceiling is not read out to it', xh.status === 409 && xh.body.reason === 'held', xh.body);
 await jsonCall('PUT', '/api/voice', { engine: 'gemini' }, adminCookie);

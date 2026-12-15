@@ -6,9 +6,11 @@
 // Side chat and Files appear only while a conversation is on screen.
 import '../agent/agent.css';
 import '../pages/home/home.css';
+import { useMemo } from 'react';
 import { api, useApi, useEvents } from '../lib/api.ts';
 import { useI18n } from '../lib/i18n.tsx';
 import { navigate } from '../lib/router.tsx';
+import { useMedia } from '../lib/viewport.ts';
 import { useSession } from '../lib/session.tsx';
 import type { AttachmentBrief, Citation } from '../lib/types.ts';
 import { cx, Icon, Loading, ErrorNote, RelTime, Seg, toastError } from '../ui/index.tsx';
@@ -17,11 +19,16 @@ import { Composer } from '../agent/Composer.tsx';
 import { CitationList } from '../agent/parts.tsx';
 import { FileTile, attKind, openAttachment, useAttText } from '../agent/attachments.tsx';
 import { ChatPage } from '../pages/home/Chat.tsx';
-import { closeDock, openDock, useDock, type DockTab } from './panel.ts';
+import { closeDock, openDock, useAsksInChat, useDock, type DockTab } from './panel.ts';
 
 export function Dock() {
   const { t } = useI18n();
   const dock = useDock();
+  // A step or question that waits is answered in the chat beside this panel when that chat shows it. Under
+  // 1121px the panel lies over the page (styles/shell.css), so there the cards stay here.
+  const shownInChat = useAsksInChat(dock.jobId);
+  const over = useMedia('(max-width: 1120px)');
+  const asksInChat = useMemo(() => new Set(over ? [] : shownInChat.split(' ').filter(Boolean)), [shownInChat, over]);
   const tabs: { id: DockTab; label: string; icon: string }[] = [
     { id: 'work', label: t('Work', 'العمل'), icon: 'list-checks' },
     ...(dock.threadId
@@ -53,7 +60,7 @@ export function Dock() {
         ) : dock.tab === 'files' && dock.threadId ? (
           <ThreadFiles key={dock.threadId} threadId={dock.threadId} />
         ) : dock.jobId ? (
-          <JobPanel key={dock.jobId} jobId={dock.jobId} embedded />
+          <JobPanel key={dock.jobId} jobId={dock.jobId} embedded asksInChat={asksInChat} />
         ) : (
           <div className="dock-intro">
             <Icon name="list-checks" />
@@ -99,13 +106,13 @@ function SideChats({ threadId, sideId }: { threadId: string; sideId: string | nu
       <div className="dock-side">
         <div className="dock-sub">
           <button className="btn icon sm ghost" onClick={() => openDock('side', { sideId: null })} title={t('Side chats', 'المحادثات الجانبية')} aria-label={t('Back to the side chats', 'العودة إلى المحادثات الجانبية')}>
-            <Icon name="arrow-left" className="flip-rtl" />
+            <Icon name="arrow-left" />
           </button>
           <b className="grow ellipsis" dir="auto">
             {open?.title || t('Side chat', 'محادثة جانبية')}
           </b>
           <button className="btn icon sm ghost" onClick={keep} title={t('Keep as a chat of its own', 'الاحتفاظ بها كمحادثة مستقلة')} aria-label={t('Keep as a chat of its own', 'الاحتفاظ بها كمحادثة مستقلة')}>
-            <Icon name="arrow-up-right" className="flip-rtl" />
+            <Icon name="arrow-up-right" />
           </button>
         </div>
         <ChatPage key={sideId} id={sideId} variant="side" />
@@ -154,7 +161,7 @@ function SideChats({ threadId, sideId }: { threadId: string; sideId: string | nu
 }
 
 /** The Files tab: what the person attached to the conversation, and the sources its answers used. */
-function ThreadFiles({ threadId }: { threadId: string }) {
+export function ThreadFiles({ threadId }: { threadId: string }) {
   const { t, num } = useI18n();
   const text = useAttText();
   const { data, error, loading, reload } = useApi<{ attachments: AttachmentBrief[]; sources: Citation[] }>(`threads/${threadId}/files`);

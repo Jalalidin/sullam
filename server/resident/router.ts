@@ -1,17 +1,19 @@
 // The router: every input (a goal's schedule, a watcher, a message from the phone, "Run now") becomes a
 // ticket here, and only here. It does no work itself. It checks the switches, freezes the mandate, keeps
 // at most CAP tickets working per person, and hands each one to a worker.
-import { getUserById } from '../auth.ts';
+import { getActiveUser } from '../auth.ts';
 import { ownBlocked } from '../usage/store.ts';
 import { getInitiative } from '../initiative.ts';
 import { stopActive } from '../proactive/guard.ts';
 import { record } from '../ledger.ts';
 import type { Rung } from '../policy.ts';
+import { classRank, type DataClass } from '../config.ts';
+import { highestClass } from '../agent/clearance.ts';
 import * as R from './store.ts';
-import { agentFor, mandateAgent } from './agents.ts';
+import { agentFor, getAgent, mandateAgent, narrowTools } from './agents.ts';
 import { work } from './worker.ts';
 import { describeWhen } from './when.ts';
-import { longPartMinutes } from './long-store.ts';
+import { getLong, longPartMinutes } from './long-store.ts';
 import { underPressure } from './upkeep.ts';
 import type { Bi, GoalRow, Mandate, TicketRow, TicketSource } from './types.ts';
 
@@ -26,7 +28,7 @@ const asked = (s: TicketSource) => s === 'phone' || s === 'manual' || s === 'lon
 export function gate(userId: string, source: TicketSource): Bi | null {
   if (stopActive()) return { en: 'The emergency stop is on', ar: 'إيقاف الطوارئ مفعّل' };
   if (asked(source)) return null;
-  if (R.isPaused(userId)) return { en: 'You paused the agent', ar: 'أوقفتَ الوكيل مؤقتًا' };
+  if (R.isPaused(userId)) return { en: 'You paused Sullam’s own work', ar: 'أوقفتَ عمل سُلّم الذاتي مؤقتًا' };
   // Today's limit for Sullam's own work (Settings → Usage). Work the person asked for is counted, not stopped.
   const limited = ownBlocked(userId);
   if (limited) return limited;
@@ -41,6 +43,8 @@ export interface Submit {
   why: string;
   goal?: GoalRow;
   found?: string;
+  /** What a watch's items add to the mandate: which items, and the level sorting gave them. */
+  extra?: Pick<Mandate, 'events' | 'level' | 'night'>;
   /** A one-off ticket with no goal (from the phone): what to do. */
   title?: string;
   brief?: string;
@@ -53,17 +57,30 @@ export interface Submit {
   long?: { id: string; part: number };
   /** Handed over by another agent (agent-tools.ts): where the report goes back to. */
   from?: { threadId: string; agent: string };
+  /** The class of the work that handed it over: its work starts at least there. */
+  dataClass?: DataClass;
+  /** What the conversation that handed it over had read from outside. */
+  outside?: string[];
+  /** The tools the work that handed it over may use, where it has a list: this work gets none outside them. */
+  within?: string[] | null;
+  /** Run a goal whose agent is paused as the default agent, still within that agent's tools (#654). */
+  asSullam?: boolean;
 }
-export type Submitted = { ticket: TicketRow } | { skipped: Bi };
+export type Submitted = { ticket: TicketRow } | { skipped: Bi; paused?: { id: string; name: string } };
 
 export function submit(s: Submit): Submitted {
-  if (!getUserById(s.userId)) return { skipped: { en: 'Unknown person', ar: 'شخص غير معروف' } };
+  // Nothing starts for someone who left (removed or switched off).
+  if (!getActiveUser(s.userId)) return { skipped: { en: 'Unknown person, or no longer here', ar: 'شخص غير معروف أو لم يعد هنا' } };
   const closed = gate(s.userId, s.source);
   if (closed) return { skipped: closed };
   const g = s.goal;
   if (g) {
     if (g.user_id !== s.userId) return { skipped: { en: 'Not your goal', ar: 'ليس هدفك' } };
     if (g.status !== 'on' && !asked(s.source)) return { skipped: { en: 'This goal is off', ar: 'هذا الهدف متوقف' } };
+    // Its agent is paused: it does not quietly run as the default agent instead (#654).
+    const owner = pausedOwner(g);
+    if (owner && !s.asSullam)
+      return { skipped: { en: `${owner.name} is paused. Turn it on again, or run this goal as Sullam.`, ar: `${owner.name} متوقف مؤقتًا. شغّله مجددًا، أو شغّل هذا الهدف باسم سُلّم.` }, paused: { id: owner.id, name: owner.name } };
     // One ticket per goal at a time: a check that is still running is not started twice.
     if (R.openTicketFor(g.id)) return { skipped: { en: 'Already working on this', ar: 'يعمل على هذا بالفعل' } };
   }
@@ -78,14 +95,24 @@ export function submit(s: Submit): Submitted {
 function mandateFor(s: Submit): Mandate {
   const g = s.goal;
   // In Suggest mode work started on its own may only propose: every draft and change is asked for.
-  const rung: Rung = !asked(s.source) && getInitiative().mode === 'suggest' ? 'suggest' : 'draft';
-  const { agent, tools } = mandateAgent(agentFor(s.userId, s.agentId ?? g?.agent_id), g?.tools ?? null);
+  // A part of a mission the person started at "Act and report" may work at that level; the harness still
+  // holds it to the person's level as it is when each step runs (server/agent/rules.ts).
+  const lw = s.long ? getLong(s.long.id) : undefined;
+  const rung: Rung = lw?.mission?.level === 'act' ? 'act' : !asked(s.source) && getInitiative().mode === 'suggest' ? 'suggest' : 'draft';
+  const { agent, tools: own } = mandateAgent(agentFor(s.userId, s.agentId ?? g?.agent_id), g?.tools ?? null);
+  // Handed over by an assistant whose tools are limited: never wider than its own (#226).
+  // Run as the default agent in place of a paused one, it keeps that one's tool list (#654).
+  const owner = s.asSullam && g ? pausedOwner(g) : undefined;
+  const tools = narrowTools(narrowTools(own, s.within), owner?.tools);
   return {
     v: 1,
     goal: (g?.brief || s.brief || '').trim(),
     title: (g?.title || s.title || s.brief || '').trim().slice(0, 120) || 'Agent work',
     why: s.why,
     ...(s.found ? { found: s.found } : {}),
+    ...(s.extra?.events?.length ? { events: s.extra.events } : {}),
+    ...(s.extra?.level ? { level: s.extra.level } : {}),
+    ...(s.extra?.night ? { night: true } : {}),
     rung,
     tools,
     // A part of long work is asked to stop at LONG_PART_MINUTES and stopped a few minutes after.
@@ -96,11 +123,25 @@ function mandateFor(s: Submit): Mandate {
     agent,
     ...(s.long ? { long: s.long } : {}),
     ...(s.from ? { from: s.from } : {}),
+    // Handed over from sensitive work, or a part of a mission started in a sensitive chat: it starts there too.
+    ...(highest(s.dataClass, lw?.mission?.dataClass) ? { dataClass: highest(s.dataClass, lw?.mission?.dataClass)! } : {}),
+    ...(s.outside?.length ? { outside: s.outside } : {}),
   };
+}
+/** The higher of two classes, when either is above Internal; nothing otherwise (the work's own default). */
+function highest(a?: DataClass, b?: DataClass): DataClass | undefined {
+  const c = highestClass([a, b]);
+  return classRank(c) > classRank('internal') ? c : undefined;
 }
 
 /** Runs a goal now, at the person's request. */
-export const runNow = (goal: GoalRow) => submit({ userId: goal.user_id, source: 'manual', goal, why: 'You asked to run it now' });
+export const runNow = (goal: GoalRow, o: { asSullam?: boolean } = {}) => submit({ userId: goal.user_id, source: 'manual', goal, why: 'You asked to run it now', asSullam: o.asSullam });
+
+/** The goal's own agent, when it is paused. */
+function pausedOwner(g: GoalRow) {
+  const a = g.agent_id ? getAgent(g.agent_id) : undefined;
+  return a && a.user_id === g.user_id && a.status === 'paused' ? a : undefined;
+}
 /** A goal's clock fired. */
 export const scheduled = (goal: GoalRow) => submit({ userId: goal.user_id, source: 'goal', goal, why: describeWhen(goal.when).en });
 

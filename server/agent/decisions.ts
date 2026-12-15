@@ -2,26 +2,88 @@
 // clock that lets an unanswered request lapse.
 import { outsideInThread } from './outside.ts';
 import { getTool, type Place } from './tools.ts';
-import { can, principals, type User } from '../policy.ts';
+import { STOP_HOLDS, can, emergencyOn, principals, type User } from '../policy.ts';
 import { config } from '../config.ts';
 import { publish } from '../events.ts';
-import { notify } from '../notify.ts';
+import { notify, resolveTargets, type NotifyInput } from '../notify.ts';
+import { getUserById } from '../auth.ts';
+import { cleared, highestClass, ownCleared } from './clearance.ts';
 import { record as ledger } from '../ledger.ts';
 import * as S from './store.ts';
 import { DraftError, changedWords, cleanEdits, type DraftEdits } from '../drafts.ts';
-import { MAC_ACTING, alwaysKey, isAlwaysAllowed, placeKey, rungOf, setAlwaysAllowed } from './always.ts';
+import { alwaysKey, isAlwaysAllowed, placeKey, rungOf, setAlwaysAllowed } from './always.ts';
 import { lapseClock, deskCtx, StopError, type Runtime, live, jobBrief } from './runtime.ts';
 
 // ---- decisions from people ------------------------------------------------------------------------
-export function mayDecide(user: User, ap: S.ApprovalRow) {
-  return principals(user).includes(ap.assignee) || ap.assignee === user.id || can(user, 'admin');
+/**
+ * Whether a standing permission may be given from this work. Never from a conversation that read outside
+ * text (stage 13): a page, a message or an outside agent's request could be what asked for it. The one
+ * exception is the place a tool names for itself (ToolDef.afterOutside), and never the tool everywhere.
+ */
+export function mayGrant(job: { id: string; thread_id?: string | null }, toolName: string, kind: 'tool' | 'place') {
+  if (!outsideInThread(job.thread_id, job.id)) return true;
+  return kind === 'place' && getTool(toolName)?.afterOutside === 'place';
+}
+
+/**
+ * Whether this person is the one a card is assigned to: themselves, or a role or desk they are in. Only they
+ * answer it (#246). Being an administrator is not enough: what runs in someone's work, with their access, is
+ * approved by them or by whoever the work assigned. An administrator can still stop the work (stopJob).
+ */
+export function isAssignee(user: User, ap: Pick<S.ApprovalRow, 'assignee'>) {
+  return principals(user).includes(ap.assignee) || ap.assignee === user.id;
+}
+export const mayDecide = (user: User, ap: S.ApprovalRow) => isAssignee(user, ap) && clearedForCard(user, ap);
+
+/**
+ * Whether this person's clearance covers the work a card is from: its class now, and the card's own. Below it,
+ * whoever the card is assigned to sees that it waits, not what it would do, and cannot decide it; the work itself is
+ * closed to them (jobAccess). For their own work, their clearance as it is now (ownCleared).
+ */
+export function clearedForCard(user: User, ap: Pick<S.ApprovalRow, 'job_id' | 'data_class'>) {
+  const j = S.getJob(ap.job_id);
+  const c = highestClass([ap.data_class, j?.data_class]);
+  return j?.user_id === user.id ? ownCleared(user, c) : cleared(user, c);
+}
+export const BELOW_CARD = {
+  en: 'Your clearance does not cover this work, so what this step would do is not shown and you cannot decide it. Someone cleared for the work must.',
+  ar: 'مستوى اطلاعك لا يغطي هذا العمل، لذا لا تظهر تفاصيل هذه الخطوة ولا يمكنك البتّ فيها. يبتّ فيها من يغطي مستوى اطلاعه هذا العمل.',
+};
+
+/** A card as someone it is not assigned to sees it in a list: that it waits, for whom and in which work, never what it would do. */
+export function waitingOnly<T extends S.ApprovalRow>(ap: T): T {
+  return { ...ap, args: null, preview: '', reason: '', reason_ar: null, draft: null, edited: null, note: null };
+}
+
+/** A card as this person may see it: whole, or, below the work's class, that it waits and why they cannot decide it. */
+export function cardFor<T extends S.ApprovalRow>(user: User, ap: T): T & { below?: { en: string; ar: string } } {
+  return clearedForCard(user, ap) ? ap : { ...waitingOnly(ap), why: null, undo: null, below: BELOW_CARD };
+}
+
+/**
+ * Tells whoever a new card is assigned to that it waits. Someone below the work's class is told only that a step of
+ * work at that class waits, which they cannot decide, and not by a push: nothing about it is theirs to read.
+ */
+export function noticeApproval(ap: S.ApprovalRow, n: NotifyInput) {
+  const ids = resolveTargets(ap.assignee);
+  const ok = (id: string) => {
+    const p = getUserById(id);
+    return !!p && clearedForCard(p, ap);
+  };
+  const full = ids.filter(ok);
+  const below = ids.filter((id) => !ok(id));
+  if (full.length) notify(full, n);
+  if (below.length) notify(below, { kind: n.kind, title: 'A step waits for someone cleared for its work', body: BELOW_CARD.en, href: n.href, data: { approvalId: ap.id, jobId: ap.job_id } });
 }
 
 export function decideApproval(user: User, id: string, decision: 'approve' | 'reject' | 'takeover', note?: string, applySimilar = false, rawEdits?: unknown, always: boolean | 'place' = false) {
   const ap = S.getApproval(id);
   if (!ap) return { error: 'No such approval', status: 404 as const };
   if (ap.status !== 'pending') return { error: `This was already ${ap.status}.`, status: 409 as const };
-  if (!mayDecide(user, ap)) return { error: 'This approval is assigned to someone else.', status: 403 as const };
+  if (isAssignee(user, ap) && !clearedForCard(user, ap)) return { error: BELOW_CARD.en, ar: BELOW_CARD.ar, status: 403 as const };
+  if (!mayDecide(user, ap)) return { error: 'This approval is assigned to someone else. Only they can answer it.', ar: 'هذه الموافقة مسندة إلى شخص آخر، ولا يجيب عنها غيره.', status: 403 as const };
+  // A card that was waiting when the emergency stop went on is held with everything else until it is released.
+  if (decision === 'approve' && emergencyOn()) return { error: STOP_HOLDS.en, ar: STOP_HOLDS.ar, status: 409 as const };
   // Edits only count on an approval, only on a letter the card showed, and only on the fields it let the person change.
   let edits: DraftEdits = {};
   if (decision === 'approve' && rawEdits != null && (typeof rawEdits !== 'object' || Object.keys(rawEdits as object).length)) {
@@ -39,6 +101,9 @@ export function decideApproval(user: User, id: string, decision: 'approve' | 're
     const row = S.decideApprovalRow(id, 'expired', null, 'The job is no longer running.');
     return { approval: row };
   }
+  // A step only the person may do (paying): an OK does not let Sullam do it (round 19).
+  const theirs = getTool(ap.tool)?.personDoes?.(ap.args) || null;
+  if (decision === 'approve' && theirs) return { error: `${theirs} Choose “I'll do it myself”, or decline.`, status: 409 as const };
   // "I'll do it myself" (stage 9A): only the person whose work it is, on a step that can be handed over now.
   if (decision === 'takeover' && (rt.job.user_id !== user.id || !getTool(ap.tool)?.takeOver?.can(ap.job_id))) return { error: 'This step cannot be handed to you here.', status: 400 as const };
   const row = S.decideApprovalRow(id, decision === 'approve' ? 'approved' : decision === 'takeover' ? 'taken' : 'rejected', user.id, note, applySimilar, edits);
@@ -54,14 +119,15 @@ export function decideApproval(user: User, id: string, decision: 'approve' | 're
   });
   // "Always allow": only for a tool that offers it, and only by the person whose own work it is.
   const tool = getTool(ap.tool);
-  // No standing grant from a conversation that read outside text (stage 13): a page could have asked for it.
-  const own = decision === 'approve' && ap.assignee === `user:${user.id}` && rt.job.user_id === user.id && !(MAC_ACTING.has(ap.tool) && outsideInThread(rt.job.thread_id, rt.job.id));
-  if (always === true && own && tool?.remember && !isAlwaysAllowed(user.id, ap.tool)) {
+  // No standing grant from a conversation that read outside text (mayGrant above).
+  const own = decision === 'approve' && ap.assignee === `user:${user.id}` && rt.job.user_id === user.id;
+  // Sending outside always asks, so nothing is kept for it, whatever the answer asked for.
+  if (always === true && own && mayGrant(rt.job, ap.tool, 'tool') && tool?.remember && rungOf(ap.tool) !== 'send_outside' && !isAlwaysAllowed(user.id, ap.tool)) {
     setAlwaysAllowed(user.id, alwaysKey(ap.tool), true);
     ledger({ actor: user.id, actorType: 'user', action: 'tool.always', subject: ap.tool, jobId: ap.job_id, summary: `${user.name} allowed Sullam to ${tool.title.en.toLowerCase() || ap.tool} without asking`, data: { tool: ap.tool, on: true } });
   }
   // "Always allow" in one place: that folder, or that site, only. Sending outside always asks.
-  const place = always === 'place' && own ? placeOf(ap.tool, ap.args, user) : null;
+  const place = always === 'place' && own && mayGrant(rt.job, ap.tool, 'place') ? placeOf(ap.tool, ap.args, user) : null;
   if (place && rungOf(ap.tool) !== 'send_outside' && !isAlwaysAllowed(user.id, ap.tool, place)) {
     setAlwaysAllowed(user.id, placeKey(alwaysKey(ap.tool), place), true);
     ledger({ actor: user.id, actorType: 'user', action: 'tool.always', subject: ap.tool, jobId: ap.job_id, summary: `${user.name} allowed Sullam to ${tool?.title.en.toLowerCase() || ap.tool} without asking ${place.label.en}`, data: { tool: ap.tool, on: true, place: { kind: place.kind, scope: place.scope } } });
@@ -87,9 +153,18 @@ export function placeOf(toolName: string, args: any, user: User): Place | null {
 export function answerQuestion(user: User, id: string, answer: string, applySimilar = false) {
   const q = S.getQuestion(id);
   if (!q) return { error: 'No such question', status: 404 as const };
-  if (q.status !== 'pending') return { error: `This was already ${q.status}.`, status: 409 as const };
+  if (q.status !== 'pending' && q.status !== 'assumed') return { error: `This was already ${q.status}.`, status: 409 as const };
   const job = S.getJob(q.job_id);
-  if (!job || (job.user_id !== user.id && !can(user, 'admin'))) return { error: 'Only the person who started this work can answer.', status: 403 as const };
+  if (!job || job.user_id !== user.id) return { error: 'Only the person who started this work can answer.', ar: 'لا يجيب إلا من بدأ هذا العمل.', status: 403 as const };
+  // Sullam went on with the recommended answer (harness.ts: askPerson); the person answers after all.
+  // Their answer is kept, and whoever called tells the work when it differs (routes.ts).
+  if (q.status === 'assumed') {
+    const row = S.answerQuestionRow(id, 'answered', answer, user.id);
+    publish(`job:${q.job_id}`, 'question.answered', row);
+    if (job.thread_id) publish(`thread:${job.thread_id}`, 'question.answered', row);
+    publish(`user:${user.id}`, 'question.answered', row);
+    return { question: row, late: { threadId: job.thread_id, title: job.title, changed: (q.answer || '') !== answer } };
+  }
   const rt = live.get(q.job_id);
   if (!rt) return { question: S.answerQuestionRow(id, 'expired', null, null) };
   const row = S.answerQuestionRow(id, 'answered', answer, user.id);

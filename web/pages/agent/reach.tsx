@@ -10,8 +10,13 @@ export interface Telegram {
   name: string;
   paired: boolean;
   chatName: string | null;
+  /** The Telegram username of whoever sent the code, and when. */
+  chatUsername?: string | null;
+  pairedAt?: string | null;
   pairCode: string | null;
   pairUntil: string | null;
+  /** Set when the code was cancelled after too many wrong ones. */
+  pairCancelled?: string | null;
   forward: boolean;
   connectedAt: string;
   listening: boolean;
@@ -20,7 +25,14 @@ export interface Telegram {
 /** A handle or command kept left to right inside an Arabic sentence. */
 const Ltr = ({ children }: { children: ReactNode }) => <bdi dir="ltr">{children}</bdi>;
 
-export function PhoneCard({ telegram, onChange }: { telegram: Telegram | null; onChange: () => void }) {
+/** Why Telegram cannot be used here, in the language the page is shown in; the server's own words otherwise. */
+export function blockedText(t: (en: string, ar: string) => string, why: 'off' | 'closed' | null | undefined, said?: string | null): string {
+  if (why === 'off') return t('Chat apps are turned off for everyone here, so Telegram cannot be used.', 'تطبيقات المحادثة متوقفة للجميع هنا، لذلك لا يمكن استخدام تيليجرام.');
+  if (why === 'closed') return t('Sullam is set to call only addresses inside your network, so Telegram cannot be used here.', 'سُلّم مضبوط على ألا يتصل إلا بعناوين داخل شبكتك، لذلك لا يمكن استخدام تيليجرام هنا.');
+  return said || '';
+}
+
+export function PhoneCard({ telegram, blocked, why, onChange }: { telegram: Telegram | null; blocked?: string | null; why?: 'off' | 'closed' | null; onChange: () => void }) {
   const { t } = useI18n();
   const [token, setToken] = useState('');
   const [busy, setBusy] = useState('');
@@ -54,9 +66,24 @@ export function PhoneCard({ telegram, onChange }: { telegram: Telegram | null; o
         <span className="ag2-phone-ico" aria-hidden>
           <Icon name="send" size={18} />
         </span>
-        {!telegram ? (
+        {blocked ? (
+          // The outbound rule, or chat apps turned off for everyone, keeps Telegram out: say which, and offer only
+          // what still makes sense.
           <div className="ag2-phone-body">
-            <b>{t('Talk to your agent from Telegram', 'تحدّث إلى وكيلك من تيليجرام')}</b>
+            <b>{t('Telegram is not available here', 'تيليجرام غير متاح هنا')}</b>
+            <p className="small muted">{blockedText(t, why, blocked)}</p>
+            {telegram && (
+              <div className="ag2-phone-row">
+                <button className="btn sm ghost" disabled={!!busy} onClick={off}>
+                  <Icon name="unplug" />
+                  {t('Disconnect', 'فصل')}
+                </button>
+              </div>
+            )}
+          </div>
+        ) : !telegram ? (
+          <div className="ag2-phone-body">
+            <b>{t('Talk to your assistant from Telegram', 'تحدّث إلى مساعدك من تيليجرام')}</b>
             <p className="small muted">{t('Ask it things on the go, get its reports, and approve or decline with a tap.', 'اسأله وأنت في الطريق، واستلم تقاريره، ووافق أو ارفض بلمسة.')}</p>
             <ol className="ag2-steps small">
               <li>
@@ -94,6 +121,11 @@ export function PhoneCard({ telegram, onChange }: { telegram: Telegram | null; o
                   {t('The code works until', 'يعمل الرمز حتى')} <RelTime at={telegram.pairUntil} />
                 </p>
               </>
+            ) : telegram.pairCancelled ? (
+              <p className="small ag2-err">
+                <Icon name="triangle-alert" size={12} />
+                {t('The code was cancelled after five wrong codes were sent to the bot. Ask for a new one to pair.', 'أُلغي الرمز بعد إرسال خمسة رموز خاطئة إلى البوت. اطلب رمزًا جديدًا للربط.')}
+              </p>
             ) : (
               <p className="small muted">{t('The code ran out.', 'انتهت صلاحية الرمز.')}</p>
             )}
@@ -113,6 +145,21 @@ export function PhoneCard({ telegram, onChange }: { telegram: Telegram | null; o
             <b>
               {t(`Connected to ${telegram.chatName || 'your chat'} through`, `متصل بـ${telegram.chatName || 'محادثتك'} عبر`)} <Ltr>@{telegram.bot}</Ltr>
             </b>
+            {(telegram.chatUsername || telegram.pairedAt) && (
+              <p className="small muted">
+                {telegram.chatUsername && (
+                  <>
+                    {t('Telegram account', 'حساب تيليجرام')} <Ltr>@{telegram.chatUsername}</Ltr>
+                  </>
+                )}
+                {telegram.chatUsername && telegram.pairedAt && ' · '}
+                {telegram.pairedAt && (
+                  <>
+                    {t('paired', 'رُبط')} <RelTime at={telegram.pairedAt} />
+                  </>
+                )}
+              </p>
+            )}
             {!telegram.listening && (
               <p className="tiny ag2-err">
                 <Icon name="triangle-alert" size={12} />

@@ -21,6 +21,8 @@
 .home-status:hover { background: var(--side-hover); color: var(--ink); text-decoration: none; }
 .home-status.attn { color: var(--accent-text); }
 .home-status svg { color: currentColor; opacity: 0.7; }
+/* Chat or Work (round 18): a small switch above the box, centred like the greeting. */
+.home-mode { align-self: center; margin: -6px 0 -2px; }
 /* z-index: the entrance animation makes the composer its own layer; keep it (and its menus) above what follows. */
 .home-hero .ag-composer { animation: none; z-index: 3; border-radius: var(--r-l); padding: 14px 14px 10px; }
 /* The box is drawn again once a model is connected; it stays where it is instead of rising a second time. */
@@ -104,14 +106,12 @@
 .src-chip > svg { flex: none; margin-inline-start: 4px; color: var(--ink-3); }
 .src-all { padding: 0 11px; border-color: transparent; background: var(--fill); }
 .src-chip:hover, .src-all:hover { background: var(--fill-2); border-color: var(--line-2); color: var(--ink); }
-.src-chip:focus-visible, .src-all:focus-visible { outline: none; box-shadow: var(--focus); }
 .src-initial { display: inline-grid; place-items: center; flex: none; width: 19px; height: 19px; border-radius: 50%; background: var(--fill-2); color: var(--ink-2); font-size: var(--fs-micro); font-weight: 700; line-height: 1; }
 .chat-model { display: inline-flex; gap: 4px; align-items: center; }
 /* Second opinion: the same question asked of another AI plan. The button stays in view on the
    newest answer; the request shows as a quiet line, not as a new message. */
 .chat-second-btn { display: inline-flex; align-items: center; gap: 6px; height: 30px; padding: 0 12px; border: 0; border-radius: var(--r-pill); background: var(--fill); color: var(--ink-2); font: inherit; font-size: var(--fs-small); cursor: pointer; transition: background 140ms, border-color 140ms, color 140ms; }
 .chat-second-btn:hover, .chat-second-btn[aria-expanded="true"] { background: var(--fill-2); color: var(--ink); }
-.chat-second-btn:focus-visible { outline: none; box-shadow: var(--focus); }
 .chat-second-btn svg { flex: none; color: var(--ink-3); }
 .chat-second { display: flex; align-items: center; justify-content: center; gap: 6px; color: var(--ink-3); font-size: var(--fs-small); animation: ag-in 180ms var(--ease) both; }
 .chat-second b { font-weight: 600; color: var(--ink-2); }
@@ -135,7 +135,6 @@
 /* Done, the work line is a soft pill that opens the steps. */
 button.chat-work-line { cursor: pointer; height: 30px; padding: 0 12px; margin-inline-start: 0; border-radius: var(--r-pill); background: var(--fill); transition: background 140ms, color 140ms; }
 button.chat-work-line:hover { background: var(--fill-2); color: var(--ink-2); }
-button.chat-work-line:focus-visible { outline: none; box-shadow: var(--focus); }
 .chat-work-line > svg { flex: none; }
 .chat-work-label { min-width: 0; }
 /* The model's own thinking, as it comes: quieter than a step, no shimmer, so it reads as passing thought. */
@@ -165,18 +164,19 @@ button.chat-work-line:focus-visible { outline: none; box-shadow: var(--focus); }
 /* The running task's checklist, kept in view above the box. */
 .chat-plan { margin-bottom: 8px; border: 1px solid var(--edge); border-radius: var(--r); background: var(--surface); animation: ag-in 200ms var(--ease) both; }
 .chat-plan-head { width: 100%; display: flex; align-items: center; gap: 8px; height: 36px; padding: 0 12px; border: 0; border-radius: inherit; background: transparent; color: var(--ink-2); font: inherit; font-size: var(--fs-body); cursor: pointer; text-align: start; }
-.chat-plan-head:focus-visible { outline: none; box-shadow: var(--focus); }
+.chat-plan-head:focus-visible { outline-offset: -2px; }
 .chat-plan-head > svg { flex: none; color: var(--ink-3); }
 .chat-plan-at { flex: none; color: var(--ink); font-weight: 550; font-variant-numeric: tabular-nums; }
 .chat-plan-now { min-width: 0; }
 .chat-plan-body { max-height: min(34vh, 240px); overflow-y: auto; padding: 0 12px 10px; }
+.chat-kept .chat-plan-head { cursor: default; }
+.chat-kept .chat-plan-head + .chat-plan-head { border-top: 1px solid var(--edge); border-radius: 0; }
 
 .chat-foot { position: relative; flex: none; padding: 10px 0 14px; background: linear-gradient(to bottom, transparent, var(--paper) 30%); }
 /* "Jump to latest" floats just above the composer while the person reads further up. */
 .chat-jump-wrap { position: absolute; inset-inline: 0; bottom: calc(100% + 4px); z-index: 2; display: flex; justify-content: center; pointer-events: none; }
 .chat-jump { pointer-events: auto; display: inline-flex; align-items: center; gap: 6px; height: 30px; padding-inline: 10px 13px; border: 1px solid var(--line-2); border-radius: var(--r-pill); background: var(--surface); color: var(--ink-2); font: inherit; font-size: var(--fs-small); font-weight: 550; box-shadow: var(--shadow-2); cursor: pointer; animation: ag-in 180ms var(--ease) both; transition: border-color 140ms, color 140ms; }
 .chat-jump:hover { border-color: var(--line-3); color: var(--ink); }
-.chat-jump:focus-visible { outline: none; box-shadow: var(--shadow-2), var(--focus); }
 .chat-jump.live > svg { color: var(--spark-text); animation: pulse 1.6s ease-in-out infinite; }
 .chat-note { display: flex; gap: 5px; align-items: center; justify-content: center; margin-top: 8px; text-align: center; }
 .chat-readonly { display: flex; gap: 6px; align-items: center; padding: 12px; border: 1px dashed var(--line-2); border-radius: var(--r); }
@@ -189,6 +189,11 @@ button.chat-work-line:focus-visible { outline: none; box-shadow: var(--focus); }
 
 /* conversation options and what shaped a message */
 .chat-top h1 { display: flex; align-items: center; gap: 6px; cursor: default; }
+/* Chat or Work in the conversation's bar (round 18): the switch, a size smaller than on Home. */
+.chat-top .chat-mode { flex: none; padding: 2px; }
+.chat-top .chat-mode button { height: 26px; padding: 0 10px; font-size: var(--fs-small); }
+.chat-note .link-btn { padding: 2px 4px; }
+.chat-top .chat-mode-mark { flex: none; cursor: pointer; }
 .chat-kind { flex: none; color: var(--ink-3); }
 .chat-about { min-width: 0; max-width: 220px; }
 .chat-side-btn { position: relative; }
@@ -256,11 +261,8 @@ button.chat-work-line:focus-visible { outline: none; box-shadow: var(--focus); }
 .hp-row:hover { text-decoration: none; }
 .hp-row + .hp-row::before { content: ""; position: absolute; top: 0; inset-inline: 64px 0; height: 1px; background: var(--edge); }
 .hp-row:active { background: var(--fill); }
-/* An agent's face: its initials on its own tone; while it works, a ring turns slowly around it. */
+/* An assistant's picture, which shows by itself when it is working. */
 .hp-av { position: relative; flex: none; display: grid; place-items: center; }
-.hp-av .avatar { width: 36px; height: 36px; font-size: var(--fs-small); }
-.hp-av.live::after { content: ""; position: absolute; inset: -4px; border-radius: 50%; border: 2px solid transparent; border-top-color: var(--spark); animation: spin 1.6s linear infinite; }
-@media (prefers-reduced-motion: reduce) { .hp-av.live::after { animation: none; } }
 .hp-ico { flex: none; display: grid; place-items: center; width: 36px; height: 36px; border-radius: 50%; background: var(--fill); color: var(--ink-2); }
 .hp-txt { flex: 1; min-width: 0; display: flex; flex-direction: column; gap: 2px; }
 .hp-txt b { font-weight: 600; font-size: var(--fs-body); }
@@ -281,6 +283,7 @@ button.chat-work-line:focus-visible { outline: none; box-shadow: var(--focus); }
 /* Home on a phone: a smaller greeting, so the box and the lists come into view. */
 @media (max-width: 720px) {
   .home-hello { justify-content: flex-start; gap: 12px; margin: 6px 4px 6px; font-size: var(--fs-title); }
+  .home-mode { align-self: flex-start; margin: -4px 4px 0; }
   :root[lang="ar"] .home-hello { font-size: var(--fs-title); }
   .home-orb { zoom: 0.8; }
 }
@@ -293,14 +296,13 @@ button.chat-work-line:focus-visible { outline: none; box-shadow: var(--focus); }
 .chat-next-q.rtl > svg { transform: scaleX(-1); }
 .chat-next-q > svg { flex: none; margin-top: 3px; color: var(--ink-3); }
 .chat-next-q:hover { background: var(--fill); color: var(--ink); }
-.chat-next-q:focus-visible { outline: none; box-shadow: var(--focus); }
 /* What shaped an answer (Chat.tsx ShapedLine): one quiet line of links. */
 .chat-shaped { display: flex; flex-wrap: wrap; align-items: center; gap: 4px 12px; margin-top: 10px; font-size: var(--fs-small); color: var(--ink-3); }
 .chat-shaped-head { font-weight: 500; }
 .chat-shaped-item { display: inline-flex; align-items: center; gap: 5px; max-width: 260px; color: var(--ink-2); text-decoration: none; }
 .chat-shaped-item > svg { flex: none; color: var(--ink-3); }
 a.chat-shaped-item:hover { color: var(--ink); text-decoration: underline; text-underline-offset: 3px; text-decoration-color: var(--line-3); }
-a.chat-shaped-item:focus-visible { outline: none; box-shadow: var(--focus); border-radius: var(--r-xs); }
+a.chat-shaped-item:focus-visible { border-radius: var(--r-xs); }
 /* Printing a conversation (Chat.tsx print): the messages only, in the page's flow, on light paper. */
 .chat-print-head { display: none; }
 @media print {
@@ -316,3 +318,21 @@ a.chat-shaped-item:focus-visible { outline: none; box-shadow: var(--focus); bord
   body.printing-chat .chat-bubble { border: 1px solid GrayText; background: none; }
   body.printing-chat .chat-block { break-inside: avoid-page; }
 }
+
+/* An agent's own conversation (pages/agent): a run it did on its own sits above its report, and the
+   choices of a question are lettered so they can be answered by letter. */
+.chat-run-head { display: flex; align-items: center; gap: 6px; min-width: 0; min-height: 26px; color: var(--ink-3); font-size: var(--fs-small); }
+.chat-run-head > svg { flex: none; }
+.chat-run-head > .ellipsis { min-width: 0; }
+.chat-run-head b { font-weight: 600; color: var(--ink-2); }
+.chat-run-when { flex: none; }
+.chat-run-when::before { content: "·"; margin-inline-end: 6px; }
+.chat-run-head.ended > svg { color: var(--danger); }
+.chat-run-head > .btn { flex: none; }
+.chat-run-head > .btn:first-of-type { margin-inline-start: 4px; }
+.chat-run-open { flex: none; display: grid; place-items: center; width: 24px; height: 24px; border-radius: var(--r-xs); color: var(--ink-3); }
+.chat-run-open:hover { background: var(--fill); color: var(--ink); }
+.chat-agent .ag-options { counter-reset: choice; }
+.chat-agent .ag-options > .btn::before { counter-increment: choice; content: counter(choice, upper-alpha); display: inline-grid; place-items: center; width: 18px; height: 18px; margin-inline-start: -4px; border-radius: var(--r-2xs); background: var(--fill-2); font-size: var(--fs-micro); font-weight: 650; }
+:root[dir="rtl"] .chat-agent .ag-options > .btn::before { content: counter(choice, arabic-indic); }
+

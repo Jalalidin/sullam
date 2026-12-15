@@ -7,7 +7,7 @@ import { api } from '../../lib/api.ts';
 import { isArabic, useI18n } from '../../lib/i18n.tsx';
 import type { Rung } from '../../lib/types.ts';
 import { openJob } from '../../shell/panel.ts';
-import { Badge, Empty, Icon, RelTime, RungBadge, Seg, Spinner, Stat, confirmDialog, cx, openSheet, rungLabel, toast, toastError } from '../../ui/index.tsx';
+import { Badge, Cls, Empty, Icon, RelTime, RungBadge, Seg, Spinner, Stat, confirmDialog, cx, openSheet, rungLabel, toast, toastError } from '../../ui/index.tsx';
 import { DeskModal, RUNG_HELP, noteText, pct, peopleOf, useWidth, type DeskView, type Ladder, type OutboxItem, type Task } from './shared.tsx';
 
 const RUNG_ICON: Record<Rung, string> = { watch: 'eye', suggest: 'message-square-dashed', draft: 'file-pen-line', act: 'send' };
@@ -228,7 +228,7 @@ function TaskLadder({ view, task, reload }: { view: DeskView; task: Task; reload
           <div className="desk-raise">
             <div className="desk-raise-rungs">
               <RungBadge rung={task.rung} />
-              <Icon name="arrow-right" className="flip-rtl" />
+              <Icon name="arrow-right" />
               <RungBadge rung={next} climb />
             </div>
             <p>{tx(RUNG_HELP[next])}</p>
@@ -397,6 +397,7 @@ function Outbox({ view }: { view: DeskView }) {
                   {o.subject}
                 </span>
               </span>
+              <Cls c={o.data_class} />
               <span className="badge mono desk-lang">{o.lang === 'ar+en' ? 'ع + EN' : o.lang === 'ar' ? 'ع' : 'EN'}</span>
               <Badge tone="outline" icon="clock">
                 {o.status === 'queued' ? t('Queued · not sent', 'في الانتظار · لم يُرسل') : o.status}
@@ -452,6 +453,10 @@ function OutboxLetter({ o, by }: { o: OutboxItem; by: string }) {
         </dd>
         <dt>{t('Status', 'الحالة')}</dt>
         <dd>{t('Waiting in the outbox. Sending is handled outside Sullam.', 'ينتظر في صندوق الصادر، ويتم الإرسال خارج سُلّم.')}</dd>
+        <dt>{t('Class', 'التصنيف')}</dt>
+        <dd>
+          <Cls c={o.data_class} always />
+        </dd>
       </dl>
       <div className="row wrap">
         <a className="btn sm" href={`#/record/${o.record_id}`}>

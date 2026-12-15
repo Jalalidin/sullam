@@ -9,7 +9,7 @@ import { APP_VERSION } from '../config.ts';
 import { RUNG_LABEL } from '../policy.ts';
 import { record } from '../ledger.ts';
 import { getPolicy, tokenAuth, type TokenAuth } from './store.ts';
-import { handOff, HandoffError, ownJob, packDesks, publicBase, tenantName, type JobView } from './common.ts';
+import { PROMPT_LIMIT, handOff, HandoffError, internalError, isFinal, originOk, ownJob, packDesks, publicBase, tenantName, tokenJobs, type JobView } from './common.ts';
 
 export const A2A_VERSION = '1.0';
 const WAIT_MS = 25_000;
@@ -22,10 +22,10 @@ export function agentCard() {
     {
       id: 'start_job',
       name: 'Ask Sullam',
-      description: `Hand a task to ${tenantName()}'s Sullam agent. It answers from the organisation's own sources, with citations, at the ${rung} rung; anything that changes records waits for a person.`,
+      description: `Hand a task to ${tenantName()}'s Sullam agent. It answers from the organisation's own sources, with citations, at the ${rung} rung; anything that changes records waits for a person. Send up to ${PROMPT_LIMIT.toLocaleString('en')} characters of text, with JSON data parts if needed; files are not accepted, and a longer request is refused, not cut.`,
       tags: ['general', 'research', 'drafting'],
       examples: desks.flatMap((d) => (d.starters || []).slice(0, 1).flatMap((s) => [s.en, s.ar].filter(Boolean) as string[])).slice(0, 4),
-      inputModes: ['text/plain'],
+      inputModes: ['text/plain', 'application/json'],
       outputModes: ['text/plain'],
     },
     ...desks.map((d) => ({
@@ -34,7 +34,7 @@ export function agentCard() {
       description: d.description?.en || `Work at the ${d.name.en} desk.`,
       tags: ['desk', d.id, ...(d.module ? [d.module] : [])],
       examples: (d.starters || []).slice(0, 3).flatMap((s) => [s.en, s.ar].filter(Boolean) as string[]),
-      inputModes: ['text/plain'],
+      inputModes: ['text/plain', 'application/json'],
       outputModes: ['text/plain'],
     })),
   ];
@@ -48,7 +48,7 @@ export function agentCard() {
     capabilities: { streaming: false, pushNotifications: false },
     securitySchemes: { sullamToken: { httpAuthSecurityScheme: { scheme: 'Bearer', bearerFormat: 'sk_sullam_…', description: securityDescription } } },
     securityRequirements: [{ schemes: { sullamToken: { list: [] } } }],
-    defaultInputModes: ['text/plain'],
+    defaultInputModes: ['text/plain', 'application/json'],
     defaultOutputModes: ['text/plain'],
     skills,
     // A2A 0.3 clients read these.
@@ -67,6 +67,9 @@ const STATE: Record<string, [string, string]> = {
   failed: ['TASK_STATE_FAILED', 'failed'],
   stopped: ['TASK_STATE_CANCELED', 'canceled'],
   queued: ['TASK_STATE_SUBMITTED', 'submitted'],
+  // A person inside Sullam must act (approve or answer); the calling agent cannot supply that input itself,
+  // so it can stop polling and tell its user to open Sullam.
+  waiting: ['TASK_STATE_INPUT_REQUIRED', 'input-required'],
 };
 const stateOf = (status: string, d: Dialect) => (STATE[status] || ['TASK_STATE_WORKING', 'working'])[d === 'v1' ? 0 : 1];
 
@@ -81,7 +84,6 @@ function statusNote(v: JobView): string | null {
   if (v.status === 'done' && v.withheld) return `Finished. The answer is classified ${v.dataClass}, above what Sullam shares with outside agents. Open it in Sullam: ${v.link}`;
   if (v.status === 'failed') return `The job failed${v.error ? `: ${v.error}` : '.'} ${v.link}`;
   if (v.status === 'stopped') return `Stopped in Sullam. ${v.link}`;
-  // A person inside Sullam must act; the calling agent cannot supply that input, so it stays "working".
   if (v.status === 'waiting') return `Waiting for a person in Sullam to approve or answer. Check again later, or open ${v.link}`;
   if (v.status !== 'done') return `Working in Sullam. ${v.link}`;
   return null;
@@ -106,21 +108,35 @@ class A2aError extends Error {
   constructor(
     public code: number,
     message: string,
+    public data?: Record<string, unknown>,
   ) {
     super(message);
   }
 }
 
-const rpcErr = (id: any, code: number, message: string) => ({ jsonrpc: '2.0' as const, id: id ?? null, error: { code, message } });
+const rpcErr = (id: any, code: number, message: string, data?: Record<string, unknown>) => ({ jsonrpc: '2.0' as const, id: id ?? null, error: { code, message, ...(data ? { data } : {}) } });
 
-/** Text from the message parts (1.0: {text}, 0.3: {kind:'text', text}); data parts as JSON. */
+/** The media types Sullam reads in a part: text, and JSON data. */
+const READS = /^(?:text\/plain|text\/markdown|application\/json|application\/[\w.+-]+\+json)\s*(?:;|$)/i;
+
+/**
+ * Text from the message parts (1.0: {text}, 0.3: {kind:'text', text}); data parts as JSON, whole. A part Sullam
+ * cannot read (a file, as bytes or an address, or another media type) is refused naming it (#821), never dropped.
+ */
 function messageText(message: any): string {
   const parts = Array.isArray(message?.parts) ? message.parts : [];
   const out: string[] = [];
-  for (const p of parts) {
+  parts.forEach((p: any, i: number) => {
+    const type = String(p?.mediaType ?? p?.mimeType ?? p?.metadata?.mimeType ?? p?.file?.mimeType ?? p?.file?.mediaType ?? '').trim().slice(0, 100);
+    const file = p?.kind === 'file' || p?.file !== undefined || p?.raw !== undefined || p?.url !== undefined;
+    if (file || (type && !READS.test(type)))
+      throw new A2aError(-32005, `Part ${i + 1} is ${file ? 'a file' : 'content'}${type ? ` of type ${type}` : ''}. Sullam reads text and JSON data parts only, so nothing was started: send its content as text.`, {
+        part: i + 1,
+        mediaType: type || null,
+      });
     if (typeof p?.text === 'string') out.push(p.text);
-    else if (p?.data !== undefined) out.push('```json\n' + JSON.stringify(p.data, null, 2).slice(0, 8000) + '\n```');
-  }
+    else if (p?.data !== undefined) out.push('```json\n' + JSON.stringify(p.data, null, 2) + '\n```');
+  });
   return out.join('\n\n').trim();
 }
 
@@ -133,11 +149,32 @@ async function sendMessage(auth: TokenAuth, params: any, d: Dialect) {
   // A skill id of desk:<id> in metadata picks the desk; otherwise Sullam picks.
   const skill = String(params?.metadata?.skillId || message?.metadata?.skillId || '');
   const deskId = skill.startsWith('desk:') ? skill.slice(5) : null;
+  // A follow-up naming a task: only this token's own, and it never starts new work. A finished task is
+  // continued by a new message in its conversation; one still going is checked with GetTask.
+  if (message?.taskId != null) {
+    const t = ownJob(String(message.taskId), auth.user, auth.token.id);
+    if (!t) throw new A2aError(-32001, 'Task not found.');
+    const ctx = t.threadId || t.id;
+    if (message.contextId && String(message.contextId) !== ctx) throw new A2aError(-32602, `Task ${t.id} belongs to contextId "${ctx}", not "${String(message.contextId).slice(0, 80)}".`);
+    if (!isFinal(t.status)) throw new A2aError(-32004, `Task ${t.id} is still in progress in Sullam. Check it with GetTask, or open ${t.link}`);
+    throw new A2aError(-32004, `Task ${t.id} has finished and cannot take more input. Send a new message with contextId "${ctx}" and no taskId to carry on the conversation.`);
+  }
   let r;
   try {
-    r = await handOff({ user: auth.user, prompt: text, deskId, threadId: message?.contextId || null, origin: 'a2a', tokenName: auth.token.name, waitMs: immediate ? 0 : WAIT_MS });
+    r = await handOff({
+      user: auth.user,
+      prompt: text,
+      deskId,
+      threadId: message?.contextId || null,
+      origin: 'a2a',
+      tokenName: auth.token.name,
+      tokenId: auth.token.id,
+      waitMs: immediate ? 0 : WAIT_MS,
+      requestKey: message?.messageId,
+      requestKeyName: 'messageId',
+    });
   } catch (e) {
-    if (e instanceof HandoffError) throw new A2aError(-32602, e.message);
+    if (e instanceof HandoffError) throw new A2aError(-32602, e.message, e.data);
     throw e;
   }
   record({
@@ -146,10 +183,12 @@ async function sendMessage(auth: TokenAuth, params: any, d: Dialect) {
     action: 'integrations.a2a.message',
     subject: r.jobId,
     jobId: r.jobId,
-    summary: `Outside agent (token "${auth.token.name}") sent Sullam a task as ${auth.user.name}.`,
-    data: { via: 'a2a', token: auth.token.name, tokenId: auth.token.id, deskId, dialect: d },
+    summary: r.repeat
+      ? `Outside agent (token "${auth.token.name}") sent the same message again (messageId ${r.requestKey}); no new work was started.`
+      : `Outside agent (token "${auth.token.name}") sent Sullam a task as ${auth.user.name}.`,
+    data: { via: 'a2a', token: auth.token.name, tokenId: auth.token.id, deskId, dialect: d, ...(r.requestKey ? { messageId: r.requestKey } : {}), ...(r.repeat ? { repeatOf: r.jobId } : {}) },
   });
-  const v = ownJob(r.jobId, auth.user);
+  const v = ownJob(r.jobId, auth.user, auth.token.id);
   if (!v) throw new A2aError(-32603, 'The job started but could not be read back.');
   const task = toTask(v, d);
   return d === 'v1' ? { task } : task;
@@ -165,7 +204,9 @@ export function a2aRoutes() {
   r.post('/', async (c) => {
     const policy = getPolicy();
     if (!policy.enabled || !policy.a2a) return c.json(rpcErr(null, -32004, 'A2A is switched off in Sullam.'), 403);
-    const auth = tokenAuth(c.req.header('authorization'), ['a2a', 'mcp']);
+    if (!originOk(c.req.header('origin'), c.req.url)) return c.json(rpcErr(null, -32600, 'This origin may not call Sullam.'), 403);
+    // Its own scope only (#203): a token made for MCP does not hand work in over A2A.
+    const auth = tokenAuth(c.req.header('authorization'), 'a2a');
     if (!auth) {
       c.header('WWW-Authenticate', 'Bearer realm="sullam", error="invalid_token"');
       return c.json(rpcErr(null, -32600, 'Use a Sullam API token with the a2a scope (Authorization: Bearer sk_sullam_…).'), 401);
@@ -191,14 +232,30 @@ export function a2aRoutes() {
           break;
         case 'GetTask':
         case 'tasks/get': {
-          const v = ownJob(taskId(params), auth.user);
+          const v = ownJob(taskId(params), auth.user, auth.token.id);
           if (!v) throw new A2aError(-32001, 'Task not found.');
           result = toTask(v, d);
           break;
         }
+        case 'ListTasks':
+        case 'tasks/list': {
+          // The token's own tasks, newest first, to find one again (pageSize 1 to 100, 50 when not given).
+          const n = params?.pageSize == null ? 50 : Number(params.pageSize);
+          if (!Number.isInteger(n) || n < 1 || n > 100) throw new A2aError(-32602, 'pageSize must be a whole number from 1 to 100.');
+          let page;
+          try {
+            page = tokenJobs(auth.user, auth.token.id, 'a2a', { contextId: params?.contextId ? String(params.contextId) : null, state: params?.status ? String(params.status) : null, size: n, after: params?.pageToken ? String(params.pageToken) : null });
+          } catch (e) {
+            if (e instanceof HandoffError) throw new A2aError(-32602, e.message, e.data);
+            throw e;
+          }
+          const full = params?.includeArtifacts === true;
+          result = { tasks: page.jobs.map((v) => (full ? toTask(v, d) : { ...toTask(v, d), artifacts: [] })), nextPageToken: page.next, pageSize: n, totalSize: page.total };
+          break;
+        }
         case 'CancelTask':
         case 'tasks/cancel': {
-          const v = ownJob(taskId(params), auth.user);
+          const v = ownJob(taskId(params), auth.user, auth.token.id);
           if (!v) throw new A2aError(-32001, 'Task not found.');
           throw new A2aError(-32002, `Outside agents cannot stop Sullam jobs. A person can stop it in Sullam: ${v.link}`);
         }
@@ -213,8 +270,8 @@ export function a2aRoutes() {
       }
       return c.json({ jsonrpc: '2.0', id, result });
     } catch (e) {
-      if (e instanceof A2aError) return c.json(rpcErr(id, e.code, e.message));
-      return c.json(rpcErr(id, -32603, `Internal error: ${(e as Error).message}`));
+      if (e instanceof A2aError) return c.json(rpcErr(id, e.code, e.message, e.data));
+      return c.json(rpcErr(id, -32603, internalError(e, `a2a ${String(method).slice(0, 40)}`)));
     }
   });
   return r;

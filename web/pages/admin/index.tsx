@@ -33,7 +33,11 @@ const PAGES: Record<string, ComponentType<{ route: Route }>> = {
   identity: page(() => import('./Identity.tsx'), 'Identity'),
   users: page(() => import('./People.tsx'), 'People'),
   branding: page(() => import('./Branding.tsx'), 'Branding'),
+  notice: page(() => import('./Notice.tsx'), 'Notice'),
+  register: page(() => import('./Register.tsx'), 'Register'),
+  privacy: page(() => import('./Privacy.tsx'), 'Privacy'),
   proactive: page(() => import('./Proactivity.tsx'), 'Proactivity'),
+  incidents: page(() => import('./Incidents.tsx'), 'Incidents'),
   emergency: page(() => import('./Safety.tsx'), 'Emergency'),
   reset: page(() => import('./Safety.tsx'), 'Reset'),
   me: page(() => import('./MyAccounts.tsx'), 'MyAccounts'),
@@ -115,7 +119,7 @@ function SoloList({ allowed, current, item, route }: { allowed: SectionDef[]; cu
       {more.length > 0 && (
         <div className="side-group">
           <button type="button" className="side-item side-more" aria-expanded={open} onClick={() => setOpen(!open)}>
-            <Icon name={open ? 'chevron-down' : 'chevron-right'} className={open ? undefined : 'flip-rtl'} />
+            <Icon name={open ? 'chevron-down' : 'chevron-right'} />
             <span className="label">{t('Advanced', 'متقدّم')}</span>
           </button>
           {open && more.map(item)}

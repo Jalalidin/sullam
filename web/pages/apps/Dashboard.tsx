@@ -82,7 +82,7 @@ function Tile({ c, i }: { c: Card; i: number }) {
   return c.link ? (
     <Link to={c.link} className={cx('dash-tile', c.tone && `tone-${c.tone}`)} style={style}>
       {body}
-      <Icon name="arrow-up-right" size={14} className="dash-tile-go flip-rtl" />
+      <Icon name="arrow-up-right" size={14} className="dash-tile-go" />
     </Link>
   ) : (
     <div className={cx('dash-tile', c.tone && `tone-${c.tone}`)} style={style}>

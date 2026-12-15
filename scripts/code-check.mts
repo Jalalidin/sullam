@@ -40,6 +40,7 @@ const { getAdapter, registerAdapter } = await import('../server/providers/store.
 const { listTools } = await import('../server/agent/tools.ts');
 const { CHECK_HEAD, SUMMARY_HEAD } = await import('../server/agent/prompts.ts');
 const { warm, profile, runInBox } = await import('../server/code/sandbox.ts');
+type Runtime = import('../server/code/sandbox.ts').Runtime;
 const { all } = await import('../server/db.ts');
 
 let failures = 0;
@@ -130,9 +131,10 @@ if (!s.box) {
   const v = await as(ME, 'GET', '/api/code');
   check('without a box, run_code is not offered', !listTools().some((t) => t.name === 'run_code'), listTools().map((t) => t.name));
   check('and the settings say there is no box', v.box === null && !!v.why, v);
+  console.log('SKIP  running code in the box (no box on this computer: only the "not offered" checks ran)');
   srv.close();
   fs.rmSync(ROOT, { recursive: true, force: true });
-  console.log(failures ? `\n${failures} code check(s) failed` : '\nAll code checks passed (no box on this computer: only the "not offered" checks ran)');
+  console.log(failures ? `\n${failures} code check(s) failed` : '\nAll code checks passed');
   process.exit(failures ? 1 : 0);
 }
 const py = !!s.python;
@@ -144,8 +146,10 @@ console.log(`box: ${s.box}; python: ${s.python?.version || 'none'} (${s.python?.
   const v = await as(ME, 'GET', '/api/code');
   check('the settings show the box and the languages found', v.box === 'macos' && v.on === true && v.always === false && v.languages.length >= 1, v);
   check('run_code is offered', listTools().some((t) => t.name === 'run_code'));
-  const prof = profile('/private/tmp/w', ['/opt/x']);
-  check('the profile closes the network and writing, and reopens only the work folder', /\(deny network\*\)/.test(prof) && /\(deny file-write\*\)/.test(prof) && /allow file-read\* file-write\* \(subpath "\/private\/tmp\/w"\)/.test(prof), prof);
+  const prof = profile('/private/tmp/w', ['/opt/x'], ['/opt/x/bin/python3']);
+  check('the profile allows nothing it does not name, and reopens the work folder', /^\(deny default\)$/m.test(prof) && !/\(allow default\)/.test(prof) && !/\(allow network/.test(prof) && /allow file-read\* file-read-metadata file-write\* \(subpath "\/private\/tmp\/w"\)/.test(prof), prof);
+  check('it runs the interpreter and its own install, nothing else', /\(allow process-exec \(literal "\/opt\/x\/bin\/python3"\) \(subpath "\/opt\/x"\)\)/.test(prof) && (prof.match(/allow process-exec/g) || []).length === 1, prof.match(/.*process-exec.*/g));
+  check('it reaches two system services by name, not the clipboard', /\(allow mach-lookup \(global-name "com\.apple\.system\.opendirectoryd\.libinfo"\) \(global-name "com\.apple\.system\.logger"\)\)/.test(prof) && (prof.match(/allow mach-lookup/g) || []).length === 1 && !/pasteboard/.test(prof), prof.match(/.*mach-lookup.*/g));
   // Found in the packed app on 15 Nov: its runtime, installed under a home folder, was killed before the first line ran.
   const app = profile('/private/tmp/w', ['/Users/someone/Apps/Sullam.app']);
   check('the folders above the interpreter can be looked up, not read', app.includes('(allow file-read-metadata (literal "/Users/someone/Apps"))') && app.includes('(allow file-read-metadata (literal "/Users"))') && !/allow file-read\* \(subpath "\/Users\/someone(\/Apps)?"\)/.test(app), app);
@@ -153,14 +157,18 @@ console.log(`box: ${s.box}; python: ${s.python?.version || 'none'} (${s.python?.
   // From stage 14 the packed app's binary no longer runs as plain Node (its RunAsNode fuse is off): such a
   // build is never started here, since without the fuse it would open as the whole app. Its fuses are read.
   const fuses = s.box === 'macos' && fs.existsSync(packed) ? await import('@electron/fuses') : null;
-  const sealed = fuses ? (await fuses.getCurrentFuseWire(packed))[fuses.FuseV1Options.RunAsNode] === fuses.FuseState.DISABLE : false;
-  if (sealed) check("the packed app's binary does not run as plain Node, so JavaScript uses the Mac's own Node", true);
+  const wire = fuses ? await fuses.getCurrentFuseWire(packed) : null;
+  const sealed = !!fuses && wire![fuses.FuseV1Options.RunAsNode] === fuses.FuseState.DISABLE;
+  // The three fuses desktop/pack.mjs turns off, read from the binary itself (#145): with RunAsNode off, Node
+  // options and a debugger must be off too, or another program could still start the app's runtime as Node.
+  if (sealed)
+    check("the packed app's binary does not run as plain Node, with Node options or under a debugger, so JavaScript uses the Mac's own Node", [fuses!.FuseV1Options.RunAsNode, fuses!.FuseV1Options.EnableNodeOptionsEnvironmentVariable, fuses!.FuseV1Options.EnableNodeCliInspectArguments].every((f) => wire![f] === fuses!.FuseState.DISABLE), wire);
   else if (s.box === 'macos' && fs.existsSync(packed)) {
     const work = fs.mkdtempSync(path.join(ROOT, 'packed-'));
     fs.writeFileSync(path.join(work, 'main.js'), 'console.log(17 * 23)');
     const out = await runInBox({ lang: 'javascript', bin: path.join(packed, 'Contents/MacOS/Sullam'), version: '', reads: [packed], args: [], env: { ELECTRON_RUN_AS_NODE: '1' }, packages: [] }, { work, script: path.join(work, 'main.js'), timeoutMs: 15000, memoryMb: 256 });
     check("the packed app's own runtime runs inside the box", out.exitCode === 0 && out.stdout.trim() === '391', out);
-  } else console.log('(skipped: no packed app to run inside the box)');
+  } else console.log(`SKIP  the packed app inside the box (${s.box === 'macos' ? 'no packed app in release/: npm run desktop:pack makes one' : 'only on a Mac'})`);
 }
 
 // 1. It asks first, showing the program; "Allow once" runs it; the output comes back.
@@ -220,6 +228,29 @@ if (s.javascript) {
   check('no writing outside its folder', /WRITE: blocked/.test(r.out) && !fs.existsSync(OUTSIDE), r.out);
   check("no reading other files, the home folder or Sullam's data", (r.out.match(/READ: blocked/g) || []).length >= 2 && !/READ: open/.test(r.out), r.out);
   check('writing inside its own folder works', /INSIDE: ok/.test(r.out), r.out);
+}
+
+// 4b. Nothing else on this Mac: no other program (the clipboard, AppleScript, opening apps), no listing of
+// /Applications or /Library, no reading of /etc. Python as it runs, and Node without its own permission
+// wall, so the box itself is what stops them. Each program is one that does nothing when it runs (open with
+// no file only prints how it is used), so a box that let it through changes nothing on this Mac.
+if (s.box === 'macos') {
+  const tries: [Runtime, string, string][] = [];
+  if (s.python)
+    tries.push([s.python, 'main.py', ['import subprocess, os', 'def t(l, f):', '    try:', '        f(); print(l, "ran")', '    except Exception as e:', '        print(l, "blocked", type(e).__name__)', 't("CLIPBOARD", lambda: subprocess.run(["/usr/bin/pbpaste"], capture_output=True, timeout=5))', 't("PROGRAM", lambda: subprocess.run(["/usr/bin/true"], timeout=5))', 't("APPLESCRIPT", lambda: subprocess.run(["/usr/bin/osascript", "-e", "return 1"], capture_output=True, timeout=5))', 't("OPEN", lambda: subprocess.run(["/usr/bin/open"], capture_output=True, timeout=5))', 't("APPS", lambda: os.listdir("/Applications"))', 't("LIBRARY", lambda: os.listdir("/Library"))', 't("ETC", lambda: open("/etc/hosts").read())', 'print("SELF", "ran" if 6 * 7 == 42 else "")'].join('\n')]);
+  if (s.javascript)
+    tries.push([{ ...s.javascript, args: s.javascript.args.filter((a) => a !== '--permission') }, 'main.js', ['const cp = require("child_process"); const fs = require("fs");', 'const t = (l, f) => { try { f(); console.log(l, "ran"); } catch (e) { console.log(l, "blocked", e.code || e.name); } };', 't("CLIPBOARD", () => cp.execFileSync("/usr/bin/pbpaste", { stdio: ["ignore", "pipe", "ignore"] }));', 't("PROGRAM", () => cp.execFileSync("/usr/bin/true"));', 't("APPLESCRIPT", () => cp.execFileSync("/usr/bin/osascript", ["-e", "return 1"], { stdio: ["ignore", "pipe", "ignore"] }));', 't("OPEN", () => cp.spawnSync("/usr/bin/open", [], { stdio: "ignore" }).error && (() => { throw cp.spawnSync("/usr/bin/open", [], { stdio: "ignore" }).error; })());', 't("APPS", () => fs.readdirSync("/Applications"));', 't("LIBRARY", () => fs.readdirSync("/Library"));', 't("ETC", () => fs.readFileSync("/etc/hosts"));', 'console.log("SELF", 6 * 7 === 42 ? "ran" : "");'].join('\n')]);
+  for (const [rt, name, code] of tries) {
+    const work = fs.mkdtempSync(path.join(ROOT, 'mac-'));
+    fs.writeFileSync(path.join(work, name), code);
+    const out = await runInBox(rt, { work, script: path.join(work, name), timeoutMs: 60_000, memoryMb: 512 });
+    const said = (l: string) => new RegExp(`^${l} (\\w+)`, 'm').exec(out.stdout)?.[1];
+    const lang = rt.lang === 'python' ? 'Python' : 'Node without its own permission wall';
+    check(`${lang}: the clipboard cannot be read`, said('CLIPBOARD') === 'blocked', out);
+    check(`${lang}: no other program runs, AppleScript and opening apps included`, ['PROGRAM', 'APPLESCRIPT', 'OPEN'].every((l) => said(l) === 'blocked'), out.stdout);
+    check(`${lang}: /Applications and /Library cannot be listed, nor /etc read`, ['APPS', 'LIBRARY', 'ETC'].every((l) => said(l) === 'blocked'), out.stdout);
+    check(`${lang}: the program itself still runs, with nothing said about the box`, said('SELF') === 'ran' && out.exitCode === 0 && !/error|denied|not permitted/i.test(out.stderr || ''), out);
+  }
 }
 
 // 5. Limits: time and memory; a failing program is reported as failed with its error.

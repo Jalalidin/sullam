@@ -1,11 +1,13 @@
 // "Describe a routine" → a draft definition a person reviews. A connected model writes JSON; with the
 // built-in demo model (or none) English and Arabic keyword rules find the list, the trigger, the check
 // and the steps, in the order the description mentions them.
+import { workingWeek } from '../calendar.ts';
 import { orgName } from '../modules/contact.ts';
 import { getSetting } from '../db.ts';
 import { complete } from '../providers/router.ts';
 import { installedModules } from '../modules/registry.ts';
 import { pickModel, type ModelInfo } from '../modules/builder.ts';
+import type { DataClass } from '../config.ts';
 import type { EntityDef, FieldDef, Manifest } from '../modules/manifest.ts';
 import { describeConditions, describeStep, describeTrigger, type DEntity } from './describe.ts';
 import { lint, normalizeConditions, normalizeSteps, normalizeTrigger, serverCtx } from './define.ts';
@@ -150,7 +152,7 @@ const DOW: [RegExp, number][] = [
   [/saturday|السبت|يوم سبت/, 6],
 ];
 
-function findSchedule(text: string): string | null {
+export function findSchedule(text: string): string | null {
   const recurring = /\bevery\b|\beach (?:day|week|month|morning|monday|sunday)|\bdaily\b|\bweekly\b|\bmonthly\b|كل يوم|كل اسبوع|كل شهر|يوميا|اسبوعيا|شهريا|اسبوعي|يومي|شهري|كل صباح|صباح كل/;
   if (!recurring.test(text)) return null;
   let h = 7;
@@ -162,10 +164,10 @@ function findSchedule(text: string): string | null {
     if ((t[3] === 'pm' || t[3] === 'مساء') && h < 12) h += 12;
   }
   const days = DOW.filter(([re]) => re.test(text)).map(([, d]) => d);
-  if (/working day|weekday|business day|ايام العمل|يوم عمل/.test(text)) return `${m} ${h} * * 1-5`;
+  if (/working day|weekday|business day|ايام العمل|يوم عمل/.test(text)) return `${m} ${h} * * ${workingWeek().cron}`;
   if (days.length) return `${m} ${h} * * ${days.join(',')}`;
   if (/monthly|every month|كل شهر|شهري/.test(text)) return `${m} ${h} 1 * *`;
-  if (/weekly|every week|كل اسبوع|اسبوعي/.test(text)) return `${m} ${h} * * 1`;
+  if (/weekly|every week|كل اسبوع|اسبوعي/.test(text)) return `${m} ${h} * * ${workingWeek().first}`;
   return `${m} ${h} * * *`;
 }
 
@@ -415,7 +417,7 @@ function nameFor(t: Trigger, steps: Step[], focus?: Bi): Bi {
   const cadence = (lang: 'en' | 'ar') => {
     const p = String(t.cron || '').split(/\s+/);
     if (p[2] && p[2] !== '*') return lang === 'ar' ? 'الشهري' : 'Monthly';
-    if (p[4] && p[4] !== '*' && p[4] !== '1-5') return lang === 'ar' ? 'الأسبوعي' : 'Weekly';
+    if (p[4] && p[4] !== '*' && p[4] !== workingWeek().cron) return lang === 'ar' ? 'الأسبوعي' : 'Weekly';
     return lang === 'ar' ? 'اليومي' : 'Daily';
   };
   const pl = plural.ar || plural.en;
@@ -444,6 +446,7 @@ function schemaPrompt() {
   const tpls = listTemplates()
     .map((t) => `${t.id} (${t.title.en})`)
     .join(', ');
+  const week = workingWeek();
   return `You turn a description of a workplace automation into JSON for ${orgName('en')}. Return one JSON object only:
 {"name":{"en":"","ar":""},"trigger":{"type":"event|schedule|webhook|manual","module":"","entity":"","on":"created|updated|status_changed","to":"<status id>","cron":"m h dom mon dow"},
 "check":[{"field":"","op":"eq|neq|empty|not_empty|gt|lt|contains|in|within_days|older_than_days","value":""}],
@@ -452,7 +455,7 @@ Any step except check may carry "when":[<conditions>] to run only for some recor
 Lists and fields:
 ${lists}
 Message templates: ${tpls}
-Use only these ids. Schedules are in Asia/Dubai time. Arabic must be natural Modern Standard Arabic.`;
+Use only these ids. Schedules are in Asia/Dubai time. Working days are ${week.text.en}: "every working day" or "weekdays" is day-of-week ${week.cron}, and "every week" is day ${week.first}. Arabic must be natural Modern Standard Arabic.`;
 }
 
 function firstJson(text: string) {
@@ -473,10 +476,10 @@ export function sentencesFor(def: { trigger: Trigger; check: Condition[]; steps:
   };
 }
 
-export async function draftRoutine(input: string): Promise<RoutineDraft> {
+export async function draftRoutine(input: string, dataClass: DataClass = 'internal'): Promise<RoutineDraft> {
   const text = String(input || '').trim();
   if (text.length < 6) throw new Error('Describe the workflow in a sentence first.');
-  const { d, info } = pickModel('internal');
+  const { d, info } = pickModel(dataClass);
   let out: Omit<RoutineDraft, 'model' | 'sentences'> | null = null;
   let model = info;
   if (d && info.kind === 'model') {

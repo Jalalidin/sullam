@@ -1,15 +1,18 @@
-// Settings → General: the things one person sets for themself. Language, light or dark, and their
-// account (password, signing out). On the desktop app, the quick-ask window is switched here too.
+// Settings → General: the things one person sets for themself. Language, light or dark, their chats from
+// another assistant (ChatImport.tsx), and their account (password, signing out). On the desktop app, the
+// quick-ask window is switched here too.
 import { useEffect, useState } from 'react';
 import { useI18n } from '../../lib/i18n.tsx';
 import { useSession } from '../../lib/session.tsx';
 import { api, useApi } from '../../lib/api.ts';
-import { Avatar, Icon, Seg, Switch, openSheet, toast, toastError } from '../../ui/index.tsx';
+import { Avatar, Icon, RelTime, Seg, Switch, confirmDialog, openSheet, toast, toastError } from '../../ui/index.tsx';
 import { ChangePassword } from '../../shell/ChangePassword.tsx';
 import { Head } from './shared.tsx';
 import { useLeave } from '../../shell/leave.ts';
 import { openCapabilities } from '../../shell/Capabilities.tsx';
 import { openShortcuts } from '../../shell/Shortcuts.tsx';
+import { NoticeLang, NoticeText } from '../../shell/AiNotice.tsx';
+import { BringChatsCard } from './ChatImport.tsx';
 
 interface QuickAsk {
   enabled: boolean;
@@ -37,6 +40,19 @@ export function General() {
       width: 440,
       render: () => <ChangePassword has={!!me?.hasPassword} onDone={reload} />,
     });
+  // Single sign-on links to an account with a password only when its owner, signed in with that password, asks.
+  const sso = !!me?.signIn?.sso && !me?.demo && me?.door !== 'phone' && (me?.ssoLinked || me?.hasPassword);
+  const [linking, setLinking] = useState(false);
+  const linkSso = async () => {
+    setLinking(true);
+    try {
+      const r = await api<{ url: string }>('auth/oidc/link', { body: {} });
+      window.location.assign(r.url);
+    } catch (e) {
+      setLinking(false);
+      toastError(e);
+    }
+  };
 
   return (
     <>
@@ -76,6 +92,8 @@ export function General() {
 
         <PlaceCard />
 
+        <BringChatsCard />
+
         <section className="card set-card">
           <div className="set-row">
             <div className="set-txt">
@@ -99,6 +117,8 @@ export function General() {
           </div>
         </section>
 
+        <NoticeCard />
+
         <QuickAskCard />
 
         <section className="card set-card">
@@ -111,7 +131,7 @@ export function General() {
               </span>
             </div>
             <button className="btn" onClick={leaving.leave}>
-              <Icon name="log-out" className="flip-rtl" />
+              <Icon name="log-out" />
               {leaving.label}
             </button>
           </div>
@@ -133,12 +153,133 @@ export function General() {
               </button>
             </div>
           )}
+          <OwnTokens />
+          {sso && (
+            <div className="set-row">
+              <div className="set-txt">
+                <b>{t('Single sign-on', 'الدخول الموحّد')}</b>
+                <span>
+                  {me?.ssoLinked
+                    ? t('Linked: you can also sign in with your organisation account.', 'مرتبط: يمكنك الدخول أيضًا بحساب المؤسسة.')
+                    : t('Link your organisation account to sign in with it as well as your password.', 'اربط حساب المؤسسة لتدخل به إلى جانب كلمة المرور.')}
+                </span>
+              </div>
+              {!me?.ssoLinked && (
+                <button className="btn" onClick={linkSso} disabled={linking}>
+                  <Icon name="link" />
+                  {t('Link single sign-on', 'ربط الدخول الموحّد')}
+                </button>
+              )}
+            </div>
+          )}
         </section>
       </div>
     </>
   );
 }
 
+
+interface OwnToken {
+  id: string;
+  name: string;
+  scopes: string[];
+  createdAt: string;
+  lastUsed: string | null;
+  expiresAt: string | null;
+}
+
+/** The API tokens that act as this person (issue 202): shown only when there are any, each with a way to end it. */
+function OwnTokens() {
+  const { t } = useI18n();
+  const v = useApi<{ tokens: OwnToken[] }>('me/tokens');
+  const [busy, setBusy] = useState('');
+  const list = v.data?.tokens || [];
+  if (!list.length) return null;
+  const end = async (x: OwnToken) => {
+    const ok = await confirmDialog({
+      title: t(`End “${x.name}”?`, `إنهاء «${x.name}»؟`),
+      body: t('The program that uses it can no longer act as you. This cannot be undone: an administrator can make a new one.', 'لن يعود البرنامج الذي يستخدمه قادرًا على العمل باسمكم. لا يمكن التراجع عن هذا، ويمكن للمسؤول إنشاء رمز جديد.'),
+      confirm: t('End it', 'إنهاؤه'),
+      danger: true,
+    });
+    if (!ok) return;
+    setBusy(x.id);
+    try {
+      await api(`me/tokens/${x.id}`, { method: 'DELETE' });
+      toast(t('Token ended.', 'انتهى الرمز.'), { tone: 'ok' });
+      v.reload(true);
+    } catch (e) {
+      toastError(e);
+    } finally {
+      setBusy('');
+    }
+  };
+  return (
+    <div className="set-row own-tokens">
+      <div className="set-txt">
+        <b>{t('Programs that act as you', 'برامج تعمل باسمكم')}</b>
+        <span>{t('API tokens an administrator made for you. A program with one can do what you can.', 'رموز API أنشأها المسؤول لكم. البرنامج الذي يحمل أحدها يستطيع ما تستطيعونه.')}</span>
+        <ul className="own-token-list">
+          {list.map((x) => (
+            <li key={x.id}>
+              <div className="own-token-txt">
+                <b>{x.name}</b>
+                <span className="small muted">
+                  {x.scopes.join(' · ')} · {t('made', 'أُنشئ')} <RelTime at={x.createdAt} /> · {x.lastUsed ? <>{t('last used', 'آخر استخدام')} <RelTime at={x.lastUsed} /></> : t('never used', 'لم يُستخدم')}
+                  {x.expiresAt ? <> · {t('ends', 'ينتهي')} <RelTime at={x.expiresAt} /></> : null}
+                </span>
+              </div>
+              <button className="btn sm" onClick={() => end(x)} disabled={busy === x.id}>
+                {t('End', 'إنهاء')}
+              </button>
+            </li>
+          ))}
+        </ul>
+      </div>
+    </div>
+  );
+}
+
+/** The organisation's AI-use notice, kept here to read again once it has been published (shell/AiNotice.tsx). */
+function NoticeCard() {
+  const { t, num, date } = useI18n();
+  const { me } = useSession();
+  const n = me?.aiNotice;
+  if (!n) return null;
+  const open = () => openSheet({ title: t('How this organisation uses AI', 'كيف تستخدم هذه الجهة الذكاء الاصطناعي'), width: 640, render: () => <NoticeSheet /> });
+  return (
+    <section className="card set-card">
+      <div className="set-row">
+        <div className="set-txt">
+          <b>{t('How this organisation uses AI', 'كيف تستخدم هذه الجهة الذكاء الاصطناعي')}</b>
+          <span>
+            {n.accepted && n.acceptedAt
+              ? t(`Version ${n.version}. You read it on ${date(n.acceptedAt)}.`, `الإصدار ${num(n.version)}. قرأته في ${date(n.acceptedAt)}.`)
+              : t(`Version ${n.version}. You have not read it yet.`, `الإصدار ${num(n.version)}. لم تقرأه بعد.`)}
+          </span>
+        </div>
+        <button className="btn" onClick={open}>
+          <Icon name="info" />
+          {t('Read it', 'اقرأه')}
+        </button>
+      </div>
+    </section>
+  );
+}
+
+function NoticeSheet() {
+  const { lang } = useI18n();
+  const { me } = useSession();
+  const [shown, setShown] = useState<'en' | 'ar'>(lang);
+  const n = me?.aiNotice;
+  if (!n) return null;
+  return (
+    <div className="col gap-12">
+      <NoticeLang value={shown} onChange={setShown} />
+      <NoticeText notice={n} lang={shown} />
+    </div>
+  );
+}
 
 /** Desktop app only: the small window that opens over any app to ask Sullam something. */
 function QuickAskCard() {
@@ -194,12 +335,14 @@ const SHORTCUTS = [
 
 /**
  * How answers come: where the person is, so "the weather", "near me" and local prices are answered for there;
- * and whether questions to ask next are suggested under the newest answer (stage 7C).
+ * whether a question about something current is searched on the web before the model starts; and whether
+ * questions to ask next are suggested under the newest answer (stage 7C).
  */
 function PlaceCard() {
   const { t } = useI18n();
-  const prefs = useApi<{ place?: string; followUps?: boolean; answerLength?: 'short' | 'balanced' | 'detailed' }>('me/prefs');
+  const prefs = useApi<{ place?: string; followUps?: boolean; searchFirst?: boolean; answerLength?: 'short' | 'balanced' | 'detailed' }>('me/prefs');
   const followUps = prefs.data?.followUps !== false;
+  const searchFirst = prefs.data?.searchFirst !== false;
   const length = prefs.data?.answerLength || 'short';
   const setLength = async (next: 'short' | 'balanced' | 'detailed') => {
     const before = prefs.data || {};
@@ -215,6 +358,14 @@ function PlaceCard() {
     try {
       await api('me/prefs', { method: 'PATCH', body: { followUps: on } });
       prefs.setData({ ...(prefs.data || {}), followUps: on });
+    } catch (e) {
+      toastError(e);
+    }
+  };
+  const setSearchFirst = async (on: boolean) => {
+    try {
+      await api('me/prefs', { method: 'PATCH', body: { searchFirst: on } });
+      prefs.setData({ ...(prefs.data || {}), searchFirst: on });
     } catch (e) {
       toastError(e);
     }
@@ -274,6 +425,17 @@ function PlaceCard() {
             { id: 'detailed', label: t('Detailed', 'مفصّلة') },
           ]}
         />
+      </div>
+      <div className="set-row">
+        <div className="set-txt">
+          <b>{t('Search the web first', 'البحث في الويب أولًا')}</b>
+          <span>
+            {searchFirst
+              ? t('For news, prices and anything current, Sullam searches with the words of your question before the model starts, and the step says so.', 'للأخبار والأسعار وكل ما هو جارٍ، يبحث سُلّم بكلمات سؤالك قبل أن يبدأ النموذج، وتذكر الخطوة ذلك.')
+              : t('Off: the model decides whether to search. “Web” on a message still searches first.', 'متوقف: يقرر النموذج هل يبحث. ويبقى «الويب» في الرسالة يبحث أولًا.')}
+          </span>
+        </div>
+        <Switch on={searchFirst} onChange={(on) => void setSearchFirst(on)} disabled={!prefs.data && !prefs.error} label={t('Search the web first', 'البحث في الويب أولًا')} />
       </div>
       <div className="set-row">
         <div className="set-txt">

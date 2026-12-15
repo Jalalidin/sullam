@@ -12,7 +12,7 @@ import YAML from 'yaml';
 const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
 // The readers share modules with the store, which opens a database on import: give it a scratch one.
 process.env.SULLAM_DATA_DIR = fs.mkdtempSync(path.join(os.tmpdir(), 'sullam-lint-'));
-const { normalizeManifest } = await import('../server/modules/manifest.ts');
+const { normalizeManifest, numberFieldTokens } = await import('../server/modules/manifest.ts');
 const { matches } = await import('../server/modules/dashboard-def.ts');
 const { formulaInputs, parseFormula } = await import('../server/modules/compute.ts');
 const { normalizeImport } = await import('../server/imports/types.ts');
@@ -20,6 +20,8 @@ const { normalizeReview } = await import('../server/reviews/types.ts');
 const { normalizeConnector, mergeConnectorParts } = await import('../server/connectors/types.ts');
 const { mergeLibraryManifests } = await import('../server/seed/pack.ts');
 const { STEP_TYPES } = await import('../server/routines/types.ts');
+const { messageSection } = await import('../server/routines/templates.ts');
+const { unknownPlaceholders } = await import('../server/documents/index.ts');
 const { ROLE_INFO } = await import('../server/policy.ts');
 const { parseParameters } = await import('../server/parameters.ts');
 const { KINDS, MODES, ACTION_TYPES } = await import('../server/proactive/types.ts');
@@ -157,6 +159,9 @@ for (const arg of process.argv.slice(2).length ? process.argv.slice(2) : ['packs
       ok(bi(e.label) && bi(e.plural), `${where}: label/plural need en and ar`);
       ok(!e.icon || ICONS.has(e.icon), `${where}: icon ${e.icon} is not in the app`);
       if (e.merge) ok(e.merge.by.every(principal) && e.merge.match.every((id: string) => !field(e, id)?.compute), `${where}: merge must name people, groups or roles that exist, and match on fields people type`);
+      // A reference that names the record is what people, letters and tools find it by: two records must not share one (issue 732).
+      const title = field(e, e.titleField);
+      if (title && /^(ref|reference|tag)$|_(ref|no|number)$/.test(title.id) && !title.compute) ok(title.unique === true, `${where}.${title.id}: the title field is a reference, so it must be unique: true`);
       for (const [j, f] of e.fields.entries()) {
         const rf = rawE.fields[j];
         ok(bi(f.label), `${where}.${f.id}: label needs en and ar`);
@@ -165,6 +170,7 @@ for (const arg of process.argv.slice(2).length ? process.argv.slice(2) : ['packs
         if (f.unique) ok(!f.compute && !f.rollup && ['text', 'email', 'phone', 'number', 'date', 'url'].includes(f.type), `${where}.${f.id}: unique suits a typed text, number or date field, not a calculated one`);
         if (f.editors) ok(f.editors.every(principal) && !f.compute && !f.rollup, `${where}.${f.id}: editors must be people, groups or roles that exist, on a field people type`);
         if (f.notice) ok(['text', 'longtext'].includes(f.type), `${where}.${f.id}: a remark (notice) must be a text field`);
+        if (f.type === 'autonumber') for (const n of numberFieldTokens(f.format || '')) ok(['text', 'select'].includes(field(e, n)?.type), `${where}.${f.id}: {${n}} in the number pattern must be a text or choice field of this list, or one of {YYYY} {YY} {HYYYY} {MM} {DD} {seq}`);
         if (f.compute) for (const [, id] of f.compute.matchAll(/\bparam\(\s*['"]([^'"]*)['"]\s*\)/g)) ok(PARAMS.has(id), `${where}.${f.id}: reads param('${id}'), which pack.yaml does not declare`);
         if (f.compute) {
           // Each name a formula reads must be a field here, or a field of the record a link points to.
@@ -215,6 +221,12 @@ for (const arg of process.argv.slice(2).length ? process.argv.slice(2) : ['packs
         ok(bi(d.title), `${where}: document ${d.id} needs a title in en and ar`);
         ok(['en', 'ar'].every((l) => fs.existsSync(path.join(PACK, 'library', 'templates', `${d.template}.${l}.md`))), `${where}: document ${d.id} uses template ${d.template}, which needs library/templates/${d.template}.en.md and .ar.md`);
         for (const c of d.when || []) ok(field(e, c.field) || c.field === 'status', `${where}: document ${d.id} checks unknown field ${c.field}`);
+        // Every placeholder must be filled from the record or by Sullam, or it would print as {{…}} (issue 741).
+        for (const l of ['en', 'ar']) {
+          const tp = path.join(PACK, 'library', 'templates', `${d.template}.${l}.md`);
+          const left = fs.existsSync(tp) ? unknownPlaceholders(e, messageSection(fs.readFileSync(tp, 'utf8'))) : [];
+          ok(!left.length, `${where}: document ${d.id}: template ${d.template}.${l}.md uses ${left.map((k) => `{{${k}}}`).join(', ')}, which ${e.id} does not have and Sullam does not fill`);
+        }
       }
       for (const c of e.freeze || []) ok(field(e, c.field), `${where}: freezes on ${c.field}, which is not a field`);
       // Tables of linked records printed in letters and documents as {{table.<id>}}.
@@ -582,6 +594,7 @@ for (const arg of process.argv.slice(2).length ? process.argv.slice(2) : ['packs
       const e = ent(d.module, d.entity);
       if (!ok(e, `${p}: ${d.module}.${d.entity} is not a list here`)) continue;
       ok(bi(d.name), `${p}: name needs en and ar`);
+      ok(raw.decimal == null || ['.', ','].includes(String(raw.decimal).trim()), `${p}: decimal must be "." or "," (write it in quotes)`);
       for (const k of Object.keys(d.columns)) ok(field(e, k), `${p}: column ${k} is not a field`);
       for (const k of [d.typeField, d.statusField, d.noteField, d.batchField, d.unique, d.amount].filter(Boolean)) ok(field(e, k), `${p}: ${k} is not a field`);
       if (d.sample) ok(!path.isAbsolute(d.sample) && !d.sample.split(/[\\/]/).includes('..') && fs.existsSync(path.join(PACK, d.sample)), `${p}: the sample file ${d.sample} is not in the pack`);

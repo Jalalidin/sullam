@@ -1,7 +1,7 @@
 // Words for people from a failure (stage 7A). A sentence Sullam wrote passes as it is; a runtime's own
 // message (an error code, a stack, JSON, an HTML page) goes to the log and a plain sentence goes to the
 // person. The web app holds the same line (web/lib/errors.ts); scripts/agent-check.mts keeps them in step.
-import { FriendlyError, ProviderHttpError } from './providers/http.ts';
+import { FriendlyError, ProviderHttpError, scrubUserinfo } from './providers/http.ts';
 
 const TECHNICAL = new RegExp(
   [
@@ -45,7 +45,7 @@ const causeText = (e: unknown) => {
  * is logged under `where` when given.
  */
 export function plainError(e: unknown, fallback = SERVER_ERROR, where?: string): string {
-  const msg = ownText(e);
+  const msg = scrubUserinfo(ownText(e));
   // Written for people already: a model service's failure in Sullam's words, with the service's own reason.
   if ((e instanceof FriendlyError || e instanceof ProviderHttpError) && msg) return msg;
   const name = (e as Error)?.name || '';

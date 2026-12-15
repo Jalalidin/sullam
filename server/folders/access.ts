@@ -7,6 +7,7 @@
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
+import { nameProblem, showName } from '../invisible.ts';
 import { fileURLToPath } from 'node:url';
 import { config, rootDir } from '../config.ts';
 import { getSetting, setSetting } from '../db.ts';
@@ -40,7 +41,7 @@ export const inside = (child: string, parent: string) => {
 };
 
 /** Folders that hold keys, tokens and sign-ins, refused by name wherever they sit. */
-export const SECRET_DIRS = new Set(['.ssh', '.gnupg', '.aws', '.azure', '.kube', '.docker', '.password-store', '.1password', 'keychains', 'keyrings', '.codex', '.claude', '.gemini', '.grok', '.copilot', '.config', 'gcloud', '.terraform.d', '.oci', '.zsh_sessions']);
+export const SECRET_DIRS = new Set(['.ssh', '.gnupg', '.aws', '.azure', '.kube', '.docker', '.password-store', '.1password', 'keychains', 'keyrings', '.codex', '.claude', '.gemini', '.grok', '.copilot', '.config', 'gcloud', '.terraform.d', '.oci', '.zsh_sessions', '.mozilla', '.thunderbird', '.m2', '.gradle']);
 /** Files that hold keys, tokens and sign-ins. */
 export const SECRET_FILES = [
   /^\.env(\.(?!example$|sample$|template$|dist$)[\w.-]+)?$/i,
@@ -48,6 +49,10 @@ export const SECRET_FILES = [
   /\.(pem|p12|pfx|keychain|keychain-db|kdbx|jks|keystore|ppk|gpg)$/i,
   /^(\.netrc|\.npmrc|\.pypirc|\.git-credentials|\.vault-token|\.htpasswd|credentials|credentials\.json|auth\.json|token\.json)$/i,
   /service[-_]?account.*\.json$/i,
+  // Database and package sign-ins, and Terraform's state and variables, which keep passwords and keys in plain text.
+  // (A key file is refused by what it holds, holdsKey below: ".key" is also how Keynote saves a presentation.)
+  /^(\.pgpass|\.my\.cnf|\.mylogin\.cnf|credentials\.toml)$/i,
+  /\.(tfstate|tfstate\.backup|tfvars|tfvars\.json)$/i,
   // A shell's start-up files run on every new terminal; its history holds what was typed, passwords included.
   /^\.(zshrc|zshenv|zprofile|zlogin|zlogout|bashrc|bash_profile|bash_login|bash_logout|profile|inputrc|bash_history|zsh_history|sh_history|python_history|node_repl_history|psql_history|mysql_history|sqlite_history|lesshst|viminfo)$/i,
 ];
@@ -57,21 +62,30 @@ const SKIP_DIRS = new Set(['node_modules', '__pycache__', '.git', '.svn', '.hg',
 const BUNDLE = /\.(app|appex|framework|bundle|kext|plugin|prefpane|xpc|photoslibrary|musiclibrary|tvlibrary|photolibrary)$/i;
 
 export const secretName = (name: string) => SECRET_DIRS.has(name.toLowerCase()) || SECRET_FILES.some((r) => r.test(name));
+/**
+ * A path whose parts name something Sullam never opens: a secret folder or file, or a repository's own settings
+ * (.git/config), which can hold a token in a remote's address.
+ */
+export const secretPath = (segs: string[]) => segs.some((seg, i) => !!seg && (secretName(seg) || (seg.toLowerCase() === '.git' && segs[i + 1]?.toLowerCase() === 'config')));
 
 let roots: { refused: string[]; allowed: string[] } | null = null;
 /** The system's folders, the per-user Library (apart from cloud drives) and Sullam's own data. */
 function systemRoots() {
   if (roots) return roots;
   const lib = path.join(HOME, 'Library');
-  const refused = [config.dataDir, lib, '/System', '/Library', '/private/etc', '/private/var', '/etc', '/var', '/usr', '/bin', '/sbin', '/dev', '/cores', '/opt', '/Applications'];
+  // Linux too: the kernel's own places (/proc, /sys), what runs now (/run), the administrator's home and the boot files.
+  const refused = [config.dataDir, lib, '/System', '/Library', '/private/etc', '/private/var', '/etc', '/var', '/usr', '/bin', '/sbin', '/dev', '/cores', '/opt', '/Applications', '/proc', '/sys', '/run', '/root', '/boot'];
   const allowed = [path.join(lib, 'CloudStorage'), path.join(lib, 'Mobile Documents')];
   roots = { refused: [...new Set(refused.flatMap((p) => [p, real(p) || p]))], allowed: [...new Set(allowed.flatMap((p) => [p, real(p) || p]))] };
   return roots;
 }
-function systemPlace(abs: string) {
+export function systemPlace(abs: string) {
   const r = systemRoots();
   return r.refused.some((x) => inside(abs, x)) && !r.allowed.some((x) => inside(abs, x));
 }
+/** Folders that hold everyone's homes, disks or served sites: never shared whole, though a folder inside one may be. */
+const EVERYONES = ['/home', '/Users', '/mnt', '/media', '/srv', '/Volumes'];
+export const everyonesPlace = (abs: string) => EVERYONES.some((x) => abs === x || abs === (real(x) || x));
 
 // ---- the whole home folder (stage 13) ---------------------------------------------------------------------
 const HOME_REAL = real(HOME) || HOME;
@@ -113,6 +127,21 @@ const guardedText = (g: NonNullable<ReturnType<typeof unguarded>>) =>
     ? `macOS does not let Sullam into ${g.en}. The person can allow it in System Settings → Privacy & Security → Files and Folders → Sullam, or share a folder there with + → Add a folder.`
     : `Sullam has not been let into ${g.en} yet: macOS asks the first time. The person presses Check folders in Settings → Tools and access at the Mac, or shares a folder there with + → Add a folder.`;
 
+/**
+ * Files that other programs run by themselves, without the person choosing to run them: a shell's start-up
+ * files, a folder's environment (direnv), an editor's tasks and settings, git and CI hooks, a package's install
+ * scripts, Python's start-up files, and the Mac's login items. A change to one is always the person's to look
+ * at (server/folders/tools.ts, ToolDef.holds).
+ */
+const AUTO_RUN_NAME = /^(\.bashrc|\.bash_profile|\.bash_login|\.bash_logout|\.profile|\.zshrc|\.zshenv|\.zprofile|\.zlogin|\.zlogout|\.envrc|package\.json|\.yarnrc|\.yarnrc\.yml|\.pre-commit-config\.ya?ml|\.gitlab-ci\.yml|sitecustomize\.py|usercustomize\.py|conftest\.py|.+\.pth|.+\.command)$/i;
+const AUTO_RUN_DIRS = [['.vscode'], ['.husky'], ['.github', 'workflows'], ['.circleci'], ['launchagents'], ['launchdaemons'], ['.config', 'fish'], ['.config', 'autostart']];
+export function autoRuns(p: string): boolean {
+  const segs = p.split(/[\\/]+/).filter(Boolean).map((x) => x.toLowerCase());
+  if (AUTO_RUN_NAME.test(segs[segs.length - 1] || '')) return true;
+  const dirs = segs.slice(0, -1);
+  return AUTO_RUN_DIRS.some((d) => dirs.some((_, i) => d.every((x, j) => dirs[i + j] === x)));
+}
+
 /** Why nothing may be changed at this path, or null: inside a .git folder, an app, or Sullam's own code. */
 function unchangeable(abs: string) {
   const segs = abs.split(path.sep);
@@ -135,8 +164,9 @@ export function grantable(raw: string): { path: string; name: string } {
   if (!p) throw new FolderError('That folder does not exist on this computer.', 404);
   if (!fs.statSync(p).isDirectory()) throw new FolderError('That is a file, not a folder. Choose the folder it is in.');
   if (p === path.parse(p).root) throw new FolderError('The whole disk cannot be shared. Choose a folder.');
+  if (everyonesPlace(p)) throw new FolderError('That folder holds everyone’s folders or disks; it cannot be shared whole. Choose the folder you mean inside it.');
   if (systemPlace(p)) throw new FolderError(inside(p, config.dataDir) ? "That is Sullam's own data folder; it cannot be shared." : 'That is a system folder; it cannot be shared. Choose one of your own folders.', 403);
-  if (p.split(path.sep).some((seg) => seg && secretName(seg))) throw new FolderError(`${SECRET_REASON}.`, 403);
+  if (secretPath(p.split(path.sep))) throw new FolderError(`${SECRET_REASON}.`, 403);
   return { path: p, name: path.basename(p) || p };
 }
 
@@ -198,17 +228,24 @@ export function resolvePath(u: User, raw: unknown, o: { write?: boolean } = {}):
   if (!grant) throw new FolderError(`${s} is outside the folders shared with Sullam (${names}).`, 403);
   const rel = path.relative(grant.path, abs);
   const segs = rel ? rel.split(path.sep) : [];
-  if (segs.some((seg) => secretName(seg)) || systemPlace(abs)) throw new FolderError(`${SECRET_REASON}, or system and Sullam data folders: ${shownPath(grant, rel)} is refused.`, 403);
+  if (secretPath(segs) || systemPlace(abs)) throw new FolderError(`${SECRET_REASON}, or system and Sullam data folders: ${shownPath(grant, rel)} is refused.`, 403);
   if (grant.id === 'home') {
     const g = unguarded(abs);
     if (g) throw new FolderError(guardedText(g), 403);
   }
   if (o.write && !grant.can_write) throw new FolderError(`"${grant.name}" is shared read-only. The person can allow changes under Settings → Tools and access.`, 403);
+  // A name Sullam is to make may hold no character nobody sees: one can make a card show another name or
+  // another kind of file than the one written (server/invisible.ts). Names already there are shown marked.
+  if (o.write)
+    for (const seg of rest) {
+      const p = nameProblem(seg);
+      if (p) throw new FolderError(`The name ${showName(seg)} holds a character nobody sees (${p.char}), so nothing was written. Give the name without it.`, 400);
+    }
   if (o.write) {
     const why = unchangeable(abs);
     if (why) throw new FolderError(why, 403);
   }
-  return { grant, abs, rel, shown: shownPath(grant, rel), stat: rest.length ? null : fs.statSync(abs, { throwIfNoEntry: false }) || null };
+  return { grant, abs, rel, shown: showName(shownPath(grant, rel)), stat: rest.length ? null : fs.statSync(abs, { throwIfNoEntry: false }) || null };
 }
 
 /** True when a file's opening holds a private key, whatever it is called. */

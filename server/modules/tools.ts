@@ -4,13 +4,14 @@
 //   <module>_<entity>_create {data}                  write  (the Trust Ladder asks a person at low rungs)
 //   <module>_<entity>_update {id, patch}             write
 // plus each custom tool in the manifest under its own id, e.g. send_letter {id, letter?} (external, always asks).
+import { outsideHead } from '../agent/outside.ts';
 import { contactOf } from './contact.ts';
 import { registerTool, unregisterTools, getTool, type ToolContext, type ToolResult } from '../agent/tools.ts';
 import { canSee, type User } from '../policy.ts';
-import { listRecords, getRecord, type RecordRow } from '../records.ts';
+import { listRecords, getRecord, VersionConflict, type RecordRow } from '../records.ts';
 import { record as ledger } from '../ledger.ts';
-import { fieldSchema, formatValue, getField, isAutomatic, type ActionDef, type EntityDef, type Manifest } from './manifest.ts';
-import { createRecordAs, updateRecordAs, resolveRecord, namer, canWrite, subtitleOf, statusLabel, manifestFor, ValidationError, type Actor } from './registry.ts';
+import { fieldSchema, formatValue, getField, holdsOutsideText, isAutomatic, type ActionDef, type EntityDef, type Manifest } from './manifest.ts';
+import { createRecordAs, updateRecordAs, resolveRecord, namer, canWrite, subtitleOf, statusLabel, manifestFor, ValidationError, conflictAnswer, type Actor } from './registry.ts';
 import { computeDashboard, dashboardText, sourceResolver } from './dashboard.ts';
 import { listNotes, insertOutbox, insertNote } from './store.ts';
 
@@ -27,8 +28,7 @@ const langOf = (ctx: ToolContext): 'en' | 'ar' => (String(ctx.user.locale || '')
 function shortSummary(e: EntityDef, r: RecordRow, lang: 'en' | 'ar' = 'en') {
   const names = namer(lang);
   const parts: string[] = [];
-  const subAr = lang === 'ar' && e.subtitleField ? r.data[`${e.subtitleField}_ar`] : null;
-  const sub = e.subtitleField !== e.statusField ? (subAr ? String(subAr) : subtitleOf(e, r, lang)) : '';
+  const sub = e.subtitleField !== e.statusField ? subtitleOf(e, r, lang) : '';
   if (sub) parts.push(sub);
   for (const f of e.fields) {
     if (parts.length >= 3) break;
@@ -42,7 +42,7 @@ function shortSummary(e: EntityDef, r: RecordRow, lang: 'en' | 'ar' = 'en') {
 
 function describeRecord(e: EntityDef, r: RecordRow) {
   const names = namer('en');
-  const lines = [`${e.label.en} ${r.title} (id ${r.id}, ${r.classification})`];
+  const lines = [`${e.label.en} ${r.title} (id ${r.id}, ${r.classification}, version ${r.version})`];
   for (const f of e.fields) {
     const v = r.data[f.id];
     if (v == null || v === '') continue;
@@ -116,6 +116,14 @@ function registerEntityTools(m: Manifest, e: EntityDef) {
     const r = resolveRecord(id, scope);
     return r && canSee(ctx.user, r.classification, r.acl) ? r : undefined;
   };
+  // A record whose fields people outside the organisation wrote is outside text once read (manifest.ts outsideFields).
+  const writtenOutside = (ids: unknown[]) => {
+    for (const id of ids) {
+      const r = typeof id === 'string' ? getRecord(id) : undefined;
+      if (r && holdsOutsideText(e, r.data)) return `the ${e.label.en.toLowerCase()} ${r.title}`;
+    }
+    return null;
+  };
 
   registerTool({
     name: `${base}_search`,
@@ -132,6 +140,7 @@ function registerEntityTools(m: Manifest, e: EntityDef) {
     risk: 'read',
     source: 'module',
     moduleId: m.id,
+    outside: (_args, res) => writtenOutside(((res.data?.items || []) as any[]).map((i) => i.id)),
     handler: async (args, ctx) => {
       const limit = Math.max(1, Math.min(50, Number(args?.limit) || 10));
       const rows = listRecords(ctx.user, { ...scope, q: args?.q ? String(args.q) : null, status: statusFilter(e, args?.status), limit: 500 });
@@ -143,7 +152,7 @@ function registerEntityTools(m: Manifest, e: EntityDef) {
         return { id: r.id, title: r.title, status: r.status, cite: n, line: `${r.title} · ${statusLabel(e, r, lang) || '—'} — ${shortSummary(e, r, lang)}` };
       });
       return {
-        content: items.map((i) => i.line).join('\n'),
+        content: `${outsideHead(`the ${e.plural.en.toLowerCase()} records`)}\n${items.map((i) => i.line).join('\n')}`,
         summary: `Found ${rows.length} ${rows.length === 1 ? e.label.en.toLowerCase() : e.plural.en.toLowerCase()}${rows.length > shown.length ? `, showing ${shown.length}` : ''}`,
         data: { total: rows.length, items },
       };
@@ -158,11 +167,12 @@ function registerEntityTools(m: Manifest, e: EntityDef) {
     risk: 'read',
     source: 'module',
     moduleId: m.id,
+    outside: (_args, res) => writtenOutside([res.data?.id]),
     handler: async (args, ctx) => {
       const r = find(ctx, args?.id);
       if (!r) return fail(`No ${e.label.en.toLowerCase()} “${args?.id}” that you can open.`);
       touch(ctx, r);
-      return { content: describeRecord(e, r), summary: `Opened ${r.title}`, data: { id: r.id, title: r.title, status: r.status } };
+      return { content: `${outsideHead(`the ${e.label.en.toLowerCase()} record`)}\n${describeRecord(e, r)}`, summary: `Opened ${r.title}`, data: { id: r.id, title: r.title, status: r.status } };
     },
   });
 
@@ -194,8 +204,16 @@ function registerEntityTools(m: Manifest, e: EntityDef) {
   registerTool({
     name: `${base}_update`,
     title: { en: `Update ${e.label.en.toLowerCase()}`, ar: `تحديث ${e.label.ar || e.label.en}` },
-    description: `Change fields on one ${e.label.en} in ${m.name.en}. id is the record id or reference; patch holds only the fields to change.${statusOpts ? ` Status values: ${statusOpts}.` : ''}`,
-    parameters: { type: 'object', properties: { id: { type: 'string', description: 'Record id or reference' }, patch: dataSchema(e, false) }, required: ['id', 'patch'] },
+    description: `Change fields on one ${e.label.en} in ${m.name.en}. id is the record id or reference; patch holds only the fields to change; version is the version you read with ${base}_get, so a field someone changed since is not overwritten.${statusOpts ? ` Status values: ${statusOpts}.` : ''}`,
+    parameters: {
+      type: 'object',
+      properties: {
+        id: { type: 'string', description: 'Record id or reference' },
+        patch: dataSchema(e, false),
+        version: { type: 'integer', description: `The record's version when you read it (${base}_get shows it)` },
+      },
+      required: ['id', 'patch'],
+    },
     risk: 'write',
     source: 'module',
     moduleId: m.id,
@@ -213,7 +231,8 @@ function registerEntityTools(m: Manifest, e: EntityDef) {
       if (!r) return fail(`No ${e.label.en.toLowerCase()} “${args?.id}” that you can open.`);
       try {
         const patch = args?.patch || args?.changes || args?.fields || {};
-        const { record, diff } = updateRecordAs(agent(ctx), r.id, patch);
+        const version = Number.isInteger(args?.version) ? Number(args.version) : undefined;
+        const { record, diff } = updateRecordAs(agent(ctx), r.id, patch, { version });
         touch(ctx, record);
         const keys = Object.keys(diff);
         return {
@@ -222,6 +241,8 @@ function registerEntityTools(m: Manifest, e: EntityDef) {
           data: { id: record.id, changed: keys },
         };
       } catch (err) {
+        if (err instanceof VersionConflict)
+          return fail(`${conflictAnswer(err, e).errors.map((x) => `${x.en.replace(' after you opened this record.', '')} since version ${args?.version}; it is now ${JSON.stringify(x.value)}.`).join(' ')} Nothing was saved. Tell the person and ask before changing it again.`);
         return fail(errText(err));
       }
     },
@@ -237,11 +258,12 @@ function registerEntityTools(m: Manifest, e: EntityDef) {
       risk: 'read',
       source: 'module',
       moduleId: m.id,
+      outside: false, // totals Sullam works out, not text anyone wrote
       handler: async (args, ctx) => {
         const v = boards.find((x) => x.id === args?.view) || boards[0];
         const d = computeDashboard(ctx.user, v.dashboard!, sourceResolver(m, e.id, manifestFor));
         ctx.touchClass(e.classification);
-        return { content: `${v.label.en} (${new Date().toISOString().slice(0, 10)})\n${dashboardText(d)}`, summary: `Read ${v.label.en}`, data: { view: v.id, cards: d.cards.length } };
+        return { content: `${outsideHead(v.label.en)}\n${v.label.en} (${new Date().toISOString().slice(0, 10)})\n${dashboardText(d)}`, summary: `Read ${v.label.en}`, data: { view: v.id, cards: d.cards.length } };
       },
     });
 }
@@ -348,7 +370,7 @@ function registerCustomTool(m: Manifest, t: ActionDef) {
       if (!r || !canSee(ctx.user, r.classification, r.acl)) return null;
       const body = String(args?.[param] || args?.letter || args?.reply || args?.message || (draftField ? r.data[draftField] || '' : '')).trim();
       if (!body) return null;
-      return { to: recipient(r, args?.to), subject: `${t.title.en}: ${r.title}`, body, editable: ['subject', 'body'] };
+      return { to: recipient(r, args?.to), subject: `${t.title.en}: ${r.title}`, body, dataClass: r.classification, editable: ['subject', 'body'] };
     },
     handler: async (args, ctx) => {
       const r = resolveRecord(args?.id, scope);

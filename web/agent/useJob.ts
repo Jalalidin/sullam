@@ -32,6 +32,8 @@ export interface Approval {
   preview: string;
   risk: string;
   reason: string;
+  /** The tool's own reason in Arabic, set only when reason is the tool's own words (stage 16). */
+  reason_ar?: string | null;
   /** taken: the person did the step themselves (stage 9A). */
   status: 'pending' | 'approved' | 'rejected' | 'expired' | 'taken';
   assignee: string;
@@ -41,10 +43,20 @@ export interface Approval {
   decided_at: string | null;
   note: string | null;
   canDecide?: boolean;
+  /** Set when the card is assigned to this person but their clearance does not cover the work: why its details are not shown. */
+  below?: { en: string; ar: string } | null;
   /** The person may do this step themselves in Sullam's browser window (stage 9A). */
   canTakeOver?: boolean;
   /** The card may offer "Always allow" (a tool such as run_code, asked of the person whose work it is). */
   remember?: boolean;
+  /** "Also allow any later <tool> in this job" may be offered: never for a send or anything that reaches outside (round 19). */
+  similar?: boolean;
+  /** The tool's own name, for what that box covers (#57). */
+  toolTitle?: { en: string; ar: string } | null;
+  /** The class of what the card asks about: the work's, or the record's a letter was written from when higher. */
+  data_class?: string | null;
+  /** A step only the person may do (paying): no Approve, only "I'll do it myself" or Decline (round 19). */
+  personDoes?: string | null;
   /** "Always allow" can cover only the place this action touches: "in Documents/Reports", "on u.ae". */
   place?: { en: string; ar: string } | null;
   created_at: string;
@@ -54,6 +66,10 @@ export interface Approval {
   draft?: { to: string | null; subject?: string | null; subject_ar?: string | null; body: string; body_ar?: string | null; editable: ('subject' | 'subject_ar' | 'body' | 'body_ar')[] } | null;
   /** The fields the approver changed. */
   edited?: Partial<Record<'subject' | 'subject_ar' | 'body' | 'body_ar', string>> | null;
+  /** Why now, what the work read before it, and what held it for the person (round 19). */
+  why?: { now?: { en: string; ar: string } | null; items?: string[]; read?: string[]; found?: { en: string; ar: string } | null; offLimits?: string | null } | null;
+  /** Whether the step can be put back once done. */
+  undo?: 'yes' | 'partly' | 'no' | null;
 }
 
 export interface Question {
@@ -62,9 +78,12 @@ export interface Question {
   question: string;
   why: string | null;
   options: { id: string; label: string; recommended?: boolean }[];
-  status: 'pending' | 'answered' | 'expired';
+  /** 'assumed': Sullam went on with the suggested answer and said so; the person can still change it. */
+  status: 'pending' | 'answered' | 'expired' | 'assumed';
   answer: string | null;
   canAnswer?: boolean;
+  /** An assumed answer this person may still change. */
+  canChange?: boolean;
   created_at: string;
 }
 

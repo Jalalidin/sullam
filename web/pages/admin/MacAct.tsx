@@ -5,19 +5,28 @@
 // Sullam asks again. Raised on the Mac only; off works from the phone too. While it is on, the home folder
 // is open to Sullam; the folders macOS guards (Desktop, Documents, Downloads, iCloud Drive) are checked
 // here at the Mac, so macOS asks now and not in the middle of a task. Using apps on the screen (stage 14) is
-// switched on here too, with macOS's own questions for Accessibility and Screen Recording.
+// switched on here too, with macOS's own questions for Accessibility and Screen Recording, and how far Sullam
+// may go in the person's own Safari and Chrome (stage 16): look only, ask each step, or free on sites they allow.
 import { useState } from 'react';
-import { api, onPhone, useApi } from '../../lib/api.ts';
+import { api, onPhone, useApi, useEvents } from '../../lib/api.ts';
 import { useI18n } from '../../lib/i18n.tsx';
+import { useSession } from '../../lib/session.tsx';
 import { Badge, Icon, Seg, Spinner, toastError } from '../../ui/index.tsx';
 
 type Level = 'off' | 'ask' | 'free';
 type Folder = { id: string; en: string; ar: string; state: 'allowed' | 'denied' | 'unchecked' };
-type Screen = { on: boolean; accessibility: 'granted' | 'off'; recording: 'granted' | 'off'; using: string | null };
+type Browser = 'look' | 'ask' | 'free';
+type Kept = { id: string; command: string; folder: string; status: 'running' | 'ended'; ports: string[] };
+type Screen = { on: boolean; accessibility: 'granted' | 'off'; recording: 'granted' | 'off'; using: string | null; browser?: Browser };
 
 export function MacActCard() {
   const { t, lang } = useI18n();
-  const v = useApi<{ act: { level: Level; folders?: Folder[]; apps?: { app: string; state: 'allowed' | 'blocked' }[] } | null; screen: Screen | null }>('mac');
+  const v = useApi<{ act: { level: Level; folders?: Folder[]; apps?: { app: string; state: 'allowed' | 'blocked' }[]; running?: Kept[] } | null; screen: Screen | null }>('mac');
+  const { me } = useSession();
+  // Commands kept running start and end on their own: the list follows them (stage 17).
+  useEvents(me?.user?.id ? [`user:${me.user.id}`] : null, (ev) => {
+    if (ev.type === 'commands.changed') v.reload(true);
+  });
   const [checking, setChecking] = useState(false);
   const act = v.data?.act;
   if (!act) return null;
@@ -55,6 +64,7 @@ export function MacActCard() {
   };
   const granted: Record<'granted' | 'off', [string, 'ok' | 'attention']> = { granted: [t('Allowed', 'مسموح'), 'ok'], off: [t('Not allowed yet', 'غير مسموح بعد'), 'attention'] };
   const apps = act.apps || [];
+  const running = (act.running || []).filter((c) => c.status === 'running');
   const phone = onPhone();
   const folders = act.folders || [];
   const unchecked = folders.some((f) => f.state === 'unchecked');
@@ -63,6 +73,11 @@ export function MacActCard() {
     allowed: [t('Allowed', 'مسموح'), 'ok'],
     denied: [t('Blocked', 'محظور'), 'danger'],
     unchecked: [t('Not checked', 'لم يُفحص'), 'attention'],
+  };
+  const browserLines: Record<Browser, string> = {
+    look: t('In Safari, Chrome and other browsers Sullam only looks and scrolls.', 'في Safari وChrome والمتصفحات الأخرى ينظر سُلّم ويمرّر فقط.'),
+    ask: t('In Safari and Chrome Sullam may press and type on the page in front, asking you at each step. Never the address bar, passwords, card numbers or codes, or banking and payment sites.', 'في Safari وChrome يمكن لسُلّم الضغط والكتابة في الصفحة الظاهرة، ويسألك عند كل خطوة. لا يلمس أبداً شريط العنوان ولا كلمات المرور ولا أرقام البطاقات أو الرموز ولا مواقع البنوك والدفع.'),
+    free: t('In Safari and Chrome, on a site you allow for the task, Sullam follows links, presses ordinary buttons and types your own words. Paying, sending, signing in, deleting and text it wrote still ask. Never the address bar, passwords, card numbers or codes, or banking and payment sites.', 'في Safari وChrome، وفي موقع تسمح به للمهمة، يفتح سُلّم الروابط ويضغط الأزرار العادية ويكتب كلماتك أنت. ويبقى الدفع والإرسال والدخول والحذف والنص الذي كتبه بسؤالك. لا يلمس أبداً شريط العنوان ولا كلمات المرور ولا أرقام البطاقات أو الرموز ولا مواقع البنوك والدفع.'),
   };
   const lines: Record<Level, string> = {
     off: t('Sullam runs no commands on this Mac and reaches only the folders you shared.', 'لا يشغّل سُلّم أوامر على هذا الماك ولا يصل إلا إلى المجلدات التي شاركتها.'),
@@ -150,8 +165,8 @@ export function MacActCard() {
             <b>{t('Using apps on the screen', 'استخدام التطبيقات على الشاشة')}</b>
             <span>
               {t(
-                'In a chat you start here, Sullam can look at an app and press, type and scroll in it, after you allow that app for the task. A panel on top says which app; Esc or Stop ends it. Never System Settings, password managers, banking apps or password fields; browsers it only looks at.',
-                'في محادثة تبدؤها هنا، يستطيع سُلّم النظر إلى تطبيق والضغط والكتابة والتمرير فيه بعد أن تسمح بذلك التطبيق للمهمة. تُظهر لوحة في الأعلى اسم التطبيق، وينهيها Esc أو زر الإيقاف. لا يستخدم أبداً إعدادات النظام ولا مديري كلمات المرور ولا تطبيقات البنوك ولا حقول كلمات المرور، ويكتفي بالنظر في المتصفحات.',
+                'In a chat you start here, Sullam can look at an app and press, type and scroll in it, after you allow that app for the task. A panel on top says which app; Esc or Stop ends it. Never System Settings, password managers, banking apps or password fields. You give the OK for its steps here, at the Mac.',
+                'في محادثة تبدؤها هنا، يستطيع سُلّم النظر إلى تطبيق والضغط والكتابة والتمرير فيه بعد أن تسمح بذلك التطبيق للمهمة. تُظهر لوحة في الأعلى اسم التطبيق، وينهيها Esc أو زر الإيقاف. لا يستخدم أبداً إعدادات النظام ولا مديري كلمات المرور ولا تطبيقات البنوك ولا حقول كلمات المرور. وتُعتمد خطواته هنا على الماك.',
               )}
             </span>
             {screen.on && (
@@ -198,6 +213,40 @@ export function MacActCard() {
               </button>
             )}
           </div>
+        </div>
+      )}
+      {running.length > 0 && (
+        <div className="set-row">
+          <div className="set-txt">
+            <b>{t('Running now', 'يعمل الآن')}</b>
+            <span>{t('Commands Sullam keeps running for you, in its closed box: each stops after four hours, when Sullam quits, or with Stop.', 'أوامر يُبقيها سُلّم تعمل لك داخل صندوقه المغلق: يتوقف كلٌّ منها بعد أربع ساعات، أو عند إغلاق سُلّم، أو بزر الإيقاف.')}</span>
+            {running.map((c) => (
+              <span key={c.id} className="row wrap gap-12">
+                <code dir="ltr" className="ellipsis">{c.command}</code>
+                <span className="muted">{c.ports[0] ? `http://${c.ports[0]}` : c.folder}</span>
+                <button type="button" className="btn sm" onClick={() => void screenCall(`mac/commands/${encodeURIComponent(c.id)}/stop`, { method: 'POST' })}>
+                  {t('Stop', 'إيقاف')}
+                </button>
+              </span>
+            ))}
+          </div>
+        </div>
+      )}
+      {act.level !== 'off' && screen?.on && (
+        <div className="set-row">
+          <div className="set-txt">
+            <b>{t('Your own browser', 'متصفحك')}</b>
+            <span>{browserLines[screen.browser || 'look']}</span>
+          </div>
+          <Seg<Browser>
+            value={screen.browser || 'look'}
+            onChange={(mode) => void screenCall('mac/screen/browser', { method: 'PUT', body: { mode } })}
+            options={[
+              { id: 'look', label: t('Look only', 'النظر فقط') },
+              ...(!phone || screen.browser === 'ask' ? [{ id: 'ask' as Browser, label: t('Ask each step', 'اسأل كل خطوة') }] : []),
+              ...(!phone || screen.browser === 'free' ? [{ id: 'free' as Browser, label: t('Free', 'حر') }] : []),
+            ]}
+          />
         </div>
       )}
     </section>

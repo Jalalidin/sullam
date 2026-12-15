@@ -32,6 +32,11 @@ export interface FieldDef {
   help?: Bi;
   editors?: string[]; // only these people change it by hand: "user:u_x", "group:g", "role:r"
   notice?: boolean; // a remark, shown on this record and the records that link to it
+  /** Limits the server holds every write to (issue 755); the form stops text at maxLength. */
+  min?: number | string;
+  max?: number | string;
+  maxLength?: number;
+  after?: string;
 }
 
 /** Whether a signed-in person may change a protected field by hand (the server checks again). */
@@ -56,6 +61,8 @@ export interface EntityDef {
   icon?: string;
   titleField: string;
   subtitleField?: string;
+  /** Shown in place of subtitleField in Arabic, when the record holds it (issue 588). */
+  subtitleFieldAr?: string;
   statusField?: string;
   classification: string;
   acl: string[] | null;
@@ -109,6 +116,23 @@ export interface ModulesList {
 }
 
 export const field = (e: EntityDef | undefined, id: string | undefined) => (e && id ? e.fields.find((f) => f.id === id) : undefined);
+
+/** The field a record shows as its name beside the reference, in the reader's language, the other when that one is empty (issue 588). */
+export function subtitleFor(e: EntityDef, r: { data: Record<string, any> }, lang: string) {
+  const en = field(e, e.subtitleField);
+  const ar = field(e, e.subtitleFieldAr);
+  if (!en || !ar) return en;
+  const has = (f: FieldDef) => r.data[f.id] != null && String(r.data[f.id]).trim() !== '';
+  const [first, other] = lang === 'ar' ? [ar, en] : [en, ar];
+  return has(first) || !has(other) ? first : other;
+}
+
+/** A column that shows the name in either language is headed without "(English)" or "(بالعربية)" after it. */
+export function shownLabel(e: EntityDef, f: FieldDef): Bi {
+  if (f.id !== e.subtitleField || !e.subtitleFieldAr) return f.label;
+  const bare = (s?: string) => (s || '').replace(/\s*\((?:in )?(?:English|Arabic)\)\s*$|\s*\((?:بال)?(?:إنجليزية|انجليزية|عربية)\)\s*$/i, '').trim();
+  return { en: bare(f.label.en) || f.label.en, ar: bare(f.label.ar) || f.label.ar };
+}
 export const option = (f: FieldDef | undefined, v: any) => f?.options?.find((o) => o.id === v);
 export const toneFor = (f: FieldDef | undefined, v: any): Tone => {
   const o = option(f, v);
@@ -138,7 +162,8 @@ export function useModules() {
 }
 
 // People (for user/person fields). Loaded once and shared.
-type Person = { id: string; name: string; name_ar: string | null; title: string | null; title_ar: string | null };
+// `email` comes only for someone whose name reads the same as another person's, to tell the two apart.
+type Person = { id: string; name: string; name_ar: string | null; title: string | null; title_ar: string | null; email?: string };
 let peopleCache: Person[] | null = null;
 let peopleLoad: Promise<Person[]> | null = null;
 export function usePeople() {
@@ -156,7 +181,11 @@ export function usePeople() {
     const p = list?.find((x) => x.id === id);
     return p ? (lang === 'ar' ? p.name_ar || p.name : p.name) : id;
   };
-  return { list: list || [], name };
+  /** The email of someone whose name reads the same as another person's, or ''. */
+  const email = (id: string | null | undefined) => (id ? list?.find((x) => x.id === id)?.email || '' : '');
+  /** The name as a person is picked: with their email when someone else's name reads the same. */
+  const label = (id: string | null | undefined) => (email(id) ? `${name(id)} · ${email(id)}` : name(id));
+  return { list: list || [], name, label, email };
 }
 
 export const SOURCE_TEXT: Record<string, { en: string; ar: string; icon: string }> = {

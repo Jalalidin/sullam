@@ -2,37 +2,49 @@
 // tickets and phone link.
 import { plainError } from '../errors.ts';
 import { Hono, type Context } from 'hono';
-import { requireUser, type AppEnv } from '../auth.ts';
+import { freshBody, requireUser, type AppEnv } from '../auth.ts';
 import { stopJob } from '../agent/harness.ts';
 import { approvalView } from '../agent/routes.ts';
 import * as A from '../agent/store.ts';
+import { ownLocked } from '../agent/threadAccess.ts';
 import { record } from '../ledger.ts';
 import * as R from './store.ts';
 import { pause, runNow, submit } from './router.ts';
 import { syncSchedules } from './schedule.ts';
 import { check, readWatch, sources } from './watchers.ts';
-import { localOf, localToDate, readWhen } from './when.ts';
+import { dayBounds, localOf, localToDate, readWhen } from './when.ts';
 import { goalView, stateOf, ticketView, agentNeeds } from './status.ts';
-import { connectTelegram, disconnectTelegram, newPairCode, reachView, ReachError, setForward } from './telegram.ts';
+import { connectTelegram, disconnectTelegram, newPairCode, reachView, ReachError, setForward, startAllPollers, stopAllPollers } from './telegram.ts';
+import { CHAT_APPS, chatApps, type ChatApps } from './outside.ts';
+import { setSetting } from '../db.ts';
+import { isActive, listUsers } from '../auth.ts';
 import { TEMPLATES } from './templates.ts';
-import { AgentError, agentCap, archiveAgent, closeEntry, defaultAgent, getAgent, getEntry, insertAgent, listAgents, listEntries, listRoster, pauseAgent, updateAgent } from './agents.ts';
+import { AgentError, agentCap, archiveAgent, movedText, closeEntry, defaultAgent, dropEntry, getAgent, getEntry, keepEntry, insertAgent, listAgents, listEntries, listRoster, pauseAgent, updateAgent } from './agents.ts';
 import { agentView, entryView } from './status.ts';
+import { agentChat, renameAgentChat, runSetAside } from './agent-chat.ts';
 import { availableFor } from '../providers/service.ts';
 import { AGENT_CAP, type AgentRow, type GoalRow } from './types.ts';
 import { getNotice, getReminder, insertReminder, recentNotices, setReminder, threadNotices, upcomingReminders, type NoticeRow } from './notices.ts';
 import { addNotice, dismissNotice, editNotice, NoticeError, setAlways, undoNotice } from './notice.ts';
 import { icsOf, targetFor, targets } from './calendar.ts';
-import { snoozeReminder, snoozeUntil } from './remind.ts';
+import { macToday, snoozeReminder, snoozeUntil } from './remind.ts';
 import { LongError, resumeLong, startLong, stopLong, LONG_AT_ONCE } from './long.ts';
 import { getLong, listLong, longPartMinutes } from './long-store.ts';
-import { LONG_MAX_HOURS, OPEN_TICKET, type LongRow } from './types.ts';
+import { LONG_MAX_HOURS, MISSION_MAX_HOURS, OPEN_TICKET, type LongRow } from './types.ts';
+import { termsLines } from '../agent/missions.ts';
+import { all as dbAll, run } from '../db.ts';
 import { ALWAYS_AFTER, backgroundOptions, getPrefs, setPrefs, type Prefs } from './prefs.ts';
+import { addRule, getRule, listRules, readRule, RuleError, setRule, type RuleRow } from './attention-rules.ts';
+import * as E from './events.ts';
+import { markOutcome } from './review.ts';
+import { sortingMode } from './sort.ts';
 import { concernsFor, noticeConcerns, setUpkeepPrefs, storageView, trimSteps } from './upkeep.ts';
 import { can } from '../policy.ts';
 import { reachToday } from './reach.ts';
 import { subsOf } from '../push/store.ts';
 import { ownBlocked } from '../usage/store.ts';
 import { config } from '../config.ts';
+import { ownCleared } from '../agent/clearance.ts';
 
 export const residentRouter = new Hono<AppEnv>();
 residentRouter.use('*', requireUser);
@@ -45,7 +57,10 @@ const mine = (c: Context<AppEnv>): GoalRow | null => {
 const text = (v: unknown, max: number) => (typeof v === 'string' ? v.trim().slice(0, max) : '');
 const toolList = (v: unknown) => (Array.isArray(v) ? [...new Set(v.map(String).filter(Boolean))].slice(0, 40) : null);
 
-residentRouter.get('/status', (c) => c.json(stateOf(c.get('user'))));
+residentRouter.get('/status', (c) => {
+  const u = c.get('user');
+  return c.json({ ...stateOf(u), ownPaused: !!ownBlocked(u.id) });
+});
 
 /** Everything the Agent page shows, in one request. */
 residentRouter.get('/', (c) => {
@@ -78,12 +93,13 @@ residentRouter.get('/sources', (c) => c.json(sources(c.get('user').id)));
  * The home screen's glance (stage 8A): today's meetings and reminders, what is working now, and answers that
  * came while the person was away, with their first words. Only the person's own things; no model is asked.
  */
-residentRouter.get('/today', (c) => {
+residentRouter.get('/today', async (c) => {
   const u = c.get('user');
   const now = new Date();
-  const start = localToDate(`${localOf(now).date}T00:00`)!;
-  const dayStart = start.toISOString();
-  const dayEnd = new Date(start.getTime() + 86_400_000).toISOString();
+  // From this midnight to the next, by the clock on the wall: a day when the clocks change is 23 or 25 hours.
+  const bounds = dayBounds(localOf(now).date);
+  const dayStart = bounds.start.toISOString();
+  const dayEnd = bounds.end.toISOString();
   const events = recentNotices(u.id, new Date(now.getTime() - 30 * 86_400_000).toISOString())
     .filter((n) => n.kind === 'event' && n.status === 'added' && n.detail.start >= dayStart && n.detail.start < dayEnd)
     .sort((a, b) => a.detail.start.localeCompare(b.detail.start))
@@ -100,14 +116,16 @@ residentRouter.get('/today', (c) => {
   // An agent's run that repeats (a morning brief) is shown once, its newest.
   const titles = new Set<string>();
   const finished = A.listThreads(u.id, 60, ['chat', 'branch', 'task', 'agent'])
-    .filter((t) => t.unread > 0 && !busy.has(t.id) && !titles.has(t.title) && !!titles.add(t.title))
+    .filter((t) => t.unread > 0 && !busy.has(t.id) && !ownLocked(u, t.id) && !titles.has(t.title) && !!titles.add(t.title))
     .slice(0, 5)
     .map((t) => {
       const last = A.recentMessages(t.id, 1)[0];
       const said = last?.role === 'assistant' ? last.content.replace(/[#*_`>|[\]]+/g, ' ').replace(/\s+/g, ' ').trim().slice(0, 160) : '';
       return { id: t.id, title: t.title, kind: t.kind, at: t.updated_at, said, failed: t.last_status === 'failed' };
     });
-  return c.json({ events, reminders, running, finished });
+  // Today on this Mac: its calendar, its reminders and how many emails are unread (round 15), when switched on.
+  const mac = await macToday(u.id, now);
+  return c.json({ events, reminders, running, finished, mac });
 });
 
 // ---- goals ---------------------------------------------------------------------------------------------
@@ -119,7 +137,7 @@ function readGoal(b: any, userId: string, partial: boolean) {
   }
   if (!partial || b.brief !== undefined) {
     out.brief = text(b.brief, 4000);
-    if (!out.brief) return 'Say what the agent should do';
+    if (!out.brief) return 'Say what the assistant should do';
   }
   if (!partial || b.when !== undefined) {
     const w = readWhen(b.when ?? { kind: 'manual' });
@@ -137,12 +155,13 @@ function readGoal(b: any, userId: string, partial: boolean) {
   if (b.tools !== undefined) out.tools = toolList(b.tools);
   if (b.agentId !== undefined) {
     const a = b.agentId ? getAgent(String(b.agentId)) : undefined;
-    if (b.agentId && (!a || a.user_id !== userId || a.status !== 'on')) return 'Pick one of your agents';
+    if (b.agentId && (!a || a.user_id !== userId || a.status !== 'on')) return 'Pick one of your assistants';
     // The default agent is stored as no agent, so a goal follows whichever agent is the default.
     out.agentId = a && !a.is_default ? a.id : null;
   }
   if (b.maxMinutes !== undefined) out.maxMinutes = Math.min(120, Math.max(2, Math.round(Number(b.maxMinutes)) || 20));
   if (b.quiet !== undefined) out.quiet = !!b.quiet;
+  if (b.sorted !== undefined) out.sorted = !!b.sorted;
   return out;
 }
 
@@ -151,7 +170,7 @@ residentRouter.post('/goals', async (c) => {
   if (R.listGoals(u.id).length >= 40) return c.json({ error: 'You have 40 goals. Archive one first.' }, 400);
   const g = readGoal(await body(c), u.id, false);
   if (typeof g === 'string') return c.json({ error: g }, 400);
-  const goal = R.insertGoal({ userId: u.id, agentId: g.agentId ?? null, title: g.title, brief: g.brief, when: g.when, watch: g.watch ?? null, tools: g.tools ?? null, maxMinutes: g.maxMinutes, quiet: g.quiet });
+  const goal = R.insertGoal({ userId: u.id, agentId: g.agentId ?? null, title: g.title, brief: g.brief, when: g.when, watch: g.watch ?? null, tools: g.tools ?? null, maxMinutes: g.maxMinutes, quiet: g.quiet, sorted: g.sorted });
   record({ actor: u.id, actorType: 'user', action: 'agent.goal.created', subject: goal.id, summary: `Gave the agent a goal: ${goal.title}` });
   syncSchedules();
   if (goal.watch) void check(goal); // the first look notes what is there now
@@ -188,11 +207,12 @@ residentRouter.post('/goals/:id/archive', (c) => {
   return c.json({ ok: true });
 });
 
-residentRouter.post('/goals/:id/run', (c) => {
+residentRouter.post('/goals/:id/run', async (c) => {
   const g = mine(c);
   if (!g) return c.json({ error: 'Goal not found' }, 404);
-  const r = runNow(g);
-  if ('skipped' in r) return c.json({ error: c.get('user').locale === 'ar' ? r.skipped.ar : r.skipped.en, note: r.skipped }, 409);
+  // A goal whose agent is paused runs only when the person chooses to run it as Sullam (#654).
+  const r = runNow(g, { asSullam: (await body(c)).asSullam === true });
+  if ('skipped' in r) return c.json({ error: c.get('user').locale === 'ar' ? r.skipped.ar : r.skipped.en, note: r.skipped, ...(r.paused ? { paused: r.paused } : {}) }, 409);
   return c.json({ ticket: ticketView(r.ticket) });
 });
 
@@ -210,9 +230,9 @@ residentRouter.post('/tickets', async (c) => {
   const u = c.get('user');
   const b = await body(c);
   const brief = text(b.brief, 4000);
-  if (!brief) return c.json({ error: 'Say what the agent should do' }, 400);
+  if (!brief) return c.json({ error: 'Say what the assistant should do' }, 400);
   const ag = b.agentId ? getAgent(String(b.agentId)) : undefined;
-  if (b.agentId && (!ag || ag.user_id !== u.id || ag.status !== 'on')) return c.json({ error: 'Pick one of your agents' }, 400);
+  if (b.agentId && (!ag || ag.user_id !== u.id || ag.status !== 'on')) return c.json({ error: 'Pick one of your assistants' }, 400);
   const r = submit({ userId: u.id, source: 'manual', why: 'You asked for it', brief, title: text(b.title, 120) || brief.slice(0, 80), agentId: ag?.id ?? null });
   if ('skipped' in r) return c.json({ error: u.locale === 'ar' ? r.skipped.ar : r.skipped.en }, 409);
   return c.json({ ticket: ticketView(r.ticket) });
@@ -223,6 +243,7 @@ residentRouter.post('/tickets/:id/settle', (c) => {
   const t = R.getTicket(c.req.param('id'));
   if (!t || t.user_id !== c.get('user').id) return c.json({ error: 'Not found' }, 404);
   R.setTicket(t.id, { settled: 1 });
+  runSetAside(t);
   return c.json({ ok: true });
 });
 
@@ -235,6 +256,7 @@ residentRouter.post('/tickets/:id/retry', (c) => {
   const r = g && g.status !== 'archived' ? runNow(g) : submit({ userId: u.id, source: 'manual', why: 'You asked to try again', mandate: { ...t.mandate, source: { ...t.mandate.source, kind: 'manual' } } });
   if ('skipped' in r) return c.json({ error: u.locale === 'ar' ? r.skipped.ar : r.skipped.en }, 409);
   R.setTicket(t.id, { settled: 1 });
+  runSetAside(t);
   return c.json({ ticket: ticketView(r.ticket) });
 });
 
@@ -272,8 +294,15 @@ function readAlias(v: unknown, userId: string): string | null | 'bad' {
   const pick = av.aliases.find((a) => a.id === String(v) && (av.picker || a.personal || a.isDefault));
   return pick ? pick.id : 'bad';
 }
+/** A picture is a shape, a tone and maybe a face, by name ("pebble:moss"); the names themselves are the web's (ui/agent-pic.tsx). */
+const PIC = /^[a-z][a-z0-9-]{0,23}(:[a-z][a-z0-9-]{0,23}){1,2}$/;
 function readAgent(b: any, userId: string, partial: boolean) {
-  const out: { name?: string; purpose?: string; instructions?: string; aliasId?: string | null; tools?: string[] | null } = {};
+  const out: { name?: string; purpose?: string; instructions?: string; aliasId?: string | null; tools?: string[] | null; pic?: string | null; pinned?: boolean } = {};
+  if (b.pic !== undefined) {
+    if (b.pic !== null && !PIC.test(String(b.pic))) return 'Pick one of the pictures';
+    out.pic = b.pic === null ? null : String(b.pic);
+  }
+  if (b.pinned !== undefined) out.pinned = !!b.pinned;
   if (b.purpose !== undefined) out.purpose = text(b.purpose, 160);
   if (!partial || b.name !== undefined) {
     out.name = text(b.name, 40).replace(/^@+/, '');
@@ -305,9 +334,11 @@ residentRouter.post('/agents', async (c) => {
   const p = readAgent(await body(c), u.id, false);
   if (typeof p === 'string') return c.json({ error: p }, 400);
   try {
-    const a = insertAgent({ userId: u.id, name: p.name!, purpose: p.purpose, instructions: p.instructions, aliasId: p.aliasId, tools: p.tools });
+    const a = insertAgent({ userId: u.id, name: p.name!, purpose: p.purpose, instructions: p.instructions, aliasId: p.aliasId, tools: p.tools, pic: p.pic });
     record({ actor: u.id, actorType: 'user', action: 'agent.created', subject: a.id, summary: `Added the agent ${a.name}` });
-    return c.json({ agent: agentView(a) });
+    // Its own conversation, with its greeting, is there from the start.
+    agentChat(a);
+    return c.json({ agent: agentView(getAgent(a.id)!) });
   } catch (e) {
     return agentError(c, e);
   }
@@ -316,11 +347,12 @@ residentRouter.post('/agents', async (c) => {
 residentRouter.patch('/agents/:id', async (c) => {
   const u = c.get('user');
   const a0 = myAgent(c);
-  if (!a0) return c.json({ error: 'Agent not found' }, 404);
+  if (!a0) return c.json({ error: 'Assistant not found' }, 404);
   const p = readAgent(await body(c), u.id, true);
   if (typeof p === 'string') return c.json({ error: p }, 400);
   try {
     const a = updateAgent(a0.id, p)!;
+    if (a.name !== a0.name) renameAgentChat(a);
     record({ actor: u.id, actorType: 'user', action: 'agent.changed', subject: a.id, summary: `Changed the agent ${a.name}`, data: { fields: Object.keys(p) } });
     return c.json({ agent: agentView(a) });
   } catch (e) {
@@ -332,8 +364,8 @@ residentRouter.patch('/agents/:id', async (c) => {
 residentRouter.post('/agents/:id/pause', async (c) => {
   const u = c.get('user');
   const a = myAgent(c);
-  if (!a) return c.json({ error: 'Agent not found' }, 404);
-  if (a.is_default) return c.json({ error: 'The first agent stays on. Pause everything with the Pause button instead.' }, 400);
+  if (!a) return c.json({ error: 'Assistant not found' }, 404);
+  if (a.is_default) return c.json({ error: 'Sullam stays on. Pause everything with the Pause button in its details instead.' }, 400);
   const paused = (await body(c)).paused !== false;
   try {
     pauseAgent(a.id, paused);
@@ -345,29 +377,61 @@ residentRouter.post('/agents/:id/pause', async (c) => {
   return c.json({ agent: agentView(getAgent(a.id)!) });
 });
 
-/** The default agent stays; another one stops, and its goals go to the default. */
-residentRouter.post('/agents/:id/archive', (c) => {
+/**
+ * The default agent stays; another one stops (#654). Its goals keep its tool list and are paused, unless
+ * the person chose to move them to Sullam (`goals: 'move'`).
+ */
+residentRouter.post('/agents/:id/archive', async (c) => {
   const u = c.get('user');
   const a = myAgent(c);
-  if (!a) return c.json({ error: 'Agent not found' }, 404);
-  if (a.is_default) return c.json({ error: 'The first agent stays. Change it instead.' }, 400);
-  archiveAgent(a.id);
-  record({ actor: u.id, actorType: 'user', action: 'agent.archived', subject: a.id, summary: `Archived the agent ${a.name}` });
+  if (!a) return c.json({ error: 'Assistant not found' }, 404);
+  if (a.is_default) return c.json({ error: 'Sullam stays. Change it instead.' }, 400);
+  const move = (await body(c)).goals === 'move';
+  const r = archiveAgent(a.id, { move });
+  const goals = r ? r.goals : [];
+  record({ actor: u.id, actorType: 'user', action: 'agent.archived', subject: a.id, summary: `Archived the agent ${a.name}${movedText(goals, move)}`, data: { goals: goals.map((g) => g.id), moved: move } });
   syncSchedules();
-  return c.json({ ok: true });
+  return c.json({ ok: true, goals });
+});
+
+/** The agent's own conversation, made with its greeting the first time it is opened. */
+residentRouter.get('/agents/:id/chat', (c) => {
+  const a = myAgent(c);
+  if (!a) return c.json({ error: 'Assistant not found' }, 404);
+  return c.json({ threadId: agentChat(a), agent: agentView(getAgent(a.id)!) });
 });
 
 residentRouter.get('/agents/:id/journal', (c) => {
   const a = myAgent(c);
-  if (!a) return c.json({ error: 'Agent not found' }, 404);
-  return c.json({ entries: listEntries(a.id, Math.min(200, Number(c.req.query('limit') || 60))).map(entryView) });
+  if (!a) return c.json({ error: 'Assistant not found' }, 404);
+  // Lines from work above the person's clearance (they may have been cleared lower since) are left out, and kept.
+  const u = c.get('user');
+  return c.json({ entries: listEntries(a.id, Math.min(200, Number(c.req.query('limit') || 60))).filter((e) => ownCleared(u, e.data_class)).map(entryView) });
 });
 
 /** The person closes an open item in an agent's journal. */
 residentRouter.post('/journal/:id/close', (c) => {
   const e = getEntry(c.req.param('id'));
-  if (!e || e.user_id !== c.get('user').id) return c.json({ error: 'Not found' }, 404);
+  if (!e || e.user_id !== c.get('user').id || !ownCleared(c.get('user'), e.data_class)) return c.json({ error: 'Not found' }, 404);
   closeEntry(e.id);
+  return c.json({ ok: true });
+});
+
+/** A line written after outside reading waits for the person: Keep makes it part of the journal, Drop removes it. */
+residentRouter.post('/journal/:id/keep', (c) => {
+  const e = getEntry(c.req.param('id'));
+  if (!e || e.user_id !== c.get('user').id || e.status !== 'pending' || !ownCleared(c.get('user'), e.data_class)) return c.json({ error: 'Not found' }, 404);
+  try {
+    keepEntry(e.id);
+  } catch (err) {
+    if (err instanceof AgentError) return c.json({ error: err.message }, 400);
+    throw err;
+  }
+  return c.json({ ok: true });
+});
+residentRouter.post('/journal/:id/drop', (c) => {
+  const e = getEntry(c.req.param('id'));
+  if (!e || e.user_id !== c.get('user').id || !ownCleared(c.get('user'), e.data_class) || !dropEntry(e.id)) return c.json({ error: 'Not found' }, 404);
   return c.json({ ok: true });
 });
 
@@ -387,10 +451,28 @@ residentRouter.get('/reach/state', (c) => {
   const u = c.get('user');
   const p = getPrefs(u.id);
   return c.json({
-    prefs: { quiet: p.quiet, dailyCap: p.dailyCap, lapseHours: p.lapseHours, hideDetails: p.hideDetails },
+    prefs: { quiet: p.quiet, dailyCap: p.dailyCap, lapseHours: p.lapseHours, hideDetails: p.hideDetails, review: p.review },
     today: reachToday(u.id),
-    channels: { mac: config.desktop, telegram: reachView(u.id).telegram, phones: subsOf(u.id).length },
+    channels: { mac: config.desktop, telegram: reachView(u.id).telegram, telegramBlocked: reachView(u.id).blocked, telegramWhy: reachView(u.id).why, phones: subsOf(u.id).length },
+    chatApps: { value: chatApps(), mayChange: can(u, 'admin') },
   });
+});
+// The organisation's rule for chat apps (Telegram): off, or allowed with the words of work up to Internal or
+// up to Confidential. Turning it off stops every bot being listened to at once; turning it on again starts
+// those still connected. Each change is written in the activity record.
+const CHAT_APPS_SAID: Record<ChatApps, string> = { off: 'off', internal: 'allowed, with the words of work up to Internal', confidential: 'allowed, with the words of work up to Confidential' };
+residentRouter.put('/reach/chat-apps', async (c) => {
+  const u = c.get('user');
+  if (!can(u, 'admin')) return c.json({ error: 'Only an administrator can change this.' }, 403);
+  const value = String((await freshBody(c)).value || '') as ChatApps;
+  if (!CHAT_APPS.includes(value)) return c.json({ error: 'Choose off, internal or confidential.' }, 400);
+  const was = chatApps();
+  if (value === was) return c.json({ chatApps: value });
+  setSetting('chat_apps', value);
+  if (value === 'off') stopAllPollers();
+  else if (was === 'off') startAllPollers(listUsers().filter(isActive).map((x: { id: string }) => x.id));
+  record({ actor: u.id, actorType: 'user', action: 'admin.chat_apps', summary: `${u.name} set chat apps (Telegram) for everyone: ${CHAT_APPS_SAID[value]}`, data: { was, now: value } });
+  return c.json({ chatApps: value });
 });
 residentRouter.post('/reach/telegram', reach(async (c) => connectTelegram(c.get('user').id, (await body(c)).token)));
 residentRouter.post('/reach/telegram/pair', reach((c) => newPairCode(c.get('user').id)));
@@ -485,21 +567,156 @@ residentRouter.patch('/prefs', async (c) => {
   if (b.maxAgents !== undefined) {
     const n = Number(b.maxAgents);
     if (!Number.isInteger(n) || n < AGENT_CAP.min || n > AGENT_CAP.max) return c.json({ error: `The limit must be ${AGENT_CAP.min} to ${AGENT_CAP.max}.` }, 400);
-    if (n < listAgents(u.id).length) return c.json({ error: `You have ${listAgents(u.id).length} agents on. Pause or archive some first.` }, 400);
+    if (n < listAgents(u.id).length) return c.json({ error: `You have ${listAgents(u.id).length} assistants on. Pause or archive some first.` }, 400);
     p.maxAgents = n;
   }
   if (b.makeAgents !== undefined) {
     if (b.makeAgents !== 'ask' && b.makeAgents !== 'free') return c.json({ error: 'Choose ask or free.' }, 400);
     p.makeAgents = b.makeAgents;
   }
+  if (b.sorting !== undefined) {
+    if (!['on', 'shadow', 'off'].includes(b.sorting)) return c.json({ error: 'Sorting is on, shadow or off.' }, 400);
+    p.sorting = b.sorting;
+  }
   if (b.brief !== undefined) {
     const v = { ...getPrefs(u.id).brief, ...(b.brief || {}) };
     if (!HHMM.test(v.at)) return c.json({ error: 'The brief needs a time like 07:30.' }, 400);
     p.brief = { on: !!v.on, at: v.at };
   }
+  if (b.review !== undefined) {
+    const v = { ...getPrefs(u.id).review, ...(b.review || {}) };
+    if (!Number.isInteger(v.day) || v.day < 0 || v.day > 6) return c.json({ error: 'The review’s day is 0 (Sunday) to 6 (Saturday).' }, 400);
+    if (!HHMM.test(v.at)) return c.json({ error: 'The review needs a time like 16:00.' }, 400);
+    p.review = { on: !!v.on, day: v.day, at: v.at };
+  }
   const prefs = setPrefs(u.id, p);
   record({ actor: u.id, actorType: 'user', action: 'agent.prefs.changed', summary: 'Changed what the agent notices and how it reminds', data: { fields: Object.keys(p) } });
   return c.json({ prefs, target: targetFor(u.id), targets: targets(u.id), background: backgroundOptions(u.id), alwaysAfter: ALWAYS_AFTER });
+});
+
+// ---- Useful / Not useful on a thing told (round 19, review.ts) ---------------------------------------------
+// The id is the notification's (what reached the person), not a noticed item's.
+residentRouter.post('/outcome/:id', async (c) => {
+  const u = c.get('user');
+  const b = (await c.req.json().catch(() => ({}))) as any;
+  if (b?.outcome !== 'useful' && b?.outcome !== 'not_useful') return c.json({ error: 'Say useful or not_useful.' }, 400);
+  const row = dbAll<{ id: string }>('SELECT id FROM notifications WHERE id = ? AND user_id = ?', c.req.param('id'), u.id)[0];
+  if (!row) return c.json({ error: 'No such notification.' }, 404);
+  const n = markOutcome(u.id, row.id, b.outcome);
+  return c.json({ ok: true, items: n, outcome: b.outcome });
+});
+
+// ---- what Sullam told the person, and what it kept (round 19, web/pages/agent/history.tsx) -----------------
+// The decision log with its reasons, and each thing told with the reach rule's reason, newest first.
+type HistoryKind = 'look' | 'sort' | 'route' | 'reach' | 'brief' | 'follow' | 'rule' | 'review' | 'outcome' | 'told';
+interface HistoryLine {
+  id: string;
+  at: string;
+  kind: HistoryKind;
+  decision: string;
+  reason: string | null;
+  what: string | null;
+  goal: string | null;
+}
+const KEPT_REACH = new Set(['quiet', 'cap', 'read', 'unwanted', 'gone']);
+residentRouter.get('/decisions', (c) => {
+  const u = c.get('user');
+  const filter = String(c.req.query('filter') || 'all');
+  const limit = Math.max(1, Math.min(200, Number(c.req.query('limit')) || 40));
+  const take = limit + 1;
+  const goalTitle = new Map<string, string | null>();
+  const titleOf = (id?: string | null) => {
+    if (!id) return null;
+    if (!goalTitle.has(id)) goalTitle.set(id, R.getGoal(id)?.title ?? null);
+    return goalTitle.get(id)!;
+  };
+  const clipTo = (s: unknown, n = 120) => {
+    const x = String(s ?? '').replace(/\s+/g, ' ').trim();
+    return x ? (x.length > n ? `${x.slice(0, n - 1)}…` : x) : null;
+  };
+  const lines: HistoryLine[] = [];
+  {
+    for (const d of E.decisions(u.id, { limit: take * 3 })) {
+      const ev = d.kind === 'sort' || d.kind === 'follow' ? E.getEvent(d.subject || '') : undefined;
+      const line: HistoryLine = {
+        id: d.id,
+        at: d.at,
+        kind: d.kind,
+        decision: d.decision,
+        reason: d.reason,
+        what: d.kind === 'sort' || d.kind === 'follow' ? clipTo(ev?.text) : d.kind === 'look' ? clipTo(d.data?.label) : d.kind === 'rule' ? clipTo(getRule(d.subject || '')?.text) : null,
+        goal: d.kind === 'look' ? titleOf(d.subject) : d.kind === 'sort' ? titleOf(d.data?.goal || ev?.goal_id) : d.kind === 'follow' ? titleOf(ev?.goal_id) : null,
+      };
+      const keep =
+        filter === 'all' ||
+        (filter === 'looks' && d.kind === 'look') ||
+        (filter === 'told' && ((d.kind === 'brief' && d.decision === 'sent') || d.kind === 'follow')) ||
+        (filter === 'kept' && ((d.kind === 'sort' && /(^| )(later|nothing)$/.test(d.decision)) || (d.kind === 'sort' && d.decision.startsWith('would be ')) || d.kind === 'reach' || (d.kind === 'brief' && d.decision === 'bell')));
+      if (keep) lines.push(line);
+    }
+  }
+  if (filter === 'all' || filter === 'told' || filter === 'kept') {
+    const rows = dbAll<any>(
+      "SELECT id, created_at, title, push_state, push_reason FROM notifications WHERE user_id = ? AND kind IN ('agent.report','agent.followup') ORDER BY created_at DESC LIMIT ?",
+      u.id,
+      take * 2,
+    );
+    for (const r of rows) {
+      const reason = String(r.push_reason || (r.push_state === 'sent' ? 'within' : r.push_state || 'unwanted'));
+      const kept = KEPT_REACH.has(reason) || r.push_state === 'dropped' || r.push_state === 'held';
+      if (filter === 'told' && kept) continue;
+      if (filter === 'kept' && !kept) continue;
+      lines.push({ id: r.id, at: r.created_at, kind: 'told', decision: reason, reason: null, what: clipTo(r.title), goal: null });
+    }
+  }
+  lines.sort((a, b) => (a.at < b.at ? 1 : a.at > b.at ? -1 : 0));
+  return c.json({ lines: lines.slice(0, limit), more: lines.length > limit });
+});
+
+// ---- the person's rules for what reaches them (round 19) ------------------------------------------------
+const ruleView = (r: RuleRow) => ({ ...r, goalTitle: r.goal_id ? R.getGoal(r.goal_id)?.title ?? null : null });
+residentRouter.get('/rules', (c) => {
+  const u = c.get('user');
+  return c.json({ rules: listRules(u.id).map(ruleView), sorting: sortingMode(u.id), sortingSet: getPrefs(u.id).sorting ?? null });
+});
+residentRouter.post('/rules', async (c) => {
+  const u = c.get('user');
+  const r = readRule(await body(c));
+  if (typeof r === 'string') return c.json({ error: r }, 400);
+  if (r.goalId && R.getGoal(r.goalId)?.user_id !== u.id) return c.json({ error: 'Pick one of your goals' }, 400);
+  try {
+    const rule = addRule({ userId: u.id, ...r });
+    record({ actor: u.id, actorType: 'user', action: 'agent.rule.added', subject: rule.id, summary: `${rule.effect === 'loud' ? 'Tell me more' : 'Tell me less'}: ${rule.text}` });
+    return c.json({ rule: ruleView(rule) });
+  } catch (e) {
+    if (e instanceof RuleError) return c.json({ error: e.message }, 400);
+    throw e;
+  }
+});
+residentRouter.patch('/rules/:id', async (c) => {
+  const u = c.get('user');
+  const r0 = getRule(c.req.param('id'));
+  if (!r0 || r0.user_id !== u.id) return c.json({ error: 'Rule not found' }, 404);
+  const b = await body(c);
+  const merged = readRule({ text: b.text ?? r0.text, effect: b.effect ?? r0.effect, night: b.night ?? r0.night, goalId: b.goalId !== undefined ? b.goalId : r0.goal_id });
+  if (typeof merged === 'string') return c.json({ error: merged }, 400);
+  if (merged.goalId && R.getGoal(merged.goalId)?.user_id !== u.id) return c.json({ error: 'Pick one of your goals' }, 400);
+  if (b.status !== undefined && !['on', 'off'].includes(b.status)) return c.json({ error: 'status must be on or off' }, 400);
+  // Applying a proposal is the person's tap: it becomes their rule.
+  const applied = r0.status === 'proposed' && b.status === 'on';
+  const rule = setRule(r0.id, { text: merged.text, effect: merged.effect, night: merged.night, goal_id: merged.goalId, ...(b.status ? { status: b.status } : {}) })!;
+  if (applied) run("UPDATE resident_rules SET made_by = 'person' WHERE id = ? AND made_by = 'work'", rule.id);
+  record({ actor: u.id, actorType: 'user', action: applied ? 'agent.rule.applied' : 'agent.rule.changed', subject: rule.id, summary: `${applied ? 'Applied' : 'Changed'} the rule: ${rule.text}${b.status === 'off' ? ' (off)' : ''}` });
+  return c.json({ rule: ruleView(getRule(rule.id)!) });
+});
+residentRouter.delete('/rules/:id', (c) => {
+  const u = c.get('user');
+  const r0 = getRule(c.req.param('id'));
+  if (!r0 || r0.user_id !== u.id) return c.json({ error: 'Rule not found' }, 404);
+  // Kept as off, so the history can still say which rule decided something.
+  setRule(r0.id, { status: 'off' });
+  record({ actor: u.id, actorType: 'user', action: 'agent.rule.removed', subject: r0.id, summary: `Removed the rule: ${r0.text}` });
+  return c.json({ ok: true });
 });
 
 // ---- reminders -----------------------------------------------------------------------------------------
@@ -568,10 +785,36 @@ residentRouter.post('/reminders/:id/reopen', (c) => {
 });
 
 // ---- long work -------------------------------------------------------------------------------------------
+/** What a mission's parts came to, from what was kept: questions it went on from, steps the second check allowed or refused. */
+function missionCounts(l: LongRow) {
+  const jobs = dbAll<{ job_id: string }>("SELECT job_id FROM resident_tickets WHERE json_extract(mandate_json, '$.long.id') = ? AND job_id IS NOT NULL", l.id).map((r) => r.job_id);
+  if (!jobs.length) return { assumed: 0, allowed: 0, refused: 0 };
+  const marks = jobs.map(() => '?').join(',');
+  const one = (sql: string) => dbAll<{ n: number }>(sql, ...jobs)[0]?.n || 0;
+  return {
+    assumed: one(`SELECT COUNT(*) AS n FROM questions WHERE job_id IN (${marks}) AND status = 'assumed'`),
+    allowed: one(`SELECT COUNT(*) AS n FROM action_reviews WHERE job_id IN (${marks}) AND decision = 'allow'`),
+    refused: one(`SELECT COUNT(*) AS n FROM action_reviews WHERE job_id IN (${marks}) AND decision = 'deny' AND overruled_at IS NULL`),
+  };
+}
+
 /** A run as the Agent page shows it: where it stands, its note, and what its current part is doing. */
 function longView(l: LongRow) {
   const part = l.status === 'running' ? R.listTickets(l.user_id, 60).find((t) => t.mandate.long?.id === l.id && OPEN_TICKET.includes(t.status)) : undefined;
+  const m = l.mission;
+  const day = new Date().toISOString().slice(0, 10);
   return {
+    mission: m
+      ? {
+          level: m.level,
+          terms: m.terms,
+          termsLines: termsLines(m.terms),
+          parked: m.parked,
+          sentToday: m.sent && m.sent.day === day ? m.sent.n : 0,
+          originThread: m.origin_thread,
+          ...missionCounts(l),
+        }
+      : null,
     id: l.id,
     title: l.title,
     brief: l.brief,
@@ -594,7 +837,7 @@ const longFail = (c: Context<AppEnv>, e: unknown) => {
   if (e instanceof LongError) return c.json({ error: e.message }, e.status as 400 | 404 | 409);
   throw e;
 };
-residentRouter.get('/long', (c) => c.json({ runs: listLong(c.get('user').id, 12).map(longView), maxHours: LONG_MAX_HOURS, partMinutes: longPartMinutes(), atOnce: LONG_AT_ONCE }));
+residentRouter.get('/long', (c) => c.json({ runs: listLong(c.get('user').id, 12).map(longView), maxHours: LONG_MAX_HOURS, missionMaxHours: MISSION_MAX_HOURS, partMinutes: longPartMinutes(), atOnce: LONG_AT_ONCE }));
 residentRouter.post('/long', async (c) => {
   const u = c.get('user');
   const b = await body(c);

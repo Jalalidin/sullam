@@ -3,7 +3,7 @@
 import { errorText } from '../../lib/errors.ts';
 import { createContext, useContext, useEffect, useMemo, useRef, useState, type ReactNode } from 'react';
 import { api, ApiError } from '../../lib/api.ts';
-import { useI18n, isArabic, currencyLabel } from '../../lib/i18n.tsx';
+import { useI18n, textLang, currencyLabel } from '../../lib/i18n.tsx';
 import { Link } from '../../lib/router.tsx';
 // Also shown outside Apps (the source reader), so it brings its own styles.
 import './apps.css';
@@ -77,10 +77,20 @@ export function FieldValue({ f, v, compact, badge, refTitle }: { f: FieldDef | u
     case 'user':
     case 'person': {
       const n = people.name(String(v));
+      // Someone whose name reads the same as another person's is shown with their email; a long one wraps.
+      const mail = people.email(String(v));
       return (
-        <span className="row gap-4 nowrap" style={{ gap: 6 }}>
+        <span className={cx('row gap-4', !mail && 'nowrap')} style={{ gap: 6, minWidth: 0 }}>
           <Avatar name={n} id={String(v)} size="sm" />
-          <span className={compact ? 'ellipsis' : undefined}>{n}</span>
+          <span className={compact ? 'ellipsis' : undefined} style={mail && !compact ? { overflowWrap: 'anywhere', minWidth: 0 } : undefined}>
+            <bdi>{n}</bdi>
+            {mail && (
+              <span className="subtle">
+                {' · '}
+                <bdi>{mail}</bdi>
+              </span>
+            )}
+          </span>
         </span>
       );
     }
@@ -105,7 +115,7 @@ export function FieldValue({ f, v, compact, badge, refTitle }: { f: FieldDef | u
     case 'longtext':
       if (compact) return <span className="apps-clip1">{String(v)}</span>;
       return (
-        <div className="apps-longtext" dir={isArabic(String(v)) ? 'rtl' : 'ltr'}>
+        <div className="apps-longtext" {...textLang(String(v))}>
           {String(v)}
         </div>
       );
@@ -187,7 +197,7 @@ export function FieldInput({ f, value, onChange, module, id }: { f: FieldDef; va
   const str = value == null ? '' : String(value);
   switch (f.type) {
     case 'longtext':
-      return <textarea id={id} className="textarea" rows={4} value={str} dir="auto" onChange={(e) => onChange(e.target.value)} />;
+      return <textarea id={id} className="textarea" rows={4} value={str} dir="auto" maxLength={f.maxLength ?? 50_000} onChange={(e) => onChange(e.target.value)} />;
     case 'number':
       return <input id={id} className="input" type="number" inputMode="decimal" value={str} onChange={(e) => onChange(e.target.value === '' ? null : Number(e.target.value))} />;
     case 'money':
@@ -243,7 +253,7 @@ export function FieldInput({ f, value, onChange, module, id }: { f: FieldDef; va
           <option value="">{t('Nobody', 'لا أحد')}</option>
           {people.list.map((p) => (
             <option key={p.id} value={p.id}>
-              {people.name(p.id)}
+              {people.label(p.id)}
             </option>
           ))}
         </select>
@@ -253,13 +263,13 @@ export function FieldInput({ f, value, onChange, module, id }: { f: FieldDef; va
     case 'file':
       return <FileInput value={value} onChange={onChange} id={id} />;
     case 'email':
-      return <input id={id} className="input" type="email" dir="ltr" value={str} onChange={(e) => onChange(e.target.value)} />;
+      return <input id={id} className="input" type="email" dir="ltr" value={str} maxLength={f.maxLength} onChange={(e) => onChange(e.target.value)} />;
     case 'phone':
-      return <input id={id} className="input" type="tel" dir="ltr" value={str} onChange={(e) => onChange(e.target.value)} />;
+      return <input id={id} className="input" type="tel" dir="ltr" value={str} maxLength={f.maxLength} onChange={(e) => onChange(e.target.value)} />;
     case 'url':
-      return <input id={id} className="input" type="url" dir="ltr" placeholder="https://" value={str} onChange={(e) => onChange(e.target.value)} />;
+      return <input id={id} className="input" type="url" dir="ltr" placeholder="https://" value={str} maxLength={f.maxLength} onChange={(e) => onChange(e.target.value)} />;
     default:
-      return <input id={id} className="input" value={str} dir="auto" onChange={(e) => onChange(e.target.value)} />;
+      return <input id={id} className="input" value={str} dir="auto" maxLength={f.maxLength ?? 500} onChange={(e) => onChange(e.target.value)} />;
   }
 }
 
@@ -267,17 +277,52 @@ export function FieldInput({ f, value, onChange, module, id }: { f: FieldDef; va
 const WIDE = new Set(['longtext', 'multiselect', 'file']);
 
 /** New or edit form generated from the entity's fields. Lives inside a side sheet. */
-export function RecordForm({ module, entity, record, onSaved }: { module: string; entity: EntityDef; record?: { id: string; data: Record<string, any> }; onSaved: (rec: { id: string; title: string }) => void }) {
+/** A field someone else changed after this form was opened (#536): their value, who and when. */
+type Conflict = { value: any; by: { en: string; ar: string }; at: string };
+
+export function RecordForm({
+  module,
+  entity,
+  record,
+  onSaved,
+}: {
+  module: string;
+  entity: EntityDef;
+  record?: { id: string; data: Record<string, any>; version?: number };
+  onSaved: (rec: { id: string; title: string }) => void;
+}) {
   const { t, tx } = useI18n();
   const { me } = useSession();
   const [data, setData] = useState<Record<string, any>>(() => ({ ...(record?.data || defaults(entity)) }));
-  const [errors, setErrors] = useState<Record<string, string>>({});
+  const [errors, setErrors] = useState<Record<string, ReactNode>>({});
   const [summary, setSummary] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
+  // The version this form's save is based on. A field someone changed since comes back as a conflict, and once
+  // the person has chosen for each one, the save is based on the version they have now seen.
+  const [base, setBase] = useState(record?.version);
+  const [latest, setLatest] = useState<number | undefined>();
+  const [conflicts, setConflicts] = useState<Record<string, Conflict>>({});
+  const resolve = (k: string, theirs: boolean) => {
+    if (theirs) setData((d) => ({ ...d, [k]: conflicts[k].value }));
+    const next = { ...conflicts };
+    delete next[k];
+    setConflicts(next);
+    setErrors((x) => {
+      const y = { ...x };
+      delete y[k];
+      return y;
+    });
+    if (!Object.keys(next).length) {
+      if (latest != null) setBase(latest);
+      setSummary(null);
+    }
+  };
   // Calculated fields and reference numbers are Sullam's to fill: hidden when adding, read-only when editing.
   const fields = entity.fields.filter((f) => !isAutomatic(f) || (record && !empty(record.data[f.id])));
   const changed = useMemo(() => (record ? Object.keys(data).filter((k) => JSON.stringify(data[k] ?? null) !== JSON.stringify(record.data[k] ?? null)) : Object.keys(data)), [data, record]);
 
+  // One key for this form's new record (issue 732): a save sent twice makes it once.
+  const createKey = useRef(`form-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 12)}`);
   const save = async () => {
     setBusy(true);
     setErrors({});
@@ -285,14 +330,31 @@ export function RecordForm({ module, entity, record, onSaved }: { module: string
     try {
       const payload = Object.fromEntries(changed.map((k) => [k, data[k] === '' ? null : data[k]]));
       const r = record
-        ? await api<{ record: { id: string; title: string } }>(`records/${record.id}`, { method: 'PATCH', body: { patch: payload } })
-        : await api<{ record: { id: string; title: string } }>(`modules/${module}/${entity.id}/records`, { body: { data: payload } });
+        ? await api<{ record: { id: string; title: string } }>(`records/${record.id}`, { method: 'PATCH', body: { patch: payload, ...(base != null ? { version: base } : {}) } })
+        : await api<{ record: { id: string; title: string } }>(`modules/${module}/${entity.id}/records`, { body: { data: payload }, headers: { 'Idempotency-Key': createKey.current } });
       onSaved(r.record);
     } catch (e) {
       const d = e instanceof ApiError ? e.data : null;
-      if (d?.errors?.length) {
-        const map: Record<string, string> = {};
-        for (const x of d.errors) map[x.field] = t(x.en, x.ar);
+      const stale = (d?.errors || []).filter((x: any) => x.conflict);
+      if (stale.length) {
+        setConflicts(Object.fromEntries(stale.map((x: any) => [x.field, { value: x.value, by: x.by, at: x.at }])));
+        setLatest(d.version);
+        setErrors(Object.fromEntries(stale.map((x: any) => [x.field, t(x.en, x.ar)])));
+        setSummary(t('Someone changed this record while you were editing. Choose what to keep, then save.', 'غيّر أحدهم هذا السجل أثناء تعديلك. اختر ما تحتفظ به ثم احفظ.'));
+      } else if (d?.errors?.length) {
+        const map: Record<string, ReactNode> = {};
+        // A value another record already holds links to that record, so the person can open it (issue 732).
+        for (const x of d.errors)
+          map[x.field] = x.record ? (
+            <>
+              {t(x.en, x.ar)}{' '}
+              <Link to={`/record/${x.record.id}`} onClick={() => closeSheet()}>
+                {t(`Open ${x.record.title}`, `افتح ${x.record.title}`)}
+              </Link>
+            </>
+          ) : (
+            t(x.en, x.ar)
+          );
         setErrors(map);
         setSummary(t('Some fields need attention.', 'بعض الحقول تحتاج إلى مراجعة.'));
       } else setSummary(errorText(e));
@@ -348,6 +410,21 @@ export function RecordForm({ module, entity, record, onSaved }: { module: string
               </label>
               <FieldInput f={f} value={data[f.id]} onChange={(v) => setData((d) => ({ ...d, [f.id]: v }))} module={module} id={id} />
               {errors[f.id] ? <span className="apps-err">{errors[f.id]}</span> : f.help ? <span className="hint">{tx(f.help)}</span> : null}
+              {conflicts[f.id] && (
+                <div className="apps-conflict">
+                  <span className="small">
+                    {t('Theirs:', 'قيمتهم:')} <FieldValue f={f} v={conflicts[f.id].value} />
+                  </span>
+                  <span className="row gap-4">
+                    <button type="button" className="btn sm" onClick={() => resolve(f.id, false)}>
+                      {t('Keep mine', 'أبقِ قيمتي')}
+                    </button>
+                    <button type="button" className="btn sm" onClick={() => resolve(f.id, true)}>
+                      {t('Take theirs', 'خذ قيمتهم')}
+                    </button>
+                  </span>
+                </div>
+              )}
             </div>
           );
         })}
@@ -363,7 +440,7 @@ export function RecordForm({ module, entity, record, onSaved }: { module: string
         <button type="button" className="btn" onClick={closeSheet}>
           {t('Cancel', 'إلغاء')}
         </button>
-        <button type="submit" className="btn primary" disabled={busy || (!!record && !changed.length)}>
+        <button type="submit" className="btn primary" disabled={busy || (!!record && !changed.length) || !!Object.keys(conflicts).length}>
           {busy ? <Spinner /> : <Icon name={record ? 'check' : 'plus'} />}
           {record ? t('Save changes', 'حفظ التغييرات') : t(`Add ${entity.label.en.toLowerCase()}`, `إضافة ${entity.label.ar || entity.label.en}`)}
         </button>

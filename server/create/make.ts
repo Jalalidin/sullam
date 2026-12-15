@@ -1,7 +1,8 @@
 // What create_file makes: the tool's arguments (a name, the text, or rows for a workbook) turned
 // into the bytes of the file. The kind follows the name's extension.
 import path from 'node:path';
-import { parseCsvRows } from '../kb/ingest.ts';
+import { detectCsvDelimiter, parseCsvRows } from '../kb/ingest.ts';
+import { docxLabel } from '../labels.ts';
 import { makeDocx, titleOf } from './docx.ts';
 import { clean, tables } from './markdown.ts';
 import { MAX_CELLS, makeXlsx, type Cell, type SheetIn } from './xlsx.ts';
@@ -28,13 +29,11 @@ const csvCell = (v: Cell) => {
 };
 const toCsv = (rows: Cell[][], sep = ',') => rows.map((r) => r.map((c) => (sep === '\t' ? String(c ?? '').replace(/[\t\n\r]+/g, ' ') : csvCell(c))).join(sep)).join('\n') + '\n';
 
-/** Rows from text: Markdown tables if there are any, else CSV or tab-separated lines. */
+/** Rows from text: Markdown tables if there are any, otherwise delimited text. */
 function sheetsFromText(text: string): SheetIn[] {
   const t = tables(text);
   if (t.length) return t.map((x) => ({ name: x.heading ? clean(x.heading) : undefined, rows: x.rows.map((r) => r.map((c) => clean(c))) }));
-  const first = text.split('\n', 1)[0];
-  const sep = (first.match(/\t/g) || []).length > (first.match(/,/g) || []).length ? '\t' : ',';
-  return [{ rows: parseCsvRows(text, sep).filter((r) => r.some((c) => c !== '')) }];
+  return [{ rows: parseCsvRows(text, detectCsvDelimiter(text)) }];
 }
 
 function sheetsFromArgs(raw: unknown): SheetIn[] | null {
@@ -66,7 +65,7 @@ export async function makeFile(args: any, author?: string): Promise<Made> {
 
   if (ext === '.docx') {
     if (!content.trim()) throw new MakeError('Give content: the document in Markdown (# headings, paragraphs, lists, | tables |).');
-    const buf = await makeDocx(content, { title: titleOf(content, base), author });
+    const buf = await makeDocx(content, { title: titleOf(content, base), author, label: docxLabel(content) });
     return { name, buf, text: content, about: `${content.trim().split(/\s+/).length} words` };
   }
   if (ext === '.xlsx') {

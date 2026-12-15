@@ -114,6 +114,27 @@ function envelopeOf(doc: any, op: any) {
   return okKey && dataKey ? { ok: okKey, data: dataKey, message: 'message' in p ? 'message' : 'error' in p ? 'error' : 'message' } : null;
 }
 
+// What an operation is taken to do, shown to the administrator with the reason and theirs to change. A GET
+// reads, unless its name, summary or path says it changes something; any other method changes. The
+// description's own x-sullam-risk may always make an operation stricter. A looser one counts only in a
+// description the administrator pasted: from a link it is a suggestion, accepted on the page.
+const ACTS = /\b(cancel|delete|remove|approve|reject|send|pay|transfer|submit|void|refund|revoke|terminate|disable|reset|purge|suspend|withdraw|execute|trigger)\b/i;
+const RANK = { read: 0, write: 1, external: 2 } as const;
+type Risk = keyof typeof RANK;
+function riskOf(method: string, op: any, path: string, fromLink: boolean): { risk: Risk; riskFrom: 'method' | 'words' | 'file'; suggested: Risk | null } {
+  let risk: Risk = 'write';
+  let riskFrom: 'method' | 'words' | 'file' = 'method';
+  if (method === 'get') {
+    const said = `${op.summary || ''} ${words(op.operationId || '')} ${op.description || ''} ${path.replace(/[{}/_-]+/g, ' ')}`;
+    risk = ACTS.test(said) ? 'write' : 'read';
+    if (risk === 'write') riskFrom = 'words';
+  }
+  const own = op['x-sullam-risk'];
+  if (!(own in RANK) || own === risk) return { risk, riskFrom, suggested: null };
+  if (RANK[own as Risk] > RANK[risk] || !fromLink) return { risk: own, riskFrom: 'file', suggested: null };
+  return { risk, riskFrom, suggested: own };
+}
+
 export function fromOpenApi(doc: any, opts: { id?: string; name?: string; baseUrl?: string; specUrl?: string } = {}): Discovered {
   const title = clip(doc.info?.title || opts.name || 'Connected system', 80);
   const id = (snake(opts.id || title).replace(/^[^a-z]+/, '') || 'system').slice(0, 24).replace(/_+$/, '');
@@ -203,12 +224,14 @@ export function fromOpenApi(doc: any, opts: { id?: string; name?: string; baseUr
         wrapped++;
         envelope ||= env;
       }
-      const risk = method === 'get' ? 'read' : ['read', 'write', 'external'].includes(op['x-sullam-risk']) ? op['x-sullam-risk'] : 'write';
+      const { risk, riskFrom, suggested } = riskOf(method, op, path, !!opts.specUrl);
       operations.push({
         id: oid,
         name: clip(op.summary || words(op.operationId || `${method} ${path}`), 70),
         ...(op.description || op.summary ? { description: clip(op.description || op.summary, 300) } : {}),
         risk,
+        risk_from: riskFrom,
+        ...(suggested ? { risk_suggested: suggested } : {}),
         agent: true,
         method: method.toUpperCase(),
         path: filled,

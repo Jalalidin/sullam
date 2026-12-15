@@ -1,14 +1,15 @@
 // The module registry: which apps exist, which are installed, and the one place record writes go
 // through when a person, the agent or a routine changes module data (validation + ledger).
 import { all, get, getSetting } from '../db.ts';
+import { nameProblem } from '../invisible.ts';
 import { record as ledger } from '../ledger.ts';
 import { publish } from '../events.ts';
 import { canSee, principals, type User } from '../policy.ts';
-import { createRecord, updateRecord, getRecord, getRecordFor, setEntityMeta, countRecords, type RecordRow } from '../records.ts';
+import { createRecord, updateRecord, getRecord, getRecordFor, setEntityMeta, countRecords, VersionConflict, eraseRecordRows, eraseFieldValue, type RecordRow } from '../records.ts';
 import { normalizeManifest, getEntity, getField, formatValue, optionOf, pick, isAutomatic, type Bi, type Manifest, type EntityDef, type FieldDef } from './manifest.ts';
 import { enableDerivedFields } from './derive.ts';
 import { matches } from './dashboard-def.ts';
-import { dbModules, dbModule, saveModuleRow, setInstalled, insertNote, type ModuleRow } from './store.ts';
+import { dbModules, dbModule, saveModuleRow, setInstalled, insertNote, eraseRecordExtras, scrubRecordText, deleteFile, type ModuleRow } from './store.ts';
 import { registerModuleTools, unregisterModuleTools } from './tools.ts';
 
 const known = new Map<string, ModuleRow>();
@@ -38,7 +39,14 @@ export function clearModules() {
 
 // Entity metadata is set for every known module, installed or not, so archived records keep titles.
 function describeEntities(m: Manifest) {
-  for (const e of m.entities) setEntityMeta(m.id, e.id, { titleField: e.titleField, statusField: e.statusField, classification: e.classification, acl: e.acl ?? undefined });
+  for (const e of m.entities)
+    setEntityMeta(m.id, e.id, {
+      titleField: e.titleField,
+      statusField: e.statusField,
+      classification: e.classification,
+      acl: e.acl ?? undefined,
+      fields: Object.fromEntries(e.fields.map((f) => [f.id, { type: f.type, ...((f.type === 'select' || f.type === 'status') && f.options?.length ? { options: f.options.map((o) => o.id) } : {}) }])),
+    });
 }
 
 export const listModules = () => [...known.values()].sort((a, b) => a.sort - b.sort);
@@ -147,9 +155,18 @@ export function namer(lang: 'en' | 'ar' = 'en') {
 }
 
 // ---- record helpers ---------------------------------------------------------------------------
+/** The field a record shows as its name beside the reference, in the reader's language, the other when that one is empty (issue 588). */
+export function subtitleFieldFor(e: EntityDef, r: { data: Record<string, any> }, lang: 'en' | 'ar' = 'en') {
+  if (!e.subtitleField || !e.subtitleFieldAr) return e.subtitleField;
+  const has = (id: string) => r.data[id] != null && String(r.data[id]).trim() !== '';
+  const [first, other] = lang === 'ar' ? [e.subtitleFieldAr, e.subtitleField] : [e.subtitleField, e.subtitleFieldAr];
+  return has(first) || !has(other) ? first : other;
+}
+
 export function subtitleOf(e: EntityDef, r: RecordRow, lang: 'en' | 'ar' = 'en') {
   if (!e.subtitleField) return '';
-  return formatValue(getField(e, e.subtitleField), r.data[e.subtitleField], lang, namer(lang));
+  const id = subtitleFieldFor(e, r, lang)!;
+  return formatValue(getField(e, id), r.data[id], lang, namer(lang));
 }
 export function statusLabel(e: EntityDef, r: RecordRow, lang: 'en' | 'ar' = 'en') {
   if (!e.statusField) return '';
@@ -179,11 +196,51 @@ export interface FieldError {
   field: string;
   en: string;
   ar: string;
+  /** The record that already holds this value, when the writer may open it (issue 732). */
+  record?: { id: string; title: string };
+}
+
+/** Today in the organisation's time (Dubai), as a date field holds it. */
+const today = () => new Intl.DateTimeFormat('en-CA', { timeZone: 'Asia/Dubai', year: 'numeric', month: '2-digit', day: '2-digit' }).format(new Date());
+
+/** A text field without its own maxLength takes this many characters; a long text field this many. */
+const TEXT_MAX = 500;
+const LONGTEXT_MAX = 50_000;
+
+/** A value outside the limits its field sets (issue 755): a number's range, a date's earliest and latest day, a text's length. */
+function limitError(f: FieldDef, v: any): { en: string; ar: string } | null {
+  const en = f.label.en;
+  const ar = f.label.ar || f.label.en;
+  if (typeof v === 'number') {
+    if (typeof f.min === 'number' && v < f.min) return { en: `${en} cannot be less than ${f.min}.`, ar: `لا يمكن أن تقل قيمة «${ar}» عن ${f.min}.` };
+    if (typeof f.max === 'number' && v > f.max) return { en: `${en} cannot be more than ${f.max}.`, ar: `لا يمكن أن تزيد قيمة «${ar}» على ${f.max}.` };
+    return null;
+  }
+  if (f.type === 'date' && typeof v === 'string') {
+    const lo = f.min === 'today' ? today() : f.min;
+    const hi = f.max === 'today' ? today() : f.max;
+    if (typeof lo === 'string' && v < lo) return f.min === 'today' ? { en: `${en} cannot be in the past.`, ar: `لا يمكن أن يكون «${ar}» في الماضي.` } : { en: `${en} cannot be before ${lo}.`, ar: `لا يمكن أن يكون «${ar}» قبل ${lo}.` };
+    if (typeof hi === 'string' && v > hi) return f.max === 'today' ? { en: `${en} cannot be in the future.`, ar: `لا يمكن أن يكون «${ar}» في المستقبل.` } : { en: `${en} cannot be after ${hi}.`, ar: `لا يمكن أن يكون «${ar}» بعد ${hi}.` };
+    return null;
+  }
+  if (typeof v === 'string') {
+    const max = f.maxLength ?? (f.type === 'text' ? TEXT_MAX : f.type === 'longtext' ? LONGTEXT_MAX : undefined);
+    const n = [...v].length;
+    if (max && n > max) return { en: `${en} is too long: ${n} characters, at most ${max}.`, ar: `«${ar}» أطول مما يجب: ${n} حرفًا، والحد ${max}.` };
+  }
+  return null;
 }
 
 function coerce(module: string, f: FieldDef, v: any): { value?: any; error?: Omit<FieldError, 'field'> } {
+  const r = coerceType(module, f, v);
+  const over = r.value != null && !r.error ? limitError(f, r.value) : null;
+  return over ? { error: over } : r;
+}
+
+function coerceType(module: string, f: FieldDef, v: any): { value?: any; error?: Omit<FieldError, 'field'> } {
   if (v === undefined) return {};
-  if (v === null || v === '') return { value: null };
+  // Only spaces is no value: a required field is then missing, not filled with blanks (issue 755).
+  if (v === null || v === '' || (typeof v === 'string' && !v.trim())) return { value: null };
   const bad = (en: string, ar: string) => ({ error: { en, ar } });
   switch (f.type) {
     case 'number':
@@ -206,20 +263,28 @@ function coerce(module: string, f: FieldDef, v: any): { value?: any; error?: Omi
       const list = Array.isArray(v) ? v : String(v).split(',');
       const out: string[] = [];
       for (const x of list) {
-        const r = coerce(module, { ...f, type: 'select' }, x);
+        const r = coerceType(module, { ...f, type: 'select' }, x);
         if (r.error) return r;
         if (r.value) out.push(r.value);
       }
       return { value: out };
     }
     case 'date': {
-      const s = String(v).slice(0, 10);
-      return /^\d{4}-\d{2}-\d{2}$/.test(s) && !Number.isNaN(Date.parse(s)) ? { value: s } : bad(`${f.label.en} must be a date (YYYY-MM-DD).`, `يجب أن تكون قيمة «${f.label.ar || f.label.en}» تاريخًا.`);
+      const s = String(v).trim().slice(0, 10);
+      if (!/^\d{4}-\d{2}-\d{2}$/.test(s) || Number.isNaN(Date.parse(s))) return bad(`${f.label.en} must be a date (YYYY-MM-DD).`, `يجب أن تكون قيمة «${f.label.ar || f.label.en}» تاريخًا.`);
+      // 2026-02-31 parses as 3 March: a day the calendar does not have is refused, not moved (issue 755).
+      if (new Date(`${s}T00:00:00Z`).toISOString().slice(0, 10) !== s) return bad(`${f.label.en}: ${s} is not a day on the calendar.`, `«${f.label.ar || f.label.en}»: ${s} ليس يومًا في التقويم.`);
+      return { value: s };
     }
     case 'datetime':
       return Number.isNaN(Date.parse(String(v))) ? bad(`${f.label.en} must be a date and time.`, `يجب أن تكون قيمة «${f.label.ar || f.label.en}» تاريخًا ووقتًا.`) : { value: String(v) };
-    case 'email':
-      return /^[^@\s]+@[^@\s]+\.[^@\s]+$/.test(String(v).trim()) ? { value: String(v).trim() } : bad(`${f.label.en} is not an email address.`, `«${f.label.ar || f.label.en}» ليس بريدًا إلكترونيًا صحيحًا.`);
+    case 'email': {
+      const s = String(v).trim();
+      // An address holding a character nobody sees could pass for another one on a card or in a letter.
+      const hidden = nameProblem(s);
+      if (hidden) return bad(`${f.label.en} holds a character nobody sees (${hidden.char}).`, `في «${f.label.ar || f.label.en}» حرف لا يُرى (${hidden.char}).`);
+      return /^[^@\s]+@[^@\s]+\.[^@\s]+$/.test(s) ? { value: s } : bad(`${f.label.en} is not an email address.`, `«${f.label.ar || f.label.en}» ليس بريدًا إلكترونيًا صحيحًا.`);
+    }
     case 'user':
     case 'person': {
       const s = String(v).trim().replace(/^user:/, '');
@@ -238,7 +303,11 @@ function coerce(module: string, f: FieldDef, v: any): { value?: any; error?: Omi
   }
 }
 
-export function validate(module: string, e: EntityDef, input: Record<string, any>, partial: boolean) {
+/**
+ * Checks and converts what a person, a workflow, an import or the assistant writes to a record. `cur` is the record's
+ * data before a partial change, so a date that may not come before another is checked against the value it keeps.
+ */
+export function validate(module: string, e: EntityDef, input: Record<string, any>, partial: boolean, cur?: Record<string, any>) {
   const data: Record<string, any> = {};
   const errors: FieldError[] = [];
   for (const [k, v] of Object.entries(input || {})) {
@@ -251,20 +320,34 @@ export function validate(module: string, e: EntityDef, input: Record<string, any
   for (const f of e.fields) {
     if (isAutomatic(f)) continue;
     const missing = data[f.id] == null || data[f.id] === '';
-    if (f.required && missing && (!partial || f.id in data))
+    // A value that was given and refused already has its message; "is required" after it would say it twice (issue 790).
+    if (f.required && missing && (!partial || f.id in data) && !errors.some((x) => x.field === f.id))
       errors.push({ field: f.id, en: `${f.label.en} is required.`, ar: `حقل «${f.label.ar || f.label.en}» مطلوب.` });
+  }
+  // A date that cannot come before another (a lease ending before the application), on the values the record will hold.
+  const after = { ...(cur || {}), ...data };
+  for (const f of e.fields) {
+    const other = f.after ? getField(e, f.after) : undefined;
+    if (!other || !(f.id in data || other.id in data) || errors.some((x) => x.field === f.id || x.field === other.id)) continue;
+    const a = after[f.id];
+    const b = after[other.id];
+    if (typeof a === 'string' && typeof b === 'string' && a < b)
+      errors.push({ field: f.id in data ? f.id : other.id, en: `${f.label.en} (${a}) cannot be before ${other.label.en} (${b}).`, ar: `لا يمكن أن يكون «${f.label.ar || f.label.en}» (${a}) قبل «${other.label.ar || other.label.en}» (${b}).` });
   }
   return { data, errors };
 }
 
-/** Values a unique field already holds on another record in the same list. */
-function duplicateErrors(module: string, e: EntityDef, data: Record<string, any>, selfId = '') {
+/** Values a unique field already holds on another record in the same list, with that record when the writer may see it. */
+function duplicateErrors(module: string, e: EntityDef, data: Record<string, any>, selfId = '', user?: User) {
   const errors: FieldError[] = [];
   for (const f of e.fields) {
     const v = data[f.id];
     if (!f.unique || v === '' || (typeof v !== 'string' && typeof v !== 'number')) continue;
     const hit = get<any>('SELECT id FROM records WHERE module = ? AND entity = ? AND json_extract(data_json, ?) = ? AND id != ? LIMIT 1', module, e.id, `$.${f.id}`, v, selfId);
-    if (hit) errors.push({ field: f.id, en: `A ${e.label.en.toLowerCase()} with ${f.label.en} “${v}” already exists.`, ar: `يوجد بالفعل سجل «${e.label.ar || e.label.en}» بقيمة «${v}» في حقل «${f.label.ar || f.label.en}».` });
+    if (!hit) continue;
+    const other = user ? getRecord(hit.id) : undefined;
+    const open = other && canSee(user!, other.classification, other.acl) ? { record: { id: other.id, title: other.title } } : {};
+    errors.push({ field: f.id, en: `${/^[aeiou]/i.test(e.label.en) ? 'An' : 'A'} ${e.label.en.toLowerCase()} with ${f.label.en} “${v}” already exists.`, ar: `يوجد بالفعل سجل «${e.label.ar || e.label.en}» بقيمة «${v}» في حقل «${f.label.ar || f.label.en}».`, ...open });
   }
   return errors;
 }
@@ -383,7 +466,7 @@ export function createRecordAs(a: Actor, module: string, entity: string, input: 
   if (!m || !e || !isInstalled(module)) throw new Error('This app is not installed.');
   if (!canWrite(a.user, e.classification, e.acl)) throw new Error(`${a.user.name} cannot add ${e.plural.en.toLowerCase()}.`);
   const { data, errors } = validate(module, e, input, false);
-  if (!errors.length) errors.push(...editorErrors(a, e, data, null), ...flowErrors(a, e, data), ...duplicateErrors(module, e, data));
+  if (!errors.length) errors.push(...editorErrors(a, e, data, null), ...flowErrors(a, e, data), ...duplicateErrors(module, e, data, '', a.user));
   if (errors.length) throw new ValidationError(errors);
   const rec = createRecord({ module, entity, data }, writeMeta(a, opts.note));
   ledger({
@@ -397,40 +480,67 @@ export function createRecordAs(a: Actor, module: string, entity: string, input: 
   return rec;
 }
 
-export function updateRecordAs(a: Actor, id: string, input: Record<string, any>, opts: { note?: string } = {}) {
+/**
+ * Changes fields on a record. `version` is the version the person or tool read: a field changed by someone else
+ * since then is not overwritten, and the save is refused with a VersionConflict (409, see conflictAnswer). Without
+ * it, as scripts and imports write, the save goes ahead.
+ */
+export function updateRecordAs(a: Actor, id: string, input: Record<string, any>, opts: { note?: string; version?: number } = {}) {
   const cur = getRecord(id);
   if (!cur) throw new Error('Record not found.');
   const e = entityFor(cur.module, cur.entity);
   if (!e || !isInstalled(cur.module)) throw new Error('This app is not installed, so its records are read-only.');
   if (!canWrite(a.user, cur.classification, cur.acl)) throw new Error(`${a.user.name} cannot change this record.`);
-  const { data, errors } = validate(cur.module, e, input, true);
+  const { data, errors } = validate(cur.module, e, input, true, cur.data);
   if (cur.data._merged_into && (a.kind === 'user' || a.kind === 'agent')) throw new Error(`${cur.title} was merged into another record; change that record instead.`);
-  if (!errors.length) errors.push(...editorErrors(a, e, data, cur.data), ...flowErrors(a, e, data, e.statusField ? (cur.data[e.statusField] ?? '') : '', cur.data), ...duplicateErrors(cur.module, e, data, id));
+  if (!errors.length) errors.push(...editorErrors(a, e, data, cur.data), ...flowErrors(a, e, data, e.statusField ? (cur.data[e.statusField] ?? '') : '', cur.data), ...duplicateErrors(cur.module, e, data, id, a.user));
   if (errors.length) throw new ValidationError(errors);
-  const { record, diff } = updateRecord(id, data, writeMeta(a, opts.note));
+  const { record, diff } = updateRecord(id, data, { ...writeMeta(a, opts.note), ...(Number.isFinite(opts.version) ? { expectVersion: opts.version } : {}) });
   const keys = Object.keys(diff);
   if (keys.length) {
-    const parts = keys.map((k) => {
-      const f = getField(e, k);
-      const to = formatValue(f, diff[k].to, 'en', namer('en'));
-      return `${f?.label.en || k} → ${to.length > 40 ? to.slice(0, 40) + '…' : to || 'empty'}`;
-    });
+    // The fields that changed, never their values: the record keeps its own history, and a Ledger line, which
+    // cannot be changed afterwards, must not keep a number or a name typed into a field.
+    const parts = keys.map((k) => getField(e, k)?.label.en || k);
     ledger({
       ...ledgerActor(a),
       action: 'record.updated',
       subject: id,
       jobId: a.jobId,
-      summary: `${who(a)} updated ${record.title}: ${parts.join('; ')}.`,
+      summary: `${who(a)} updated ${record.title}: ${parts.join(', ')}.`,
       data: { module: cur.module, entity: cur.entity, fields: keys, runId: a.runId ?? undefined, authority: a.user.id },
     });
   }
   return { record, diff };
 }
 
+/**
+ * A stale save as the record route answers it, with status 409: for each field, who changed it, when and its value
+ * now, in English and Arabic, in the shape of a field error so a form shows it beside the field (#536).
+ */
+export function conflictAnswer(err: VersionConflict, e: EntityDef | undefined) {
+  const errors = err.fields.map((x) => {
+    const label = (e && getField(e, x.field)?.label) || { en: x.field, ar: x.field };
+    const by = { en: actorName(x.by, 'en'), ar: actorName(x.by, 'ar') };
+    return {
+      field: x.field,
+      conflict: true,
+      value: x.value,
+      by,
+      at: x.at,
+      en: `${by.en} changed ${label.en} after you opened this record.`,
+      ar: `غيّر ${by.ar} «${label.ar || label.en}» بعد أن فتحت هذا السجل.`,
+    };
+  });
+  return { error: errors.map((x) => x.en).join(' '), version: err.version, errors };
+}
+
 export function addNoteAs(a: Actor, recordId: string, body: string, bodyAr?: string | null) {
   const cur = getRecord(recordId);
   if (!cur) throw new Error('Record not found.');
   if (!canSee(a.user, cur.classification, cur.acl)) throw new Error(`${a.user.name} cannot open this record.`);
+  // A note is a change to the working record that everyone who opens it reads: it needs write access, as an edit
+  // does, so an auditor (who reads everything and changes nothing) cannot leave one (issue 534).
+  if (!canWrite(a.user, cur.classification, cur.acl)) throw new Error('Your role can read this record but not add notes to it.');
   const text = String(body || '').trim();
   if (!text) throw new Error('The note is empty.');
   const meta = writeMeta(a);
@@ -533,11 +643,52 @@ export function duplicatesOf(user: User, r: RecordRow) {
   return out;
 }
 
+// ---- erasure (issue 577) -------------------------------------------------------------------------
+/** The stored files a record's file fields hold. */
+const filesOf = (e: EntityDef | undefined, data: Record<string, any>) =>
+  (e?.fields || []).filter((f) => f.type === 'file').flatMap((f) => [data[f.id]].flat().map((v) => (v && typeof v === 'object' ? v.id : v)).filter((v): v is string => typeof v === 'string' && !!v));
+const textOf = (values: any[]): string[] => values.flat().flatMap((v) => (typeof v === 'string' || typeof v === 'number' ? [String(v)] : v && typeof v === 'object' && typeof v.name === 'string' ? [v.name] : []));
+/**
+ * A record erased for good, by an administrator who may see it (the route checks both): the record, its history, its
+ * notes, its messages and its files. The activity record keeps a line saying a record of this list was erased, by
+ * whom and why, with no value from it; its earlier lines name it by its title and which fields changed, never values.
+ */
+export function eraseRecordAs(user: User, id: string, reason: string) {
+  const cur = getRecord(id);
+  if (!cur) return null;
+  const e = entityFor(cur.module, cur.entity);
+  const files = filesOf(e, cur.data);
+  eraseRecordExtras(id, files);
+  eraseRecordRows(id);
+  ledger({ actor: user.id, actorType: 'user', action: 'record.erased', subject: id, summary: `${user.name} erased a record from ${e?.plural.en || cur.entity}.`, data: { module: cur.module, entity: cur.entity, classification: cur.classification, reason, files: files.length } });
+  publish('records', `${cur.module}.${cur.entity}.deleted`, { record: { id, module: cur.module, entity: cur.entity }, by: user.id });
+  return { files: files.length };
+}
+/**
+ * One field's value erased: from the record, from every line of its history, and from its notes and messages wherever
+ * a value it held was written out. A file field's files are deleted. The record keeps a history line saying the field
+ * was erased, and the activity record a line saying so, with no value.
+ */
+export function eraseFieldAs(user: User, id: string, field: FieldDef, reason: string) {
+  const cur = getRecord(id);
+  if (!cur) return null;
+  const e = entityFor(cur.module, cur.entity);
+  const r = eraseFieldValue(id, field.id, user.id);
+  if (!r) return null;
+  if (field.type === 'file') for (const f of filesOf(e, { [field.id]: r.values })) deleteFile(f);
+  const cleared = scrubRecordText(id, textOf(r.values));
+  ledger({ actor: user.id, actorType: 'user', action: 'record.field_erased', subject: id, summary: `${user.name} erased the value of ${field.label.en} on a record of ${e?.plural.en || cur.entity}.`, data: { module: cur.module, entity: cur.entity, field: field.id, reason, cleared } });
+  publish('records', `${cur.module}.${cur.entity}.updated`, { record: r.record, diff: { [field.id]: { erased: true } }, by: user.id, byType: 'user' });
+  return { record: r.record, cleared };
+}
+
 export class MergeError extends Error {
   ar: string;
-  constructor(en: string, ar: string) {
+  status: 400 | 404;
+  constructor(en: string, ar: string, status: 400 | 404 = 400) {
     super(en);
     this.ar = ar;
+    this.status = status;
   }
 }
 
@@ -549,7 +700,8 @@ export class MergeError extends Error {
 export function mergeRecords(a: Actor, dupId: string, intoId: string, basis: string) {
   const dup = getRecordFor(a.user, dupId);
   const into = getRecordFor(a.user, intoId);
-  if (!dup || !into) throw new MergeError('Both records must exist and be open to you.', 'يجب أن يكون السجلان موجودين ومتاحين لك.');
+  // A record closed to the caller answers as a missing one does.
+  if (!dup || !into) throw new MergeError('Both records must exist and be open to you.', 'يجب أن يكون السجلان موجودين ومتاحين لك.', 404);
   const e = entityFor(dup.module, dup.entity);
   if (!e?.merge) throw new MergeError(`${e?.plural.en || 'These records'} cannot be merged.`, 'لا يمكن دمج سجلات هذه القائمة.');
   if (dup.id === into.id || dup.module !== into.module || dup.entity !== into.entity) throw new MergeError('Pick another record of the same kind to keep.', 'اختر سجلًا آخر من النوع نفسه للإبقاء عليه.');

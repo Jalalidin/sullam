@@ -146,8 +146,18 @@ export async function readNote(id: string): Promise<{ title: string; folder: str
   const out = await osa(SCRIPTS.read, [id], 'notes');
   const cut = out.indexOf('\n---\n');
   const [title, folder, mod, names] = (cut < 0 ? out : out.slice(0, cut)).split('\t');
-  return { title: title || '(untitled)', folder: folder || '', modified: isoOf(mod), attachments: (names || '').split(', ').map((s) => s.trim()).filter(Boolean), text: cut < 0 ? '' : out.slice(cut + 5) };
+  return { title: title || '(untitled)', folder: folder || '', modified: isoOf(mod), attachments: (names || '').split(', ').map((s) => s.trim()).filter(Boolean), text: cut < 0 ? '' : tidyNote(out.slice(cut + 5)) };
 }
+
+/** A note's text without what costs tokens and shows nothing (round 15): invisible characters, trailing spaces, runs of empty lines. */
+export const tidyNote = (t: string) =>
+  t
+    .replace(/\r\n?/g, '\n')
+    .replace(/[\u200b-\u200d\u2060\ufeff\u00ad\ufffc]/g, '')
+    .replace(/\u00a0/g, ' ')
+    .replace(/[ \t]+$/gm, '')
+    .replace(/\n{3,}/g, '\n\n')
+    .trim();
 
 const esc = (s: string) => s.replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;');
 /** Plain text as the HTML Notes keeps: one block per line, an empty line kept as a break. */

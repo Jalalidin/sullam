@@ -1,7 +1,7 @@
 // Projects: one person's named groups of chats, files and standing instructions.
 // The chats are ordinary threads (threads.project_id); the files are Library documents, linked here.
 import { all, get, run, tx, uid, now, registerMigration } from '../db.ts';
-import { getThread, type ThreadListRow } from '../agent/store.ts';
+import { getThread, rowChanged, type ThreadListRow } from '../agent/store.ts';
 
 registerMigration(
   '101_projects',
@@ -105,6 +105,8 @@ export function setThreadProject(threadId: string, projectId: string | null) {
   });
   if (projectId) touch(projectId);
   if (before && before !== projectId) touch(before);
+  // It leaves the history list (or comes back to it).
+  rowChanged(threadId);
 }
 
 export const projectDocIds = (projectId: string) => all<{ doc_id: string }>('SELECT doc_id FROM project_docs WHERE project_id = ? ORDER BY added_at DESC', projectId).map((r) => r.doc_id);

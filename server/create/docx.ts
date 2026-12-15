@@ -18,37 +18,44 @@ const R = 'http://schemas.openxmlformats.org/officeDocument/2006/relationships';
 const TEXT_WIDTH = 9026; // A4 less 2.54 cm margins, in twentieths of a point
 const SAFE_LINK = /^(https?:|mailto:)/i;
 
-export async function makeDocx(markdown: string, o: { title: string; author?: string }): Promise<Buffer> {
+/**
+ * label: the organisation's line saying the document was prepared with AI help (server/labels.ts). It goes in
+ * the page footer and in a document property; without one the document has neither.
+ * rtl: every paragraph and table runs right to left, even one that holds more Latin letters than Arabic (an
+ * Arabic document that names models and systems); without it each paragraph goes by its own text.
+ */
+export async function makeDocx(markdown: string, o: { title: string; author?: string; label?: { text: string; lang: 'en' | 'ar' } | null; rtl?: boolean }): Promise<Buffer> {
   const links: string[] = [];
   const nums: { ordered: boolean }[] = [];
   const listNum = new Map<string, number>();
   const body: string[] = [];
   const list = blocks(markdown);
-  for (const b of list) body.push(block(b, links, nums, listNum));
+  for (const b of list) body.push(block(b, links, nums, listNum, !!o.rtl));
   if (!list.length || list[list.length - 1].t === 'table') body.push('<w:p/>');
+  const label = o.label?.text.trim() ? o.label : null;
 
   const z = new JSZip();
   z.file(
     '[Content_Types].xml',
     `<?xml version="1.0" encoding="UTF-8" standalone="yes"?>
-<Types xmlns="http://schemas.openxmlformats.org/package/2006/content-types"><Default Extension="rels" ContentType="application/vnd.openxmlformats-package.relationships+xml"/><Default Extension="xml" ContentType="application/xml"/><Override PartName="/word/document.xml" ContentType="application/vnd.openxmlformats-officedocument.wordprocessingml.document.main+xml"/><Override PartName="/word/styles.xml" ContentType="application/vnd.openxmlformats-officedocument.wordprocessingml.styles+xml"/><Override PartName="/word/numbering.xml" ContentType="application/vnd.openxmlformats-officedocument.wordprocessingml.numbering+xml"/><Override PartName="/docProps/core.xml" ContentType="application/vnd.openxmlformats-package.core-properties+xml"/><Override PartName="/docProps/app.xml" ContentType="application/vnd.openxmlformats-officedocument.extended-properties+xml"/></Types>`,
+<Types xmlns="http://schemas.openxmlformats.org/package/2006/content-types"><Default Extension="rels" ContentType="application/vnd.openxmlformats-package.relationships+xml"/><Default Extension="xml" ContentType="application/xml"/><Override PartName="/word/document.xml" ContentType="application/vnd.openxmlformats-officedocument.wordprocessingml.document.main+xml"/><Override PartName="/word/styles.xml" ContentType="application/vnd.openxmlformats-officedocument.wordprocessingml.styles+xml"/><Override PartName="/word/numbering.xml" ContentType="application/vnd.openxmlformats-officedocument.wordprocessingml.numbering+xml"/><Override PartName="/docProps/core.xml" ContentType="application/vnd.openxmlformats-package.core-properties+xml"/><Override PartName="/docProps/app.xml" ContentType="application/vnd.openxmlformats-officedocument.extended-properties+xml"/>${label ? '<Override PartName="/word/footer1.xml" ContentType="application/vnd.openxmlformats-officedocument.wordprocessingml.footer+xml"/><Override PartName="/docProps/custom.xml" ContentType="application/vnd.openxmlformats-officedocument.custom-properties+xml"/>' : ''}</Types>`,
   );
   z.file(
     '_rels/.rels',
     `<?xml version="1.0" encoding="UTF-8" standalone="yes"?>
-<Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships"><Relationship Id="rId1" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/officeDocument" Target="word/document.xml"/><Relationship Id="rId2" Type="http://schemas.openxmlformats.org/package/2006/relationships/metadata/core-properties" Target="docProps/core.xml"/><Relationship Id="rId3" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/extended-properties" Target="docProps/app.xml"/></Relationships>`,
+<Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships"><Relationship Id="rId1" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/officeDocument" Target="word/document.xml"/><Relationship Id="rId2" Type="http://schemas.openxmlformats.org/package/2006/relationships/metadata/core-properties" Target="docProps/core.xml"/><Relationship Id="rId3" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/extended-properties" Target="docProps/app.xml"/>${label ? '<Relationship Id="rId4" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/custom-properties" Target="docProps/custom.xml"/>' : ''}</Relationships>`,
   );
   z.file(
     'word/_rels/document.xml.rels',
     `<?xml version="1.0" encoding="UTF-8" standalone="yes"?>
-<Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships"><Relationship Id="rId1" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/styles" Target="styles.xml"/><Relationship Id="rId2" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/numbering" Target="numbering.xml"/>${links
+<Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships"><Relationship Id="rId1" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/styles" Target="styles.xml"/><Relationship Id="rId2" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/numbering" Target="numbering.xml"/>${label ? '<Relationship Id="rIdFooter1" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/footer" Target="footer1.xml"/>' : ''}${links
       .map((u, i) => `<Relationship Id="rId${i + 3}" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/hyperlink" Target="${esc(u)}" TargetMode="External"/>`)
       .join('')}</Relationships>`,
   );
   z.file(
     'word/document.xml',
     `<?xml version="1.0" encoding="UTF-8" standalone="yes"?>
-<w:document xmlns:w="${W}" xmlns:r="${R}"><w:body>${body.join('')}<w:sectPr><w:pgSz w:w="11906" w:h="16838"/><w:pgMar w:top="1440" w:right="1440" w:bottom="1440" w:left="1440" w:header="708" w:footer="708" w:gutter="0"/></w:sectPr></w:body></w:document>`,
+<w:document xmlns:w="${W}" xmlns:r="${R}"><w:body>${body.join('')}<w:sectPr>${label ? '<w:footerReference w:type="default" r:id="rIdFooter1"/>' : ''}<w:pgSz w:w="11906" w:h="16838"/><w:pgMar w:top="1440" w:right="1440" w:bottom="1440" w:left="1440" w:header="708" w:footer="708" w:gutter="0"/></w:sectPr></w:body></w:document>`,
   );
   z.file('word/styles.xml', STYLES);
   z.file('word/numbering.xml', numbering(nums));
@@ -58,18 +65,31 @@ export async function makeDocx(markdown: string, o: { title: string; author?: st
     `<?xml version="1.0" encoding="UTF-8" standalone="yes"?>
 <cp:coreProperties xmlns:cp="http://schemas.openxmlformats.org/package/2006/metadata/core-properties" xmlns:dc="http://purl.org/dc/elements/1.1/" xmlns:dcterms="http://purl.org/dc/terms/" xmlns:dcmitype="http://purl.org/dc/dcmitype/" xmlns:xsi="http://www.w3.org/2001/XMLSchema-instance"><dc:title>${esc(o.title)}</dc:title>${o.author ? `<dc:creator>${esc(o.author)}</dc:creator>` : ''}<dcterms:created xsi:type="dcterms:W3CDTF">${at}</dcterms:created><dcterms:modified xsi:type="dcterms:W3CDTF">${at}</dcterms:modified></cp:coreProperties>`,
   );
+  if (label) {
+    const rtl = label.lang === 'ar';
+    z.file(
+      'word/footer1.xml',
+      `<?xml version="1.0" encoding="UTF-8" standalone="yes"?>
+<w:ftr xmlns:w="${W}" xmlns:r="${R}"><w:p><w:pPr>${rtl ? '<w:bidi/>' : ''}<w:jc w:val="center"/></w:pPr><w:r><w:rPr><w:color w:val="595959"/><w:sz w:val="18"/><w:szCs w:val="18"/>${rtl ? '<w:rtl/>' : ''}</w:rPr><w:t xml:space="preserve">${esc(label.text)}</w:t></w:r></w:p></w:ftr>`,
+    );
+    z.file(
+      'docProps/custom.xml',
+      `<?xml version="1.0" encoding="UTF-8" standalone="yes"?>
+<Properties xmlns="http://schemas.openxmlformats.org/officeDocument/2006/custom-properties" xmlns:vt="http://schemas.openxmlformats.org/officeDocument/2006/docPropsVTypes"><property fmtid="{D5CDD505-2E9C-101B-9397-08002B2CF9AE}" pid="2" name="${rtl ? 'المساعدة بالذكاء الاصطناعي' : 'AI assistance'}"><vt:lpwstr>${esc(label.text)}</vt:lpwstr></property></Properties>`,
+    );
+  }
   z.file('docProps/app.xml', `<?xml version="1.0" encoding="UTF-8" standalone="yes"?>\n<Properties xmlns="http://schemas.openxmlformats.org/officeDocument/2006/extended-properties"><Application>Sullam</Application></Properties>`);
   return z.generateAsync({ type: 'nodebuffer', compression: 'DEFLATE' });
 }
 
-function block(b: Block, links: string[], nums: { ordered: boolean }[], listNum: Map<string, number>): string {
+function block(b: Block, links: string[], nums: { ordered: boolean }[], listNum: Map<string, number>, rtl = false): string {
   switch (b.t) {
     case 'h':
-      return para(b.text, links, { style: `Heading${Math.min(4, b.level)}` });
+      return para(b.text, links, { style: `Heading${Math.min(4, b.level)}`, rtl });
     case 'p':
-      return para(b.text, links, {});
+      return para(b.text, links, { rtl });
     case 'quote':
-      return para(b.text, links, { style: 'Quote' });
+      return para(b.text, links, { style: 'Quote', rtl });
     case 'code':
       return para(b.text, links, { style: 'Code', raw: true });
     case 'hr':
@@ -84,19 +104,19 @@ function block(b: Block, links: string[], nums: { ordered: boolean }[], listNum:
         n = nums.length;
         listNum.set(key, n);
       }
-      return para(b.text, links, { style: 'ListParagraph', num: n, level: b.depth });
+      return para(b.text, links, { style: 'ListParagraph', num: n, level: b.depth, rtl });
     }
     case 'table':
-      return table(b.rows, links);
+      return table(b.rows, links, rtl);
   }
 }
 
-function para(text: string, links: string[], o: { style?: string; num?: number; level?: number; raw?: boolean; bold?: boolean }) {
+function para(text: string, links: string[], o: { style?: string; num?: number; level?: number; raw?: boolean; bold?: boolean; rtl?: boolean }) {
   const rtl = isArabicText(text);
   const props = [
     o.style ? `<w:pStyle w:val="${o.style}"/>` : '',
     o.num ? `<w:numPr><w:ilvl w:val="${o.level || 0}"/><w:numId w:val="${o.num}"/></w:numPr>` : '',
-    rtl ? '<w:bidi/>' : '',
+    rtl || o.rtl ? '<w:bidi/>' : '',
   ].join('');
   const rs: Run[] = o.raw ? [{ text }] : runs(text);
   return `<w:p>${props ? `<w:pPr>${props}</w:pPr>` : ''}${rs.map((r) => run(o.bold ? { ...r, b: true } : r, rtl, links)).join('')}</w:p>`;
@@ -114,12 +134,12 @@ function run(r: Run, rtl: boolean, links: string[]): string {
   return `<w:hyperlink r:id="rId${i + 3}">${xml}</w:hyperlink>`;
 }
 
-function table(rows: string[][], links: string[]) {
+function table(rows: string[][], links: string[], forceRtl = false) {
   const cols = Math.max(1, ...rows.map((r) => r.length));
-  const rtl = isArabicText(rows.flat().join(' '));
+  const rtl = forceRtl || isArabicText(rows.flat().join(' '));
   const width = Math.floor(TEXT_WIDTH / cols);
   const cell = (text: string, head: boolean) =>
-    `<w:tc><w:tcPr><w:tcW w:w="${width}" w:type="dxa"/>${head ? '<w:shd w:val="clear" w:color="auto" w:fill="EDEDED"/>' : ''}</w:tcPr>${para(text, links, { style: 'TableText', bold: head })}</w:tc>`;
+    `<w:tc><w:tcPr><w:tcW w:w="${width}" w:type="dxa"/>${head ? '<w:shd w:val="clear" w:color="auto" w:fill="EDEDED"/>' : ''}</w:tcPr>${para(text, links, { style: 'TableText', bold: head, rtl: forceRtl })}</w:tc>`;
   return `<w:tbl><w:tblPr><w:tblStyle w:val="TableGrid"/><w:tblW w:w="5000" w:type="pct"/>${rtl ? '<w:bidiVisual/>' : ''}<w:tblLook w:val="04A0" w:firstRow="1" w:lastRow="0" w:firstColumn="0" w:lastColumn="0" w:noHBand="0" w:noVBand="1"/></w:tblPr><w:tblGrid>${Array.from({ length: cols }, () => `<w:gridCol w:w="${width}"/>`).join('')}</w:tblGrid>${rows
     .map((r, i) => `<w:tr>${i === 0 && rows.length > 1 ? '<w:trPr><w:tblHeader/></w:trPr>' : ''}${Array.from({ length: cols }, (_, c) => cell(r[c] ?? '', i === 0 && rows.length > 1)).join('')}</w:tr>`)
     .join('')}</w:tbl>`;

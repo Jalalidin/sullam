@@ -22,12 +22,15 @@ import type { User } from '../policy.ts';
 import { ask, route, smallerOf } from '../providers/router.ts';
 import { ownBlocked } from '../usage/store.ts';
 import { registerTool } from '../agent/tools.ts';
-import { onJobSettled } from '../agent/harness.ts';
+import { jobDataClass, onJobSettled } from '../agent/harness.ts';
+import { className } from '../agent/clearance.ts';
 import * as A from '../agent/store.ts';
 import { outsideInThread } from '../resident/tools.ts';
 import { alike, getPrefs, insertNote, listNotes, looksSecret, tidy, wasForgotten } from '../memory/store.ts';
+import { refusalFor } from '../memory/special.ts';
 import { holdsSecret } from './package.ts';
 import { LIMITS, SLUG, getSkill, insertSkill, listSkills, personalCount, slugTaken, updateSkill, type Bi, type Skill } from './store.ts';
+import { changedWords } from '../drafts.ts';
 
 registerMigration(
   '149_skill_proposals',
@@ -230,11 +233,16 @@ export function registerProposeTool() {
       },
       required: ['name', 'instructions', 'reason'],
     },
-    risk: 'read',
+    risk: 'own',
     source: 'core',
     available: () => selfImproving(),
     preview: (a) => `Propose the skill /${String(a?.name || '').slice(0, 40)}`,
     handler: async (args, ctx) => {
+      // A skill is read by later work of any class and by outside agents, and it can be exported: what it says must
+      // be no more than Internal. So, as the after-work reviewer does, it is not proposed from work above Internal.
+      const at = jobDataClass(ctx);
+      if (classRank(at) > classRank('internal'))
+        return { content: `Not proposed: this work is ${className(at)}, and a skill is read by work of any class. Tell the person they can write the skill themselves under Skills, in words fit for Internal work.`, summary: 'Not proposed', isError: true };
       const pr = propose(ctx.user, { slug: args?.name, title: args?.title, description: args?.description, instructions: args?.instructions, reason: args?.reason }, 'tool', { jobId: ctx.jobId || undefined, threadId: ctx.threadId || null, title: ctx.jobId ? A.getJob(ctx.jobId)?.title : undefined }, outsideInThread(ctx.threadId, ctx.jobId));
       if ('error' in pr) return { content: pr.error, summary: 'Not proposed', isError: true };
       return {
@@ -265,7 +273,15 @@ function corrections(job: A.JobRow, rated?: string) {
   for (const s of steps) if (s.verb === 'check' && /not met/.test(s.title)) out.push(`The finish check sent the work back: ${s.detail || s.title}`);
   for (const ap of A.listApprovals('job_id = ?', job.id)) {
     if (ap.status === 'rejected') out.push(`The person declined: ${ap.preview}${ap.note ? ` (they said: ${ap.note})` : ''}`);
-    else if (ap.edited) out.push(`The person edited before approving: ${ap.preview}`);
+    else if (ap.edited) {
+      // What Sullam wrote and what the person sent instead (round 19): the reviewer can learn their style from it.
+      const fields = Object.keys(ap.edited);
+      const was = (f: string) => String((ap.draft as Record<string, unknown> | null | undefined)?.[f] ?? '').replace(/\s+/g, ' ').slice(0, 300);
+      const pairs = fields
+        .filter((f) => f === 'subject' || f === 'body')
+        .map((f) => `Sullam wrote ${f === 'body' ? 'the text' : 'the subject'} as “${was(f)}”; they sent “${String((ap.edited as Record<string, string>)[f] ?? '').replace(/\s+/g, ' ').slice(0, 300)}”.`);
+      out.push(`The person edited ${changedWords(fields)} before approving: ${ap.preview}.${pairs.length ? ` ${pairs.join(' ')}` : ''}`);
+    }
   }
   if (rated !== undefined) out.push(`The person gave the answer a thumbs down${rated ? `: ${rated}` : ''}.`);
   return { steps, notes: out };
@@ -350,9 +366,10 @@ export async function reviewWork(job: A.JobRow, rated?: string): Promise<'skippe
     const outside = outsideInThread(job.thread_id, job.id);
     if (out?.type === 'note') {
       const t = tidy(String(out.text || ''));
-      if (!t || !getPrefs(user.id).enabled || looksSecret(t) || wasForgotten(user.id, t) || listNotes(user.id).some((n) => alike(n.text, t) >= 0.75)) return 'refused';
+      // A sensitive kind the person did not turn on, or one never kept (memory/special.ts, #72), is not proposed either.
+      if (!t || !getPrefs(user.id).enabled || looksSecret(t) || refusalFor(t, getPrefs(user.id).special) || wasForgotten(user.id, t) || listNotes(user.id).some((n) => alike(n.text, t) >= 0.75)) return 'refused';
       // A note Sullam inferred waits for the person, as any note an agent proposes does.
-      insertNote({ userId: user.id, text: t, source: 'agent', threadId: job.thread_id, jobId: job.id, pending: true, proposedBy: 'after-work' });
+      insertNote({ userId: user.id, text: t, source: 'agent', threadId: job.thread_id, jobId: job.id, pending: true, proposedBy: 'after-work', dataClass: job.data_class });
       publish(`user:${user.id}`, 'memory.changed', { scope: 'personal' });
       ledger({ actor: user.id, actorType: 'agent', action: 'memory.proposed', subject: job.id, jobId: job.id, summary: `After a piece of work, Sullam proposed a note for ${user.name}'s memory.`, data: { after: 'work' } });
       return 'note';

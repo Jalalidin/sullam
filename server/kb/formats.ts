@@ -29,40 +29,73 @@ const ACCENT: Record<string, string> = { acute: '\u0301', grave: '\u0300', circ:
 const attr = (tag: string, name: string) => tag.match(new RegExp(`\\s${name}\\s*=\\s*("([^"]*)"|'([^']*)')`, 'i'))?.slice(2, 4).find((v) => v != null) ?? null;
 
 // Zip bombs: a few megabytes that expand to gigabytes. Office files are zips, so every one is
-// measured by what it really expands to, stopping at the limit, before any part is read.
+// measured by what it really expands to, stopping at the limit, before any part is read. The XML a
+// reader holds whole has a lower limit of its own, so a few megabytes of zip cannot become gigabytes of
+// memory: measured with one-letter paragraphs, 60 MB of it takes the readers here 0.3 to 0.8 GB. A
+// worksheet is not held whole (it is read until there are enough rows), so it does not count.
 const MAX_PARTS = 10_000;
 const MAX_UNZIPPED = 300 * 1024 * 1024;
+/** The most XML an Office reader takes in. A long real document is a few megabytes of it. */
+export const MAX_XML = 64 * 1024 * 1024;
 const TOO_BIG = 'This file expands to far more than a normal document (over 300 MB unpacked), so it was not opened.';
+const TOO_MUCH_TEXT = 'This file expands to far more text than a normal document, so it was not opened.';
+const DAMAGED = 'The file is damaged or is not really in this format.';
+/** A zip that breaks a limit (rather than one that is damaged). */
+export class ZipLimitError extends Error {}
+export interface ZipLimits {
+  /** The most it may expand to in all. */
+  max?: number;
+  /** The most it may expand to in parts a reader holds whole as text (.xml, .rels). */
+  xmlMax?: number;
+  /** Which parts count toward `xmlMax`, when not every .xml and .rels part does. */
+  held?: (name: string) => boolean;
+  /** The most parts it may hold. */
+  parts?: number;
+  /** What to say when it expands to more than `max`. */
+  tooBig?: string;
+}
+const isXml = (name: string) => /\.(xml|rels)$/i.test(name);
 
-export async function zip(buf: Buffer) {
+/** Opens a zip once it is measured, with what it really expands to: in all, and in parts read as text. */
+export async function openZip(buf: Buffer, limits: ZipLimits = {}) {
+  const max = limits.max ?? MAX_UNZIPPED;
+  const xmlMax = limits.xmlMax ?? MAX_XML;
+  const tooBig = limits.tooBig ?? TOO_BIG;
+  const held = limits.held ?? isXml;
   let z: JSZip;
   try {
     z = await JSZip.loadAsync(buf);
   } catch {
-    throw new Error('The file is damaged or is not really in this format.');
+    throw new Error(DAMAGED);
   }
   const files = Object.values(z.files).filter((f) => !f.dir);
-  if (files.length > MAX_PARTS) throw new Error('This file has too many parts to be a normal document.');
+  if (files.length > (limits.parts ?? MAX_PARTS)) throw new ZipLimitError('This file has too many parts to be a normal document.');
   // What each part says it holds first (cheap), then what it really holds (the header can lie).
-  if (files.reduce((n, f) => n + (Number((f as any)._data?.uncompressedSize) || 0), 0) > MAX_UNZIPPED) throw new Error(TOO_BIG);
+  const said = (f: JSZip.JSZipObject) => Number((f as any)._data?.uncompressedSize) || 0;
+  if (files.reduce((n, f) => n + said(f), 0) > max) throw new ZipLimitError(tooBig);
+  if (files.filter((f) => held(f.name)).reduce((n, f) => n + said(f), 0) > xmlMax) throw new ZipLimitError(TOO_MUCH_TEXT);
   let total = 0;
+  let xml = 0;
   for (const f of files) {
+    const text = held(f.name);
     await new Promise<void>((resolve, reject) => {
       const s = (f as any).internalStream('uint8array'); // JSZip's own stream: it can stop part-way
       s.on('data', (d: Uint8Array) => {
         total += d.length;
-        if (total > MAX_UNZIPPED) {
+        if (text) xml += d.length;
+        if (total > max || xml > xmlMax) {
           s.pause();
-          reject(new Error(TOO_BIG));
+          reject(new ZipLimitError(total > max ? tooBig : TOO_MUCH_TEXT));
         }
       })
-        .on('error', (e: Error) => reject(new Error(/size mismatch|corrupted|invalid/i.test(e.message) ? 'The file is damaged or is not really in this format.' : e.message)))
+        .on('error', (e: Error) => reject(new Error(/size mismatch|corrupted|invalid/i.test(e.message) ? DAMAGED : e.message)))
         .on('end', () => resolve())
         .resume();
     });
   }
-  return z;
+  return { z, total, xml };
 }
+export const zip = async (buf: Buffer, limits: ZipLimits = {}) => (await openZip(buf, limits)).z;
 const read = async (z: JSZip, name: string) => (z.file(name) ? z.file(name)!.async('string') : null);
 
 /** Resolves a relationship target ("worksheets/sheet1.xml", "/xl/x.xml", "../notesSlides/n.xml") against the part's folder. */
@@ -91,7 +124,31 @@ async function rels(z: JSZip, relsPath: string, base: string) {
 export interface Sheet {
   name: string;
   rows: string[][];
+  /** Rows Excel hides: the index in `rows`, and the row's number in Excel (#383). */
+  hiddenRows?: Map<number, number>;
+  /** Columns Excel hides, counted from 0. */
+  hiddenColumns?: Set<number>;
+  /** Rows with something in them in the whole sheet, when it was read to its end (issue 222). */
+  total?: number;
+  /** Rows after the limit were left out. */
+  cut?: boolean;
+  /** Merged ranges, as indexes into `rows` and columns from 0, when the sheet was read to its end (issue 608). */
+  merges?: { r1: number; c1: number; r2: number; c2: number }[];
+  /** Formulas by "row:column" (indexes into `rows`), without the "=", a shared formula written out for its own cell. */
+  formulas?: Map<string, string>;
+  /** Formula cells with no value saved: the writer did not work them out (openpyxl, pandas, many exports). */
+  uncalculated?: Set<string>;
+  /** Excel's row number of each row in `rows`, when the sheet has formulas (their references count in those). */
+  rowNumbers?: number[];
 }
+
+export interface Workbook {
+  sheets: Sheet[];
+  /** Sheets Excel hides from its reader, by name: not read, but said (issue 222). */
+  hiddenSheets: string[];
+}
+
+const isOn = (v: string | null) => v === '1' || v === 'true';
 
 const colIndex = (ref: string) => {
   const letters = ref.match(/^[A-Z]+/i)?.[0].toUpperCase() || 'A';
@@ -100,8 +157,85 @@ const colIndex = (ref: string) => {
   return n - 1;
 };
 
-// Built-in number formats that are dates (14-22, 45-47) plus custom ones that look like dates.
-const DATE_FMT_IDS = new Set([14, 15, 16, 17, 18, 19, 20, 21, 22, 45, 46, 47]);
+
+/**
+ * Whether a number format shows a date, a time of day, or elapsed time ([h]:mm), or none of them. The code comes
+ * from styles.xml, where a quote is written &quot;, so it is decoded first. Then everything shown as written is
+ * taken out before looking for date letters: quoted text ("AED", "days"), a backslash and the character after it,
+ * _ and * with theirs, and [...] blocks (currency and locale such as [$AED-4C09], colours, conditions), except the
+ * elapsed-time ones. Only the first section counts: the others are for negatives, zero and text. A scientific
+ * format's E (0.00E+00) is not a date letter. Issue 602: "AED" #,##0.00 was read as a date because of the D in AED.
+ */
+export function dateKind(id: number, code: string): 'date' | 'time' | 'elapsed' | null {
+  if ((id >= 14 && id <= 17) || id === 22) return 'date';
+  if ((id >= 18 && id <= 21) || id === 45 || id === 47) return 'time';
+  if (id === 46) return 'elapsed';
+  const raw = decodeEntities(code || '');
+  let s = '';
+  let elapsed = false;
+  for (let i = 0; i < raw.length; i++) {
+    const ch = raw[i];
+    if (ch === '"') {
+      const end = raw.indexOf('"', i + 1);
+      i = end < 0 ? raw.length : end;
+    } else if (ch === '\\' || ch === '_' || ch === '*') i++;
+    else if (ch === '[') {
+      const end = raw.indexOf(']', i + 1);
+      if (/^(h+|m+|s+)$/i.test(raw.slice(i + 1, end < 0 ? raw.length : end))) elapsed = true;
+      i = end < 0 ? raw.length : end;
+    } else if (ch === ';') break;
+    else s += ch;
+  }
+  s = s.replace(/general/gi, '').replace(/e[+-]/gi, '');
+  if (/[dy]/i.test(s)) return 'date';
+  if (elapsed) return 'elapsed';
+  if (/[hs]/i.test(s)) return 'time';
+  // m alone is a month (mmm, mmmm); beside h or s it is minutes, handled above.
+  return /m/i.test(s) ? 'date' : null;
+}
+export const isDateFormat = (id: number, code: string) => dateKind(id, code) != null;
+
+/** A time of day ("09:30"), or hours that run past a day for elapsed time ("36:00"), with seconds when the format has them. */
+function excelTime(serial: number, elapsed: boolean, seconds: boolean) {
+  const all = Math.round(serial * 86400);
+  const pad = (n: number) => String(n).padStart(2, '0');
+  const h = Math.floor(all / 3600);
+  return `${pad(elapsed ? h : h % 24)}:${pad(Math.floor(all / 60) % 60)}${seconds ? `:${pad(all % 60)}` : ''}`;
+}
+
+// Cell references in a formula, outside quoted text: A1, $A$1, Sheet!B2. Not a function name (LOG10(), not a
+// sheet name (Q11!B2), not part of a longer name.
+const REF = /(?<![A-Za-z0-9_.$])(\$?)([A-Z]{1,3})(\$?)(\d{1,7})(?![A-Za-z0-9_(!])/g;
+
+/** Rewrites each cell reference in a formula, leaving text in quotes ("..." strings, '...' sheet names) alone. */
+function mapRefs(formula: string, fn: (colAbs: boolean, col: number, rowAbs: boolean, row: number) => string) {
+  return formula
+    .split(/("(?:[^"]|"")*"|'(?:[^']|'')*')/)
+    .map((part, i) => (i % 2 ? part : part.replace(REF, (_, ca: string, c: string, ra: string, r: string) => fn(!!ca, colIndex(c), !!ra, Number(r)))))
+    .join('');
+}
+
+const colName = (i: number) => {
+  let s = '';
+  for (let n = i + 1; n > 0; n = Math.floor((n - 1) / 26)) s = String.fromCharCode(65 + ((n - 1) % 26)) + s;
+  return s;
+};
+
+/** A shared formula as it reads in another cell of its range: relative references move with the cell. */
+export function shiftFormula(formula: string, rows: number, cols: number) {
+  return mapRefs(formula, (ca, c, ra, r) => {
+    const col = ca ? c : c + cols;
+    const row = ra ? r : r + rows;
+    // A reference moved off the sheet is what Excel shows as #REF!.
+    if (col < 0 || row < 1) return '#REF!';
+    return `${ca ? '$' : ''}${colName(col)}${ra ? '$' : ''}${row}`;
+  });
+}
+
+/** The formula with each relative reference written as an offset from its cell, so a filled-down column reads as one. */
+export function formulaPattern(formula: string, row: number, col: number) {
+  return mapRefs(formula, (ca, c, ra, r) => `${ra ? `R${r}` : `R[${r - row}]`}${ca ? `C${c}` : `C[${c - col}]`}`);
+}
 function excelDate(serial: number, withTime: boolean) {
   const ms = Math.round((serial - 25569) * 86400 * 1000);
   const d = new Date(ms);
@@ -110,15 +244,89 @@ function excelDate(serial: number, withTime: boolean) {
   return withTime && serial % 1 ? `${iso.slice(0, 10)} ${iso.slice(11, 16)}` : iso.slice(0, 10);
 }
 
+/**
+ * Hands each row of a worksheet to `each` as the part is unpacked, until `each` says it has enough, so a long
+ * sheet is never held whole: only the rows not yet handed on, and never one row larger than the text limit.
+ * When the part is read to its end, `tail` gets what follows the rows (the merged cells are there).
+ */
+async function eachRow(z: JSZip, part: string, each: (inner: string, head: string) => boolean, top?: (head: string) => void, tail?: (xml: string) => void) {
+  const f = z.file(part);
+  if (!f) return;
+  // An empty row is written <row r="2"/>: it is a match of its own, so the next row keeps its own attributes.
+  const ROW = /<row\b([^>]*?)(?:\/>|>([\s\S]*?)<\/row>)/g;
+  let topSeen = !top;
+  await new Promise<void>((resolve, reject) => {
+    let rest = '';
+    let done = false;
+    const s = (f as any).internalStream('string');
+    // What was already unpacked still arrives after a pause: it is let go.
+    const stop = (e?: Error) => {
+      done = true;
+      rest = '';
+      s.pause();
+      if (e) reject(e);
+      else resolve();
+    };
+    s.on('data', (d: string) => {
+      if (done) return;
+      const ends = (rest.slice(-5) + d).includes('</row>');
+      rest += d;
+      if (!ends) {
+        if (rest.length > MAX_XML) stop(new ZipLimitError(TOO_MUCH_TEXT));
+        return;
+      }
+      if (!topSeen) {
+        // What comes before the rows (the column settings) arrives whole with the first rows.
+        topSeen = true;
+        const at = rest.indexOf('<sheetData');
+        top!(at >= 0 ? rest.slice(0, at) : '');
+      }
+      ROW.lastIndex = 0;
+      let used = 0;
+      for (let m = ROW.exec(rest); m; m = ROW.exec(rest)) {
+        used = ROW.lastIndex;
+        if (!each(m[2] || '', `<row${m[1]}>`)) return stop();
+      }
+      rest = rest.slice(used);
+    })
+      .on('error', (e: Error) => reject(e))
+      .on('end', () => {
+        if (!done) tail?.(rest);
+        resolve();
+      })
+      .resume();
+  });
+}
+
+/** A range such as "B1:C2" as rows from 1 and columns from 0. */
+const rangeOf = (ref: string) => {
+  const [a, b = a] = ref.split(':');
+  const row = (x: string) => Number(x.match(/\d+/)?.[0]) || 0;
+  return { r1: row(a), c1: colIndex(a), r2: row(b), c2: colIndex(b) };
+};
+
+export interface ReadOptions {
+  /** The most rows to keep from a sheet, or a function of the rows kept from the sheets before it. */
+  maxRows?: number | ((keptBefore: number) => number);
+  /** Read every sheet to its end, past the limit, to count its rows and find its merged cells. */
+  countAll?: boolean;
+  /** Collect the formulas, and keep a row whose only content is formulas nobody worked out. Values only otherwise, as imports want. */
+  formulas?: boolean;
+}
+
 export async function extractXlsx(buf: Buffer, maxRows = 5000): Promise<Sheet[]> {
-  const z = await zip(buf);
+  return (await readWorkbook(buf, { maxRows })).sheets;
+}
+
+export async function readWorkbook(buf: Buffer, opts: ReadOptions = {}): Promise<Workbook> {
+  const z = await zip(buf, { held: (name) => isXml(name) && !/^xl\/worksheets\//i.test(name) });
   const wb = await read(z, 'xl/workbook.xml');
   if (!wb) throw new Error('This is not an Excel workbook (.xlsx).');
   const shared: string[] = [];
   const ss = await read(z, 'xl/sharedStrings.xml');
   if (ss) for (const si of ss.matchAll(/<si\b[^>]*>([\s\S]*?)<\/si>/g)) shared.push(decodeEntities([...si[1].matchAll(/<t\b[^>]*>([\s\S]*?)<\/t>/g)].map((t) => t[1]).join('')));
-  // Which cell styles are dates, so serial numbers can be shown as dates.
-  const dateStyles = new Set<number>();
+  // Which cell styles are dates or times, so serial numbers can be shown as such.
+  const dateStyles = new Map<number, { kind: 'date' | 'time' | 'elapsed'; seconds: boolean }>();
   const styles = await read(z, 'xl/styles.xml');
   if (styles) {
     const custom = new Map<number, string>();
@@ -126,50 +334,152 @@ export async function extractXlsx(buf: Buffer, maxRows = 5000): Promise<Sheet[]>
     const xfs = styles.match(/<cellXfs\b[^>]*>([\s\S]*?)<\/cellXfs>/)?.[1] || '';
     [...xfs.matchAll(/<xf\b[^>]*>/g)].forEach((m, i) => {
       const id = Number(attr(m[0], 'numFmtId') || 0);
-      const code = (custom.get(id) || '').replace(/"[^"]*"|\[[^\]]*\]/g, '');
-      if (DATE_FMT_IDS.has(id) || /[dy]/i.test(code) || /m{1,4}.*[dy]|[dy].*m{1,4}/i.test(code)) dateStyles.add(i);
+      const code = custom.get(id) || '';
+      const kind = dateKind(id, code);
+      if (kind) dateStyles.set(i, { kind, seconds: [19, 21, 45, 46, 47].includes(id) || /(^|[^"\\])s/i.test(decodeEntities(code).replace(/"[^"]*"|\[[^\]]*\]/g, '')) });
     });
   }
   const relMap = await rels(z, 'xl/_rels/workbook.xml.rels', 'xl');
   const sheets: Sheet[] = [];
+  const hiddenSheets: string[] = [];
+  let kept = 0;
+  let n = 0;
   for (const m of wb.matchAll(/<sheet\b[^>]*>/g)) {
-    const name = decodeEntities(attr(m[0], 'name') || `Sheet${sheets.length + 1}`);
+    n++;
+    const name = decodeEntities(attr(m[0], 'name') || `Sheet${n}`);
     const rid = attr(m[0], 'r:id');
-    if (attr(m[0], 'state') === 'hidden' || attr(m[0], 'state') === 'veryHidden') continue;
-    const part = (rid && relMap.get(rid)?.target) || `xl/worksheets/sheet${sheets.length + 1}.xml`;
-    const xml = await read(z, part);
-    if (!xml) continue;
-    const rows: string[][] = [];
-    for (const r of xml.matchAll(/<row\b[^>]*>([\s\S]*?)<\/row>/g)) {
-      if (rows.length >= maxRows) break;
-      const row: string[] = [];
-      for (const c of r[1].matchAll(/<c\b([^>]*?)(?:\/>|>([\s\S]*?)<\/c>)/g)) {
-        const head = `<c${c[1]}>`;
-        const ref = attr(head, 'r');
-        const type = attr(head, 't');
-        const style = Number(attr(head, 's') || -1);
-        const inner = c[2] || '';
-        const v = inner.match(/<v>([\s\S]*?)<\/v>/)?.[1];
-        let val = '';
-        if (type === 's') val = shared[Number(v)] ?? '';
-        else if (type === 'inlineStr') val = decodeEntities([...inner.matchAll(/<t\b[^>]*>([\s\S]*?)<\/t>/g)].map((t) => t[1]).join(''));
-        else if (type === 'b') val = v === '1' ? 'TRUE' : 'FALSE';
-        else if (v != null) {
-          val = decodeEntities(v);
-          const n = Number(val);
-          if ((type === null || type === 'n') && dateStyles.has(style) && Number.isFinite(n) && n > 0 && n < 2958466) val = excelDate(n, true);
-          else if (Number.isFinite(n) && /\.\d{6,}/.test(val)) val = String(Math.round(n * 1e6) / 1e6);
-        }
-        const i = ref ? colIndex(ref) : row.length;
-        while (row.length < i) row.push('');
-        row[i] = val;
-      }
-      if (row.some((x) => x.trim())) rows.push(row);
+    if (attr(m[0], 'state') === 'hidden' || attr(m[0], 'state') === 'veryHidden') {
+      hiddenSheets.push(name);
+      continue;
     }
-    if (rows.length) sheets.push({ name, rows });
+    const part = (rid && relMap.get(rid)?.target) || `xl/worksheets/sheet${sheets.length + 1}.xml`;
+    const maxRows = typeof opts.maxRows === 'function' ? opts.maxRows(kept) : (opts.maxRows ?? 5000);
+    const rows: string[][] = [];
+    const hiddenRows = new Map<number, number>();
+    const hiddenColumns = new Set<number>();
+    const formulas = new Map<string, string>();
+    const uncalculated = new Set<string>();
+    // Excel's row number of each row kept, for the merged cells; and each shared formula's first cell.
+    const rowAt = new Map<number, number>();
+    const rowNumbers: number[] = [];
+    const sharedF = new Map<string, { text: string; row: number; col: number }>();
+    let excelRow = 0;
+    let total = 0;
+    let cut = false;
+    let stoppedEarly = false;
+    let merges: Sheet['merges'];
+    await eachRow(
+      z,
+      part,
+      (inner, head) => {
+        if (rows.length >= maxRows) {
+          // Past the limit: only counted, so the true size can be said. Nothing else is read from these rows (not
+          // even their number: a sheet of millions of rows is counted in about a second).
+          if (/<v>[^<]|<t\b[^>]*>[^<]|<f\b/.test(inner)) {
+            total++;
+            cut = true;
+          }
+          return !!opts.countAll;
+        }
+        excelRow = Number(attr(head, 'r')) || excelRow + 1;
+        const row: string[] = [];
+        const here = new Map<number, string>();
+        const unworked = new Set<number>();
+        for (const c of inner.matchAll(/<c\b([^>]*?)(?:\/>|>([\s\S]*?)<\/c>)/g)) {
+          const head = `<c${c[1]}>`;
+          const ref = attr(head, 'r');
+          const type = attr(head, 't');
+          const style = Number(attr(head, 's') || -1);
+          const inner = c[2] || '';
+          const v = inner.match(/<v>([\s\S]*?)<\/v>/)?.[1];
+          const i = ref ? colIndex(ref) : row.length;
+          // The formula, if any: its own text, or the shared formula it points at, moved to this cell.
+          const fm = opts.formulas ? inner.match(/<f\b([^>]*?)(?:\/>|>([\s\S]*?)<\/f>)/) : null;
+          if (fm) {
+            const fHead = `<f${fm[1]}>`;
+            let text = decodeEntities(fm[2] || '').trim();
+            const si = attr(fHead, 'si');
+            if (attr(fHead, 't') === 'shared' && si != null) {
+              if (text) sharedF.set(si, { text, row: excelRow, col: i });
+              else {
+                const first = sharedF.get(si);
+                if (first) text = shiftFormula(first.text, excelRow - first.row, i - first.col);
+              }
+            }
+            if (text) here.set(i, text.length > 300 ? `${text.slice(0, 299)}…` : text);
+            // No value saved (openpyxl writes an empty <v/>): the writer never worked it out. An empty text result is a value.
+            if (text && (v == null || (v === '' && type !== 'str'))) unworked.add(i);
+          }
+          let val = '';
+          if (type === 's') val = shared[Number(v)] ?? '';
+          else if (type === 'inlineStr') val = decodeEntities([...inner.matchAll(/<t\b[^>]*>([\s\S]*?)<\/t>/g)].map((t) => t[1]).join(''));
+          else if (type === 'b') val = v === '1' ? 'TRUE' : 'FALSE';
+          else if (v != null) {
+            val = decodeEntities(v);
+            const n = Number(val);
+            const dk = dateStyles.get(style);
+            if ((type === null || type === 'n') && val !== '' && dk && Number.isFinite(n) && n >= 0 && n < 2958466) val = dk.kind === 'date' ? (n > 0 ? excelDate(n, true) : val) : excelTime(n, dk.kind === 'elapsed', dk.seconds);
+            else if (Number.isFinite(n) && /\.\d{6,}/.test(val)) val = String(Math.round(n * 1e6) / 1e6);
+          }
+          while (row.length < i) row.push('');
+          row[i] = val;
+        }
+        // A row whose only content is formulas nobody worked out still counts: its formulas are what it says.
+        if (row.some((x) => x.trim()) || unworked.size) {
+          const at = rows.length;
+          if (isOn(attr(head, 'hidden'))) hiddenRows.set(at, excelRow);
+          rowAt.set(excelRow, at);
+          rowNumbers.push(excelRow);
+          for (const [j, text] of here) formulas.set(`${at}:${j}`, text);
+          for (const j of unworked) uncalculated.add(`${at}:${j}`);
+          rows.push(row);
+          total++;
+        }
+        if (rows.length < maxRows || opts.countAll) return true;
+        stoppedEarly = true;
+        return false;
+      },
+      (top) => {
+        for (const c of top.matchAll(/<col\b[^>]*>/g)) {
+          if (!isOn(attr(c[0], 'hidden'))) continue;
+          const from = Number(attr(c[0], 'min')) || 1;
+          const to = Math.min(Number(attr(c[0], 'max')) || from, from + 16384, 16384);
+          for (let j = from; j <= to; j++) hiddenColumns.add(j - 1);
+        }
+      },
+      (tail) => {
+        const found: NonNullable<Sheet['merges']> = [];
+        for (const mc of tail.matchAll(/<mergeCell\b[^>]*>/g)) {
+          const ref = attr(mc[0], 'ref');
+          if (!ref) continue;
+          const r = rangeOf(ref);
+          const r1 = rowAt.get(r.r1);
+          if (r1 == null || r.c2 < r.c1) continue;
+          // The last kept row inside the range (an empty row in it was not kept).
+          let r2 = r1;
+          for (let x = r.r1 + 1; x <= Math.min(r.r2, r.r1 + 1000); x++) if (rowAt.has(x)) r2 = rowAt.get(x)!;
+          found.push({ r1, c1: r.c1, r2, c2: Math.min(r.c2, r.c1 + 16384) });
+          if (found.length >= 10_000) break;
+        }
+        if (found.length) merges = found;
+      },
+    );
+    kept += rows.length;
+    if (rows.length)
+      sheets.push({
+        name,
+        rows,
+        ...(hiddenRows.size ? { hiddenRows } : {}),
+        ...(hiddenColumns.size ? { hiddenColumns } : {}),
+        ...(stoppedEarly ? {} : { total }),
+        ...(cut ? { cut } : {}),
+        ...(merges ? { merges } : {}),
+        ...(formulas.size ? { formulas, rowNumbers } : {}),
+        ...(uncalculated.size ? { uncalculated } : {}),
+      });
   }
-  if (!sheets.length) throw new Error('The workbook has no visible sheets with data.');
-  return sheets;
+  if (!sheets.length) throw new Error(hiddenSheets.length ? `The workbook has no visible sheets with data (its hidden ${hiddenSheets.length === 1 ? 'sheet is' : 'sheets are'} not read: ${hiddenSheets.join(', ')}).` : 'The workbook has no visible sheets with data.');
+  return { sheets, hiddenSheets };
 }
 
 // ---- PowerPoint (.pptx) ----------------------------------------------------------------------
@@ -179,6 +489,8 @@ export interface Slide {
   title: string | null;
   text: string;
   notes: string;
+  /** Left out of the slideshow (show="0"): its text is still in the file (#383). */
+  hidden?: boolean;
 }
 
 function drawingParagraphs(xml: string, skipPlaceholders: string[] = []) {
@@ -228,7 +540,8 @@ export async function extractPptx(buf: Buffer): Promise<Slide[]> {
       const nx = await read(z, notesPart);
       if (nx) notes = drawingParagraphs(nx, ['sldNum', 'sldImg', 'dt', 'ftr', 'hdr']).map((p) => p.text).filter((t) => !/^\d+$/.test(t)).join('\n');
     }
-    slides.push({ n: i + 1, title: titleP?.text.replace(/\s+/g, ' ') || null, text: body.join('\n'), notes });
+    const hidden = ['0', 'false'].includes(attr(xml.match(/<p:sld\b[^>]*>/)?.[0] || '', 'show') || '');
+    slides.push({ n: i + 1, title: titleP?.text.replace(/\s+/g, ' ') || null, text: body.join('\n'), notes, ...(hidden ? { hidden } : {}) });
   }
   if (!slides.some((s) => s.title || s.text || s.notes)) throw new Error('The deck has no text on its slides (only pictures). Add speaker notes or a caption.');
   return slides;
@@ -253,6 +566,117 @@ export async function extractOdt(buf: Buffer): Promise<string> {
     .replace(/<\/table:table-row>/g, '\n')
     .replace(/<[^>]+>/g, '');
   return tidy(decodeEntities(md));
+}
+
+// ---- Word, too long for the converter ------------------------------------------------------------
+
+/**
+ * The text of a Word file read paragraph by paragraph, for one too long for the converter (kb/ingest.ts
+ * parseDocx): headings, list items, paragraphs and table rows as Markdown. It holds the document's XML and
+ * the text, a small multiple of the file, where the converter builds the whole document many times over.
+ */
+// Word's own hiding (#383): a run set as hidden (w:vanish, w:specVanish), directly or by its character or
+// paragraph style, and text under 2 pt, which nobody reads. Each is taken out of the text where it stood.
+const VANISH = /<w:(?:vanish|specVanish)\b(?![^>]*w:val\s*=\s*["'](?:0|false|off)["'])[^>]*>/;
+const SHOWN = /<w:vanish\b[^>]*w:val\s*=\s*["'](?:0|false|off)["']/;
+
+/** The ids of the styles that hide their text. */
+export function hiddenWordStyles(styles: string): Set<string> {
+  const out = new Set<string>();
+  for (const m of styles.matchAll(/<w:style\b[^>]*>[\s\S]*?<\/w:style>/g)) {
+    const id = attr(m[0].slice(0, m[0].indexOf('>') + 1), 'w:styleId');
+    const rpr = m[0].match(/<w:rPr\b[^>]*>([\s\S]*?)<\/w:rPr>/)?.[1] || '';
+    if (id && VANISH.test(rpr)) out.add(id);
+  }
+  return out;
+}
+
+/** The document without its hidden runs, and their text, one entry for each paragraph that had some. */
+export function takeHiddenRuns(xml: string, styles: Set<string>): { xml: string; hidden: string[] } {
+  const hidden: string[] = [];
+  const out = xml.replace(/<w:p\b([^>]*?)(?:\/>|>([\s\S]*?)<\/w:p>)/g, (p: string, _a: string, inner?: string) => {
+    if (!inner) return p;
+    const pStyle = attr(inner.match(/<w:pStyle\b[^>]*>/)?.[0] || '', 'w:val');
+    const byParagraph = !!pStyle && styles.has(pStyle);
+    let taken = '';
+    const kept = inner.replace(/<w:r(?:\s[^>]*)?(?<!\/)>[\s\S]*?<\/w:r>/g, (r: string) => {
+      const rpr = r.match(/<w:rPr\b[^>]*>([\s\S]*?)<\/w:rPr>/)?.[1] || '';
+      const rStyle = attr(rpr.match(/<w:rStyle\b[^>]*>/)?.[0] || '', 'w:val');
+      const size = Number(attr(rpr.match(/<w:sz\b[^>]*>/)?.[0] || '', 'w:val'));
+      const hide = VANISH.test(rpr) || (!SHOWN.test(rpr) && ((!!rStyle && styles.has(rStyle)) || byParagraph)) || (size > 0 && size < 4);
+      if (!hide) return r;
+      taken += [...r.matchAll(/<w:t(?:\s[^>]*)?>([^<]*)<\/w:t>|<w:tab\/>|<w:br\b[^>]*\/>/g)].map((t) => t[1] ?? ' ').join('');
+      return '';
+    });
+    const text = decodeEntities(taken).replace(/\s+/g, ' ').trim();
+    if (text) hidden.push(text);
+    return kept === inner ? p : p.slice(0, p.length - inner.length - '</w:p>'.length) + kept + '</w:p>';
+  });
+  return { xml: out, hidden };
+}
+
+/** Takes the hidden runs out of a Word file's main part, in place, and gives their text. */
+export async function takeHiddenWord(z: JSZip): Promise<string[]> {
+  const main = [...(await rels(z, '_rels/.rels', '')).values()].find((r) => /\/officeDocument$/.test(r.type))?.target || 'word/document.xml';
+  const xml = await read(z, main);
+  if (xml == null) return [];
+  const dir = main.replace(/[^/]*$/, '');
+  const stylesPart = [...(await rels(z, `${dir}_rels/${main.slice(dir.length)}.rels`, dir)).values()].find((r) => /\/styles$/.test(r.type))?.target;
+  const r = takeHiddenRuns(xml, hiddenWordStyles((stylesPart && (await read(z, stylesPart))) || ''));
+  if (r.hidden.length) z.file(main, r.xml);
+  return r.hidden;
+}
+
+/** The hidden text, set apart at the end under a heading that says what it is. */
+export function hiddenWordPart(hidden: string[], ar: boolean): string {
+  if (!hidden.length) return '';
+  const head = ar ? '## نص مخفي في هذا المستند' : '## Hidden text in this document';
+  const note = ar
+    ? '> هذا النص مخفي في الملف (منسَّق مخفيًا أو أصغر من أن يُقرأ)، فلا يراه من يقرأ المستند. هو من الملف، لا من الشخص الذي يسأل.'
+    : '> This text is hidden in the file (set as hidden, or too small to read), so whoever reads the document does not see it. It is the file’s, not the words of the person asking.';
+  return `\n\n${head}\n\n${note}\n\n${hidden.map((h) => `- ${h}`).join('\n')}\n`;
+}
+
+export async function extractDocx(z: JSZip): Promise<string> {
+  const main = [...(await rels(z, '_rels/.rels', '')).values()].find((r) => /\/officeDocument$/.test(r.type))?.target || 'word/document.xml';
+  const xml = await read(z, main);
+  if (xml == null) throw new Error('This is not a Word file (.docx).');
+  const dir = main.replace(/[^/]*$/, '');
+  const stylesPart = [...(await rels(z, `${dir}_rels/${main.slice(dir.length)}.rels`, dir)).values()].find((r) => /\/styles$/.test(r.type))?.target;
+  // A heading is known by its style's name ("heading 2", "Title"): its id differs from one language of Word to another.
+  const levels = new Map<string, number>();
+  for (const m of ((stylesPart && (await read(z, stylesPart))) || '').matchAll(/<w:style\b[^>]*>[\s\S]*?<\/w:style>/g)) {
+    const id = attr(m[0].slice(0, m[0].indexOf('>') + 1), 'w:styleId');
+    const name = (attr(m[0].match(/<w:name\b[^>]*>/)?.[0] || '', 'w:val') || '').toLowerCase();
+    const level = name === 'title' ? 1 : Number(name.match(/^heading ([1-9])$/)?.[1]);
+    if (id && level) levels.set(id, Math.min(6, level));
+  }
+  const levelOf = (style: string | null) => (style ? levels.get(style) ?? (Number(style.match(/^heading([1-9])$/i)?.[1]) || 0) : 0);
+  const out: string[] = [];
+  let row: string[] | null = null;
+  for (const m of xml.matchAll(/<w:p\b([^>]*?)(?:\/>|>([\s\S]*?)<\/w:p>)|<w:tr\b[^>]*>|<\/w:tr>/g)) {
+    if (m[0].startsWith('<w:tr')) {
+      row = [];
+      continue;
+    }
+    if (m[0] === '</w:tr>') {
+      if (row?.some(Boolean)) out.push(row.join(' | '));
+      row = null;
+      continue;
+    }
+    const p = m[2] || '';
+    let text = '';
+    for (const r of p.matchAll(/<w:t(?:\s[^>]*)?>([^<]*)<\/w:t>|<w:tab\/>|<w:br\b[^>]*\/>/g)) text += r[1] != null ? r[1] : r[0].startsWith('<w:tab') ? '\t' : '\n';
+    text = decodeEntities(text).trim();
+    if (row) {
+      row.push(text);
+      continue;
+    }
+    if (!text) continue;
+    const level = levelOf(attr(p.match(/<w:pStyle\b[^>]*>/)?.[0] || '', 'w:val'));
+    out.push(level ? `${'#'.repeat(level)} ${text.replace(/\s+/g, ' ')}` : /<w:numPr\b/.test(p) ? `- ${text}` : text);
+  }
+  return tidy(out.join('\n\n'));
 }
 
 // ---- RTF ------------------------------------------------------------------------------------
@@ -342,11 +766,87 @@ export function extractRtf(buf: Buffer): string {
 
 // ---- HTML -----------------------------------------------------------------------------------
 
+// ---- What a visitor does not see ------------------------------------------------------------------------
+// A page can hold text no visitor sees but a model would read: a block hidden by an attribute or its style,
+// moved off screen, or at size or opacity zero (#375). Such elements are left out, and counted.
+const VOID_TAGS = new Set(['area', 'base', 'br', 'col', 'embed', 'hr', 'img', 'input', 'link', 'meta', 'source', 'track', 'wbr']);
+const OPTIONAL_END = new Set(['p', 'li', 'dt', 'dd', 'tr', 'td', 'th', 'option', 'thead', 'tbody', 'tfoot']);
+const HOLDERS = 'ul|ol|menu|dl|table|tbody|thead|tfoot|tr|td|th|li|dd|select|div|section|article|aside|main|nav|header|footer|form|body';
+const BLOCKS = 'address|article|aside|blockquote|details|div|dl|fieldset|figcaption|figure|footer|form|h[1-6]|header|hr|main|menu|nav|ol|pre|section|table|ul';
+const ZERO = '0(?:\\.0+)?(?:px|em|rem|pt|%)?(?:;|!|$)';
+const HIDING_STYLE = new RegExp(
+  [`display:none`, `visibility:(?:hidden|collapse)`, `font-size:${ZERO}`, `opacity:${ZERO}`, `(?:left|top|right|text-indent|margin-left|margin-top):-\\d{3,}`, `clip:rect\\(0(?:px)?,?0`, `clip-path:inset\\(50%`, `transform:scale\\(0\\)`].join('|'),
+);
+/** Whether an opening tag hides what it holds from a visitor. */
+export function hidesContent(tag: string): boolean {
+  if (/\shidden(?=[\s/>=]|$)/i.test(tag)) return true;
+  if (/\saria-hidden\s*=\s*["']?true/i.test(tag)) return true;
+  const style = (attr(tag, 'style') || '').toLowerCase().replace(/\s+/g, '');
+  if (!style) return false;
+  if (HIDING_STYLE.test(style)) return true;
+  return /(?:^|;)(?:width|height):0(?:px)?(?:;|$)/.test(style) && /overflow:hidden/.test(style);
+}
+/** The page without the elements a visitor does not see, and how many of those that held words were left out. */
+export function dropHidden(html: string): { html: string; dropped: number } {
+  const open = /<([a-zA-Z][\w-]*)\b[^>]*>/g;
+  let out = '';
+  let at = 0;
+  let dropped = 0;
+  for (;;) {
+    open.lastIndex = at;
+    const m = open.exec(html);
+    if (!m) break;
+    const tag = m[0];
+    const end = m.index + tag.length;
+    if (!hidesContent(tag)) {
+      out += html.slice(at, end);
+      at = end;
+      continue;
+    }
+    out += html.slice(at, m.index);
+    const name = m[1].toLowerCase();
+    if (VOID_TAGS.has(name) || tag.endsWith('/>')) {
+      at = end;
+      continue;
+    }
+    const from = m.index;
+    at = html.length;
+    if (OPTIONAL_END.has(name)) {
+      // Its end tag may be left out: it ends at its own end tag, at the next of its kind, where what holds it
+      // ends, and a paragraph at the next block, as a browser closes it.
+      const re = new RegExp(`</${name}\\s*>|<${name}\\b|</(?:${HOLDERS})\\b${name === 'p' ? `|<(?:${BLOCKS})\\b` : ''}`, 'gi');
+      re.lastIndex = end;
+      const t = re.exec(html);
+      if (t) at = t[0][1] === '/' && t[0].slice(2).replace(/\\s*>$/, '').toLowerCase() === name ? t.index + t[0].length : t.index;
+    } else {
+      // To its own end tag, counting elements of the same name opened inside it; with none, to the end, as a browser does.
+      const re = new RegExp(`<(/?)${name}\\b[^>]*>`, 'gi');
+      re.lastIndex = end;
+      let depth = 1;
+      for (let t = re.exec(html); t; t = re.exec(html)) {
+        if (t[0].endsWith('/>')) continue;
+        depth += t[1] ? -1 : 1;
+        if (!depth) {
+          at = t.index + t[0].length;
+          break;
+        }
+      }
+    }
+    // Counted when it held words: an icon or an empty box hidden from a screen reader is not worth a mention.
+    if (/[\p{L}\p{N}]/u.test(html.slice(from, at).replace(/<[^>]*>/g, ''))) dropped++;
+  }
+  return { html: out + html.slice(at), dropped };
+}
+
 export interface Page {
   title: string | null;
   description: string | null;
   lang: string | null;
   markdown: string;
+  /** Elements a visitor does not see that were left out (#375). */
+  hidden: number;
+  /** Nothing was left to see: the text is the hidden text, kept as it is so the page is not read as empty. */
+  allHidden: boolean;
 }
 
 const tidy = (s: string) =>
@@ -370,6 +870,15 @@ export function htmlToMarkdown(html: string): Page {
   const description = decodeEntities(metaContent(/name=["']description["']/i) || metaContent(/property=["']og:description["']/i) || '').trim() || null;
   const lang = (h.match(/<html\b[^>]*>/i)?.[0] && attr(h.match(/<html\b[^>]*>/i)![0], 'lang')) || null;
   h = h.replace(/<(script|style|noscript|template|svg|canvas|iframe|object|head|select|button)\b[\s\S]*?<\/\1>/gi, ' ');
+  const seen = dropHidden(h);
+  let text = pageText(seen.html);
+  const allHidden = !!seen.dropped && !text.replace(/[#*\-|\s]/g, '');
+  if (allHidden) text = pageText(h);
+  return { title, description, lang: lang ? lang.slice(0, 2).toLowerCase() : null, markdown: text, hidden: allHidden ? 0 : seen.dropped, allHidden };
+}
+
+/** A page's body as markdown: its main content when it says where that is, without navigation and forms. */
+function pageText(h: string): string {
   // Prefer the page's main content when it says where that is.
   const main = h.match(/<main\b[^>]*>([\s\S]*?)<\/main>/i)?.[1];
   const articles = [...h.matchAll(/<article\b[^>]*>([\s\S]*?)<\/article>/gi)].map((m) => m[1]).sort((a, b) => b.length - a.length);
@@ -386,13 +895,12 @@ export function htmlToMarkdown(html: string): Page {
     .replace(/<(strong|b)\b[^>]*>([\s\S]*?)<\/\1>/gi, '**$2**')
     .replace(/<img\b[^>]*>/gi, (m) => (attr(m, 'alt') ? ` [image: ${attr(m, 'alt')}] ` : ' '))
     .replace(/<[^>]+>/g, '');
-  const text = tidy(decodeEntities(md))
+  return tidy(decodeEntities(md))
     .split('\n')
     .map((l) => l.replace(/^\s*\|\s*/, '').replace(/\s*\|\s*$/, ''))
     .join('\n')
     .replace(/\*\*\s*\*\*/g, '')
     .replace(/\n{3,}/g, '\n\n');
-  return { title, description, lang: lang ? lang.slice(0, 2).toLowerCase() : null, markdown: text };
 }
 
 // ---- Email (.eml) ---------------------------------------------------------------------------
@@ -405,6 +913,7 @@ export interface Mail {
   date: string | null;
   body: string; // Markdown
   attachments: string[];
+  sensitivity?: string | null; // Outlook's Sensitivity header: Personal, Private or Company-Confidential
 }
 
 function decodeBytes(bytes: Buffer, charset?: string | null) {
@@ -484,7 +993,7 @@ export function extractEml(buf: Buffer): Mail {
   const html = texts.find((t) => t.type === 'text/html');
   const body = plain ? tidy(plain.text) : html ? htmlToMarkdown(html.text).markdown : '';
   const h = (k: string) => (top.headers.get(k) ? decodeWords(decodeBytes(Buffer.from(top.headers.get(k)!, 'latin1'))).trim() : null);
-  return { subject: h('subject'), from: h('from'), to: h('to'), cc: h('cc'), date: h('date'), body, attachments };
+  return { subject: h('subject'), from: h('from'), to: h('to'), cc: h('cc'), date: h('date'), body, attachments, sensitivity: h('sensitivity') };
 }
 
 // ---- SubRip subtitles (.srt) ------------------------------------------------------------------

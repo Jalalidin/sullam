@@ -7,14 +7,18 @@ import { useState } from 'react';
 import { useApi } from '../lib/api.ts';
 import { useI18n } from '../lib/i18n.tsx';
 import { Link } from '../lib/router.tsx';
-import { closeJob } from '../shell/panel.ts';
+import { askKey, closeJob } from '../shell/panel.ts';
 import { cx, Icon, Tabs, Loading, ErrorNote, Elapsed, Markdown, CopyButton, Spinner, confirmDialog, toastError } from '../ui/index.tsx';
 import { useJob, isActive, stopJob } from './useJob.ts';
 import { BrowserView } from './BrowserView.tsx';
 import { ApprovalCard, CitationList, JobFacts, JobStatusBadge, PlanList, QuestionCard, StepLog, openCitations } from './parts.tsx';
 
-/** `embedded`: shown inside the side panel, whose own header has the close button. */
-export function JobPanel({ jobId, embedded }: { jobId: string; embedded?: boolean }) {
+/**
+ * `embedded`: shown inside the side panel, whose own header has the close button.
+ * `asksInChat`: the waiting cards (by askKey) that the chat beside the panel already shows. For those the
+ * panel says so in one line instead of showing the same card a second time. Left out, every card is shown here.
+ */
+export function JobPanel({ jobId, embedded, asksInChat }: { jobId: string; embedded?: boolean; asksInChat?: ReadonlySet<string> }) {
   const { t, num, rel } = useI18n();
   const { data, error, loading, reload } = useJob(jobId);
   const [tab, setTab] = useState('work');
@@ -23,6 +27,10 @@ export function JobPanel({ jobId, embedded }: { jobId: string; embedded?: boolea
   const job = data?.job;
   const active = isActive(job?.status);
   const waiting = [...(data?.approvals || []).filter((a) => a.status === 'pending'), ...(data?.questions || []).filter((q) => q.status === 'pending')];
+  // What waits and is not on show in the chat beside the panel: those cards are shown here.
+  const hereA = (data?.approvals || []).filter((a) => a.status === 'pending' && !asksInChat?.has(askKey('approval', a.id)));
+  const hereQ = (data?.questions || []).filter((q) => q.status === 'pending' && !asksInChat?.has(askKey('question', q.id)));
+  const inChat = waiting.length - hereA.length - hereQ.length;
 
   const stop = async () => {
     const ok = await confirmDialog({
@@ -107,15 +115,23 @@ export function JobPanel({ jobId, embedded }: { jobId: string; embedded?: boolea
             ) : null}
             {/* Watching the work in Sullam's browser (stage 9A), while it works there. */}
             {active && data.steps.some((x) => x.tool?.startsWith('browser_')) && !data.approvals.some((x) => x.status === 'pending' && x.tool.startsWith('browser_')) && <BrowserView jobId={job.id} live />}
-            {waiting.length > 0 && (
+            {inChat > 0 && (
+              <div className="ag-waiting" role="status">
+                <Icon name="hourglass" size={14} />
+                {data.approvals.some((a) => a.status === 'pending' && a.canDecide) || data.questions.some((q) => q.status === 'pending' && q.canAnswer !== false)
+                  ? t('Waiting for your answer in the chat', 'بانتظار إجابتك في المحادثة')
+                  : t('Waiting for a person', 'بانتظار شخص')}
+              </div>
+            )}
+            {hereA.length + hereQ.length > 0 && (
               <section className="col gap-12">
-                {data.approvals.filter((a) => a.status === 'pending').map((a) => <ApprovalCard key={a.id} a={a} onDone={() => reload(true)} />)}
-                {data.questions.filter((q) => q.status === 'pending').map((q) => <QuestionCard key={q.id} q={q} onDone={() => reload(true)} />)}
+                {hereA.map((a) => <ApprovalCard key={a.id} a={a} onDone={() => reload(true)} />)}
+                {hereQ.map((q) => <QuestionCard key={q.id} q={q} onDone={() => reload(true)} />)}
               </section>
             )}
             <section>
               <div className="caps mb-8">{t(`Steps · ${num(data.steps.length)}`, `الخطوات · ${num(data.steps.length)}`)}</div>
-              {data.steps.length ? <StepLog steps={data.steps} citations={data.citations} /> : <div className="muted small">{t('Starting…', 'جارٍ البدء…')}</div>}
+              {data.steps.length ? <StepLog steps={data.steps} citations={data.citations} ownerId={job.user_id} jobId={job.id} /> : <div className="muted small">{t('Starting…', 'جارٍ البدء…')}</div>}
             </section>
             {data.approvals.some((a) => a.status !== 'pending') && (
               <section className="col gap-12">
@@ -142,37 +158,44 @@ export function JobPanel({ jobId, embedded }: { jobId: string; embedded?: boolea
 
       {job && (
         <div className="ag-panel-foot">
-          <JobFacts job={job}>
-            {job.usage?.timing?.first != null && (
-              <span className="mono" title={t('From the moment you asked: the first words, and the whole answer. “On your screen” is measured by the device you asked from.', 'منذ لحظة السؤال: أول الكلمات، ثم الإجابة كاملة. «على شاشتك» يقيسه الجهاز الذي سألت منه.')}>
-                {t(`First words ${secs(job.usage.timing.first)}`, `أول الكلمات ${secs(job.usage.timing.first)}`)}
-                {job.usage.timing.tap != null && t(` · on your screen ${secs(job.usage.timing.tap)}`, ` · على شاشتك ${secs(job.usage.timing.tap)}`)}
-                {job.usage.timing.done != null && t(` · done ${secs(job.usage.timing.done)}`, ` · اكتمل ${secs(job.usage.timing.done)}`)}
-              </span>
-            )}
-            {job.tokens_in + job.tokens_out > 0 && (
-              <span className="mono" title={t('Model tokens in / out', 'رموز النموذج الداخلة / الخارجة') + (job.usage?.est ? t(' (estimated: the model reported none)', ' (تقديري: لم يبلغ النموذج عن العدد)') : '')}>
-                {t(`${job.usage?.est ? '≈' : ''}${num(job.tokens_in)} tokens in · ${num(job.tokens_out)} out`, `${job.usage?.est ? '≈' : ''}${num(job.tokens_in)} رمزًا داخلًا · ${num(job.tokens_out)} خارجًا`)}
-              </span>
-            )}
-            {!!job.tokens_cached && (
-              <span className="mono" title={t('Prompt tokens the model read from its cache, at a fraction of the price', 'رموز قرأها النموذج من ذاكرته المؤقتة بجزء من السعر')}>
-                {t(`${num(job.tokens_cached)} cached`, `${num(job.tokens_cached)} من الذاكرة المؤقتة`)}
-              </span>
-            )}
-            {job.usage && job.usage.full > job.usage.sent && (
-              <span
-                className="ag-saved"
-                title={t(
-                  `Sent ${num(job.usage.sent)} characters to the model instead of ${num(job.usage.full)}: older tool results and history were shortened${job.usage.reused ? `, ${job.usage.reused} repeated look-up(s) reused` : ''}.`,
-                  `أُرسل ${num(job.usage.sent)} حرفًا إلى النموذج بدلًا من ${num(job.usage.full)}: اختُصرت نتائج الأدوات والمحادثة الأقدم${job.usage.reused ? `، وأعيد استخدام ${job.usage.reused} بحث مكرر` : ''}.`,
+          <JobFacts job={job} />
+          {/* How long it took and what it cost in tokens: behind "Details", closed until asked for. */}
+          {(job.usage?.timing?.first != null || job.tokens_in + job.tokens_out > 0 || !!job.tokens_cached || (!!job.usage && job.usage.full > job.usage.sent)) && (
+            <details className="ag-more">
+              <summary>{t('Details', 'التفاصيل')}</summary>
+              <div className="ag-facts">
+                {job.usage?.timing?.first != null && (
+                  <span className="mono" title={t('From the moment you asked: the first words, and the whole answer. “On your screen” is measured by the device you asked from.', 'منذ لحظة السؤال: أول الكلمات، ثم الإجابة كاملة. «على شاشتك» يقيسه الجهاز الذي سألت منه.')}>
+                    {t(`First words ${secs(job.usage.timing.first)}`, `أول الكلمات ${secs(job.usage.timing.first)}`)}
+                    {job.usage.timing.tap != null && t(` · on your screen ${secs(job.usage.timing.tap)}`, ` · على شاشتك ${secs(job.usage.timing.tap)}`)}
+                    {job.usage.timing.done != null && t(` · done ${secs(job.usage.timing.done)}`, ` · اكتمل ${secs(job.usage.timing.done)}`)}
+                  </span>
                 )}
-              >
-                <Icon name="leaf" />
-                {t(`${num(1 - job.usage.sent / job.usage.full, { style: 'percent' })} fewer tokens`, `رموز أقل بنسبة ${num(1 - job.usage.sent / job.usage.full, { style: 'percent' })}`)}
-              </span>
-            )}
-          </JobFacts>
+                {job.tokens_in + job.tokens_out > 0 && (
+                  <span className="mono" title={t('Model tokens in / out', 'رموز النموذج الداخلة / الخارجة') + (job.usage?.est ? t(' (estimated: the model reported none)', ' (تقديري: لم يبلغ النموذج عن العدد)') : '')}>
+                    {t(`${job.usage?.est ? '≈' : ''}${num(job.tokens_in)} tokens in · ${num(job.tokens_out)} out`, `${job.usage?.est ? '≈' : ''}${num(job.tokens_in)} رمزًا داخلًا · ${num(job.tokens_out)} خارجًا`)}
+                  </span>
+                )}
+                {!!job.tokens_cached && (
+                  <span className="mono" title={t('Prompt tokens the model read from its cache, at a fraction of the price', 'رموز قرأها النموذج من ذاكرته المؤقتة بجزء من السعر')}>
+                    {t(`${num(job.tokens_cached)} cached`, `${num(job.tokens_cached)} من الذاكرة المؤقتة`)}
+                  </span>
+                )}
+                {job.usage && job.usage.full > job.usage.sent && (
+                  <span
+                    className="ag-saved"
+                    title={t(
+                      `Sent ${num(job.usage.sent)} characters to the model instead of ${num(job.usage.full)}: older tool results and history were shortened${job.usage.reused ? `, ${job.usage.reused} repeated look-up(s) reused` : ''}.`,
+                      `أُرسل ${num(job.usage.sent)} حرفًا إلى النموذج بدلًا من ${num(job.usage.full)}: اختُصرت نتائج الأدوات والمحادثة الأقدم${job.usage.reused ? `، وأعيد استخدام ${job.usage.reused} بحث مكرر` : ''}.`,
+                    )}
+                  >
+                    <Icon name="leaf" />
+                    {t(`${num(1 - job.usage.sent / job.usage.full, { style: 'percent' })} fewer tokens`, `رموز أقل بنسبة ${num(1 - job.usage.sent / job.usage.full, { style: 'percent' })}`)}
+                  </span>
+                )}
+              </div>
+            </details>
+          )}
         </div>
       )}
     </div>

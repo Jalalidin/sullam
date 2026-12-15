@@ -8,9 +8,9 @@ import { navigate } from '../lib/router.tsx';
 import { useExamples, useSession } from '../lib/session.tsx';
 import { refreshSummary } from '../lib/summary.ts';
 import { canPickFolder, shareFolder } from '../lib/folders.ts';
-import type { SearchHit } from '../lib/types.ts';
+import type { DataClass, SearchHit } from '../lib/types.ts';
 import { openJob } from '../shell/panel.ts';
-import { cx, Icon, Kbd, Modal, Spinner, toast, toastError } from '../ui/index.tsx';
+import { cx, Cls, Icon, Kbd, Modal, Spinner, toast, toastError } from '../ui/index.tsx';
 
 export type Effort = 'none' | 'minimal' | 'low' | 'medium' | 'high' | 'xhigh' | 'max';
 export type EffortFamily = 'anthropic' | 'openai' | 'xai' | 'gemini' | 'generic';
@@ -416,7 +416,7 @@ export function ModelPicker({ aliases, picker, personal, current, effort, quick,
                 <span>{tx(WORD[family])}</span>
                 <span className="grow" />
                 <span className="mp-eff-val">{effortLabel(effort, lang, family)}</span>
-                <Icon name="chevron-right" size={14} className="flip-rtl" />
+                <Icon name="chevron-right" size={14} />
               </button>
             </>
           )}
@@ -437,7 +437,7 @@ export function ModelPicker({ aliases, picker, personal, current, effort, quick,
       {open && view === 'effort' && spec && (
         <div className={cx('mp-pop', 'mp-pop-eff', up ? 'up' : 'down')} role="menu" aria-label={tx(WORD[family])}>
           <button type="button" className="mp-back" onClick={() => setView('models')}>
-            <Icon name="chevron-left" size={14} className="flip-rtl" />
+            <Icon name="chevron-left" size={14} />
             {tx(WORD[family])}
             <span className="grow" />
             <span className="mp-back-model">{aliasName(current, lang)}</span>
@@ -465,7 +465,7 @@ interface PlusSkill {
   icon: string;
   name: Bi;
 }
-type Sub = 'skills' | 'desk' | 'more' | null;
+type Sub = 'skills' | 'desk' | 'more' | 'sensitive' | null;
 export function PlusMenu({
   up,
   full,
@@ -477,11 +477,11 @@ export function PlusMenu({
   canRunDesk,
   background,
   onBackground,
-  askOnly,
-  onAskOnly,
   web,
   onWeb,
   onFiles,
+  sensitive,
+  onSensitive,
   onPhoto,
   onLibrary,
   onVoice,
@@ -504,13 +504,13 @@ export function PlusMenu({
   /** Work on it in the background: on, off, or null where this box cannot start a task. */
   background: boolean | null;
   onBackground: (on: boolean) => void;
-  /** Answer only: Sullam answers from sources and changes nothing. Off, it can draft and prepare work. */
-  askOnly: boolean;
-  onAskOnly: (on: boolean) => void;
   /** Search the web first, for the next message: on, off, or null where the web is not offered. */
   web: boolean | null;
   onWeb: (on: boolean) => void;
   onFiles: () => void;
+  /** Classes a file may be marked as before it is chosen, so it is read only by engines allowed that class. */
+  sensitive?: DataClass[];
+  onSensitive?: (c: DataClass) => void;
   onPhoto: () => void;
   onLibrary: () => void;
   /** Record a voice note: a recording attached to the message. (The microphone button dictates instead.) */
@@ -545,12 +545,12 @@ export function PlusMenu({
       <button type="button" role="menuitem" aria-haspopup="menu" aria-expanded={sub === id} className={cx('pm-row', sub === id && 'on')} onClick={() => setSub(sub === id ? null : id)}>
         <Icon name={icon} size={16} />
         <span className="pm-label">{label}</span>
-        <Icon name="chevron-right" size={14} className="pm-chev flip-rtl" />
+        <Icon name="chevron-right" size={14} className="pm-chev" />
       </button>
       {sub === id && (
         <div className={cx('pm-sub', up && 'up')} role="menu" aria-label={label}>
           <button type="button" className="pm-back" onClick={() => setSub(null)}>
-            <Icon name="chevron-left" size={14} className="flip-rtl" />
+            <Icon name="chevron-left" size={14} />
             {label}
           </button>
           {children}
@@ -578,6 +578,25 @@ export function PlusMenu({
       {open && (
         <div className={cx('pm-pop', up ? 'up' : 'down')} role="menu">
           {item('paperclip', t('Add files and photos', 'إضافة ملفات وصور'), onFiles, { disabled: full, kbd: mac ? '⌘U' : 'Ctrl U', title: fullTitle })}
+          {!!sensitive?.length &&
+            !full &&
+            onSensitive &&
+            parent(
+              'sensitive',
+              'shield',
+              t('Add a sensitive file', 'إضافة ملف حساس'),
+              <>
+                {sensitive.map((c) => (
+                  <button key={c} type="button" role="menuitem" className="pm-row" onClick={act(() => onSensitive(c))}>
+                    <Icon name="lock" size={16} />
+                    <span className="pm-label">
+                      <Cls c={c} always />
+                    </span>
+                  </button>
+                ))}
+                <div className="pm-empty">{t('Only models allowed that class read it, its text included.', 'لا تقرؤه، ونصه كذلك، إلا النماذج المسموح لها بهذا التصنيف.')}</div>
+              </>,
+            )}
           {touch && item('camera', t('Take a photo', 'التقاط صورة'), onPhoto, { disabled: full, title: fullTitle })}
           {item('library-big', t('Add from Library', 'إضافة من المكتبة'), onLibrary, { disabled: full, title: fullTitle })}
           {item('audio-lines', t('Record a voice note', 'تسجيل ملاحظة صوتية'), onVoice, { disabled: full, title: fullTitle })}
@@ -629,11 +648,6 @@ export function PlusMenu({
               </>,
             )}
           <hr />
-          <button type="button" role="menuitemcheckbox" aria-checked={askOnly} className="pm-row" title={t('Answers from sources. Changes nothing.', 'إجابات من المصادر. لا يغيّر شيئًا.')} onClick={act(() => onAskOnly(!askOnly))} onMouseEnter={() => setSub(null)}>
-            <Icon name="message-circle" size={16} />
-            <span className="pm-label">{t('Answer only, change nothing', 'إجابة فقط دون أي تغيير')}</span>
-            {askOnly && <Icon name="check" size={15} className="pm-check" />}
-          </button>
           {web !== null && (
             <button type="button" role="menuitemcheckbox" aria-checked={web} className="pm-row" title={t('Search the web before answering, and answer from what it finds.', 'ابحث في الويب قبل الإجابة، وأجب مما تجده.')} onClick={act(() => onWeb(!web))} onMouseEnter={() => setSub(null)}>
               <Icon name="globe" size={16} />

@@ -3,7 +3,7 @@
 import { plainError } from '../errors.ts';
 import { Hono, type Context } from 'hono';
 import { config, DATA_CLASSES, type DataClass } from '../config.ts';
-import { requirePerm, type AppEnv } from '../auth.ts';
+import { actStatus, freshBody, requirePerm, type AppEnv } from '../auth.ts';
 import { ROLE_INFO, type Risk } from '../policy.ts';
 import { record } from '../ledger.ts';
 import { publish } from '../events.ts';
@@ -17,8 +17,13 @@ import { AGENT_KINDS, agentTokenHint, deleteAgent, getAgent, listAgents, saveAge
 
 class BadRequest extends Error {}
 const str = (v: any, max = 200) => (typeof v === 'string' ? v.trim().slice(0, max) : '');
-const json = (c: Context) => c.req.json().catch(() => ({}));
-const fail = (c: Context, e: unknown) => c.json({ error: plainError(e, undefined, `${c.req.method} ${c.req.path}`) }, e instanceof BadRequest || e instanceof FriendlyError ? 400 : 500);
+/** The body, and then the administrator asked about again (freshBody): a change acts on who they are when it arrives. */
+const json = (c: Context) => freshBody(c as Context<AppEnv>);
+const fail = (c: Context, e: unknown) => {
+  const changed = actStatus(e);
+  if (changed) return c.json({ error: (e as Error).message, error_ar: (e as { ar?: string }).ar }, changed);
+  return c.json({ error: plainError(e, undefined, `${c.req.method} ${c.req.path}`) }, e instanceof BadRequest || e instanceof FriendlyError ? 400 : 500);
+};
 
 const RISKS: Risk[] = ['read', 'draft', 'write', 'external'];
 const BAD_HEADERS = new Set(['host', 'content-length', 'content-type', 'accept', 'connection', 'transfer-encoding', 'cookie']);
@@ -180,9 +185,9 @@ export function agentRoutes() {
 
   r.put('/:id', async (c) => {
     try {
+      const b = await json(c);
       const prev = getAgent(c.req.param('id'));
       if (!prev) return c.json({ error: 'No such agent.' }, 404);
-      const b = await json(c);
       const a = readAgent(b, prev);
       const saved = saveAgent({ id: prev.id, ...a });
       if (saved.config.allowDownload !== prev.config.allowDownload) noteDownload(c.get('user').id, saved);
@@ -196,9 +201,9 @@ export function agentRoutes() {
   });
 
   r.post('/:id/enable', async (c) => {
+    const on = (await json(c)).enabled !== false;
     const a = getAgent(c.req.param('id'));
     if (!a) return c.json({ error: 'No such agent.' }, 404);
-    const on = (await json(c)).enabled !== false;
     setAgentState(a.id, { enabled: on });
     refreshAgent(a.id);
     changed(c.get('user').id, on ? 'agents.enabled' : 'agents.disabled', a.id, on ? `Switched on ${a.name}: Sullam's agent can now ask it.` : `Switched off ${a.name}.`);

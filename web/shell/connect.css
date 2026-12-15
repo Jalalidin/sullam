@@ -17,6 +17,22 @@
 .connect-skip:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
 .connect-skip:disabled { opacity: 0.6; cursor: default; }
 
+/* One person's own setup: the key pasted in one field, its provider named from how it starts. */
+.connect-key { display: grid; gap: 10px; }
+.connect-key .connect-use { margin-top: 2px; }
+.connect-key .connect-note { margin: 0; }
+.connect-key .connect-skip { display: inline-flex; align-items: center; gap: 6px; }
+.connect-kind { display: inline-flex; align-items: center; gap: 6px; justify-self: start; padding: 3px 10px; font-size: var(--fs-small); font-weight: 550; color: var(--ink-2); background: var(--surface-2); border-radius: var(--r-s); }
+.connect-pick { display: grid; gap: 8px; padding: 12px 14px; border: 1px solid var(--line-2); border-radius: var(--r); background: var(--surface); }
+.connect-pick .connect-head { margin-bottom: 0; }
+.connect-pick .setup-link { justify-self: start; }
+.connect-chips { display: flex; flex-wrap: wrap; gap: 6px; }
+.connect-chip { display: inline-flex; align-items: center; gap: 6px; padding: 6px 10px; font: inherit; font-size: var(--fs-small); color: var(--ink-2); background: var(--surface); border: 1px solid var(--line-2); border-radius: var(--r-s); cursor: pointer; }
+.connect-chip:hover { border-color: var(--accent); }
+.connect-chip.on { border-color: var(--accent); background: var(--accent-soft); color: var(--accent-text); }
+.connect-chip:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
+.connect-chip:disabled { opacity: 0.6; cursor: default; }
+
 /* Step 2 needs a little more room than the name form. */
 .signin-card.wide { width: min(460px, 100%); }
 

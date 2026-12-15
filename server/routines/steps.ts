@@ -3,13 +3,15 @@
 import { getRecord, listRecords, type RecordRow } from '../records.ts';
 import { record as ledger } from '../ledger.ts';
 import { notify, resolveTargets } from '../notify.ts';
-import { getSetting, all } from '../db.ts';
+import { getSetting } from '../db.ts';
 import { getUserById } from '../auth.ts';
-import { canSee } from '../policy.ts';
+import { canSee, recordHeld, ROLE_INFO } from '../policy.ts';
 import type { User } from '../policy.ts';
 import { classRank } from '../config.ts';
 import { startJob, type StartedJob } from '../agent/api.ts';
-import { egressCheck } from '../integrations/egress.ts';
+import { listTools } from '../agent/tools.ts';
+import { cutText } from '../agent/text.ts';
+import { egressCheck, egressFetch } from '../integrations/egress.ts';
 import { addNoteAs, createRecordAs, entityFor, manifestFor, namer, personName, subtitleOf, updateRecordAs, validate, type Actor } from '../modules/registry.ts';
 import { insertOutbox } from '../modules/store.ts';
 import { contactOf, orgName } from '../modules/contact.ts';
@@ -20,7 +22,7 @@ import { both, describeConditions, duration, enCount, arCount, waitMs, type Lang
 import { toDEntity } from './define.ts';
 import { addWorkingDays, fill, getTemplate, letterValue, longDate, RESPOND_WORKING_DAYS } from './templates.ts';
 import { addWorkingDays as addWorkingDaysOn } from '../calendar.ts';
-import { deskMap, getRun } from './store.ts';
+import { deskMap, getRun, runsForRecord } from './store.ts';
 import { addTableVars } from '../modules/tables.ts';
 import { applyLetterLessons } from '../desks/letters.ts';
 import { approverIds, assigneeField, makersOf, notifyApprovers } from './approval.ts';
@@ -64,7 +66,7 @@ export class StepError extends Error {
 
 const DAY = 86_400_000;
 const L = (b: Bi | string | undefined | null, lang: Lang) => (b == null ? '' : typeof b === 'string' ? b : lang === 'ar' ? b.ar || b.en : b.en);
-const clip = (s: string, n: number) => (s.length > n ? s.slice(0, n - 1).trimEnd() + '…' : s);
+const clip = (s: string, n: number) => (s.length > n ? cutText(s, n - 1).trimEnd() + '…' : s);
 /** A notification is plain text: a table becomes one line per row ("CHQ-2026-0407 · Qamar Print House · 33,000"). */
 const TABLE_LINE = /^\s*\|.*\|\s*$/;
 const plainNote = (s: string) => {
@@ -294,17 +296,58 @@ function recipients(to: string | undefined, ctx: StepCtx, fallback: 'assignee' |
   return { users, note };
 }
 
-/** A template filled for a record exactly as a workflow would, before any desk lessons (used to test them). */
-export function templateLetter(template: string, rec: RecordRow, owner: User) {
+/**
+ * A template filled for a record exactly as a workflow would, before any desk lessons (used to test them).
+ * `at` dates it: a printed document's copies keep the date of its original (issue 740).
+ */
+export function templateLetter(template: string, rec: RecordRow, owner: User, at?: Date) {
   const tpl = getTemplate(template);
   if (!tpl) return null;
   const ent = entityFor(rec.module, rec.entity);
-  return { title: tpl.title, en: fill(tpl.en || tpl.ar || '', messageVars(rec, ent, 'en', owner)), ar: fill(tpl.ar || tpl.en || '', messageVars(rec, ent, 'ar', owner)) };
+  const vars = { en: messageVars(rec, ent, 'en', owner, {}, at), ar: messageVars(rec, ent, 'ar', owner, {}, at) };
+  const en = letterText(tpl.en || tpl.ar || '', vars.en, 'en');
+  const ar = letterText(tpl.ar || tpl.en || '', vars.ar, 'ar');
+  return { title: tpl.title, en: en.text, ar: ar.text, approver: (vars.en.approver_id as string | undefined) || null, awaitingApproval: en.pending || ar.pending };
+}
+
+/**
+ * Who signed this record off: the person whose approval settled a workflow's sign-off step on it, the latest
+ * one that still counts (an edit to what they saw voids it). Null while nobody has, or while another sign-off
+ * on it is still waiting (issue 739).
+ */
+export function signedOffBy(recordId: string): { id: string; at: string } | null {
+  let best: { id: string; at: string } | null = null;
+  const runs = runsForRecord(recordId, 50);
+  // A sign-off still waiting (the Director's after the Section Head's, say): the record is not approved yet.
+  if (runs.some((r) => r.status === 'waiting' && r.steps.some((res, j) => r.def.steps[j]?.type === 'approval' && res?.status === 'waiting'))) return null;
+  for (const r of runs)
+    r.steps.forEach((res, j) => {
+      if (r.def.steps[j]?.type !== 'approval' || res?.status !== 'done') return;
+      for (const v of (res.data as ApprovalState | undefined)?.votes || [])
+        if (v.decision === 'approve' && !v.void && (!best || v.at > best.at)) best = { id: v.by, at: v.at };
+    });
+  return best;
+}
+
+/** Values a letter gets besides the record's fields and {{table.<id>}}: what a pack's templates may use. */
+export const LETTER_VALUES = ['title', 'id', 'officer_name', 'approver_name', 'approver_title', 'section_head_name', 'date', 'respond_by', 'today', 'org_name', 'org_name_ar'];
+const APPROVER_LINE = /^.*\{\{\s*(approver_name|approver_title|section_head_name)\s*\}\}.*$/gm;
+/** The approver line of a letter nobody has signed off yet. */
+export const AWAITING_APPROVAL: { en: string; ar: string } = { en: 'Approved by: awaiting approval', ar: 'اعتمده: بانتظار الاعتماد' };
+
+/**
+ * A template filled for a letter. While nobody has signed the record off, the line naming the approver says so
+ * in words, so no {{approver_name}} or a name picked by role reaches a letter.
+ */
+export function letterText(text: string, vars: Record<string, any>, lang: Lang) {
+  const pending = !vars.approver_name && APPROVER_LINE.test(text);
+  APPROVER_LINE.lastIndex = 0;
+  return { text: fill(pending ? text.replace(APPROVER_LINE, AWAITING_APPROVAL[lang]) : text, vars), pending };
 }
 
 /** Values for {{placeholders}}: every field formatted for the reader, plus dates and names. Earlier steps'
  * answers (run variables) come first, so a field of the same name wins; bilingual ones read in `lang`. */
-function messageVars(rec: RecordRow | null, ent: EntityDef | undefined, lang: Lang, owner: User, runVars: Record<string, any> = {}) {
+function messageVars(rec: RecordRow | null, ent: EntityDef | undefined, lang: Lang, owner: User, runVars: Record<string, any> = {}, at = new Date()) {
   const out: Record<string, any> = {};
   for (const [k, v] of Object.entries(runVars)) out[k] = v && typeof v === 'object' && 'en' in v && typeof v.en === 'string' ? (lang === 'ar' && v.ar) || v.en : v;
   if (rec) {
@@ -319,11 +362,19 @@ function messageVars(rec: RecordRow | null, ent: EntityDef | undefined, lang: La
   const af = assigneeField(ent);
   const officer = (af && rec?.data[af.id]) || owner.id;
   out.officer_name = personName(String(officer), lang) || owner.name;
-  const head = all<any>("SELECT id FROM users WHERE roles_json LIKE '%section_head%' ORDER BY name LIMIT 1")[0];
-  if (head) out.section_head_name = personName(head.id, lang);
-  out.date = longDate(new Date(), lang);
-  out.respond_by = longDate(addWorkingDays(new Date(), RESPOND_WORKING_DAYS), lang);
-  out.today = new Date().toISOString().slice(0, 10);
+  // The approver is whoever signed this record off, with the job title from their own profile; never the first
+  // person of a role by name (issue 739). {{section_head_name}} is the older name for {{approver_name}}.
+  const signer = rec ? signedOffBy(rec.id) : null;
+  const who = signer ? getUserById(signer.id) : undefined;
+  if (signer && who) {
+    out.approver_id = signer.id;
+    out.approver_name = out.section_head_name = personName(signer.id, lang) || who.name;
+    const role = who.roles.map((r) => ROLE_INFO[r]).find(Boolean);
+    out.approver_title = (lang === 'ar' ? who.title_ar || who.title : who.title) || (role ? role[lang] : '');
+  }
+  out.date = longDate(at, lang);
+  out.respond_by = longDate(addWorkingDays(at, RESPOND_WORKING_DAYS), lang);
+  out.today = at.toISOString().slice(0, 10);
   return out;
 }
 
@@ -357,7 +408,7 @@ async function composeMessage(s: Step, rec: RecordRow, ent: EntityDef | undefine
   if (s.template) {
     const tpl = getTemplate(s.template);
     if (!tpl) throw new StepError(`The template “${s.template}” is not in the library.`, `النموذج «${s.template}» غير موجود في المكتبة.`);
-    const l = applyLetterLessons(s.template, { en: fill(tpl.en || tpl.ar || '', vars.en), ar: fill(tpl.ar || tpl.en || '', vars.ar) });
+    const l = applyLetterLessons(s.template, { en: letterText(tpl.en || tpl.ar || '', vars.en, 'en').text, ar: letterText(tpl.ar || tpl.en || '', vars.ar, 'ar').text });
     const n = l.applied.length;
     return {
       subject: `${tpl.title.en} · ${rec.title}`,
@@ -452,6 +503,18 @@ export function builtInDigest(def: RoutineDef, user: User): { en: string; ar: st
     'ملخص مدمج من القائمة (دون استخدام نموذج).',
   ].join('\n');
   return { en, ar, count: recs.length, records: oldest.map((r) => ({ id: r.id, title: r.title })) };
+}
+
+/**
+ * Whether what an "Ask Sullam" step writes can reach anyone but the workflow's owner: it is kept on a record, the run
+ * is on one, or another step can act on it or tell someone else. Then the step reads only the notes shared with
+ * everyone, never the owner's own memory or earlier conversations (#834). A task a person scheduled for themselves
+ * (ask, then tell the owner, as schedule_task makes it) still reads theirs.
+ */
+export function reachesOthers(def: Pick<RoutineDef, 'owner' | 'steps'>, s: Step, onRecord: boolean): boolean {
+  if (onRecord || s.write_to) return true;
+  const toOwner = (to?: string) => !to || to === 'owner' || to === def.owner;
+  return def.steps.some((o) => o !== s && !(o.type === 'wait' || (o.type === 'run_agent' && !o.write_to) || ((o.type === 'notify' || o.type === 'remind') && toOwner(o.to))));
 }
 
 function promptFor(s: Step, rec: RecordRow | null, ent: EntityDef | undefined) {
@@ -603,7 +666,7 @@ export async function executeStep(s: Step, ctx: StepCtx): Promise<StepOutcome> {
       if (JSON.stringify(rec.data[s.field!] ?? null) === JSON.stringify(s.value ?? null)) return { status: ctx.dry ? 'would' : 'done', summary: { en: `${label('en')} is already ${to('en')}`, ar: `«${label('ar')}» قيمته «${to('ar')}» بالفعل` } };
       if (ctx.dry) {
         if (ent) {
-          const { errors } = validate(rec.module, ent, { [s.field!]: s.value }, true);
+          const { errors } = validate(rec.module, ent, { [s.field!]: s.value }, true, rec.data);
           if (errors.length) throw new StepError(`Would fail: ${errors[0].en}`, `ستفشل: ${errors[0].ar}`);
         }
         return would(`Would set ${label('en')} to ${to('en')} (now ${from('en')})`, `ستعيّن «${label('ar')}» إلى «${to('ar')}» (القيمة الحالية «${from('ar')}»)`);
@@ -787,6 +850,9 @@ export async function executeStep(s: Step, ctx: StepCtx): Promise<StepOutcome> {
       // Summaries: with only the demo model connected, the list-based summary reads better than a model answer.
       if (s.output && listed && !s.write_to && !s.always && agentModelKind(ctx.owner, 'internal') !== 'model')
         return digestFallback({ en: 'Only the built-in demo model is connected, so the summary was built from the list. Connect a model for a written briefing.', ar: 'النموذج التجريبي المدمج هو المتصل فقط، لذا أُعدّ الملخص من القائمة مباشرة. اربط نموذجًا للحصول على إحاطة مكتوبة.' });
+      // What the request carries from outside: a record's fields (a person's question, what a connected system
+      // sent in), and what the conversation that set the step up had read. Named by the record's id, not its title.
+      const outside = [...(s.outside || []), ...(rec ? [`the record ${rec.id} (${ent?.label.en || rec.entity})`] : [])];
       let job: StartedJob;
       try {
         job = await startJob({
@@ -796,7 +862,15 @@ export async function executeStep(s: Step, ctx: StepCtx): Promise<StepOutcome> {
           deskId: ctx.def.desk_id,
           origin: 'routine',
           background: true,
-          mandate: { rung: 'suggest', maxMinutes: 10, note: `Workflow “${ctx.def.name.en}”: answer only; the workflow saves the result.` },
+          ...(outside.length ? { outside } : {}),
+          // Answer only: the reading tools and nothing else, unless the step says the work may change things.
+          mandate: {
+            rung: 'suggest',
+            maxMinutes: 10,
+            ...(reachesOthers(ctx.def, s, !!rec) ? { forOthers: true } : {}),
+            note: s.may_change ? `Workflow “${ctx.def.name.en}”: each change waits for approval.` : `Workflow “${ctx.def.name.en}”: answer only; the workflow saves the result.`,
+            ...(s.may_change ? {} : { tools: listTools((t) => t.risk === 'read').map((t) => t.name) }),
+          },
           // The run waits for this answer to save it; after a restart that run is gone, so the job stops too.
           ...(s.output || s.write_to ? { onRestart: 'stop' as const } : {}),
         });
@@ -913,7 +987,8 @@ export async function executeStep(s: Step, ctx: StepCtx): Promise<StepOutcome> {
       if (!def || !op) throw new StepError(`“${s.connector} · ${s.operation}” is not a connected system here.`, 'النظام المطلوب غير مرتبط في هذا التثبيت.');
       const name = (l: Lang) => `${L(def.name, l)} · ${L(op.name, l)}`;
       const sim = { en: def.mode === 'simulate' ? ' (simulated)' : '', ar: def.mode === 'simulate' ? ' (محاكاة)' : '' };
-      if (ctx.dry) return would(`Would call ${name('en')}${sim.en}${rec ? ` for ${rec.title}` : ''}`, `ستستدعي ${name('ar')}${sim.ar}${rec ? ` لـ ${rec.title}` : ''}`);
+      const held = def.mode === 'live' && rec ? recordHeld(rec.classification, def.maxClass, def.name) : null;
+      if (ctx.dry) return would(`Would call ${name('en')}${sim.en}${rec ? ` for ${rec.title}` : ''}${held ? ' (it would be held)' : ''}`, `ستستدعي ${name('ar')}${sim.ar}${rec ? ` لـ ${rec.title}` : ''}${held ? ' (وسيُحجز الطلب)' : ''}`, held ? { detail: held } : undefined);
       let res: Awaited<ReturnType<typeof callOperation>>;
       try {
         const vars = { ...ctx.vars, ...(rec?.data || {}), title: rec?.title, record_id: rec?.id, today: localToday() };
@@ -921,7 +996,7 @@ export async function executeStep(s: Step, ctx: StepCtx): Promise<StepOutcome> {
         // An operation without its own record (a GL journal) is still logged on the record the workflow runs on.
         res = await callOperation(ctx.actor, def.id, op.id, { record: rec?.id ?? null, ...(input ? { input } : {}) });
       } catch (e) {
-        throw new StepError(`${name('en')}: ${(e as Error).message}`, `${name('ar')}: تعذر الاستدعاء.`);
+        throw new StepError(`${name('en')}: ${(e as Error).message}`, `${name('ar')}: ${(e as { ar?: string }).ar || 'تعذر الاستدعاء.'}`);
       }
       if (!res.ok) throw new StepError(`${name('en')} failed: ${res.error}`, `فشل ${name('ar')}: ${res.error}`);
       const saved = res.saved.length ? { en: `; saved ${res.saved.join(', ')}`, ar: `؛ حُفظ ${res.saved.join('، ')}` } : { en: '', ar: '' };
@@ -944,16 +1019,16 @@ export async function executeStep(s: Step, ctx: StepCtx): Promise<StepOutcome> {
       const allowed = getSetting<boolean>('routines.webhooks.allowEgress', false);
       const host = eg.host || s.url || '';
       const preview = { subject: `${method} ${s.url}`, to: host, body };
-      let why: Bi | null = null;
-      if (rec && classRank(rec.classification) >= classRank('confidential')) why = { en: `${rec.classification[0].toUpperCase() + rec.classification.slice(1)} records never leave through web calls.`, ar: 'لا تُرسل السجلات السرية أو المقيدة عبر استدعاءات الويب.' };
-      else if (!allowed) why = { en: 'Outbound web calls are turned off for workflows on this installation, so the request was only recorded.', ar: 'استدعاءات الويب الصادرة متوقفة للإجراءات في هذا التثبيت، لذا سُجّل الطلب فقط.' };
-      else if (!eg.ok) why = { en: eg.reason, ar: 'العنوان خارج نطاق الشبكة المسموح به لهذا التثبيت.' };
+      // The same rule as a connected system (server/policy.ts): a workflow's web call carries Internal at most.
+      let why: Bi | null = rec ? recordHeld(rec.classification, 'internal', { en: 'web calls', ar: 'استدعاءات الويب' }) : null;
+      if (!why && !allowed) why = { en: 'Outbound web calls are turned off for workflows on this installation, so the request was only recorded.', ar: 'استدعاءات الويب الصادرة متوقفة للإجراءات في هذا التثبيت، لذا سُجّل الطلب فقط.' };
+      else if (!why && !eg.ok) why = { en: eg.reason, ar: 'العنوان خارج نطاق الشبكة المسموح به لهذا التثبيت.' };
       if (ctx.dry) return would(`Would send ${method} to ${host}${why ? ' (it would be held)' : ''}`, `سترسل ${method} إلى ${host}${why ? ' (وسيُحجز الطلب)' : ''}`, { preview, detail: why });
       if (why) {
         log(ctx, 'routine.webhook_held', `held a ${method} to ${host}: ${why.en}`, { url: s.url, method, request: payload });
         return { status: 'skipped', summary: { en: `Held: the ${method} to ${host} was not sent`, ar: `حُجز الطلب: لم يُرسل ${method} إلى ${host}` }, detail: why, preview };
       }
-      const res = await fetch(String(s.url), { method, headers: { 'content-type': 'application/json', 'x-sullam-routine': ctx.def.id }, body, signal: AbortSignal.timeout(10_000) }).catch((e) => {
+      const res = await egressFetch(String(s.url), { method, headers: { 'content-type': 'application/json', 'x-sullam-routine': ctx.def.id }, body, signal: AbortSignal.timeout(10_000) }).catch((e) => {
         throw new StepError(`Could not reach ${host}: ${(e as Error).message}`, `تعذر الوصول إلى ${host}.`);
       });
       log(ctx, 'routine.webhook_sent', `sent a ${method} to ${host} (HTTP ${res.status}).`, { url: s.url, method, status: res.status });

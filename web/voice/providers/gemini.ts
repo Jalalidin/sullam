@@ -205,7 +205,7 @@ export function startLive(ctx: CallCtx): Engine {
     sock.onerror = () => {};
   }
 
-  /** The connection is gone. Before the first answer: use the voice on this computer. After: connect again. */
+  /** The connection is gone. Before the first answer: the next voice the call may use. After: connect again. */
   function lost(why: string) {
     if (stopped) return;
     if (setupTimer) window.clearTimeout(setupTimer);

@@ -16,7 +16,7 @@ entities:
     classification: internal
     acl: [group:inquiries, group:licensing, role:section_head, role:auditor, role:admin]
     fields:
-      - { id: ref, type: text, label: { en: Reference, ar: المرجع }, required: true }
+      - { id: ref, type: text, label: { en: Reference, ar: المرجع }, required: true, unique: true }
       - id: channel
         type: select
         label: { en: Channel, ar: القناة }
@@ -25,15 +25,15 @@ entities:
           - { id: portal, en: Portal, ar: البوابة الإلكترونية }
           - { id: phone, en: Phone, ar: الهاتف }
           - { id: walk_in, en: Walk-in, ar: الحضور الشخصي }
-      - { id: citizen_name, type: text, label: { en: Name, ar: الاسم }, required: true }
+      - { id: citizen_name, type: text, label: { en: Name, ar: الاسم }, required: true, outside: true }
       - id: language
         type: select
         label: { en: Language, ar: اللغة }
         options:
           - { id: ar, en: Arabic, ar: العربية }
           - { id: en, en: English, ar: الإنجليزية }
-      - { id: subject, type: text, label: { en: Subject, ar: الموضوع }, required: true }
-      - { id: question, type: longtext, label: { en: Question, ar: نص الاستفسار } }
+      - { id: subject, type: text, label: { en: Subject, ar: الموضوع }, required: true, outside: true }
+      - { id: question, type: longtext, label: { en: Question, ar: نص الاستفسار }, outside: true }
       - id: category
         type: select
         label: { en: Category, ar: التصنيف }

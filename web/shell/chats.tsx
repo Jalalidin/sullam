@@ -14,10 +14,28 @@ export interface ChatRef {
   version?: boolean;
 }
 
-/** The sidebar's history and any open list of chats read again when one of them changes. */
+/** Where a conversation brought in from another assistant was had (Settings → General → Bring your chats). */
+export const importSourceName = (from: string | null | undefined, t: T) => (from === 'chatgpt' ? 'ChatGPT' : from === 'claude' ? 'Claude' : t('another Sullam', 'سُلّم آخر'));
+/** "Imported from ChatGPT": how such a conversation is marked in the lists and at its top. */
+export const importedLabel = (from: string, t: T) => t(`Imported from ${importSourceName(from, t)}`, `مستوردة من ${importSourceName(from, t)}`);
+
+/** Open lists of chats (a project's, the conversation's own page) read again when one of them changes. The sidebar's history is told by the server (thread.row). */
 export const chatsChanged = () => window.dispatchEvent(new Event('sullam:threads'));
 
 /** Archive: out of the list, nothing lost, found again under Archived. No question asked; Undo is offered. */
+/** Puts an archived conversation back in the person's list. */
+export async function restoreChat(c: ChatRef, t: T): Promise<boolean> {
+  try {
+    await api(`threads/${c.id}`, { method: 'PATCH', body: { archived: false } });
+  } catch (e) {
+    toastError(e);
+    return false;
+  }
+  chatsChanged();
+  toast(t('Back in your chats', 'عادت إلى محادثاتك'));
+  return true;
+}
+
 export async function archiveChat(c: ChatRef, t: T): Promise<boolean> {
   try {
     await api(`threads/${c.id}`, { method: 'PATCH', body: { archived: true } });
@@ -45,7 +63,10 @@ export async function deleteChat(c: ChatRef, t: T, personal: boolean): Promise<b
     body: c.version
       ? t(`This is “${c.title}” as it was before a message was edited. Only this copy is removed; the conversation itself stays. This cannot be undone.`, `هذه «${c.title}» كما كانت قبل تعديل رسالة. تُحذف هذه النسخة فقط وتبقى المحادثة نفسها. لا يمكن التراجع عن ذلك.`)
       : personal
-      ? t(`“${c.title}” will be removed with its side chats, the files attached in it and the work behind its answers. This cannot be undone. What Sullam remembers about you stays in Memory.`, `ستُحذف «${c.title}» مع محادثاتها الجانبية والملفات المرفقة فيها والعمل الذي أنتج إجاباتها. لا يمكن التراجع عن ذلك. ما يتذكره Sullam عنك يبقى في الذاكرة.`)
+      ? t(
+          `“${c.title}” will be removed with its side chats, the files attached in it, its notifications and the work behind its answers. This cannot be undone. Activity keeps a one-line record of each action taken, such as what was sent and what you agreed to or turned down. What Sullam remembers about you stays in Memory.`,
+          `ستُحذف «${c.title}» مع محادثاتها الجانبية والملفات المرفقة فيها وإشعاراتها والعمل الذي أنتج إجاباتها. لا يمكن التراجع عن ذلك. يبقى في النشاط سطر واحد عن كل إجراء اتُّخذ، مثل ما أُرسل وما وافقت عليه أو رفضته. ما يتذكره Sullam عنك يبقى في الذاكرة.`,
+        )
       : t(`“${c.title}” and its side chats will be removed. This cannot be undone. The record of the work done stays in Activity and the Ledger.`, `ستُحذف «${c.title}» ومحادثاتها الجانبية. لا يمكن التراجع عن ذلك. يبقى سجل العمل المنجز في النشاط والسجل.`),
     confirm: t('Delete', 'حذف'),
     danger: true,
@@ -76,22 +97,29 @@ export function ArchivedChats({ open, onClose, personal }: { open: boolean; onCl
   const { data, error, reload } = useApi<{ threads: ArchivedItem[] }>(open ? 'threads?archived=1&limit=300' : null);
   const [q, setQ] = useState('');
   const [busy, setBusy] = useState<string | null>(null);
+  // What was said in them is searched too, not only their names (#779).
+  const [said, setSaid] = useState<{ q: string; ids: Set<string> } | null>(null);
   useEffect(() => {
     if (open) setQ('');
   }, [open]);
-  const list = useMemo(() => (data?.threads || []).filter((c) => !q || c.title.toLowerCase().includes(q.toLowerCase())), [data, q]);
+  useEffect(() => {
+    const term = q.trim();
+    if (term.length < 2) return void setSaid(null);
+    const id = setTimeout(() => {
+      api<{ hits: { id: string }[] }>(`threads/search?archived=only&q=${encodeURIComponent(term)}`)
+        .then((r) => setSaid({ q: term, ids: new Set(r.hits.map((h) => h.id)) }))
+        .catch(() => {});
+    }, 220);
+    return () => clearTimeout(id);
+  }, [q]);
+  const list = useMemo(
+    () => (data?.threads || []).filter((c) => !q || c.title.toLowerCase().includes(q.toLowerCase()) || (said?.q === q.trim() && said.ids.has(c.id))),
+    [data, q, said],
+  );
   const restore = async (c: ArchivedItem) => {
     setBusy(c.id);
-    try {
-      await api(`threads/${c.id}`, { method: 'PATCH', body: { archived: false } });
-      chatsChanged();
-      await reload(true);
-      toast(t('Back in your chats', 'عادت إلى محادثاتك'));
-    } catch (e) {
-      toastError(e);
-    } finally {
-      setBusy(null);
-    }
+    if (await restoreChat(c, t)) await reload(true);
+    setBusy(null);
   };
   const remove = async (c: ArchivedItem) => {
     if (await deleteChat(c, t, personal)) await reload(true);
@@ -99,11 +127,11 @@ export function ArchivedChats({ open, onClose, personal }: { open: boolean; onCl
   return (
     <Modal open={open} onClose={onClose} title={t('Archived chats', 'المحادثات المؤرشفة')} icon={<Icon name="archive" />}>
       <div className="arch">
-        {(data?.threads.length || 0) > 8 && <input className="input" placeholder={t('Find by name', 'ابحث بالاسم')} aria-label={t('Find by name', 'ابحث بالاسم')} value={q} onChange={(e) => setQ(e.target.value)} />}
+        {(data?.threads.length || 0) > 8 && <input className="input" placeholder={t('Find by name or by what was said', 'ابحث بالاسم أو بما قيل')} aria-label={t('Find by name or by what was said', 'ابحث بالاسم أو بما قيل')} value={q} onChange={(e) => setQ(e.target.value)} />}
         {!data && !error && <Loading lines={3} />}
         {error && !data && <LoadError error={error} onRetry={reload} />}
         {data && !data.threads.length && <p className="muted small arch-empty">{t('Nothing is archived. A conversation you archive leaves your list and waits here.', 'لا شيء مؤرشف. المحادثة التي تؤرشفها تغادر قائمتك وتنتظر هنا.')}</p>}
-        {data && !!data.threads.length && !list.length && <p className="muted small arch-empty">{t('No archived chat has that name.', 'لا توجد محادثة مؤرشفة بهذا الاسم.')}</p>}
+        {data && !!data.threads.length && !list.length && <p className="muted small arch-empty">{t('No archived chat has that name or those words.', 'لا توجد محادثة مؤرشفة بهذا الاسم أو بهذه الكلمات.')}</p>}
         <ul className="arch-list">
           {list.map((c) => (
             <li key={c.id} className="arch-row">

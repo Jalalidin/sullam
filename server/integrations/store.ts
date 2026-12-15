@@ -2,8 +2,9 @@
 // API-token lookup for the root-mounted endpoints (/mcp, /a2a), which do not run loadUser.
 import crypto from 'node:crypto';
 import { registerMigration, all, get, run, now, uid, J, P } from '../db.ts';
-import { classRank, seal, unseal, type DataClass } from '../config.ts';
-import { getUserById } from '../auth.ts';
+import { openHeaders, sealHeaders, sealStoredHeaders } from '../sealed-headers.ts';
+import { classRank, DATA_CLASSES, seal, unseal, type DataClass } from '../config.ts';
+import { getActiveUser, tokenLive } from '../auth.ts';
 import { getKv, setKv } from '../admin/store.ts';
 import type { Risk, Rung, User } from '../policy.ts';
 
@@ -29,6 +30,14 @@ ALTER TABLE mcp_servers ADD COLUMN args_json TEXT;
 ALTER TABLE mcp_servers ADD COLUMN env_sealed TEXT;
 `,
 );
+
+// The most sensitive class a server may receive (an argument, a document address). Internal unless an
+// administrator raises it; work above it is refused before anything is sent (server/agent/toolrun.ts).
+registerMigration('318_mcp_server_max_class', `ALTER TABLE mcp_servers ADD COLUMN max_class TEXT DEFAULT 'internal';`);
+// Header values carry keys: kept sealed like the token (#131).
+registerMigration('seal_headers_mcp_servers', () => sealStoredHeaders('mcp_servers'));
+// Each tool as an administrator approved it (#28): a tool the server later changes or adds waits for approval.
+registerMigration('320_mcp_tool_pins', `ALTER TABLE mcp_servers ADD COLUMN pins_json TEXT;`);
 
 // ---- exposure policy ---------------------------------------------------------
 
@@ -70,11 +79,12 @@ export function tokenAuth(header: string | undefined | null, scope: string | str
   const m = /^Bearer\s+(\S+)$/i.exec(header || '');
   if (!m) return null;
   const row = get<any>('SELECT * FROM api_tokens WHERE token_hash = ?', hash(m[1]));
-  if (!row) return null;
+  if (!row || !tokenLive(row)) return null;
   const scopes = P<string[]>(row.scopes_json, []);
   const want = Array.isArray(scope) ? scope : [scope];
   if (!scopes.includes('*') && !want.some((s) => scopes.includes(s))) return null;
-  const user = getUserById(row.user_id);
+  // A removed or switched-off person's token lets nothing in (#414), even one kept for the record.
+  const user = getActiveUser(row.user_id);
   if (!user) return null;
   run('UPDATE api_tokens SET last_used = ? WHERE id = ?', now(), row.id);
   return { user, token: { id: row.id, name: row.name, scopes } };
@@ -106,6 +116,24 @@ export interface RemoteTool {
   annotations?: { readOnlyHint?: boolean; destructiveHint?: boolean; openWorldHint?: boolean; title?: string };
 }
 
+/** What of a tool reaches the model or decides how it is treated: kept as it was approved (#28). */
+export interface PinnedTool {
+  title?: string;
+  description?: string;
+  inputSchema?: any;
+  annotations?: RemoteTool['annotations'];
+}
+
+/** A server's tools as an administrator approved them (server/integrations/toolPins.ts). */
+export interface ToolPins {
+  /** By the server's own tool name: a hash of the approved definition, and the definition, to show what changed. */
+  tools: Record<string, { hash: string; def: PinnedTool }>;
+  /** Tools an administrator declined, by the hash of the definition declined: asked again only once it changes. */
+  declined?: Record<string, string>;
+  /** The held tools the Ledger has a line for already ("name:hash"), so it is written once. */
+  noted?: string[];
+}
+
 export interface McpServerStatus {
   ok: boolean;
   at: string;
@@ -117,6 +145,8 @@ export interface McpServerStatus {
   resources?: boolean;
   /** It asked to be signed in to (OAuth); an admin signs in from Settings. */
   signIn?: 'needed';
+  /** Its tools that were not added because another tool already has the name Sullam would give them. */
+  refused?: string[];
 }
 
 export type McpTransport = 'http' | 'stdio';
@@ -134,7 +164,11 @@ export interface McpServer {
   enabled: boolean; // connected: its tools are in the registry
   status: McpServerStatus | null;
   tools: RemoteTool[];
+  /** Its tools as an administrator approved them; null until it is first connected (#28). */
+  pins: ToolPins | null;
   riskDefault: Risk;
+  /** The most sensitive class this server may receive; work above it is refused before anything is sent. */
+  maxClass: DataClass;
   createdBy: string | null;
   createdAt: string;
   updatedAt: string;
@@ -150,11 +184,13 @@ function toServer(r: any): McpServer {
     command: r.command || '',
     args: P<string[]>(r.args_json, []) || [],
     envNames: Object.keys(sealedEnv(r.env_sealed)),
-    headers: P(r.headers_json, {}) || {},
+    headers: openHeaders(r.headers_json, {}),
     enabled: !!r.enabled,
     status: P(r.status_json, null),
     tools: P(r.tools_json, []) || [],
+    pins: P(r.pins_json, null),
     riskDefault: (r.risk_default || 'external') as Risk,
+    maxClass: DATA_CLASSES.includes(r.max_class) ? r.max_class : 'internal',
     createdBy: r.created_by,
     createdAt: r.created_at,
     updatedAt: r.updated_at,
@@ -209,6 +245,7 @@ export function saveServer(s: {
   env?: Record<string, string> | null;
   headers?: Record<string, string>;
   riskDefault?: Risk;
+  maxClass?: DataClass;
   token?: string | null;
   createdBy?: string;
 }) {
@@ -222,22 +259,23 @@ export function saveServer(s: {
   const t = now();
   if (prev) {
     run(
-      'UPDATE mcp_servers SET name=?, url=?, transport=?, command=?, args_json=?, env_sealed=?, headers_json=?, risk_default=?, token_sealed=?, updated_at=? WHERE id=?',
+      'UPDATE mcp_servers SET name=?, url=?, transport=?, command=?, args_json=?, env_sealed=?, headers_json=?, risk_default=?, max_class=?, token_sealed=?, updated_at=? WHERE id=?',
       s.name,
       s.url,
       transport,
       command,
       args,
       envSealed,
-      J(s.headers ?? P(prev.headers_json, {})),
+      sealHeaders(s.headers ?? openHeaders(prev.headers_json, {})),
       s.riskDefault || prev.risk_default,
+      s.maxClass || prev.max_class || 'internal',
       sealed,
       t,
       id,
     );
   } else {
     run(
-      'INSERT INTO mcp_servers (id, name, url, transport, command, args_json, env_sealed, token_sealed, headers_json, enabled, status_json, tools_json, risk_default, created_by, created_at, updated_at) VALUES (?,?,?,?,?,?,?,?,?,0,NULL,?,?,?,?,?)',
+      'INSERT INTO mcp_servers (id, name, url, transport, command, args_json, env_sealed, token_sealed, headers_json, enabled, status_json, tools_json, risk_default, max_class, created_by, created_at, updated_at) VALUES (?,?,?,?,?,?,?,?,?,0,NULL,?,?,?,?,?,?)',
       id,
       s.name,
       s.url,
@@ -246,9 +284,10 @@ export function saveServer(s: {
       args,
       envSealed,
       sealed,
-      J(s.headers || {}),
+      sealHeaders(s.headers || {}),
       J([]),
       s.riskDefault || (transport === 'stdio' ? 'write' : 'external'),
+      s.maxClass || 'internal',
       s.createdBy || null,
       t,
       t,
@@ -269,5 +308,8 @@ export function setServerState(id: string, patch: { enabled?: boolean; status?: 
     id,
   );
 }
+
+export const serverPins = (id: string): ToolPins | null => P(get<any>('SELECT pins_json FROM mcp_servers WHERE id = ?', id)?.pins_json, null);
+export const setServerPins = (id: string, pins: ToolPins | null) => run('UPDATE mcp_servers SET pins_json = ? WHERE id = ?', pins ? J(pins) : null, id);
 
 export const deleteServer = (id: string) => run('DELETE FROM mcp_servers WHERE id = ?', id);

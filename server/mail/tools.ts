@@ -3,11 +3,16 @@
 // the person can edit the subject and text; the recipients are shown and cannot be changed there, and a
 // reply goes only to the people the original came from. Nothing about sending can be set to "always".
 import { registerTool } from '../agent/tools.ts';
+import { cutText } from '../agent/text.ts';
 import type { Draft } from '../drafts.ts';
 import { HEAD, day, mk } from '../mac/tools.ts';
 import { blockedText, macFor } from '../mac/access.ts';
 import { change, compose, headers, mailRunning, parseRef, plainText, readMessage, reply, type Change, type Header, type Message } from './apple.ts';
+import { mailMark, sensitiveSettings, subjectMark } from '../sensitive.ts';
+import { nameProblem, showName } from '../invisible.ts';
+import { addressNote } from '../lookalike.ts';
 import { imapChange, imapDraft, imapHeaders, imapRead, imapSearch, imapSend, listAccounts, parseImapRef, type MailAccount } from './imap.ts';
+import { mailAddress } from '../agent/addresses.ts';
 
 // Two ways to mail: the Mac's Mail app (refs m_…) and accounts signed in inside Sullam (refs i_…).
 const apple = (userId: string) => macFor(userId, 'mail');
@@ -39,28 +44,62 @@ function sender(userId: string, account?: string): MailAccount | null {
   return apple(userId) ? null : accts[0] || null;
 }
 
-const clip = (s: string, n: number) => (s.length > n ? `${s.slice(0, n - 1)}…` : s);
+const clip = (s: string, n: number) => (s.length > n ? `${cutText(s, n - 1)}…` : s);
 const EMAIL = /^[^\s@,<>"]+@[^\s@,<>"]+\.[^\s@,<>"]+$/;
-/** "Name <a@b.c>, d@e.f" → ["a@b.c", "d@e.f"]; null when one of them is not an address. */
-function addresses(v: unknown): string[] | null {
-  const parts = (Array.isArray(v) ? v : String(v ?? '').split(/[,;]/))
+const parts = (v: unknown) =>
+  (Array.isArray(v) ? v : String(v ?? '').split(/[,;]/))
     .map((x) => String(x).trim())
     .filter(Boolean)
     .map((x) => x.match(/<([^>]+)>/)?.[1] || x);
-  return parts.every((x) => EMAIL.test(x)) ? parts.slice(0, 30) : null;
+/** "Name <a@b.c>, d@e.f" → ["a@b.c", "d@e.f"]; null when one of them is not an address, or holds a character nobody sees. */
+function addresses(v: unknown): string[] | null {
+  const list = parts(v);
+  return list.every((x) => EMAIL.test(x) && !nameProblem(x)) ? list.slice(0, 30) : null;
 }
-const addrOf = (from: string) => (from.match(/<([^>]+)>/)?.[1] || from).trim().toLowerCase();
+/** Why an address given for to, cc or bcc may not be used as written, or null: one holds a character nobody sees. */
+function hiddenInAddresses(...vs: unknown[]): string | null {
+  for (const x of vs.flatMap(parts)) {
+    const p = nameProblem(x);
+    if (p) return `The address ${showName(x)} holds a character nobody sees (${p.char}), so it is not used. Give the address without it.`;
+  }
+  return null;
+}
+// Who a message came from: the address itself, never one written in the display name (addresses.ts).
+const addrOf = mailAddress;
 const line = (h: Header) => `- ${h.unread ? '[unread] ' : ''}${h.flagged ? '[flagged] ' : ''}${h.date ? day(h.date) : '?'} · ${clip(h.from, 60)} · ${clip(h.subject, 120)} · ${h.account} (ref ${h.ref})`;
 /** A watch never starts Mail; a person's request does (Mail starts in the background). */
 const asWatch = (ctx: any) => !ctx.jobId && !ctx.threadId;
+/**
+ * Mail its sender marked confidential ("[Confidential]", «سري») is handled at that class from here on (issue 73).
+ * A list shows subject lines, so a marked subject in it counts; a listed folder the pack names counts too.
+ */
+function markList(list: Header[], box: string | undefined, ctx: any) {
+  const top = !sensitiveSettings().mail.marks ? null : list.map((h) => subjectMark(h.subject)).reduce<string | null>((a, c) => (c === 'secret' || a === 'secret' ? 'secret' : c || a), null);
+  const folder = box ? mailMark({ box }) : null;
+  if (top) ctx.touchClass(top, { en: `Mail listed here is marked ${top} in its subject`, ar: `في البريد المعروض هنا رسالة موسومة بأنها ${top === 'secret' ? 'سرية للغاية' : 'سرية'} في عنوانها`, found: ['mail_mark:subject'], where: 'mail' });
+  if (folder) ctx.touchClass(folder.cls, { en: folder.en, ar: folder.ar, found: [`mail_mark:${folder.by}`], where: 'mail' });
+}
+
+/** What to tell a person about recipients whose address reads as another (#302): one note for each, or null. */
+function recipientsNote(...vs: unknown[]): { en: string; ar: string } | null {
+  const notes = vs.flatMap(parts).map(addressNote).filter((n): n is { en: string; ar: string } => !!n);
+  return notes.length ? { en: notes.map((n) => n.en).join(' '), ar: notes.map((n) => n.ar).join(' ') } : null;
+}
+/** The approval text, with what reads as another said in full (it is what Telegram sends as well). */
+const withRecipients = (text: string, a: any) => {
+  const n = recipientsNote(a?.to, a?.cc, a?.bcc);
+  return n ? `${text}. ${n.en}` : text;
+};
 
 function sendDraft(a: any): Draft | null {
   const to = addresses(a?.to);
   if (!to?.length) return null;
   const cc = addresses(a?.cc || []) || [];
   const bcc = addresses(a?.bcc || []) || [];
+  const toNote = recipientsNote(to, cc, bcc);
   return {
     to: `${to.join(', ')}${cc.length ? ` · cc ${cc.join(', ')}` : ''}${bcc.length ? ` · bcc ${bcc.join(', ')}` : ''}`,
+    ...(toNote ? { toNote } : {}),
     subject: a?.reply_to ? null : String(a?.subject || '').slice(0, 300),
     body: String(a?.body || '').slice(0, 20_000),
     editable: a?.reply_to ? ['body'] : ['subject', 'body'],
@@ -84,6 +123,7 @@ export function registerMailTools() {
         if (a.unread_only) list = list.filter((h) => h.unread);
         if (!list.length && got.failed.length) return { content: `Could not read the mail: ${got.failed.join('; ')}`, isError: true };
         const top = list.slice(0, Math.min(Number(a.limit) || 20, 40));
+        markList(top, a.mailbox ? String(a.mailbox) : undefined, ctx);
         return {
           content: `${HEAD('Mail')}\n${top.length ? `${list.length} message${list.length === 1 ? '' : 's'}${list.length > top.length ? ` (newest ${top.length})` : ''}:\n${top.map(line).join('\n')}` : a.unread_only ? 'No unread mail in the inboxes.' : 'No mail found.'}${got.failed.length ? `\n(Not read: ${got.failed.join('; ')})` : ''}`,
           summary: `${list.length} message${list.length === 1 ? '' : 's'}`,
@@ -110,6 +150,7 @@ export function registerMailTools() {
         const imapHits = (await Promise.all(listAccounts(ctx.user.id).filter((x) => !a.account || x.address === String(a.account).toLowerCase() || x.name === a.account).map((x) => imapSearch(x, { query: String(a.query || '') || undefined, from: String(a.from || '') || undefined, sinceDays: Number(a.since_days) || undefined }).catch(() => [])))).flat();
         const hits = [...appleHits, ...imapHits].sort((x, y) => y.date.localeCompare(x.date));
         const top = hits.slice(0, 20);
+        markList(top, undefined, ctx);
         return {
           content: `${HEAD('Mail')}\n${top.length ? `${hits.length} match${hits.length === 1 ? '' : 'es'} among the newest messages${hits.length > top.length ? ` (newest ${top.length})` : ''}:\n${top.map(line).join('\n')}` : 'Nothing matches among the newest messages. Older mail and the text inside messages are not searched here.'}`,
           summary: `${hits.length} match${hits.length === 1 ? '' : 'es'}`,
@@ -128,6 +169,8 @@ export function registerMailTools() {
       run: async (a, ctx) => {
         const m = await readAny(String(a.ref), ctx.user.id);
         const text = plainText(m.text);
+        const mark = mailMark({ subject: m.subject, text, from: m.from, box: m.box, sensitivity: m.sensitivity });
+        if (mark) ctx.touchClass(mark.cls, { en: mark.en, ar: mark.ar, found: [`mail_mark:${mark.by}`], where: 'mail_read' });
         const n = ctx.cite({ title: m.subject, snippet: text.slice(0, 200) });
         return {
           content: `${HEAD('Mail')}\n[${n}] ${m.subject}\nFrom: ${m.from}\nTo: ${m.to.join(', ')}${m.cc.length ? `\nCc: ${m.cc.join(', ')}` : ''}\nDate: ${m.date ? day(m.date) : '?'} · ${m.account}${m.attachments.length ? `\nAttachments: ${m.attachments.join(', ')}` : ''}\n\n${text}`,
@@ -141,7 +184,18 @@ export function registerMailTools() {
       description: 'Prepares a new message, or a reply (reply_to: a ref), for the person to check and send themselves: in an account signed in inside Sullam it goes to that account\'s Drafts (on the iPhone too); otherwise it opens in Mail on the Mac. Nothing is sent.',
       parameters: { type: 'object', properties: { to: { type: 'string', description: 'Addresses, separated by commas.' }, cc: { type: 'string' }, subject: { type: 'string' }, body: { type: 'string' }, reply_to: { type: 'string' }, reply_all: { type: 'boolean' }, account: { type: 'string' } }, required: ['body'] },
       risk: 'draft',
-      preview: (a) => (a?.reply_to ? 'Open a reply in Mail for you to send' : `Open a message to ${clip(String(a?.to || ''), 60)} in Mail for you to send`),
+      // A draft in an account signed in inside Sullam is written to that mail server: like any outside
+      // party, it gets Internal material at most (server/agent/toolrun.ts). Mail on the Mac is the person's own app.
+      ceiling: (a, user) => {
+        let acct: MailAccount | null = null;
+        try {
+          acct = a?.reply_to ? (isImap(a.reply_to) ? parseImapRef(String(a.reply_to), user.id).account : null) : sender(user.id, a?.account ? String(a.account) : undefined);
+        } catch {
+          acct = null;
+        }
+        return acct ? { max: 'internal', to: { en: `the mail account ${acct.address}`, ar: `حساب البريد ${acct.address}` }, change: 'they can write the message themselves' } : null;
+      },
+      preview: (a) => withRecipients(a?.reply_to ? 'Open a reply in Mail for you to send' : `Open a message to ${clip(String(a?.to || ''), 60)} in Mail for you to send`, a),
       gate,
       run: async (a, ctx) => {
         if (a.reply_to && isImap(a.reply_to)) {
@@ -174,6 +228,8 @@ export function registerMailTools() {
       risk: 'external',
       alwaysApprove: true,
       guard: (a) => {
+        const hidden = hiddenInAddresses(a?.to, a?.cc, a?.bcc);
+        if (hidden) return hidden;
         if (!addresses(a?.to)?.length) return 'Give the recipients as email addresses in to.';
         if ((a?.cc && !addresses(a.cc)) || (a?.bcc && !addresses(a.bcc))) return 'Every address in cc and bcc must be an email address.';
         if (!String(a?.body || '').trim()) return 'The message needs text.';
@@ -181,8 +237,26 @@ export function registerMailTools() {
         if (a?.reply_to && !isImap(a.reply_to)) parseRef(String(a.reply_to));
         return null;
       },
-      preview: (a) => `${a?.reply_to ? 'Send a reply' : 'Send an email'} to ${clip(String(a?.to || ''), 80)}`,
+      preview: (a) => withRecipients(`${a?.reply_to ? 'Send a reply' : 'Send an email'} to ${clip(String(a?.to || ''), 80)}`, a),
       draft: (a) => sendDraft(a),
+      // A reply approved more than ten minutes ago is looked at again first (round 19): if the sender wrote
+      // again since the card was shown, the reply may no longer fit, so it is not sent.
+      recheck: async (a, ctx, since) => {
+        if (!a?.reply_to) return null;
+        const ref = String(a.reply_to);
+        const after = Date.parse(since);
+        if (isImap(ref)) {
+          const r = parseImapRef(ref, ctx.user.id);
+          const orig = await imapRead(ref, ctx.user.id);
+          const from = addrOf(orig.from);
+          const newer = (await imapSearch(r.account, { from, sinceDays: 3 }, 20)).filter((h) => h.ref !== ref && Date.parse(h.date) > after);
+          return newer.length ? `${orig.from} wrote again (“${clip(newer[0].subject, 80)}”) after this reply was shown to the person.` : null;
+        }
+        const orig = await readMessage(ref);
+        const from = addrOf(orig.from);
+        const newer = (await headers({ account: orig.account, box: orig.box, perAccount: 40 })).filter((h) => h.ref !== ref && addrOf(h.from) === from && Date.parse(h.date) > after);
+        return newer.length ? `${orig.from} wrote again (“${clip(newer[0].subject, 80)}”) after this reply was shown to the person.` : null;
+      },
       gate,
       run: async (a, ctx) => {
         // What the person approved, with their edits; never the model's own arguments.

@@ -73,7 +73,7 @@ export function DeskPage({ id, tab, route }: { id: string; tab?: string; route: 
       <PageHead
         eyebrow={
           <Link to="/desks" className="desk-crumb">
-            <Icon name="arrow-left" size={13} className="flip-rtl" />
+            <Icon name="arrow-left" size={13} />
             {t('All desks', 'كل المكاتب')}
           </Link>
         }

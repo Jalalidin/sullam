@@ -54,10 +54,13 @@ export function Overview() {
   const o = useApi<OverviewData>('admin/overview');
   // The ledger moves with every job step; refresh at most every few seconds.
   const timer = useRef<any>(null);
-  useLive(['models.changed', 'sso.changed', 'integrations.changed', 'branding.changed', 'emergency.changed', 'ledger.appended'], () => {
+  const soon = () => {
     clearTimeout(timer.current);
     timer.current = setTimeout(() => o.reload(true), 1500);
-  });
+  };
+  useLive(['models.changed', 'sso.changed', 'integrations.changed', 'branding.changed', 'emergency.changed', 'ledger.appended'], soon);
+  // New entries reach those who read the whole record on its own topic.
+  useLive(['ledger.appended'], soon, 'ledger');
   const d = o.data;
 
   return (
@@ -186,7 +189,7 @@ export function Overview() {
                 extra={
                   <Link to="/settings/models" className="btn sm ghost">
                     {t('Models', 'النماذج')}
-                    <Icon name="arrow-right" className="flip-rtl" />
+                    <Icon name="arrow-right" />
                   </Link>
                 }
               />
@@ -220,7 +223,7 @@ export function Overview() {
                   extra={
                     <Link to="/ledger" className="btn sm ghost">
                       {team ? t('Ledger', 'السجل') : t('Open', 'فتح')}
-                      <Icon name="arrow-right" className="flip-rtl" />
+                      <Icon name="arrow-right" />
                     </Link>
                   }
                 />
@@ -242,7 +245,7 @@ export function Overview() {
                   extra={
                     <Link to="/settings/integrations" className="btn sm ghost">
                       {t('Integrations', 'التكاملات')}
-                      <Icon name="arrow-right" className="flip-rtl" />
+                      <Icon name="arrow-right" />
                     </Link>
                   }
                 />

@@ -4,6 +4,8 @@
 // or edited there, runs with that person's access and never does more than suggest: anything that
 // would change a system still waits for their approval.
 import { registerTool } from '../agent/tools.ts';
+import { outsideSources } from '../agent/outside.ts';
+import { workingWeek } from '../calendar.ts';
 import { record as ledger } from '../ledger.ts';
 import { publish } from '../events.ts';
 import { normalizeSteps, normalizeTrigger } from './define.ts';
@@ -30,7 +32,7 @@ export function cronFrom(input: string): string | null {
     if (at[3] === 'am' && hour === 12) hour = 0;
   }
   const day = Object.keys(DAYS).find((d) => s.includes(d) || new RegExp(`\\b${d.slice(0, 3)}\\b`).test(s));
-  const dow = day ? String(DAYS[day]) : /\bweekday|working day|work day\b/.test(s) ? '1-5' : /\bweekly|every week\b/.test(s) ? '1' : '*';
+  const dow = day ? String(DAYS[day]) : /\bweekday|working day|work day\b/.test(s) ? workingWeek().cron : /\bweekly|every week\b/.test(s) ? String(workingWeek().first) : '*';
   const dom = /\bmonthly|every month\b/.test(s) ? '1' : '*';
   if (!/\b(every|each|daily|weekly|monthly|morning|evening|night|noon|afternoon|weekday)\b/.test(s) && !day) return null;
   return `${minute} ${hour} ${dom} * ${dom === '1' ? '*' : dow}`;
@@ -66,7 +68,19 @@ export function registerRoutineTools() {
     },
     risk: 'write',
     source: 'core',
-    preview: (a) => `Set up “${String(a?.title || 'a task')}” to run ${describeCron(cronFrom(String(a?.schedule || '')) || '', 'en').replace(/^./, (c) => c.toLowerCase())}: ${String(a?.instructions || '').slice(0, 200)}`,
+    // A task that runs by itself is set up only with an OK. After outside text in the conversation that OK is
+    // the person's, or at "Act and report" the second check's, and the card says what was read.
+    asks: (_a, ctx) => {
+      const from = outsideSources(ctx.threadId, ctx.jobId).slice(0, 3).join(', ');
+      if (from)
+        return ctx.acting
+          ? { en: `This conversation read outside text (${from}), so the second check looks at whether this task is set up.`, ar: `قرأت هذه المحادثة نصًا من الخارج (${from})، لذا ينظر الفحص الثاني في إعداد هذه المهمة.` }
+          : { en: `This conversation read outside text (${from}), so you decide whether this task is set up.`, ar: `قرأت هذه المحادثة نصًا من الخارج (${from})، لذا تقرر أنت إعداد هذه المهمة.` };
+      if (ctx.acting) return null;
+      return { en: 'A task that runs by itself on a schedule is set up only with your OK.', ar: 'لا تُعَدّ مهمة تعمل وحدها في موعد محدد إلا بموافقتك.' };
+    },
+    check: (_a, ctx) => !!ctx.acting,
+    preview: (a) => `Set up “${String(a?.title || 'a task')}” to run ${describeCron(cronFrom(String(a?.schedule || '')) || '', 'en', workingWeek().weekend).replace(/^./, (c) => c.toLowerCase())}: ${String(a?.instructions || '').slice(0, 200)}`,
     handler: async (args, ctx) => {
       const title = String(args?.title || '').trim().slice(0, 80) || 'Scheduled task';
       const instructions = String(args?.instructions || '').trim();
@@ -77,6 +91,9 @@ export function registerRoutineTools() {
       if (mine.length >= 25) return { content: 'You already have 25 scheduled tasks. Pause or delete one under Workflows first.', isError: true };
       let id = `task-${slug(title)}`;
       for (let n = 2; getRoutine(id); n++) id = `task-${slug(title)}-${n}`;
+      // Each run starts marked with what this conversation had read from outside, so its notes, addresses and
+      // steps are held as they would be here.
+      const outside = outsideSources(ctx.threadId, ctx.jobId);
       const d = insertRoutine({
         id,
         name: { en: title },
@@ -87,7 +104,7 @@ export function registerRoutineTools() {
         trigger: normalizeTrigger({ type: 'schedule', cron }),
         check: [],
         steps: normalizeSteps([
-          { id: 'ask', type: 'run_agent', prompt: instructions, output: 'result', always: true },
+          { id: 'ask', type: 'run_agent', prompt: instructions, output: 'result', always: true, may_change: true, ...(outside.length ? { outside } : {}) },
           { id: 'tell', type: 'notify', to: 'owner', title: { en: title }, content: 'result' },
         ]),
         faces: ['chat'],
@@ -98,7 +115,7 @@ export function registerRoutineTools() {
       });
       refreshSchedules();
       publish('global', 'routines.changed', { id: d.id });
-      const when = describeCron(cron, 'en');
+      const when = describeCron(cron, 'en', workingWeek().weekend);
       const next = nextRunAt(d.id);
       ledger({ actor: ctx.user.id, actorType: 'agent', action: 'routine.scheduled', subject: d.id, deskId: d.desk_id, jobId: ctx.jobId ?? null, summary: `Sullam set up the background task “${title}” for ${ctx.user.name}: ${when.replace(/^./, (c) => c.toLowerCase())}.`, data: { cron, next } });
       return {

@@ -23,7 +23,7 @@ export interface SectionDef {
   label: Bi2;
   sub: Bi2;
   perm: string | null; // null: every signed-in person
-  group: 'you' | 'assistant' | 'connections' | 'workspace';
+  group: 'you' | 'assistant' | 'connections' | 'workspace' | 'governance';
   /** A page of its own elsewhere (Skills, Memory, Ledger): Settings lists it and marks it while it is open. */
   href?: string;
   /**
@@ -38,6 +38,7 @@ export const GROUPS: Record<SectionDef['group'], Bi2> = {
   assistant: { en: 'Assistant', ar: 'المساعد' },
   connections: { en: 'Connections', ar: 'الارتباطات' },
   workspace: { en: 'Workspace', ar: 'مساحة العمل' },
+  governance: { en: 'Governance', ar: 'الحوكمة' },
 };
 
 // The order here is the order in the Settings list: what one person sets for themself first, then how
@@ -64,17 +65,21 @@ export const SECTIONS: SectionDef[] = [
   { id: 'users', icon: 'users-round', label: { en: 'People and roles', ar: 'الأشخاص والأدوار' }, sub: { en: 'Who can do what, and which data each person may see.', ar: 'من يستطيع فعل ماذا، وما البيانات التي يجوز لكل شخص رؤيتها.' }, perm: 'identity', group: 'workspace', solo: { tier: 'team' } },
   { id: 'identity', icon: 'fingerprint', label: { en: 'Sign-in', ar: 'تسجيل الدخول' }, sub: { en: "Single sign-on with your organisation's identity provider.", ar: 'تسجيل دخول موحّد عبر مزوّد الهوية لدى جهتكم.' }, perm: 'identity', group: 'workspace', solo: { tier: 'team' } },
   { id: 'branding', icon: 'palette', label: { en: 'Branding', ar: 'الهوية البصرية' }, sub: { en: 'Your name and colours across Sullam.', ar: 'اسم جهتكم وألوانها في سُلّم.' }, perm: 'branding', group: 'workspace', solo: { tier: 'team' } },
+  { id: 'notice', icon: 'megaphone', label: { en: 'AI notice', ar: 'إشعار الذكاء الاصطناعي' }, sub: { en: 'Tell people how AI is used here, see who has read it, and label what Sullam writes.', ar: 'أخبروا الناس كيف يُستخدم الذكاء الاصطناعي هنا، واعرفوا من قرأ ذلك، ووسموا ما يكتبه سُلّم.' }, perm: 'admin', group: 'workspace', solo: { tier: 'team' } },
+  { id: 'incidents', icon: 'siren', label: { en: 'Incidents', ar: 'الحوادث' }, sub: { en: 'When personal data may have leaked: the deadline for telling the regulator, who was affected, and the record of what you did.', ar: 'عند احتمال تسرّب بيانات شخصية: مهلة إبلاغ الجهة الرقابية، ومن تأثّر، وسجل ما قمتم به.' }, perm: 'incident.read', group: 'workspace', solo: { tier: 'team' } },
   { id: 'emergency', icon: 'octagon-x', label: { en: 'Emergency stop', ar: 'الإيقاف الطارئ' }, sub: { en: 'Stop every agent from changing anything, at once.', ar: 'إيقاف كل الوكلاء عن تغيير أي شيء فورًا.' }, perm: 'emergency', group: 'workspace', solo: { tier: 'team' } },
   { id: 'ledger', icon: 'scroll-text', label: { en: 'Ledger', ar: 'السجل' }, sub: { en: 'Every action Sullam took, in order, and who approved it.', ar: 'كل إجراء اتخذه سُلّم بالترتيب، ومن وافق عليه.' }, perm: null, group: 'workspace', href: '/ledger', solo: { tier: 'advanced', label: { en: 'Activity record', ar: 'سجل النشاط' }, sub: { en: 'Everything Sullam did, in order, and what you said yes to.', ar: 'كل ما فعله سُلّم بالترتيب، وما وافقت عليه.' } } },
   { id: 'backups', icon: 'archive', label: { en: 'Backups', ar: 'النسخ الاحتياطية' }, sub: { en: 'Daily copies of the data on this server, and how to put one back.', ar: 'نسخ يومية من البيانات على هذا الخادم، وطريقة استعادة إحداها.' }, perm: 'admin', group: 'workspace', solo: { tier: 'main', sub: { en: 'Copies of your conversations, memory and settings, made every day on this computer.', ar: 'نسخ من محادثاتك وذاكرتك وإعداداتك، تُنشأ كل يوم على هذا الجهاز.' } } },
   { id: 'reset', icon: 'rotate-ccw', label: { en: 'Reset demo', ar: 'إعادة ضبط العرض' }, sub: { en: 'Start the demo again from the original pack.', ar: 'بدء العرض من جديد من الحزمة الأصلية.' }, perm: 'admin', group: 'workspace', solo: { tier: 'advanced', sub: { en: 'Start the demo again from the beginning.', ar: 'ابدأ العرض التجريبي من جديد.' } } },
+  { id: 'register', icon: 'clipboard-list', label: { en: 'AI uses', ar: 'استخدامات الذكاء الاصطناعي' }, sub: { en: 'Every place Sullam does work: who owns it, what it is for, how risky it is and how closely a person checks it.', ar: 'كل موضع يعمل فيه سُلّم: من يملكه، وما غرضه، وما مدى خطورته، وإلى أي حد يتحقق منه شخص.' }, perm: 'ledger.read', group: 'governance', solo: { tier: 'team' } },
+  { id: 'privacy', icon: 'file-lock-2', label: { en: 'Privacy records', ar: 'سجلات الخصوصية' }, sub: { en: 'Records of processing and impact-assessment drafts for each AI use, for the DPO to check and sign off.', ar: 'سجلات المعالجة ومسودات تقييم الأثر لكل استخدام للذكاء الاصطناعي، يراجعها مسؤول حماية البيانات ويعتمدها.' }, perm: 'ledger.read', group: 'governance', solo: { tier: 'team' } },
 ];
 
 /** Where a section opens: its own page under /settings, or the page it points at. */
 export const sectionHref = (s: SectionDef) => s.href || `/settings/${s.id}`;
 
 /** Settings that are changed on the Mac itself, so a paired phone does not list them. */
-const MAC_SETTINGS = new Set(['me', 'models', 'reading', 'tools', 'parameters', 'integrations', 'systems', 'agents', 'tokens', 'users', 'identity', 'branding', 'reset']);
+const MAC_SETTINGS = new Set(['me', 'models', 'reading', 'tools', 'parameters', 'integrations', 'systems', 'agents', 'tokens', 'users', 'identity', 'branding', 'notice', 'register', 'privacy', 'reset']);
 
 // Sections that exist only on a demonstration installation (me.demo).
 const DEMO_ONLY = new Set(['reset']);
@@ -136,6 +141,8 @@ export const PERM_TEXT: Record<string, Bi2> = {
   emergency: { en: 'Emergency stop', ar: 'الإيقاف الطارئ' },
   'ledger.export': { en: 'Export the ledger', ar: 'تصدير السجل' },
   'ledger.read': { en: 'Read the ledger', ar: 'قراءة السجل' },
+  'incident.manage': { en: 'Open and handle incidents', ar: 'فتح الحوادث ومعالجتها' },
+  'incident.read': { en: 'Read incidents', ar: 'الاطلاع على الحوادث' },
   'desk.configure': { en: 'Set up desks', ar: 'إعداد المكاتب' },
   'lesson.approve': { en: 'Approve lessons', ar: 'اعتماد الدروس' },
   'rung.approve': { en: 'Approve rung changes', ar: 'اعتماد تغيير الدرجة' },

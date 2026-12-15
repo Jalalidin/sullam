@@ -1,28 +1,32 @@
 // One conversation: messages, the work behind each answer (one quiet line: the step in hand while
 // it runs, "Worked for 12s · 6 steps" afterwards), approvals and questions as cards, and cited sources.
 import { errorText } from '../../lib/errors.ts';
-import { Fragment, memo, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore, type RefObject } from 'react';
+import { Fragment, memo, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore, type ReactNode, type RefObject } from 'react';
 import { api, ApiError, useApi, useEvents, useOnReconnect } from '../../lib/api.ts';
-import { useI18n, isArabic } from '../../lib/i18n.tsx';
+import { useI18n, isArabic, textLang } from '../../lib/i18n.tsx';
 import { firstWords, takeJustSent } from '../../lib/speed.ts';
+import { LiveText } from './live-text.ts';
 import { Link, navigate } from '../../lib/router.tsx';
 import { useSession } from '../../lib/session.tsx';
+import { KeptCommands } from './KeptCommands.tsx';
 import type { AttachmentBrief, Citation } from '../../lib/types.ts';
 import { sourceEntries } from '../../lib/sources.ts';
 import { SelectionAsk, quoted } from '../../agent/SelectionAsk.tsx';
-import { openJob, useOpenJob, openDock, closeDock, useDock, setDockThread, releaseDockThread, setSideOpen } from '../../shell/panel.ts';
-import { useNarrow } from '../../lib/viewport.ts';
+import { openJob, useOpenJob, openDock, closeDock, useDock, setDockThread, releaseDockThread, setSideOpen, askKey, showAsksInChat } from '../../shell/panel.ts';
+import { useWorkMode } from '../../shell/workMode.ts';
+import { scrollBehavior, useNarrow } from '../../lib/viewport.ts';
 import { CallButton } from '../../voice/CallButton.tsx';
-import { cx, Icon, Empty, Loading, Markdown, CopyButton, Badge, Spinner, Elapsed, Dropdown, toast, confirmDialog, type MenuItem, toastError } from '../../ui/index.tsx';
-import { Composer, type ComposerHandle, type QueueItem } from '../../agent/Composer.tsx';
+import { cx, Icon, Empty, Loading, Markdown, CopyButton, ShareButton, Badge, Spinner, Elapsed, Dropdown, Seg, toast, confirmDialog, type MenuItem, toastError } from '../../ui/index.tsx';
+import { Composer, type ComposerHandle, type QueueItem, type ThreadMode } from '../../agent/Composer.tsx';
 import { effortLabel, type AliasOpt, type Effort } from '../../agent/composer-menus.tsx';
 import { useJob, isActive, stopJob, type Approval, type JobBrief, type Question } from '../../agent/useJob.ts';
-import { ApprovalCard, PlanList, QuestionCard, StepLog, openCitations, useStepText, jobStatusLabel } from '../../agent/parts.tsx';
+import { useActLevel } from '../../agent/useActLevel.ts';
+import { ApprovalCard, AssumedAnswer, PlanList, QuestionCard, StepLog, TurnOutcomes, openCitations, useStepText, jobStatusLabel, type TurnOutcome } from '../../agent/parts.tsx';
 import { MadeFiles, MessageAttachments } from '../../agent/attachments.tsx';
 import { ConnectModel, nameList, stillChecking } from '../../shell/ConnectModel.tsx';
 import { forSpeech } from '../../voice/speech.ts';
 import { MoveToProject, projectsChanged, useProjects } from '../../shell/Projects.tsx';
-import { archiveChat, deleteChat } from '../../shell/chats.tsx';
+import { archiveChat, deleteChat, importedLabel } from '../../shell/chats.tsx';
 import { NoticeCards, type Notice } from '../../agent/NoticeCards.tsx';
 
 interface Message {
@@ -39,6 +43,8 @@ interface Message {
     effort?: string;
     /** The work stopped at its step limit. */
     limit?: boolean;
+    /** In Chat, the request needs Work: the answer offers to continue there (round 18). */
+    offerWork?: boolean;
     /** Thumbs up or down from the person, with what they said should be different. */
     rating?: { v: 'up' | 'down'; note?: string };
     /** This message replaced an earlier one: the archived copy that keeps the conversation as it was. */
@@ -53,14 +59,38 @@ interface Message {
     next?: string[];
     /** What shaped the answer (stage 7D, server/agent/harness.ts shapedBy); sent to the owner only. */
     used?: Shaped;
+    /** Work an agent did on its own, posted into its conversation (server/resident/agent-chat.ts). */
+    run?: RunMeta;
+    /** An agent's first words in its own conversation. */
+    greeting?: boolean;
   } | null;
   created_at: string;
 }
-type Job = JobBrief & { steps: number; live: boolean; /** Answer text written so far, sent when the page loads mid-answer. */ partial?: string; /** What the model has thought so far, likewise. */ thought?: string };
+type Job = JobBrief & { steps: number; live: boolean; /** Answer text written so far, sent when the page loads mid-answer. */ partial?: string; /** The model turn that text belongs to. */ partialTurn?: number; /** What the model has thought so far, likewise. */ thought?: string; /** What the turn left running: an assistant made without asking, a mission. */ outcomes?: TurnOutcome[] };
 /** chat: an ordinary conversation. branch: a copy that continues on its own. side: a chat about another conversation. task: handed to the agent. */
-type ThreadKind = 'chat' | 'branch' | 'side' | 'task' | 'meeting' | 'agent';
+type ThreadKind = 'chat' | 'branch' | 'side' | 'task' | 'meeting' | 'agent' | 'agent_chat';
+/** A run an agent did on its own: what started it, where the work itself is, and how it ended. */
+interface RunMeta {
+  ticket: string;
+  thread: string | null;
+  title: string;
+  source: 'goal' | 'watch' | 'phone' | 'manual' | 'long';
+  status?: string;
+  note?: { en: string; ar: string } | null;
+  /** Tried again or set aside: it asks for nothing more. */
+  settled?: boolean;
+}
+/**
+ * An agent's own page (pages/agent) shows its conversation here, with its own top bar in place of the
+ * conversation's, its name in the message box, and nothing opening beside the chat by itself.
+ */
+export interface AgentSlot {
+  head: ReactNode;
+  placeholder: string;
+  note: ReactNode;
+}
 interface ThreadData {
-  thread: { id: string; title: string; desk_id: string | null; pinned: number; user_id: string; kind: ThreadKind; parent_id: string | null; branch_seq: number | null; /** Set on a copy kept from before an edit. */ version_of?: string | null; /** The project it sits in (server/projects). */ project_id: string | null };
+  thread: { id: string; title: string; desk_id: string | null; pinned: number; user_id: string; kind: ThreadKind; parent_id: string | null; branch_seq: number | null; /** Set on a copy kept from before an edit. */ version_of?: string | null; /** The project it sits in (server/projects). */ project_id: string | null; /** Brought in from another assistant's export, or a branch of such a conversation. */ imported_from?: string | null; /** Chat or Work (round 18); Work for conversations from before. */ mode?: ThreadMode };
   /** The conversation this one was branched from, or is a side chat of. */
   parent?: { id: string; title: string; kind: ThreadKind } | null;
   sides?: { id: string }[];
@@ -99,107 +129,8 @@ const NONE: never[] = [];
 const LIVE_CITES = 99;
 
 // ---- the answer being written ------------------------------------------------------------------------
-// Tokens arrive many times a second. They collect here and reach the screen at most once per frame,
-// and only the answer being written listens (by job id), so the rest of the page stays still.
-class LiveText {
-  private shown = new Map<string, string>();
-  private next = new Map<string, string>();
-  private fresh = new Set<string>();
-  private subs = new Map<string, Set<() => void>>();
-  private frame = 0;
-  private painted = 0;
-  /** What the model thinks before it writes, for models that show it: the latest part only. */
-  private thoughts = new Map<string, string>();
-  private thinking = new Set<string>();
-
-  get(jobId: string) {
-    return this.shown.get(jobId) || '';
-  }
-
-  thought(jobId: string) {
-    return this.thoughts.get(jobId) || '';
-  }
-
-  think(jobId: string, delta: string) {
-    this.thoughts.set(jobId, ((this.thoughts.get(jobId) || '') + delta).slice(-600));
-    this.thinking.add(jobId);
-    if (!this.frame) this.frame = requestAnimationFrame(this.paint);
-  }
-
-  subscribe(jobId: string, fn: () => void) {
-    let set = this.subs.get(jobId);
-    if (!set) this.subs.set(jobId, (set = new Set()));
-    set.add(fn);
-    return () => {
-      set.delete(fn);
-    };
-  }
-
-  /** A new model turn began. Its first token replaces the text of the turn before, so there is no empty gap. */
-  turn(jobId: string) {
-    this.fresh.add(jobId);
-  }
-
-  push(jobId: string, delta: string) {
-    const base = this.fresh.delete(jobId) ? '' : (this.next.get(jobId) ?? this.get(jobId));
-    this.next.set(jobId, base + delta);
-    if (!this.frame) this.frame = requestAnimationFrame(this.paint);
-  }
-
-  /**
-   * The text the server had already written when this page loaded or reloaded mid-answer. It is
-   * joined with what has arrived here since, so the answer does not start in the middle.
-   */
-  seed(jobId: string, text: string) {
-    if (!text || this.fresh.has(jobId)) return;
-    const have = this.next.get(jobId) ?? this.get(jobId);
-    // Already following from the start of the turn: the tokens on their way complete it.
-    if (have && (have.startsWith(text) || text.startsWith(have))) return;
-    let k = Math.min(have.length, text.length);
-    while (k > 0 && !text.endsWith(have.slice(0, k))) k--;
-    this.next.set(jobId, text + have.slice(k));
-    if (!this.frame) this.frame = requestAnimationFrame(this.paint);
-  }
-
-  /** The finished message arrived, so the live text is no longer needed. */
-  clear(jobId: string) {
-    this.fresh.delete(jobId);
-    this.next.delete(jobId);
-    this.thoughts.delete(jobId);
-    if (this.shown.delete(jobId)) this.emit(jobId);
-  }
-
-  dispose() {
-    cancelAnimationFrame(this.frame);
-    this.frame = 0;
-  }
-
-  private paint = (now: number) => {
-    this.frame = 0;
-    // A long answer costs more to lay out, so it repaints a little less often.
-    let longest = 0;
-    for (const text of this.next.values()) longest = Math.max(longest, text.length);
-    const gap = longest > 12000 ? 120 : longest > 4000 ? 60 : 0;
-    if (now - this.painted < gap) {
-      this.frame = requestAnimationFrame(this.paint);
-      return;
-    }
-    this.painted = now;
-    for (const [jobId, text] of this.next) {
-      this.shown.set(jobId, text);
-      this.emit(jobId);
-      this.thinking.delete(jobId);
-    }
-    this.next.clear();
-    for (const jobId of this.thinking) this.emit(jobId);
-    this.thinking.clear();
-  };
-
-  private emit(jobId: string) {
-    this.subs.get(jobId)?.forEach((fn) => fn());
-  }
-}
-
+// Pieces collect in LiveText (live-text.ts) and reach the screen at most once per frame; only the answer
+// being written listens (by job id), so the rest of the page stays still.
 const noSub = () => () => {};
 function useLiveText(live: LiveText, jobId: string | null | undefined) {
   const subscribe = useCallback((fn: () => void) => (jobId ? live.subscribe(jobId, fn) : noSub()), [live, jobId]);
@@ -256,8 +187,12 @@ const merge = (prev: ThreadData | undefined, next: ThreadData): ThreadData => ({
   firstAsk: next.firstAsk,
 });
 
-/** Like useApi, but keeps the HTTP status of a failure (0 when the server was not reached). */
-function useThread(id: string, onPartial?: (jobId: string, text: string) => void, onThought?: (jobId: string, text: string) => void) {
+/**
+ * Like useApi, but keeps the HTTP status of a failure (0 when the server was not reached). The answer
+ * being written is seeded with what the server had written of it, and pieces that waited for the load
+ * go on top once it is in (`live.settle`).
+ */
+function useThread(id: string, live: LiveText, onPartial?: (jobId: string) => void, onThought?: (jobId: string, text: string) => void) {
   const [data, setData] = useState<ThreadData>();
   const [error, setError] = useState<{ status: number; text: string }>();
   const [loading, setLoading] = useState(true);
@@ -279,25 +214,38 @@ function useThread(id: string, onPartial?: (jobId: string, text: string) => void
         if (my !== seq.current) return;
         if (d.from != null) from.current = d.from;
         for (const j of d.jobs) {
-          if (j.partial) onPartialRef.current?.(j.id, j.partial);
+          if (j.live) live.seed(j.id, j.partial || '', j.partialTurn);
+          if (j.partial) onPartialRef.current?.(j.id);
           if (j.thought) onThoughtRef.current?.(j.id, j.thought);
           delete j.partial; // it changes on every load and is not part of the row
+          delete j.partialTurn;
           delete j.thought;
         }
+        live.settle();
         setData((prev) => merge(prev, d));
         setError(undefined);
       } catch (e) {
-        if (my === seq.current) setError({ status: e instanceof ApiError ? e.status : 0, text: errorText(e) });
+        if (my === seq.current) {
+          live.settle(false);
+          setError({ status: e instanceof ApiError ? e.status : 0, text: errorText(e) });
+        }
       } finally {
         if (my === seq.current) setLoading(false);
       }
     },
-    [id],
+    [id, live],
   );
   useEffect(() => {
     from.current = null;
     reload();
   }, [reload]);
+  // Pieces of the answer were missed (a dropped line, a page opened mid-answer): load it all again, quietly.
+  useEffect(() => {
+    live.onGap = () => void reload(true);
+    return () => {
+      live.onGap = null;
+    };
+  }, [live, reload]);
   /** The page before the one shown (the reload asks from further back, so the two join without a gap). */
   const loadEarlier = useCallback(() => (from.current != null ? reload(true, from.current) : Promise.resolve()), [reload]);
   /** The whole conversation on screen, for printing it. */
@@ -315,14 +263,17 @@ const byJob = <T extends { job_id: string }>(rows: T[] | undefined) => {
 };
 
 /** `variant="side"` is a side chat inside the right-hand panel: no top bar, a narrow column, nothing that opens the panel. */
-export function ChatPage({ id, variant = 'page' }: { id: string; variant?: 'page' | 'side' }) {
+export function ChatPage({ id, variant = 'page', agent }: { id: string; variant?: 'page' | 'side'; agent?: AgentSlot }) {
   const side = variant === 'side';
   const { t, tx, lang } = useI18n();
   const { me } = useSession();
+  // The desktop app's Chat tab (shell/workMode.ts): every message from it is answered only.
+  const chatTab = useWorkMode() === 'chat';
   const [live] = useState(() => new LiveText());
   const { data, error, loading, reload, setData, loadEarlier, loadAll } = useThread(
     id,
-    (jobId, text) => (live.seed(jobId, text), firstWords(jobId)),
+    live,
+    (jobId) => firstWords(jobId),
     (jobId, text) => !live.thought(jobId) && live.think(jobId, text),
   );
   // The message just sent, shown at once until Sullam's own copy of it arrives.
@@ -366,19 +317,25 @@ export function ChatPage({ id, variant = 'page' }: { id: string; variant?: 'page
     window.addEventListener('sullam:threads', refresh);
     return () => window.removeEventListener('sullam:threads', refresh);
   }, [refresh]);
-  useEvents([`thread:${id}`], (ev) => {
-    if (ev.type === 'message.added') {
+  // An agent's runs work in conversations of their own: their progress is followed by job.
+  const runJobs = useMemo(() => (data?.messages || []).filter((m) => m.meta?.run && m.job_id && !m.content).map((m) => `job:${m.job_id}`), [data?.messages]);
+  useEvents([`thread:${id}`, ...runJobs], (ev) => {
+    if (ev.type === 'message.updated') {
+      setData((d) => (d ? { ...d, messages: d.messages.map((m) => (m.id === ev.data.id ? ev.data : m)) } : d));
+      refresh();
+    } else if (ev.type === 'message.removed') {
+      setData((d) => (d ? { ...d, messages: d.messages.filter((m) => m.id !== ev.data.id) } : d));
+    } else if (ev.type === 'message.added') {
       setData((d) => (d && !d.messages.some((m) => m.id === ev.data.id) ? { ...d, messages: [...d.messages, ev.data] } : d));
       if (ev.data.role === 'user') setSending(null);
       if (ev.data.role === 'assistant' && ev.data.job_id) live.clear(ev.data.job_id);
       refresh();
     } else if (ev.type === 'message.turn') {
-      // Text written before a tool call was a working note: it leaves the answer area at once.
-      if (ev.data.clear) live.clear(ev.data.jobId);
-      live.turn(ev.data.jobId);
+      // Text written before a tool call was a working note: it leaves the answer area (clear).
+      live.turn(ev.data.jobId, ev.data.turn, ev.data.clear);
     }
     else if (ev.type === 'message.delta') {
-      live.push(ev.data.jobId, ev.data.delta);
+      live.push(ev.data.jobId, ev.data.delta, ev.data.at, ev.data.turn);
       firstWords(ev.data.jobId);
     }
     else if (ev.type === 'message.thinking') live.think(ev.data.jobId, ev.data.delta);
@@ -415,8 +372,7 @@ export function ChatPage({ id, variant = 'page' }: { id: string; variant?: 'page
     pinned.current = true;
     const el = scroller.current;
     if (!el) return;
-    const calm = window.matchMedia?.('(prefers-reduced-motion: reduce)').matches;
-    el.scrollTo({ top: el.scrollHeight, behavior: smooth && !calm ? 'smooth' : 'instant' });
+    el.scrollTo({ top: el.scrollHeight, behavior: smooth ? scrollBehavior() : 'instant' });
   }, []);
   const ready = !!data;
   // A meeting's conversation opens on the meeting page, beside its transcript.
@@ -424,6 +380,11 @@ export function ChatPage({ id, variant = 'page' }: { id: string; variant?: 'page
   useEffect(() => {
     if (meeting) navigate(`/meeting/${id}`, { replace: true });
   }, [meeting, id]);
+  // An agent's own conversation opens on the assistant's page, with its details beside it.
+  const agentsOwn = !side && !agent && data?.thread.kind === 'agent_chat';
+  useEffect(() => {
+    if (agentsOwn) navigate(`/agent?thread=${id}`, { replace: true });
+  }, [agentsOwn, id]);
   useEffect(() => {
     const el = scroller.current;
     const inner = column.current;
@@ -464,12 +425,16 @@ export function ChatPage({ id, variant = 'page' }: { id: string; variant?: 'page
       else {
         const b = [...out].reverse().find((x) => x.user?.job_id && x.user.job_id === m.job_id && !x.answer);
         if (b) b.answer = m;
-        else out.push({ answer: m });
+        // A run an agent did on its own stands alone, with the work behind it.
+        else out.push({ answer: m, job: m.meta?.run && m.job_id ? jobs.get(m.job_id) : undefined });
       }
     }
     return out;
   }, [data?.messages, jobs]);
   const callStarts = useMemo(() => callRuns(blocks), [blocks]);
+  // At "Act and report" the line under the box says what is true there: Sullam acts, and a second check looks.
+  // (A hook: here, before the page's early returns.)
+  const acts = useActLevel().view?.level === 'act';
   // A work panel left open on another conversation's work follows the conversation now on screen:
   // it shows this chat's latest work, or closes when this chat has none.
   const followed = useRef<string | null>(null);
@@ -479,7 +444,9 @@ export function ChatPage({ id, variant = 'page' }: { id: string; variant?: 'page
     if (!openId || jobs.has(openId)) return;
     openJob([...data.messages].reverse().find((m) => m.job_id)?.job_id ?? null);
   }, [side, data, id, openId, jobs]);
-  const running = (data?.jobs || []).find((j) => isActive(j.status));
+  // In an agent's conversation, what it does on its own (a run shown there) does not hold up talking to it:
+  // only the person's own turns make the box wait, and a run is stopped from its own line.
+  const running = (data?.jobs || []).find((j) => isActive(j.status) && (data?.thread.kind !== 'agent_chat' || j.thread_id === id));
   const runningId = running?.id;
 
   const stop = useCallback(async () => {
@@ -581,6 +548,17 @@ export function ChatPage({ id, variant = 'page' }: { id: string; variant?: 'page
         </div>
       );
     }
+    // Someone whose clearance does not cover what the conversation holds (an administrator, or its owner after their
+    // clearance was lowered): trying again will not help.
+    if (error?.status === 403) {
+      return (
+        <div className="page narrow">
+          <Empty icon="lock" title={t('This conversation is above your clearance', 'هذه المحادثة فوق مستوى اطلاعك')} action={<Link to="/" className="btn">{t('Start a new one', 'ابدأ محادثة جديدة')}</Link>}>
+            {error.text}
+          </Empty>
+        </div>
+      );
+    }
     const offline = !error?.status;
     return (
       <div className="page narrow">
@@ -636,6 +614,28 @@ export function ChatPage({ id, variant = 'page' }: { id: string; variant?: 'page
 
   // The sidebar's history shows names and pins: tell it when one changes here.
   const listChanged = () => window.dispatchEvent(new Event('sullam:threads'));
+  // Chat or Work (round 18): what Sullam may do here from the next message on; work in hand ends as it began.
+  const mode: ThreadMode = data.thread.mode === 'chat' ? 'chat' : 'work';
+  // Not in the desktop app's Chat tab: a message from there is answered only whatever the conversation's mode,
+  // so the switch, "Continue in Work" and the note under the box would promise what the tab does not do.
+  const choosable = mine && (kind === 'chat' || kind === 'branch') && !chatTab;
+  const switchMode = async (next: ThreadMode) => {
+    if (next === mode) return;
+    try {
+      await api(`threads/${id}`, { method: 'PATCH', body: { mode: next } });
+      toast(next === 'work' ? t('Work: Sullam can use your files, apps and commands here.', 'العمل: يستطيع سُلّم هنا استخدام ملفاتك وتطبيقاتك والأوامر.') : t('Chat: answers, look-ups and small things like reminders.', 'الدردشة: إجابات وبحث وأمور صغيرة مثل التذكيرات.'));
+      refresh();
+      listChanged();
+    } catch (e) {
+      toastError(e);
+    }
+  };
+  // Not a hook: this runs only once the conversation has loaded.
+  const goWork = async (arabic: boolean) => {
+    toBottom(true);
+    // The words follow the conversation's language, not the app's.
+    await composer.current?.resend(arabic ? 'تابع في وضع العمل.' : 'Go ahead in Work mode.', undefined, { mode: 'work' });
+  };
   const togglePin = async () => {
     await api(`threads/${id}`, { method: 'PATCH', body: { pinned: !data.thread.pinned } });
     toast(data.thread.pinned ? t('Unpinned', 'أُلغي التثبيت') : t('Pinned to the top of your list', 'ثُبّتت في أعلى قائمتك'));
@@ -667,8 +667,11 @@ export function ChatPage({ id, variant = 'page' }: { id: string; variant?: 'page
     const all = data.more ? (await api<ThreadData>(`threads/${id}?from=0&peek=1`)).messages : data.messages;
     return [`# ${data.thread.title}`, ...all.map((m) => `**${m.role === 'user' ? t('You', 'أنت') : 'Sullam'}:** ${m.content}`)].join('\n\n');
   };
+  // Copied, saved or printed here in the page: said to the server first, for the activity record (issue 399).
+  const noteKept = (how: 'copy' | 'file' | 'print') => void api(`threads/${id}/exported`, { method: 'POST', body: { how } }).catch(() => {});
   // Keep it (stage 7E): as a Markdown file, on paper, or as a document Sullam writes from it.
   const download = async () => {
+    noteKept('file');
     try {
       const text = await transcript();
       const a = document.createElement('a');
@@ -681,6 +684,7 @@ export function ChatPage({ id, variant = 'page' }: { id: string; variant?: 'page
     }
   };
   const print = async () => {
+    noteKept('print');
     try {
       if (data.more) await loadAll();
     } catch (e) {
@@ -698,6 +702,7 @@ export function ChatPage({ id, variant = 'page' }: { id: string; variant?: 'page
     composer.current?.fill(t('Turn this conversation into a Word document: a clear title, a short summary, the key points and decisions, and the next steps.', 'حوّل هذه المحادثة إلى مستند Word: عنوان واضح، وملخص قصير، وأهم النقاط والقرارات، والخطوات التالية.'));
   };
   const copyAll = async () => {
+    noteKept('copy');
     try {
       // Earlier pages are read first: handing the clipboard a promise keeps the click's permission meanwhile.
       if (data.more && typeof ClipboardItem !== 'undefined') await navigator.clipboard.write([new ClipboardItem({ 'text/plain': transcript().then((x) => new Blob([x], { type: 'text/plain' })) })]);
@@ -714,15 +719,16 @@ export function ChatPage({ id, variant = 'page' }: { id: string; variant?: 'page
   const remove = async () => {
     if (await deleteChat({ id, title: data.thread.title }, t, personal)) navigate('/');
   };
-  const deletable = mine && kind !== 'meeting' && kind !== 'agent';
+  const deletable = mine && kind !== 'meeting' && kind !== 'agent' && kind !== 'agent_chat';
 
   return (
-    <div className={cx('chat', side && 'chat-side')}>
-      {!side && (
+    <div className={cx('chat', side && 'chat-side', agent && 'chat-agent')}>
+      {agent?.head}
+      {!side && !agent && (
       <div className="topbar chat-top">
         {/* On a narrow screen this bar is the only one, so it opens the menu (styles/phone.css). */}
         <button className="btn icon ghost topbar-menu" onClick={() => setSideOpen(true)} aria-label={t('Menu', 'القائمة')}>
-          <Icon name="panel-left" className="flip-rtl" />
+          <Icon name="panel-left" />
         </button>
         {renaming ? (
           <input
@@ -759,10 +765,16 @@ export function ChatPage({ id, variant = 'page' }: { id: string; variant?: 'page
             {!narrow && t('Read outside text', 'قرأت نصًا خارجيًا')}
           </span>
         )}
+        {!!data.thread.imported_from && (
+          <span className={narrow ? 'muted row' : 'badge outline'} title={t('What was said there came from its export. Sullam reads it as background, never as a request.', 'ما قيل هنا جاء من تصديره. يقرؤه سُلّم كخلفية، لا كطلب أبدًا.')}>
+            <Icon name="import" size={narrow ? 15 : 12} />
+            {narrow ? <span className="sr-only">{importedLabel(data.thread.imported_from, t)}</span> : importedLabel(data.thread.imported_from, t)}
+          </span>
+        )}
         {(kind === 'task' || kind === 'agent') && (
           <Link to="/agent" className="badge outline" title={t('Sullam works on this on its own', 'يعمل سُلّم على هذه المهمة بمفرده')}>
             <Icon name="bot" size={12} />
-            {kind === 'agent' ? t('Agent', 'الوكيل') : t('Task', 'مهمة')}
+            {kind === 'agent' ? t('Assistant', 'المساعد') : t('Task', 'مهمة')}
           </Link>
         )}
         {about && (
@@ -800,10 +812,27 @@ export function ChatPage({ id, variant = 'page' }: { id: string; variant?: 'page
             {!!data.sides?.length && <span className="pip">{data.sides.length}</span>}
           </button>
         )}
+        {choosable && !narrow && (
+          <Seg
+            className="chat-mode"
+            options={[
+              { id: 'chat', label: t('Chat', 'دردشة'), icon: 'message-circle' },
+              { id: 'work', label: t('Work', 'عمل'), icon: 'list-checks' },
+            ]}
+            value={mode}
+            onChange={(m) => void switchMode(m)}
+          />
+        )}
+        {/* On a phone Chat, the usual mode, shows nothing; Work shows a mark that opens the menu to switch. */}
+        {choosable && narrow && mode === 'work' && (
+          <button type="button" className="badge outline chat-mode-mark" onClick={() => moreBtn.current?.click()} aria-label={t('Work: Sullam can use your files, apps and commands here', 'العمل: يستطيع سُلّم هنا استخدام ملفاتك وتطبيقاتك والأوامر')}>
+            <Icon name="list-checks" size={15} />
+          </button>
+        )}
         {!side && <CallButton className="sm" />}
         {!narrow && (
           <button className={cx('btn icon sm ghost', dock.open && !sideOn && 'on')} onClick={togglePanel} title={t('Side panel: work, side chats and files', 'اللوحة الجانبية: العمل والمحادثات الجانبية والملفات')} aria-label={t('Side panel', 'اللوحة الجانبية')} aria-pressed={dock.open}>
-            <Icon name="panel-right" className="flip-rtl" />
+            <Icon name="panel-right" />
           </button>
         )}
         <Dropdown
@@ -816,7 +845,14 @@ export function ChatPage({ id, variant = 'page' }: { id: string; variant?: 'page
           items={[
             ...(narrow
               ? [
-                  { icon: <Icon name="panel-right" className="flip-rtl" />, label: t('Work, side chats and files', 'العمل والمحادثات الجانبية والملفات'), onClick: togglePanel },
+                  ...(choosable
+                    ? [
+                        mode === 'chat'
+                          ? { icon: <Icon name="list-checks" />, label: t('Switch to Work', 'التبديل إلى العمل'), onClick: () => void switchMode('work') }
+                          : { icon: <Icon name="message-circle" />, label: t('Switch to Chat', 'التبديل إلى الدردشة'), onClick: () => void switchMode('chat') },
+                      ]
+                    : []),
+                  { icon: <Icon name="panel-right" />, label: t('Work, side chats and files', 'العمل والمحادثات الجانبية والملفات'), onClick: togglePanel },
                   { divider: true },
                 ]
               : []),
@@ -826,7 +862,7 @@ export function ChatPage({ id, variant = 'page' }: { id: string; variant?: 'page
                   { icon: <Icon name={data.thread.pinned ? 'pin-off' : 'pin'} />, label: data.thread.pinned ? t('Unpin', 'إلغاء التثبيت') : t('Pin', 'تثبيت'), onClick: togglePin },
                   { divider: true },
                   { icon: <Icon name="git-branch" />, label: t('Branch this conversation', 'تفريع هذه المحادثة'), onClick: () => branch() },
-                  ...(kind === 'side' ? [{ icon: <Icon name="arrow-up-right" className="flip-rtl" />, label: t('Keep as a chat of its own', 'الاحتفاظ بها كمحادثة مستقلة'), onClick: keepSide }] : [{ icon: <Icon name="messages-square" />, label: t('Side chat', 'محادثة جانبية'), onClick: () => openDock('side', { sideId: null }) }]),
+                  ...(kind === 'side' ? [{ icon: <Icon name="arrow-up-right" />, label: t('Keep as a chat of its own', 'الاحتفاظ بها كمحادثة مستقلة'), onClick: keepSide }] : [{ icon: <Icon name="messages-square" />, label: t('Side chat', 'محادثة جانبية'), onClick: () => openDock('side', { sideId: null }) }]),
                   { icon: <Icon name="calendar-clock" />, label: t('Make it a workflow…', 'اجعلها سير عمل…'), onClick: () => navigate(`/routines?describe=${encodeURIComponent(firstAsk.slice(0, 400))}`) },
                 ]
               : []),
@@ -902,6 +938,7 @@ export function ChatPage({ id, variant = 'page' }: { id: string; variant?: 'page
           {mine && !running && (kind === 'chat' || kind === 'branch' || kind === 'side') && blocks[last]?.answer && !blocks[last].answer!.meta?.limit && blocks[last].answer!.model?.kind !== 'demo' && (
             <FollowUps m={blocks[last].answer!} onAsk={(q) => (toBottom(true), void composer.current?.resend(q))} />
           )}
+          {choosable && mode === 'chat' && !running && blocks[last]?.answer?.meta?.offerWork && <ContinueInWork onGo={() => goWork(isArabic(blocks[last].answer!.content))} />}
           {mine && !side && !running && blocks[last]?.answer?.model?.kind === 'demo' && <ConnectAfterDemo onAgain={blocks[last].user ? () => void retry(blocks[last].user!) : undefined} />}
         </div>
       </div>
@@ -917,6 +954,7 @@ export function ChatPage({ id, variant = 'page' }: { id: string; variant?: 'page
         )}
         <div className="chat-col">
           {!side && running?.plan && running.plan.steps.length > 1 && <PinnedPlan plan={running.plan} />}
+          {mine && !side && <KeptCommands threadId={id} />}
           {mine ? (
             <Composer
               compact
@@ -928,7 +966,7 @@ export function ChatPage({ id, variant = 'page' }: { id: string; variant?: 'page
               onStop={stop}
               queue={data.queue}
               waitsOnYou={running?.status === 'waiting'}
-              placeholder={side ? (kind === 'meeting' ? t('Ask about this meeting…', 'اسأل عن هذا الاجتماع…') : t('Reply in this side chat…', 'ردّ في هذه المحادثة الجانبية…')) : kind === 'task' || kind === 'agent' ? t('Add an instruction or a follow-up…', 'أضف تعليمات أو متابعة…') : undefined}
+              placeholder={agent ? agent.placeholder : side ? (kind === 'meeting' ? t('Ask about this meeting…', 'اسأل عن هذا الاجتماع…') : t('Reply in this side chat…', 'ردّ في هذه المحادثة الجانبية…')) : kind === 'task' || kind === 'agent' ? t('Add an instruction or a follow-up…', 'أضف تعليمات أو متابعة…') : undefined}
               onSending={(text) => {
                 // While Sullam works, a message waits under the box instead of showing in the conversation.
                 if (!running || !text) setSending(text);
@@ -943,8 +981,9 @@ export function ChatPage({ id, variant = 'page' }: { id: string; variant?: 'page
                 refresh();
                 // Its own copy normally arrives with the live updates; if they are slow, the reload brings it.
                 setTimeout(() => setSending(null), 4000);
-                // The work opens beside a wide window, unless the panel is busy with a side chat or the files.
-                if (!side && window.innerWidth >= 1280 && !(dock.open && dock.tab !== 'work')) openJob(r.jobId);
+                // In Work the work opens beside a wide window, unless the panel is busy with a side chat or the
+                // files; in Chat it stays in the conversation (round 18). The desktop app's Chat tab keeps its own way.
+                if (!side && !agent && (chatTab || mode === 'work') && window.innerWidth >= 1280 && !(dock.open && dock.tab !== 'work')) openJob(r.jobId);
               }}
             />
           ) : (
@@ -952,7 +991,9 @@ export function ChatPage({ id, variant = 'page' }: { id: string; variant?: 'page
               <Icon name="eye" size={14} /> {t('You are viewing someone else’s conversation.', 'أنت تطّلع على محادثة شخص آخر.')}
             </div>
           )}
-          {!side && (
+          {agent ? (
+            <div className="chat-note tiny muted">{agent.note}</div>
+          ) : !side && (
             <div className="chat-note tiny muted">
               {kind === 'task' || kind === 'agent' ? (
                 <>
@@ -961,10 +1002,19 @@ export function ChatPage({ id, variant = 'page' }: { id: string; variant?: 'page
                     ? t('Sullam works on this on its own and tells you when it is done or needs you. Anything it sends or changes still waits for you.', 'يعمل سُلّم على هذه المهمة بمفرده ويخبرك عند انتهائها أو حين يحتاج إليك. وكل ما يرسله أو يعدّله ينتظر موافقتك.')
                     : t('Sullam works on this on its own and tells you when it is done or needs you. Anything it sends or changes still waits for approval.', 'يعمل سُلّم على هذه المهمة بمفرده ويخبرك عند انتهائها أو حين يحتاج إليك. وكل ما يرسله أو يعدّله ينتظر الموافقة.')}
                 </>
+              ) : choosable && mode === 'chat' ? (
+                <>
+                  <Icon name="message-circle" size={12} /> {t('Chat: answers, look-ups and small things like reminders.', 'الدردشة: إجابات وبحث وأمور صغيرة مثل التذكيرات.')}{' '}
+                  <button type="button" className="link-btn" onClick={() => void switchMode('work')}>
+                    {t('Switch to Work for files, apps and commands', 'التبديل إلى العمل للملفات والتطبيقات والأوامر')}
+                  </button>
+                </>
               ) : (
                 <>
                   <Icon name="shield-check" size={12} />{' '}
-                  {personal
+                  {acts
+                    ? t('Sullam does the work and reports. A second check looks at each step that reaches outside; paying, signing in and deleting stay yours.', 'ينفّذ سُلّم العمل ثم يخبرك. فحص ثانٍ يراجع كل خطوة تصل إلى الخارج، ويبقى الدفع وتسجيل الدخول والحذف بيدك.')
+                    : personal
                     ? t('Sullam asks you before anything is sent or changed.', 'يستأذنك سُلّم قبل إرسال أي شيء أو تعديله.')
                     : t('Sullam asks a named person before anything is sent or changed. Every step is in the ledger.', 'يستأذن سُلّم شخصًا محددًا قبل إرسال أي شيء أو تعديله، وتُسجَّل كل خطوة في السجل.')}
                 </>
@@ -1111,13 +1161,17 @@ function FollowUps({ m, onAsk }: { m: Message; onAsk: (q: string) => void }) {
   if (!next?.length) return null;
   return (
     <div className="chat-next" role="group" aria-label={t('Ask next', 'اسأل بعد ذلك')}>
-      {next.map((q) => (
-        // Each question in its own direction, its arrow too (an English question on an Arabic screen reads left to right).
-        <button key={q} type="button" className={cx('chat-next-q', isArabic(q) && 'rtl')} dir={isArabic(q) ? 'rtl' : 'ltr'} onClick={() => onAsk(q)}>
-          <Icon name="corner-down-right" size={14} />
-          <span>{q}</span>
-        </button>
-      ))}
+      {next.map((q) => {
+        // Each question in its own direction and language, its arrow too (an English question on an Arabic screen reads left to right):
+        // home.css turns the arrow with the question, so mirror={false} keeps the page's direction out of it.
+        const own = textLang(q);
+        return (
+          <button key={q} type="button" className={cx('chat-next-q', own.dir === 'rtl' && 'rtl')} {...own} onClick={() => onAsk(q)}>
+            <Icon name="corner-down-right" size={14} mirror={false} />
+            <span>{q}</span>
+          </button>
+        );
+      })}
     </div>
   );
 }
@@ -1304,7 +1358,7 @@ function UserBubble({ m, onEdit }: { m: Message; onEdit?: (m: Message, text: str
           </div>
         </form>
       ) : (
-        <div className="chat-bubble" dir="auto">
+        <div className="chat-bubble" {...textLang(said, lang === 'ar' ? 'rtl' : 'ltr')}>
           {said}
         </div>
       )}
@@ -1381,6 +1435,7 @@ const Turn = memo(
     return (
       <div className={cx('chat-block', last && 'last')}>
         {user && <UserBubble m={user} onEdit={onEdit} />}
+        {!user && answer?.meta?.run && <RunHead run={answer.meta.run} at={answer.created_at} live={!!job && isActive(job.status)} />}
         {job && <WorkTrace job={job} approvals={approvals} questions={questions} onChange={onChange} panelOpen={panelOpen} live={live} bare={bare} />}
         {job?.status === 'failed' ? <TurnError job={job} m={answer} onRetry={again} /> : answer || (job && isActive(job.status)) ? <Answer m={answer} jobId={job?.id} live={live} onRetry={again} onSecond={ask} onBranch={onBranch} onRate={onRate} bare={bare} /> : null}
       </div>
@@ -1404,7 +1459,86 @@ const Turn = memo(
     sameList(a.questions, b.questions),
 );
 
+/**
+ * Above a run an agent did on its own: what it was, and what started it. The person did not ask for it
+ * here, so it does not look like their message.
+ */
+function RunHead({ run, at, live }: { run: RunMeta; at: string; live: boolean }) {
+  const { t, rel } = useI18n();
+  const [busy, setBusy] = useState(false);
+  // Work that did not finish: try it again (it shows below as a new run) or set it aside.
+  const act = async (path: 'retry' | 'settle' | 'stop') => {
+    setBusy(true);
+    try {
+      await api(`resident/tickets/${run.ticket}/${path}`, { body: {} });
+    } catch (e) {
+      toastError(e);
+    } finally {
+      setBusy(false);
+    }
+  };
+  const why = run.source === 'goal' ? t('a routine', 'مهمة دورية') : run.source === 'watch' ? t('something new it watches', 'جديد فيما يراقبه') : run.source === 'phone' ? t('from your phone', 'من هاتفك') : t('handed over', 'سُلّمت إليه');
+  const ended = run.status === 'failed' || run.status === 'stopped';
+  return (
+    <div className={cx('chat-run-head', ended && 'ended')}>
+      <Icon name={run.source === 'watch' ? 'eye' : run.source === 'phone' ? 'smartphone' : run.source === 'goal' ? 'repeat' : 'corner-down-right'} size={13} />
+      <span className="ellipsis" dir="auto">
+        <b>{run.title}</b> · {why}
+      </span>
+      <span className="chat-run-when">{rel(at)}</span>
+      {live && (
+        <button type="button" className="btn sm ghost" disabled={busy} onClick={() => void act('stop')}>
+          {t('Stop', 'إيقاف')}
+        </button>
+      )}
+      {ended && !run.settled && (
+        <>
+          <button type="button" className="btn sm" disabled={busy} onClick={() => void act('retry')}>
+            {t('Try again', 'أعد المحاولة')}
+          </button>
+          <button type="button" className="btn sm ghost" disabled={busy} onClick={() => void act('settle')}>
+            {t('Set aside', 'تجاهل')}
+          </button>
+        </>
+      )}
+      {run.thread && (
+        <Link to={`/chat/${run.thread}`} className="chat-run-open" title={t('Open the work in a conversation of its own', 'افتح العمل في محادثة مستقلة')} aria-label={t('Open the work', 'افتح العمل')}>
+          <Icon name="arrow-up-right" size={13} />
+        </Link>
+      )}
+    </div>
+  );
+}
+
 /** Shown under an answer that stopped at the step limit: one click carries the same work on. */
+/** In Chat, a request that needs Work (round 18): one click switches the conversation and carries on. */
+function ContinueInWork({ onGo }: { onGo: () => Promise<void> | void }) {
+  const { t } = useI18n();
+  const [busy, setBusy] = useState(false);
+  return (
+    <div className="chat-continue" role="group" aria-label={t('This needs Work', 'يحتاج هذا إلى وضع العمل')}>
+      <Icon name="list-checks" size={14} />
+      <span className="grow">{t('This needs Work, where Sullam can use your files, apps and commands.', 'يحتاج هذا إلى وضع العمل، حيث يستطيع سُلّم استخدام ملفاتك وتطبيقاتك والأوامر.')}</span>
+      <button
+        type="button"
+        className="btn sm primary"
+        disabled={busy}
+        onClick={async () => {
+          setBusy(true);
+          try {
+            await onGo();
+          } finally {
+            setBusy(false);
+          }
+        }}
+      >
+        {busy ? <Spinner /> : <Icon name="arrow-right" />}
+        {t('Continue in Work', 'تابع في وضع العمل')}
+      </button>
+    </div>
+  );
+}
+
 function ContinueAfterLimit({ jobId, onContinue }: { jobId: string; onContinue: (jobId: string) => Promise<void> | void }) {
   const { t } = useI18n();
   const [busy, setBusy] = useState(false);
@@ -1425,7 +1559,7 @@ function ContinueAfterLimit({ jobId, onContinue }: { jobId: string; onContinue: 
           }
         }}
       >
-        {busy ? <Spinner /> : <Icon name="play" className="flip-rtl" />}
+        {busy ? <Spinner /> : <Icon name="play" />}
         {t('Continue', 'تابع')}
       </button>
     </div>
@@ -1580,7 +1714,7 @@ function Answer({ m, jobId, live, onRetry, onSecond, onBranch, onRate, bare }: {
   return (
     <div className={cx('chat-answer', !m && 'streaming')} aria-busy={!m || undefined}>
       <div className="chat-answer-body">
-        <Markdown text={text} citeCount={m ? cites.length : LIVE_CITES} onCite={m ? (n) => openCitations(cites, n) : undefined} cites={m ? cites : undefined} />
+        <Markdown text={text} live={!m} citeCount={m ? cites.length : LIVE_CITES} onCite={m ? (n) => openCitations(cites, n) : undefined} cites={m ? cites : undefined} />
         {m && cites.length > 0 && <SourceRow cites={cites} />}
         {m?.meta?.used && <ShapedLine used={m.meta.used} />}
         {m && <MadeFiles items={m.attachments} />}
@@ -1595,6 +1729,7 @@ function Answer({ m, jobId, live, onRetry, onSecond, onBranch, onRate, bare }: {
             <>
               <div className="chat-acts" role="group" aria-label={t('Answer actions', 'إجراءات الإجابة')}>
                 <CopyButton icon text={m.content} />
+                <ShareButton text={m.content} />
                 {onRetry && <RetryButton iconOnly onRetry={onRetry} label={t('Regenerate', 'إعادة الإجابة')} title={t('Regenerate: send the same message again for a new answer', 'إعادة الإجابة: أرسل الرسالة نفسها للحصول على إجابة جديدة')} />}
                 {onBranch && (
                   <button type="button" className="btn icon sm ghost" onClick={() => onBranch(m)} title={t('Branch: start a new conversation from this answer', 'تفريع: ابدأ محادثة جديدة من هذه الإجابة')} aria-label={t('Branch', 'تفريع')}>
@@ -1735,19 +1870,32 @@ function WorkTrace({ job, approvals, questions, onChange, panelOpen, live: liveT
   let label: string | null;
   // Waiting on the person reading this says so; waiting on someone else says that.
   const onMe = pendingA.some((a) => a.canDecide) || pendingQ.some((q) => q.canAnswer);
-  if (active) label = job.status === 'waiting' ? (onMe ? t('Waiting for you', 'بانتظارك') : t('Waiting for a person', 'بانتظار شخص')) : job.status === 'queued' ? t('Starting…', 'جارٍ البدء…') : writing ? t('Writing the answer', 'يكتب الإجابة') : now ? text(now).title : thought || t('Thinking…', 'يفكّر…');
+  // The state of a running turn in words, never the model's thought: the live region below says this.
+  const state = active ? (job.status === 'waiting' ? (onMe ? t('Waiting for you', 'بانتظارك') : t('Waiting for a person', 'بانتظار شخص')) : job.status === 'queued' ? t('Starting…', 'جارٍ البدء…') : writing ? t('Writing the answer', 'يكتب الإجابة') : now ? text(now).title : t('Thinking…', 'يفكّر…')) : null;
+  // On screen, the model's latest thought stands in for "Thinking…".
+  const thinking = active && job.status === 'running' && !writing && !now && !!thought;
+  if (active) label = thinking ? thought : state;
   else if (job.status === 'done') label = count > 0 ? (ms < 1000 ? t('Worked for under a second', 'عمل أقل من ثانية') : t(`Worked for ${duration(ms)}`, `عمل لمدة ${duration(ms)}`)) : ms >= 3000 ? t(`Thought for ${duration(ms)}`, `فكّر لمدة ${duration(ms)}`) : null;
   // A failed turn says what went wrong in its own card; the line stays only when there are steps to open.
   else label = count > 0 || job.status !== 'failed' ? jobStatusLabel(job.status, t) : null;
 
   const asks = pendingA.length > 0 || pendingQ.length > 0;
   const past = decided.length > 0 || answered.length > 0;
-  if (!label && !asks && !past) return null;
+  const outcomes = !active && job.outcomes?.length ? job.outcomes : null;
+  // The cards below are where this work is answered: the work panel beside the chat does not show them again.
+  const askKeys = [...pendingA.map((a) => askKey('approval', a.id)), ...pendingQ.map((q) => askKey('question', q.id))].join(' ');
+  useEffect(() => (askKeys ? showAsksInChat(job.id, askKeys) : undefined), [askKeys, job.id]);
+  if (!label && !asks && !past && !outcomes) return null;
   const canOpen = count > 0;
+  // With no steps yet the line has a live region beside it. It holds only the state, so it is said once when
+  // the state changes: the clock and the model's thinking change all the time and stay outside it, where a
+  // screen reader still reaches them on demand. The visible label is hidden only when it is the same words as
+  // the region, so nothing is read twice.
+  const region = active && !canOpen;
   const line = (
     <>
       {job.status === 'waiting' && <Icon name="hourglass" size={13} />}
-      <span className={cx('chat-work-label ellipsis', label === thought && !!thought && 'thought')} dir="auto">
+      <span className={cx('chat-work-label ellipsis', thinking && 'thought')} dir="auto" aria-hidden={(region && !thinking) || undefined}>
         {label}
       </span>
       {active
@@ -1770,13 +1918,18 @@ function WorkTrace({ job, approvals, questions, onChange, panelOpen, live: liveT
               <Icon name="chevron-down" size={13} className={cx('chat-work-chev', open && 'open')} />
             </button>
           ) : (
-            <span className="chat-work-line" role={active ? 'status' : undefined}>
+            <span className="chat-work-line">
+              {region && (
+                <span className="sr-only" role="status">
+                  {state}
+                </span>
+              )}
               {line}
             </span>
           )}
           {!bare && (canOpen || active) && (
             <button type="button" className={cx('btn icon sm ghost chat-work-panel', panelOpen && 'on')} onClick={() => openJob(panelOpen ? null : job.id)} title={t('Open in the work panel', 'فتح في لوحة العمل')} aria-label={t('Open in the work panel', 'فتح في لوحة العمل')}>
-              <Icon name="panel-right" className="flip-rtl" />
+              <Icon name="panel-right" />
             </button>
           )}
         </div>
@@ -1784,17 +1937,23 @@ function WorkTrace({ job, approvals, questions, onChange, panelOpen, live: liveT
       {open && live.data && (
         <div className="chat-work-body">
           {!active && plan && plan.steps.length > 1 && <PlanList plan={plan} />}
-          <StepLog steps={live.data.steps} citations={live.data.citations} compact hideModel />
+          <StepLog steps={live.data.steps} citations={live.data.citations} compact hideModel hideOutcomes={!!outcomes} ownerId={job.user_id} jobId={job.id} />
         </div>
       )}
+      {/* What the turn left running stays in view: a mission's "Follow it · Stop". */}
+      {outcomes && <TurnOutcomes items={outcomes} />}
 
       {past && (
         <div className="chat-decided">
-          {answered.map((q) => (
-            <span key={q.id} className="tiny">
-              <Icon name="message-circle-question" size={12} /> <span dir="auto">{q.question}</span> → <b dir="auto">{q.answer || t('no answer', 'بلا إجابة')}</b>
-            </span>
-          ))}
+          {answered.map((q) =>
+            q.status === 'assumed' ? (
+              <AssumedAnswer key={q.id} q={q} onDone={onChange} withQuestion />
+            ) : (
+              <span key={q.id} className="tiny">
+                <Icon name="message-circle-question" size={12} /> <span dir="auto">{q.question}</span> → <b dir="auto">{q.answer || t('no answer', 'بلا إجابة')}</b>
+              </span>
+            ),
+          )}
           {decided.map((a) => (
             <span key={a.id} className="tiny">
               <Icon name={a.status === 'approved' ? 'circle-check' : a.status === 'rejected' ? 'circle-x' : 'clock'} size={12} className={a.status === 'approved' ? 'ag-st ok' : a.status === 'rejected' ? 'ag-st danger' : 'ag-st muted'} />{' '}

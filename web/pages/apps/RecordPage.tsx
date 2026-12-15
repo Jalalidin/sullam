@@ -3,8 +3,8 @@
 // the record named, so the agent's tools pick it up and cite it.
 import { useRef, useState, type ReactNode } from 'react';
 import { api, useApi, useEvents } from '../../lib/api.ts';
-import { useI18n, isArabic } from '../../lib/i18n.tsx';
-import { Link, navigate } from '../../lib/router.tsx';
+import { useI18n, textLang } from '../../lib/i18n.tsx';
+import { askNow, Link, navigate } from '../../lib/router.tsx';
 import { openJob } from '../../shell/panel.ts';
 import { Avatar, Badge, Cls, CopyButton, Empty, Icon, Loading, RelTime, Spinner, closeSheet, confirmDialog, cx, openSheet, toast, toastError } from '../../ui/index.tsx';
 import { MatchCard } from './Import.tsx';
@@ -13,7 +13,7 @@ import { FieldValue, RecordForm } from './fields.tsx';
 import { SignoffCard } from '../routines/Signoff.tsx';
 import type { ApprovalView } from '../routines/shared.tsx';
 import { DraftLetter, useDraftEdit, type DraftField } from '../../agent/DraftLetter.tsx';
-import { RISK_TEXT, badgeTone, field, option, toneFor, type Bi, type EntityDef, type FieldDef, type RecordSlim } from './shared.tsx';
+import { RISK_TEXT, badgeTone, field, option, subtitleFor, toneFor, type Bi, type EntityDef, type FieldDef, type RecordSlim } from './shared.tsx';
 
 interface Detail {
   record: RecordSlim;
@@ -22,6 +22,8 @@ interface Detail {
   module: { id: string; name: Bi; icon: string; installed: boolean };
   entity: EntityDef;
   canWrite: boolean;
+  /** An administrator: may erase the record, or one field's value, for good (issue 577). */
+  canErase?: boolean;
   actions: { id: string; toolName: string; title: Bi; risk: string; param: string; draftField: string | null; hasText: boolean; to: string | null }[];
   history: { version: number; at: string; by: string; byType: string; byName: Bi; jobId: string | null; change: any; note: string | null }[];
   notes: { id: string; body: string; body_ar: string | null; by: string; by_type: string; at: string; run_id: string | null; job_id: string | null; byName: Bi }[];
@@ -41,6 +43,8 @@ interface Detail {
     run_id: string | null;
     job_id: string | null;
     byName: Bi;
+    /** The class the message was written at: the highest of the record's and its work's. */
+    data_class?: string;
     canEdit?: boolean;
     editable?: DraftField[];
     edited?: { by: string; byName: Bi; at: string; fields: string[] } | null;
@@ -146,7 +150,9 @@ function Change({ ent, change, refs }: { ent: EntityDef; change: any; refs: Deta
         return (
           <li key={k}>
             <span className="muted">{f ? tx(f.label) : k}</span>
-            {long ? (
+            {change[k]?.erased ? (
+              <span className="small">{t('value erased for good', 'مُحيت القيمة نهائيًا')}</span>
+            ) : long ? (
               <span className="small">{change[k]?.to ? t('updated', 'حُدِّث') : t('cleared', 'مُسح')}</span>
             ) : (
               <span className="row wrap gap-4">
@@ -155,7 +161,7 @@ function Change({ ent, change, refs }: { ent: EntityDef; change: any; refs: Deta
                     <s className="apps-from">
                       <FieldValue f={f} v={change[k].from} compact refTitle={refs[k]?.title} />
                     </s>
-                    <Icon name="arrow-right" size={12} className="flip-rtl muted" />
+                    <Icon name="arrow-right" size={12} className="muted" />
                   </>
                 )}
                 <FieldValue f={f} v={change[k]?.to} compact badge={k === ent.statusField} refTitle={refs[k]?.title} />
@@ -312,7 +318,7 @@ function Documents({ d }: { d: Detail }) {
                 {doc.issued ? t(`printed ${num(doc.issued)}×`, `طُبع ${num(doc.issued)} مرة`) : t('not printed yet', 'لم يُطبع بعد')}
               </span>
             </span>
-            <Icon name="chevron-right" size={14} className="flip-rtl muted" />
+            <Icon name="chevron-right" size={14} className="muted" />
           </Link>
         ))}
       </div>
@@ -403,6 +409,81 @@ function Related({ d }: { d: Detail }) {
   );
 }
 
+// ---- erasure (issue 577) ------------------------------------------------------------------------------
+/** For a request to erase personal data: the whole record, or one field's value, for good, with what stays said plainly. */
+function EraseSheet({ d, onDone }: { d: Detail; onDone: (gone: boolean) => void }) {
+  const { t, tx } = useI18n();
+  const [what, setWhat] = useState('');
+  const [reason, setReason] = useState('');
+  const [busy, setBusy] = useState(false);
+  const r = d.record;
+  const filled = d.entity.fields.filter((f) => !f.compute && r.data[f.id] != null && r.data[f.id] !== '');
+  const f = filled.find((x) => x.id === what);
+  const go = async () => {
+    const ok = await confirmDialog({
+      title: f ? t(`Erase the value of ${f.label.en} for good?`, `محو قيمة «${f.label.ar || f.label.en}» نهائيًا؟`) : t(`Erase ${r.title} for good?`, `محو ${r.title} نهائيًا؟`),
+      body: <p className="subtle">{t('This cannot be undone.', 'لا يمكن التراجع عن ذلك.')}</p>,
+      confirm: t('Erase', 'محو'),
+      danger: true,
+    });
+    if (!ok) return;
+    setBusy(true);
+    try {
+      if (f) await api(`records/${r.id}/erase-field`, { body: { field: f.id, reason } });
+      else await api(`records/${r.id}`, { method: 'DELETE', body: { reason } });
+      closeSheet();
+      toast(f ? t('Erased. The record keeps a line saying the value was erased.', 'تم المحو. يحتفظ السجل بسطر يذكر أن القيمة مُحيت.') : t('The record was erased.', 'مُحي السجل.'), { tone: 'ok' });
+      onDone(!f);
+    } catch (e) {
+      toastError(e);
+    } finally {
+      setBusy(false);
+    }
+  };
+  return (
+    <div className="stack gap-12">
+      <p className="small">{t('For a request to erase personal data. What is erased cannot be brought back.', 'لطلب محو بيانات شخصية. ما يُمحى لا يمكن استعادته.')}</p>
+      <label className="field">
+        <span className="label">{t('What to erase', 'ما يُمحى')}</span>
+        <select className="select" value={what} onChange={(e) => setWhat(e.target.value)}>
+          <option value="">{t('The whole record', 'السجل كله')}</option>
+          {filled.map((x) => (
+            <option key={x.id} value={x.id}>
+              {t(`The value of ${x.label.en}`, `قيمة «${x.label.ar || x.label.en}»`)}
+            </option>
+          ))}
+        </select>
+      </label>
+      <div className="small subtle stack gap-8">
+        <p>
+          <strong>{t('Goes:', 'يُمحى:')}</strong>{' '}
+          {f
+            ? t('the value, from the record, from every line of its history, and from its notes and messages wherever it was written out.', 'القيمة، من السجل ومن كل سطر في سجل تغييراته، ومن ملاحظاته ورسائله حيثما كُتبت.')
+            : t('the record, its history, its notes, its messages and its files.', 'السجل وسجل تغييراته وملاحظاته ورسائله وملفاته.')}
+        </p>
+        <p>
+          <strong>{t('Stays:', 'يبقى:')}</strong>{' '}
+          {t(
+            'the activity record, whose lines name the record by its title and say which fields changed, never their values; letters and desk items, workflow runs and findings about it; chats and work that mentioned it; and backups, until they expire.',
+            'سجل التدقيق، وأسطره تذكر السجل بعنوانه والحقول التي تغيّرت دون قيمها؛ والخطابات وبنود المكاتب وتشغيلات سير العمل والملاحظات الاستباقية المتعلقة به؛ والمحادثات والأعمال التي ذكرته؛ والنسخ الاحتياطية حتى تنتهي مدتها.',
+          )}
+        </p>
+      </div>
+      <label className="field">
+        <span className="label">{t('Why', 'السبب')}</span>
+        <input className="input" value={reason} onChange={(e) => setReason(e.target.value)} placeholder={t('The request it answers, such as DP-0412', 'الطلب الذي يستجيب له، مثل DP-0412')} />
+      </label>
+      <p className="tiny muted">{t('The reason is kept in the activity record, so write no personal data in it.', 'يُحفظ السبب في سجل التدقيق، فلا تكتب فيه بيانات شخصية.')}</p>
+      <div className="row gap-8">
+        <button className="btn danger solid" disabled={busy || reason.trim().length < 3} onClick={go}>
+          {busy ? <Spinner /> : <Icon name="trash-2" />}
+          {f ? t('Erase the value', 'محو القيمة') : t('Erase the record', 'محو السجل')}
+        </button>
+      </div>
+    </div>
+  );
+}
+
 // ---- messages and notes ------------------------------------------------------------------------------
 function Message({ o, recordId, reload }: { o: Detail['outbox'][number]; recordId: string; reload: () => void }) {
   const { t, tx, lang } = useI18n();
@@ -455,6 +536,7 @@ function Message({ o, recordId, reload }: { o: Detail['outbox'][number]; recordI
         <div className="grow">
           <div className="row wrap" style={{ gap: 6 }}>
             <b className="small">{o.subject || t('Message', 'رسالة')}</b>
+            <Cls c={o.data_class} />
             <Badge tone={st.tone}>{t(st.en, st.ar)}</Badge>
           </div>
           <div className="tiny muted">
@@ -500,7 +582,7 @@ function Message({ o, recordId, reload }: { o: Detail['outbox'][number]; recordI
         </>
       ) : (
         body && (
-          <div className={cx('apps-msg-body', !open && 'clamped')} dir={isArabic(body) ? 'rtl' : 'ltr'}>
+          <div className={cx('apps-msg-body', !open && 'clamped')} {...textLang(body)}>
             {body}
           </div>
         )
@@ -588,7 +670,7 @@ function Notes({ d, reload }: { d: Detail; reload: () => void }) {
                       </>
                     )}
                   </div>
-                  <div className="apps-note-body" dir={isArabic(body) ? 'rtl' : 'ltr'}>
+                  <div className="apps-note-body" {...textLang(body)}>
                     {body}
                   </div>
                 </div>
@@ -832,7 +914,7 @@ export function RecordPage({ id }: { id: string }) {
   const e = d.entity;
   const r = d.record;
   const sf = field(e, e.statusField);
-  const sub = field(e, e.subtitleField);
+  const sub = subtitleFor(e, r, lang);
   const longs = e.fields.filter((f) => f.type === 'longtext');
   const shorts = e.fields.filter((f) => f.type !== 'longtext' && f.id !== e.statusField && f.id !== e.titleField);
   const statusText = sf ? tx(option(sf, r.data[sf.id])) : '';
@@ -886,7 +968,7 @@ export function RecordPage({ id }: { id: string }) {
 
   const actions: ReactNode = (
     <>
-      <button className="btn primary" onClick={() => navigate(`/?prompt=${encodeURIComponent(prompt)}&send=1`)}>
+      <button className="btn primary" onClick={() => askNow(prompt)}>
         <Icon name="sparkles" />
         {t('Ask Sullam about this record', 'اسأل سُلّم عن هذا السجل')}
       </button>
@@ -910,6 +992,12 @@ export function RecordPage({ id }: { id: string }) {
             {tx(a.title)}
           </button>
         ))}
+      {d.canErase && (
+        <button className="btn danger" onClick={() => openSheet({ title: t('Erase personal data', 'محو البيانات الشخصية'), render: () => <EraseSheet d={d} onDone={(gone) => (gone ? navigate(`/apps/${d.module.id}/${d.entity.id}`) : s.reload(true))} /> })}>
+          <Icon name="trash-2" />
+          {t('Erase…', 'محو…')}
+        </button>
+      )}
     </>
   );
 
@@ -917,9 +1005,9 @@ export function RecordPage({ id }: { id: string }) {
     <div className="page wide apps-record">
       <nav className="apps-breadcrumb caps" aria-label={t('Breadcrumb', 'مسار التنقل')}>
         <Link to="/apps">{t('Apps', 'التطبيقات')}</Link>
-        <Icon name="chevron-right" size={12} className="flip-rtl" />
+        <Icon name="chevron-right" size={12} />
         <Link to={`/apps/${d.module.id}`}>{tx(d.module.name)}</Link>
-        <Icon name="chevron-right" size={12} className="flip-rtl" />
+        <Icon name="chevron-right" size={12} />
         <Link to={`/apps/${d.module.id}/${e.id}`}>{tx(e.plural)}</Link>
       </nav>
       <header className="apps-rec-head">
@@ -1022,7 +1110,7 @@ export function RecordPage({ id }: { id: string }) {
                   {v && <CopyButton icon text={String(v)} />}
                 </div>
                 {v ? (
-                  <div className="apps-doc-body" dir={isArabic(String(v)) ? 'rtl' : lang === 'ar' && !/[A-Za-z]/.test(String(v)) ? 'rtl' : 'ltr'}>
+                  <div className="apps-doc-body" {...textLang(String(v), lang === 'ar' ? 'rtl' : 'ltr')}>
                     {String(v)}
                   </div>
                 ) : (

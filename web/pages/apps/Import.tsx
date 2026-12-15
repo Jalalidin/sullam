@@ -17,6 +17,8 @@ export interface ImportDefView {
   target: { module: string; entity: string; label: Bi };
   statusField: string | null;
   typeField: string | null;
+  /** Whether any line can be matched to another record; when none can, lines are counted, not matches. */
+  matches: boolean;
   preview: string[];
   amount: string | null;
   columns: string[];
@@ -26,6 +28,8 @@ export interface ImportDefView {
 }
 
 type Status = 'matched' | 'matched_by_hand' | 'unmatched' | 'skipped' | 'duplicate';
+/** The lines an earlier import brought in (repeats of lines already imported are not). */
+const lineCount = (c: Record<string, number>) => (c.matched || 0) + (c.unmatched || 0) + (c.skipped || 0);
 interface Line {
   n: number;
   data: Record<string, any>;
@@ -34,12 +38,22 @@ interface Line {
   reason: Bi;
   target?: { id: string; title: string };
   candidates?: number;
+  /** Why confirming would refuse this line (a value outside its list, a required field left empty). */
+  refused?: Bi;
 }
 interface Preview {
   runId: string;
   file: string;
   counts: Record<string, number>;
   lines: Line[];
+  /** How a text file was read when it was not UTF-8 (Windows-1256 from Arabic Excel, say). */
+  encoding?: { id: string; en: string; ar: string } | null;
+  /** Cells whose letters were lost (U+FFFD, or "????"), first 20; counts.unreadable has them all. */
+  unreadable?: { row: number; column: string; value: string }[];
+  /** Workflows that start when a record of this list is created; run is false for past records (the default). */
+  workflows?: { run: boolean; list: { id: string; name: Bi }[] };
+  /** Lines confirming would refuse, first 20, with why; counts.refused has them all (issue 790). */
+  refused?: { row: number; en: string; ar: string }[];
 }
 
 export const LINE_STATUS: Record<Status, { en: string; ar: string; tone: 'ok' | 'attention' | 'info' | undefined; icon: string }> = {
@@ -68,12 +82,17 @@ export function openImport(def: ImportDefView, ent: EntityDef, tx: (v: Bi) => st
 }
 
 function ImportFlow({ def, ent, onDone }: { def: ImportDefView; ent: EntityDef; onDone: () => void }) {
-  const { t, tx, num } = useI18n();
+  const { t, tx, num, lang } = useI18n();
+  // The rows behind a refusal, in the reader's language when the server sent them in it.
+  const detailsOf = (e: unknown): string[] | undefined => {
+    const data = (e as ApiError).data;
+    return (lang === 'ar' && Array.isArray(data?.details_ar) && data.details_ar.length ? data.details_ar : data?.details) || undefined;
+  };
   const [busy, setBusy] = useState<'' | 'reading' | 'saving'>('');
   const [error, setError] = useState<{ text: string; details?: string[] } | null>(null);
   const [pv, setPv] = useState<Preview | null>(null);
   const [done, setDone] = useState<{ counts: Record<string, number>; created: number; updated: number } | null>(null);
-  const [filter, setFilter] = useState<Status | ''>('');
+  const [filter, setFilter] = useState<Status | 'refused' | ''>('');
   const [over, setOver] = useState(false);
   const input = useRef<HTMLInputElement>(null);
 
@@ -87,7 +106,7 @@ function ImportFlow({ def, ent, onDone }: { def: ImportDefView; ent: EntityDef; 
       setPv(await api<Preview>(`imports/${def.id}/preview`, { body: fd }));
       setFilter('');
     } catch (e) {
-      setError({ text: errorText(e), details: (e as ApiError).data?.details });
+      setError({ text: errorText(e), details: detailsOf(e) });
     } finally {
       setBusy('');
     }
@@ -107,14 +126,25 @@ function ImportFlow({ def, ent, onDone }: { def: ImportDefView; ent: EntityDef; 
   };
   const save = async () => {
     if (!pv) return;
+    const lost = pv.counts.unreadable || 0;
+    // Cells that cannot be read are imported only on a second, explicit yes.
+    if (
+      lost &&
+      !(await confirmDialog({
+        title: t(`Import with ${num(lost)} unreadable ${lost === 1 ? 'cell' : 'cells'}?`, `استيراد الملف وفيه خلايا لا تُقرأ (${num(lost)})؟`),
+        body: <p className="subtle">{t('Those cells are saved as they are, question marks included, and the Ledger says you chose this. Saving the file again as “CSV UTF-8” keeps the letters.', 'تُحفظ تلك الخلايا كما هي، بعلامات الاستفهام، ويذكر سجل التدقيق أنك اخترت ذلك. حفظ الملف مرة أخرى بصيغة «CSV UTF-8» يُبقي الحروف.')}</p>,
+        confirm: t('Import as it is', 'استيراد كما هو'),
+      }))
+    )
+      return;
     setBusy('saving');
     setError(null);
     try {
-      const r = await api<{ counts: Record<string, number>; created: number; updated: number }>(`imports/runs/${pv.runId}/commit`, { body: {} });
+      const r = await api<{ counts: Record<string, number>; created: number; updated: number }>(`imports/runs/${pv.runId}/commit`, { body: lost ? { unreadable: 'import' } : {} });
       setDone(r);
       onDone();
     } catch (e) {
-      setError({ text: errorText(e), details: (e as ApiError).data?.details });
+      setError({ text: errorText(e), details: detailsOf(e) });
     } finally {
       setBusy('');
     }
@@ -122,8 +152,21 @@ function ImportFlow({ def, ent, onDone }: { def: ImportDefView; ent: EntityDef; 
 
   const typeF = field(ent, def.typeField || undefined);
   const cols = def.preview.map((id) => field(ent, id)).filter(Boolean) as EntityDef['fields'];
-  const lines = useMemo(() => (pv ? pv.lines.filter((l) => !filter || l.status === filter || (filter === 'matched' && l.status === 'matched_by_hand')) : []), [pv, filter]);
+  const lines = useMemo(() => (pv ? pv.lines.filter((l) => !filter || (filter === 'refused' ? !!l.refused : l.status === filter || (filter === 'matched' && l.status === 'matched_by_hand'))) : []), [pv, filter]);
   const toImport = pv ? pv.counts.total - (pv.counts.duplicate || 0) : 0;
+  const refused = pv?.counts.refused || 0;
+  const wf = pv?.workflows;
+  const wfNames = (wf?.list || []).map((w) => (lang === 'ar' ? `«${tx(w.name)}»` : `“${tx(w.name)}”`)).join(lang === 'ar' ? '، ' : ', ');
+  const wfLine = !wf
+    ? ''
+    : !wf.list.length
+      ? t('No workflows will run.', 'لن يبدأ أي سير عمل.')
+      : wf.run
+        ? t(
+            wf.list.length === 1 ? `This workflow starts for each new line: ${wfNames}.` : `These workflows start for each new line: ${wfNames}.`,
+            wf.list.length === 1 ? `يبدأ سير العمل هذا لكل بند جديد: ${wfNames}.` : `تبدأ مسارات العمل هذه لكل بند جديد: ${wfNames}.`,
+          )
+        : t(`No workflows will run: these lines are kept as past records, so ${wfNames} will not start.`, `لن يبدأ أي سير عمل، فهذه البنود تُحفظ سجلاتٍ سابقة ولن يبدأ ${wfNames}.`);
   // Two lines can match the same record (a cheque deposited and returned on one statement).
   const willUpdate = pv ? new Set(pv.lines.filter((l) => l.status === 'matched' && l.target).map((l) => l.target!.id)).size : 0;
   const listHref = (status: string) => {
@@ -140,10 +183,12 @@ function ImportFlow({ def, ent, onDone }: { def: ImportDefView; ent: EntityDef; 
         </span>
         <h4>{t(`${num(done.created)} lines imported`, `استُورد ${num(done.created)} بندًا`)}</h4>
         <p className="subtle">
-          {t(
-            `${num(done.counts.matched)} lines matched and ${num(done.updated)} records updated. ${num(done.counts.unmatched)} ${done.counts.unmatched === 1 ? 'needs' : 'need'} a match by hand.`,
-            `طوبق ${num(done.counts.matched)} بندًا وحُدّث ${num(done.updated)} سجلًا. ${num(done.counts.unmatched)} بحاجة إلى مطابقة يدوية.`,
-          )}
+          {def.matches
+            ? t(
+                `${num(done.counts.matched)} lines matched and ${num(done.updated)} records updated. ${num(done.counts.unmatched)} ${done.counts.unmatched === 1 ? 'needs' : 'need'} a match by hand.`,
+                `طوبق ${num(done.counts.matched)} بندًا وحُدّث ${num(done.updated)} سجلًا. ${num(done.counts.unmatched)} بحاجة إلى مطابقة يدوية.`,
+              )
+            : t('They came in as they are: this import does not match lines to other records.', 'أُدخلت كما هي، فهذا الاستيراد لا يربط البنود بسجلات أخرى.')}
         </p>
         <div className="row gap-8 wrap" style={{ justifyContent: 'center' }}>
           {done.counts.unmatched > 0 && (
@@ -209,7 +254,9 @@ function ImportFlow({ def, ent, onDone }: { def: ImportDefView; ent: EntityDef; 
                     <Icon name="file-check-2" size={15} />
                     <bdi className="grow">{r.file_name}</bdi>
                     <span className="tiny muted">
-                      {t(`${r.counts.matched} matched · ${r.counts.unmatched} by hand`, `${r.counts.matched} مطابَق · ${r.counts.unmatched} يدويًا`)}
+                      {def.matches
+                        ? t(`${r.counts.matched} matched · ${r.counts.unmatched} by hand`, `${r.counts.matched} مطابَق · ${r.counts.unmatched} يدويًا`)
+                        : t(`${num(lineCount(r.counts))} lines`, `البنود: ${num(lineCount(r.counts))}`)}
                     </span>
                     <span className="tiny muted">
                       {tx(r.byName)} · <RelTime at={r.committed_at} />
@@ -227,6 +274,55 @@ function ImportFlow({ def, ent, onDone }: { def: ImportDefView; ent: EntityDef; 
             <bdi className="grow">{pv.file}</bdi>
             <span className="tiny muted">{t(`${num(pv.counts.total)} lines read`, `قُرئ ${num(pv.counts.total)} بندًا`)}{pv.counts.ignored ? t(` · ${pv.counts.ignored} balance lines left out`, ` · استُبعد ${pv.counts.ignored} من بنود الرصيد`) : ''}</span>
           </div>
+          {pv.encoding && (
+            <p className="imp-enc tiny muted">
+              <Icon name="languages" size={14} />
+              {tx(pv.encoding)}
+            </p>
+          )}
+          {!!pv.unreadable?.length && (
+            <div className="imp-lost" role="alert">
+              <Icon name="triangle-alert" size={16} />
+              <div>
+                <div>
+                  {t(
+                    `${num(pv.counts.unreadable || pv.unreadable.length)} ${(pv.counts.unreadable || pv.unreadable.length) === 1 ? 'cell cannot' : 'cells cannot'} be read: the letters were lost when the file was saved. In Excel, save it again as “CSV UTF-8”, then choose it here.`,
+                    `في الملف خلايا لا تُقرأ (${num(pv.counts.unreadable || pv.unreadable.length)})، فقد ضاعت حروفها عند حفظه. احفظه في Excel مرة أخرى بصيغة «CSV UTF-8» ثم اختره هنا.`,
+                  )}
+                </div>
+                <ul className="tiny">
+                  {pv.unreadable.slice(0, 5).map((u) => (
+                    <li key={`${u.row}:${u.column}`}>
+                      {t(`Row ${num(u.row)}, ${u.column}: `, `السطر ${num(u.row)}، ${u.column}: `)}
+                      <bdi>{u.value}</bdi>
+                    </li>
+                  ))}
+                </ul>
+              </div>
+            </div>
+          )}
+          {!!pv.refused?.length && (
+            <div className="imp-lost imp-refused" role="alert">
+              <Icon name="ban" size={16} />
+              <div>
+                <div>
+                  {t(
+                    `${refused === 1 ? '1 line would be refused' : `${num(refused)} lines would be refused`}, so nothing can be imported yet. Correct ${refused === 1 ? 'it' : 'them'} in the file, then choose it again.`,
+                    `${refused === 1 ? 'سيُرفض بند واحد' : `سيُرفض ${num(refused)} من البنود`}، فلا يمكن استيراد شيء بعد. صحّحها في الملف ثم اختره مرة أخرى.`,
+                  )}
+                </div>
+                <ul className="tiny">
+                  {pv.refused.map((p) => (
+                    <li key={p.row}>
+                      {t(`Row ${num(p.row)}: `, `السطر ${num(p.row)}: `)}
+                      {t(p.en, p.ar)}
+                    </li>
+                  ))}
+                </ul>
+                {refused > pv.refused.length && <div className="tiny">{t(`…and ${num(refused - pv.refused.length)} more.`, `…و${num(refused - pv.refused.length)} غيرها.`)}</div>}
+              </div>
+            </div>
+          )}
           <div className="imp-sum" role="radiogroup" aria-label={t('Show', 'عرض')}>
             <button role="radio" aria-checked={!filter} className={cx('imp-chip', !filter && 'on')} onClick={() => setFilter('')}>
               {t('All', 'الكل')}
@@ -240,6 +336,13 @@ function ImportFlow({ def, ent, onDone }: { def: ImportDefView; ent: EntityDef; 
                   <b>{num(pv.counts[k])}</b>
                 </button>
               ) : null,
+            )}
+            {refused > 0 && (
+              <button role="radio" aria-checked={filter === 'refused'} className={cx('imp-chip', 'tone-danger', filter === 'refused' && 'on')} onClick={() => setFilter(filter === 'refused' ? '' : 'refused')}>
+                <Icon name="ban" size={14} />
+                {t('Will be refused', 'سيُرفض')}
+                <b>{num(refused)}</b>
+              </button>
             )}
           </div>
           <div className="table-wrap imp-table">
@@ -270,10 +373,21 @@ function ImportFlow({ def, ent, onDone }: { def: ImportDefView; ent: EntityDef; 
                       {typeF && <td>{l.type ? <Badge tone="outline">{tx(option(typeF, l.type) || { en: l.type })}</Badge> : <span className="muted">—</span>}</td>}
                       <td className="imp-result-cell">
                         <div className="imp-result">
-                          <Badge tone={st.tone} icon={st.icon}>
-                            {t(st.en, st.ar)}
-                          </Badge>
-                          <span className="tiny subtle">{tx(l.reason)}</span>
+                          {l.refused ? (
+                            <>
+                              <Badge tone="danger" icon="ban">
+                                {t('Will be refused', 'سيُرفض')}
+                              </Badge>
+                              <span className="tiny danger-text">{tx(l.refused)}</span>
+                            </>
+                          ) : (
+                            <>
+                              <Badge tone={st.tone} icon={st.icon}>
+                                {t(st.en, st.ar)}
+                              </Badge>
+                              <span className="tiny subtle">{tx(l.reason)}</span>
+                            </>
+                          )}
                         </div>
                       </td>
                     </tr>
@@ -304,22 +418,30 @@ function ImportFlow({ def, ent, onDone }: { def: ImportDefView; ent: EntityDef; 
       {pv && (
         <div className="imp-foot">
           <button className="btn ghost" onClick={() => (setPv(null), setError(null))} disabled={!!busy}>
-            <Icon name="arrow-left" className="flip-rtl" />
+            <Icon name="arrow-left" />
             {t('Choose another file', 'اختر ملفًا آخر')}
           </button>
           <span className="grow tiny muted">
-            {t(
-              willUpdate === pv.counts.matched
-                ? `${num(willUpdate)} records will be updated. Every change is in the history and the ledger.`
-                : `${num(pv.counts.matched)} lines matched, ${num(willUpdate)} records will be updated. Every change is in the history and the ledger.`,
-              willUpdate === pv.counts.matched
-                ? `سيُحدَّث ${num(willUpdate)} سجلًا، وكل تغيير محفوظ في سجل التغييرات وسجل التدقيق.`
-                : `طوبق ${num(pv.counts.matched)} بندًا وسيُحدَّث ${num(willUpdate)} سجلًا، وكل تغيير محفوظ في سجل التغييرات وسجل التدقيق.`,
+            {def.matches
+              ? t(
+                  willUpdate === pv.counts.matched
+                    ? `${num(willUpdate)} records will be updated. Every change is in the history and the ledger.`
+                    : `${num(pv.counts.matched)} lines matched, ${num(willUpdate)} records will be updated. Every change is in the history and the ledger.`,
+                  willUpdate === pv.counts.matched
+                    ? `سيُحدَّث ${num(willUpdate)} سجلًا، وكل تغيير محفوظ في سجل التغييرات وسجل التدقيق.`
+                    : `طوبق ${num(pv.counts.matched)} بندًا وسيُحدَّث ${num(willUpdate)} سجلًا، وكل تغيير محفوظ في سجل التغييرات وسجل التدقيق.`,
+                )
+              : t('Each line is added as it is. Every addition is in the history and the ledger.', 'يُضاف كل بند كما هو، وكل إضافة محفوظة في سجل التغييرات وسجل التدقيق.')}
+            {wfLine && (
+              <span className="imp-wf" data-run={wf?.run && wf.list.length ? 'yes' : 'no'}>
+                <Icon name={wf?.run && wf.list.length ? 'workflow' : 'circle-pause'} size={13} />
+                {wfLine}
+              </span>
             )}
           </span>
-          <button className="btn primary" onClick={save} disabled={!!busy || toImport <= 0}>
-            {busy === 'saving' ? <Spinner /> : <Icon name="download" />}
-            {toImport > 0 ? t(`Import ${num(toImport)} lines`, `استيراد ${num(toImport)} بندًا`) : t('Nothing new to import', 'لا جديد للاستيراد')}
+          <button className="btn primary" onClick={save} disabled={!!busy || toImport <= 0 || refused > 0}>
+            {busy === 'saving' ? <Spinner /> : <Icon name={refused > 0 ? 'ban' : 'download'} />}
+            {refused > 0 ? t('Correct the file first', 'صحّح الملف أولًا') : toImport > 0 ? t(`Import ${num(toImport)} lines`, `استيراد ${num(toImport)} بندًا`) : t('Nothing new to import', 'لا جديد للاستيراد')}
           </button>
         </div>
       )}

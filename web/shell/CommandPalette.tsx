@@ -5,7 +5,7 @@ import { openShortcuts } from './Shortcuts.tsx';
 import { openCapabilities } from './Capabilities.tsx';
 import { useEffect, useMemo, useRef, useState } from 'react';
 import { api } from '../lib/api.ts';
-import { navigate } from '../lib/router.tsx';
+import { askNow, navigate } from '../lib/router.tsx';
 import { useI18n } from '../lib/i18n.tsx';
 import { useSession } from '../lib/session.tsx';
 import type { SearchHit } from '../lib/types.ts';
@@ -45,21 +45,26 @@ export function CommandPalette() {
   const [q, setQ] = useState('');
   const [kind, setKind] = useState<Kind>('all');
   const [hits, setHits] = useState<SearchHit[]>([]);
+  // The kinds with more hits than are shown (issue 728).
+  const [more, setMore] = useState<string[]>([]);
   const [busy, setBusy] = useState(false);
   const [sel, setSel] = useState(0);
   const input = useRef<HTMLInputElement>(null);
   const list = useRef<HTMLDivElement>(null);
 
-  const KINDS: { id: Kind; label: string }[] = [
+  const KINDS: { id: Kind; label: string; all?: string }[] = [
     { id: 'all', label: t('All', 'الكل') },
-    { id: 'chat', label: t('Chats', 'المحادثات') },
-    { id: 'project', label: t('Projects', 'المشاريع') },
-    { id: 'desk', label: t('Desks', 'المكاتب') },
+    { id: 'chat', label: t('Chats', 'المحادثات'), all: t('See all chats', 'عرض كل المحادثات') },
+    { id: 'project', label: t('Projects', 'المشاريع'), all: t('See all projects', 'عرض كل المشاريع') },
+    { id: 'desk', label: t('Desks', 'المكاتب'), all: t('See all desks', 'عرض كل المكاتب') },
     { id: 'document', label: t('Documents', 'المستندات') },
-    { id: 'record', label: t('Records', 'السجلات') },
-    { id: 'routine', label: t('Workflows', 'مسارات العمل') },
-    { id: 'job', label: t('Jobs', 'المهام') },
+    { id: 'record', label: t('Records', 'السجلات'), all: t('See all records', 'عرض كل السجلات') },
+    { id: 'routine', label: t('Workflows', 'مسارات العمل'), all: t('See all workflows', 'عرض كل مسارات العمل') },
+    { id: 'job', label: t('Jobs', 'المهام'), all: t('See all jobs', 'عرض كل المهام') },
   ];
+  // With words typed, a type tab asks for that kind alone, up to 50, rather than filtering the few of "All".
+  const tab = q && kind !== 'all' ? kind : 'all';
+  const LIMIT = 50;
 
   const close = () => setPalette(false);
 
@@ -76,8 +81,9 @@ export function CommandPalette() {
     setBusy(true);
     const h = setTimeout(async () => {
       try {
-        const r = await api<{ hits: SearchHit[] }>(`search?q=${encodeURIComponent(q)}&limit=${q ? 8 : 6}`, { signal: ctl.signal });
+        const r = await api<{ hits: SearchHit[]; more?: string[] }>(`search?q=${encodeURIComponent(q)}&limit=${tab !== 'all' ? LIMIT : q ? 8 : 6}${tab !== 'all' ? `&kind=${tab}` : ''}`, { signal: ctl.signal });
         setHits(r.hits || []);
+        setMore(r.more || []);
       } catch {
         /* aborted or offline: keep the last results */
       } finally {
@@ -88,7 +94,7 @@ export function CommandPalette() {
       clearTimeout(h);
       ctl.abort();
     };
-  }, [q]);
+  }, [q, tab]);
 
   const go = (to: string) => {
     close();
@@ -98,7 +104,8 @@ export function CommandPalette() {
   const compose = () => {
     const text = q.trim();
     close();
-    navigate(text ? `/?prompt=${encodeURIComponent(text)}&send=1` : '/?focus=1');
+    if (text) askNow(text);
+    else navigate('/?focus=1');
   };
 
   const groups = useMemo(() => {
@@ -144,9 +151,19 @@ export function CommandPalette() {
       if (named.length) out.push({ label: t('Go to', 'انتقل إلى'), items: named });
       const order: Kind[] = ['chat', 'project', 'desk', 'document', 'record', 'routine', 'job'];
       const other = shown.filter((h) => !order.includes(h.kind as Kind));
+      // A kind with more than it shows ends with a way to see them all, the words kept: documents in the Library,
+      // the others in their own tab.
+      const library: Item = { key: 'm:library', title: t(`Search the Library for “${q.trim()}”`, `ابحث في المكتبة عن «${q.trim()}»`), icon: 'library', run: () => go(`/library?q=${encodeURIComponent(q.trim())}`) };
       for (const k of order) {
         const g = shown.filter((h) => h.kind === k);
-        if (g.length) out.push({ label: KINDS.find((x) => x.id === k)!.label, items: g.map(toItem) });
+        if (!g.length) continue;
+        const def = KINDS.find((x) => x.id === k)!;
+        const items = g.map(toItem);
+        if (more.includes(k)) {
+          if (k === 'document') items.push(library);
+          else if (kind === 'all') items.push({ key: `m:${k}`, title: def.all!, icon: 'arrow-right', run: () => setKind(k) });
+        }
+        out.push({ label: def.label, items });
       }
       if (other.length) out.push({ label: t('Other', 'أخرى'), items: other.map(toItem) });
       out.push({
@@ -156,7 +173,7 @@ export function CommandPalette() {
     }
     return out;
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [hits, kind, q, lang, theme]);
+  }, [hits, more, kind, q, lang, theme]);
 
   const flat = groups.flatMap((g) => g.items);
   useEffect(() => setSel(0), [q, kind]);
@@ -237,13 +254,16 @@ export function CommandPalette() {
                     {it.badge && <span className="badge outline tiny">{it.badge}</span>}
                     {it.subtitle && <span className="s">{it.subtitle}</span>}
                     {it.attention && <span className="attn" aria-label={t('Needs you', 'بانتظارك')} />}
-                    {i === sel && <Icon name="corner-down-left" className="flip-rtl" />}
+                    {i === sel && <Icon name="corner-down-left" />}
                   </button>
                 );
               })}
             </div>
           ))}
           {!busy && q && flat.length <= 1 && <div className="palette-group">{t('No matches you can see.', 'لا نتائج متاحة لك.')}</div>}
+          {!busy && tab !== 'all' && tab !== 'document' && more.includes(tab) && (
+            <div className="palette-group">{t(`These are the first ${LIMIT}. Add words to narrow them down.`, `هذه أول ${LIMIT} نتيجة. أضف كلمات لتضييقها.`)}</div>
+          )}
         </div>
         <div className="palette-foot">
           <span>

@@ -4,7 +4,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { Hono } from 'hono';
 import { requireUser, type AppEnv } from '../auth.ts';
-import { DATA_CLASSES, type DataClass } from '../config.ts';
+import { classRank, DATA_CLASSES, type DataClass } from '../config.ts';
 import { MIME, parseCsvRows } from '../kb/ingest.ts';
 import { extractXlsx } from '../kb/formats.ts';
 import { sendFile } from '../files.ts';
@@ -13,6 +13,7 @@ import { docSummary } from '../kb/store.ts';
 import { embedOrigins, frameAncestors } from '../embed.ts';
 import { isArabicText } from '../kb/text.ts';
 import * as S from './service.ts';
+import { record } from '../ledger.ts';
 
 export const router = new Hono<AppEnv>();
 router.use('*', requireUser);
@@ -31,13 +32,22 @@ router.post('/', async (c) => {
   const files = (Array.isArray(raw) ? raw : raw ? [raw] : []).filter((f): f is File => typeof f !== 'string');
   if (!files.length) return c.json({ error: 'Choose a file to attach.' }, 400);
   if (files.length > S.MAX_PER_MESSAGE) return c.json({ error: `Attach at most ${S.MAX_PER_MESSAGE} files at a time.` }, 400);
+  // The class the person gives the files as they attach them, and the conversation they go into: each file is
+  // read only by engines allowed the higher of the two.
+  let cls: DataClass;
+  try {
+    cls = S.chosenClass(u, typeof body?.classification === 'string' ? body.classification : null);
+  } catch (e) {
+    return fail(c, e);
+  }
+  const readAt = S.readClass(u, cls, typeof body?.threadId === 'string' ? body.threadId : null);
   const attachments: S.AttachmentBrief[] = [];
   const errors: { name: string; error: string }[] = [];
   let status = 422;
   for (const f of files) {
     try {
       if (f.size > S.MAX_FILE) throw new S.AttachError(`Files must be ${S.MAX_FILE / 1024 / 1024} MB or smaller.`, 413);
-      attachments.push(S.attachmentBrief(await S.addFile(u, { name: f.name, type: f.type, buf: Buffer.from(await f.arrayBuffer()) })));
+      attachments.push(S.attachmentBrief(await S.addFile(u, { name: f.name, type: f.type, buf: Buffer.from(await f.arrayBuffer()) }, undefined, { classification: cls, readAt })));
     } catch (e) {
       if (!(e instanceof S.AttachError)) return fail(c, e);
       status = e.status;
@@ -89,6 +99,8 @@ router.get('/:id', (c) => {
     parts: parts.slice(0, limit).map((p) => ({ part: p.part, label: p.label, heading: p.heading, text: p.text.length > 6000 ? p.text.slice(0, 5999) + '…' : p.text, href: p.href ?? null })),
     total: parts.length,
     canAddToLibrary: a.kind !== 'library' && canUpload(u),
+    // A file Sullam made for this person: they may mark it more or less sensitive (lower than its work asks why).
+    canClassify: a.user_id === u.id && !!a.meta?.made && !a.message_id,
   });
 });
 
@@ -106,6 +118,11 @@ router.get('/:id/file', (c) => {
   const inline = !c.req.query('download') && (image || media || ext === '.pdf' || mime.startsWith('text/') || ext === '.json');
   const type = image || media || ext === '.pdf' ? mime : mime.startsWith('text/') || ext === '.json' ? 'text/plain; charset=utf-8' : mime;
   const name = a.kind === 'link' || a.kind === 'text' ? `${a.name.replace(/[\\/:*?"<>|]+/g, ' ').trim()}${ext}` : a.name;
+  // A file saved from a chat is written in the activity record (issue 399), as one saved from the Library is: who,
+  // which file, its kind and class, never its name or content. Opening it in the page is not, nor a later part.
+  const range = c.req.header('range');
+  if (!inline && c.req.method === 'GET' && (!range || /^bytes=0-/.test(range)))
+    record({ actor: u.id, actorType: 'user', action: 'attachment.downloaded', subject: a.id, summary: `${u.name} downloaded a file from a chat`, data: { kind: a.doc_kind || a.kind, dataClass: a.classification, own: a.user_id === u.id } });
   return sendFile(c.req.raw, p, { type, name, inline });
 });
 
@@ -179,12 +196,12 @@ router.get('/:id/table', async (c) => {
 
 router.patch('/:id', async (c) => {
   const u = c.get('user');
-  const a = S.attachmentFor(u, c.req.param('id'));
+  const a = S.attachmentFor(u, c.req.param('id'), { read: false });
   if (!a || a.user_id !== u.id) return missing(c);
   const b = await c.req.json().catch(() => ({}));
   if (!(DATA_CLASSES as string[]).includes(b.classification)) return c.json({ error: `classification must be one of ${DATA_CLASSES.join(', ')}` }, 400);
   try {
-    return c.json({ attachment: S.attachmentBrief(S.setAttachmentClass(u, a, b.classification as DataClass)) });
+    return c.json({ attachment: S.attachmentBrief(await S.setAttachmentClass(u, a, b.classification as DataClass, b.reason)) });
   } catch (e) {
     return fail(c, e);
   }
@@ -192,7 +209,7 @@ router.patch('/:id', async (c) => {
 
 router.delete('/:id', (c) => {
   const u = c.get('user');
-  const a = S.attachmentFor(u, c.req.param('id'));
+  const a = S.attachmentFor(u, c.req.param('id'), { read: false });
   if (!a) return missing(c);
   try {
     S.removeAttachment(u, a);
@@ -205,14 +222,16 @@ router.delete('/:id', (c) => {
 /** Files an attachment into the Library so others can find it (with the access the person chooses). */
 router.post('/:id/to-library', async (c) => {
   const u = c.get('user');
-  const a = S.attachmentFor(u, c.req.param('id'));
+  const a = S.attachmentFor(u, c.req.param('id'), { read: false });
   if (!a || a.user_id !== u.id) return missing(c);
   if (a.kind === 'library') return c.json({ error: 'This is already in the Library.' }, 400);
   if (!canUpload(u)) return c.json({ error: 'Your role cannot add documents to the library.' }, 403);
   const src = S.fileOf(a);
   if (!src || !fs.existsSync(src)) return c.json({ error: 'The original file is missing.' }, 410);
   const b = await c.req.json().catch(() => ({}));
-  const acl = b.access === 'me' ? [`user:${u.id}`] : ['all'];
+  // Something above Internal is filed for the person alone unless they choose everyone; it keeps its class.
+  const access = b.access === 'me' || b.access === 'all' ? b.access : classRank((a.classification as DataClass) || 'internal') > classRank('internal') ? 'me' : 'all';
+  const acl = access === 'me' ? [`user:${u.id}`] : ['all'];
   // The file's own language, not the person's: an English workbook filed by an Arabic speaker stays English.
   const sample = S.partsOf(u, a).slice(0, 5).map((p) => p.text).join(' ').slice(0, 4000);
   const lang = b.lang === 'ar' || b.lang === 'en' ? b.lang : sample.trim() ? (isArabicText(sample) ? 'ar' : 'en') : u.locale === 'ar' ? 'ar' : 'en';

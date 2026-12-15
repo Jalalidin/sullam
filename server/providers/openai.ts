@@ -3,7 +3,7 @@
 // reuse these streams with their own URLs and headers.
 import type { AudioIn, ChatMessage, ChatRequest, Connection, ModelInfo, ProviderAdapter, StreamEvent, ToolCall, Transcript, ContentPart } from './types.ts';
 import { dataUrl, describeError, fetchJson, FriendlyError, guardStream, httpError, joinUrl, newCallId, openStream, parseArgs, readSSE, safeJson, systemText, textOf, type PendingCall, imagesOf } from './http.ts';
-import { assertEgress } from '../integrations/egress.ts';
+import { assertEgress, egressFetch, EgressError } from '../integrations/egress.ts';
 import { resolveBaseUrl } from './catalog.ts';
 import { SEARCH_SYSTEM, readSearchReply, searchPrompt, type WebHit, type WebSearchOpts, type WebSearchOut } from './websearch.ts';
 
@@ -11,6 +11,8 @@ export interface WireOpts {
   url: string;
   headers: Record<string, string>;
   label: string;
+  /** The connection's id: what a refused setting is remembered by (never the URL or the name, which other accounts share). */
+  connId: string;
   /** 'openai' sends max_completion_tokens; others send max_tokens. */
   flavor?: 'openai' | 'compat';
   streamUsage?: boolean;
@@ -114,6 +116,7 @@ export async function* chatCompletionsStream(req: ChatRequest, o: WireOpts): Asy
   const calls: (PendingCall & { idx: number })[] = [];
   let finish = '';
   let ended = false;
+  let refused = false;
   let usage: { inputTokens?: number; outputTokens?: number; cachedInputTokens?: number } | null = null;
 
   for await (const m of readSSE(res, ctl, o.label)) {
@@ -133,6 +136,11 @@ export async function* chatCompletionsStream(req: ChatRequest, o: WireOpts): Asy
     const d = ch.delta || ch.message || {};
     const reasoning = d.reasoning_content ?? (typeof d.reasoning === 'string' ? d.reasoning : undefined);
     if (reasoning) yield { type: 'reasoning', delta: reasoning };
+    // A refusal comes as its own text; it is shown as the answer and ends the turn as a refusal.
+    if (typeof d.refusal === 'string' && d.refusal) {
+      refused = true;
+      yield { type: 'text', delta: d.refusal };
+    }
     if (typeof d.content === 'string' && d.content) yield { type: 'text', delta: d.content };
     else if (Array.isArray(d.content)) {
       const t = d.content.map((p: any) => p?.text || '').join('');
@@ -167,7 +175,7 @@ export async function* chatCompletionsStream(req: ChatRequest, o: WireOpts): Asy
   }
   for (const c of calls) if (c.name) yield { type: 'tool_call', call: { id: c.id || newCallId(), name: c.name, arguments: parseArgs(c.args), ...(c.meta ? { meta: c.meta } : {}) } };
   if (usage) yield { type: 'usage', ...usage };
-  yield { type: 'done', stopReason: calls.some((c) => c.name) ? 'tool_calls' : finish === 'length' ? 'length' : 'stop' };
+  yield { type: 'done', stopReason: calls.some((c) => c.name) ? 'tool_calls' : finish === 'length' ? 'length' : refused ? 'refusal' : 'stop' };
 }
 
 // ---- Responses API --------------------------------------------------------
@@ -203,6 +211,9 @@ function respInput(msgs: ChatMessage[]) {
   return input;
 }
 
+/** Each connection (by id) and model that refused reasoning.summary: later requests are sent without it (until a restart). */
+const noSummary = new Set<string>();
+
 export async function* responsesStream(req: ChatRequest, o: WireOpts): AsyncGenerator<StreamEvent> {
   const body: Record<string, any> = { model: o.model || req.model, input: respInput(req.messages), stream: true, store: o.store ?? false };
   const instructions = systemText(req.messages);
@@ -211,18 +222,26 @@ export async function* responsesStream(req: ChatRequest, o: WireOpts): AsyncGene
   if (fns.length) body.tools = o.plan ? [{ type: 'namespace', name: 'sullam', description: 'Sullam workspace: library, records, desks and drafts.', tools: fns }] : fns;
   if (req.temperature != null && !o.plan) body.temperature = req.temperature;
   if (req.maxTokens && !o.plan) body.max_output_tokens = req.maxTokens;
-  if (req.effort) body.reasoning = { effort: req.effort };
+  // OpenAI sends a summary of the reasoning only when asked (reasoning.summary); it is what moves the line
+  // under the question while the model thinks. Some organisations and gateways refuse it: it is then dropped
+  // on its own, the thinking level stays, and the connection is not asked again. Other vendors on this wire
+  // (xAI) are not asked.
+  const summaryKey = `${o.connId}|${body.model}`;
+  const summary = !!req.thinkingSummary && o.flavor === 'openai' && req.effort !== 'none' && !noSummary.has(summaryKey);
+  if (req.effort) body.reasoning = { effort: req.effort, ...(summary ? { summary: 'auto' } : {}) };
   if (o.keepReasoning) body.include = ['reasoning.encrypted_content'];
   if (o.cacheKey && req.cacheKey) body.prompt_cache_key = req.cacheKey;
 
   let toolTries = 0;
+  const dropped: string[] = [];
   const { res, ctl } = await openStream(o.url, {
     headers: o.headers,
     body,
     signal: req.signal,
     label: o.label,
+    dropped,
     // A ChatGPT plan must keep store:false, so it is never dropped there.
-    ...(o.plan ? { droppable: ['reasoning', 'include', 'prompt_cache_key'] } : {}),
+    ...(o.plan ? { droppable: ['reasoning.summary', 'reasoning', 'include', 'prompt_cache_key'] } : {}),
     // The plan route's tool rules are still in preview: if it refuses the namespace, send the tools
     // ungrouped; if it refuses those too, answer without tools rather than not at all.
     onReject: o.plan
@@ -235,11 +254,13 @@ export async function* responsesStream(req: ChatRequest, o: WireOpts): AsyncGene
         }
       : undefined,
   });
+  if (dropped.includes('reasoning.summary')) noSummary.add(summaryKey);
   const byItem = new Map<string, PendingCall>();
   const order: PendingCall[] = [];
   const reasoningItems: any[] = [];
   let status: 'completed' | 'incomplete' | null = null;
   let incompleteReason = '';
+  let refused = false;
   let usage: { inputTokens?: number; outputTokens?: number; cachedInputTokens?: number } | null = null;
 
   const slotFor = (itemId: string, seed?: any) => {
@@ -259,12 +280,19 @@ export async function* responsesStream(req: ChatRequest, o: WireOpts): AsyncGene
     const type: string = j.type || m.event;
     switch (type) {
       case 'response.output_text.delta':
+        if (j.delta) yield { type: 'text', delta: j.delta };
+        break;
       case 'response.refusal.delta':
+        refused = true;
         if (j.delta) yield { type: 'text', delta: j.delta };
         break;
       case 'response.reasoning_summary_text.delta':
       case 'response.reasoning_text.delta':
         if (j.delta) yield { type: 'reasoning', delta: j.delta };
+        break;
+      case 'response.reasoning_summary_part.added':
+        // A summary comes in parts, each a short paragraph: keep them apart.
+        if (j.summary_index > 0) yield { type: 'reasoning', delta: '\n\n' };
         break;
       case 'response.output_item.added':
         if (j.item?.type === 'function_call') slotFor(j.item.id || j.item.call_id, j.item);
@@ -316,7 +344,7 @@ export async function* responsesStream(req: ChatRequest, o: WireOpts): AsyncGene
   if (calls.length && reasoningItems.length) calls[0].meta = { ...(calls[0].meta || {}), openaiReasoning: reasoningItems };
   for (const call of calls) yield { type: 'tool_call', call };
   if (usage) yield { type: 'usage', ...usage };
-  yield { type: 'done', stopReason: calls.length ? 'tool_calls' : status === 'incomplete' && /max_output_tokens|length/.test(incompleteReason) ? 'length' : 'stop' };
+  yield { type: 'done', stopReason: calls.length ? 'tool_calls' : status === 'incomplete' && /max_output_tokens|length/.test(incompleteReason) ? 'length' : refused ? 'refusal' : 'stop' };
 }
 
 // ---- models and embeddings ------------------------------------------------
@@ -356,8 +384,9 @@ export async function openAITranscribe(url: string, headers: Record<string, stri
     const signal = opts.signal ? AbortSignal.any([opts.signal, AbortSignal.timeout(600_000)]) : AbortSignal.timeout(600_000);
     let res: Response;
     try {
-      res = await fetch(url, { method: 'POST', headers: { accept: 'application/json', ...headers }, body: form, signal });
+      res = await egressFetch(url, { method: 'POST', headers: { accept: 'application/json', ...headers }, body: form, signal });
     } catch (e) {
+      if (e instanceof EgressError) throw e;
       throw new FriendlyError(describeError(e, label));
     }
     if (!res.ok) {
@@ -422,6 +451,7 @@ function family(kind: 'openai' | 'xai' | 'openai-compatible', label: string, def
         url: joinUrl(base, api === 'chat' ? 'chat/completions' : 'responses'),
         headers,
         label: conn.name || label,
+        connId: conn.id,
         flavor: kind === 'openai' ? 'openai' : 'compat',
         streamUsage: conn.extra?.streamUsage !== false,
         keepReasoning: kind === 'openai' && conn.extra?.keepReasoning !== false,

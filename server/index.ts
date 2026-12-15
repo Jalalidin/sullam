@@ -1,13 +1,19 @@
 // Sullam server entry. One process serves the web app, the API, live events and the MCP endpoint.
+// First, before anything below opens the data folder: one Sullam per data folder (server/data-lock.ts, #467).
+import './data-lock.ts';
 import fs from 'node:fs';
 import path from 'node:path';
 import { serve } from '@hono/node-server';
 import { serveStatic } from '@hono/node-server/serve-static';
-import { boot } from './boot.ts';
-import { config, rootDir } from './config.ts';
+import { boot, bootTimes } from './boot.ts';
+import { toApp } from './parent.ts';
+import { ConfigError, config, publicUrlWarnings, rootDir, settingsLine } from './config.ts';
 import { db, now } from './db.ts';
 import { RESTART_CODE, onRestart } from './backup.ts';
+import { onUncaughtException, onUnhandledRejection, stopIfDamagedDb } from './crash.ts';
+import { KEY_MISMATCH_CODE, SecretKeyMismatch } from './key-check.ts';
 import { killAllLocal, runningLocal } from './agents/acpClient.ts';
+import { stopAllKept } from './mac/running.ts';
 import { stopModelHelpers } from './kb/modelHost.ts';
 import { stopEngine as stopRoutines } from './routines/engine.ts';
 import { stopEngine as stopProactive } from './proactive/engine.ts';
@@ -33,6 +39,10 @@ async function main() {
   }
   const server = serve({ fetch: app.fetch, port: config.server.port, hostname: config.server.host }, (info) => {
     console.log(`[sullam] ${config.tenant.name} · http://${config.server.host}:${info.port} · ${now()}`);
+    console.log(`[sullam] ${settingsLine()}`);
+    for (const w of publicUrlWarnings(config.server)) console.warn(`[sullam] warning: ${w}`);
+    // Inside the desktop app: it opens the window on Sullam at this word, instead of asking until it answers.
+    toApp({ t: 'listening', port: info.port, boot: bootTimes() });
   });
 
   // docker stop, systemd and Ctrl-C send a signal, and Node then exits without running 'exit'
@@ -48,6 +58,7 @@ async function main() {
     stopProactive();
     stopModelHelpers();
     killAllLocal();
+    stopAllKept(); // commands kept running (stage 17): their groups, and anything carrying their mark
     for (let i = 0; i < 20 && runningLocal() > 0; i++) await new Promise((r) => setTimeout(r, 100));
     try {
       db.exec('PRAGMA wal_checkpoint(TRUNCATE);');
@@ -58,14 +69,10 @@ async function main() {
     process.exit(code); // 'exit' handlers SIGKILL anything still running
   };
   // One failed background task (a model call, a routine step, a file read) must not take the whole
-  // server down for everyone. It is logged and the server keeps answering.
-  process.on('unhandledRejection', (e) => console.error('[sullam] background task failed:', e));
-  process.on('uncaughtException', (e) => {
-    console.error('[sullam] unexpected error:', e);
-    // Nothing can be served without the port or the data file: stop, so the supervisor restarts cleanly.
-    const code = (e as NodeJS.ErrnoException)?.code;
-    if (code === 'EADDRINUSE' || code === 'EACCES' || code === 'SQLITE_CORRUPT') process.exit(1);
-  });
+  // server down for everyone. It is logged and the server keeps answering. Nothing can be served without
+  // the port or a sound data file: those stop (server/crash.ts).
+  process.on('unhandledRejection', onUnhandledRejection);
+  process.on('uncaughtException', onUncaughtException);
   // Keep the write-ahead file small: fold it back into the data file every half hour and on stop.
   const tidy = setInterval(() => {
     try {
@@ -82,6 +89,18 @@ async function main() {
 }
 
 main().catch((e) => {
-  console.error(e);
+  // A setting that cannot be read: the message names each one, and a stack trace would only bury it.
+  if (e instanceof ConfigError) {
+    process.stderr.write(`[sullam] ${e.message}\n`, () => process.exit(1));
+    return;
+  }
+  if (e instanceof SecretKeyMismatch) {
+    // A wrong secrets key is a setting to fix, not a crash: its message alone says which, and its own exit code
+    // lets the desktop app say so in its window. The exit waits for the write, which on a pipe (the desktop
+    // app's server.log) may finish later.
+    process.stderr.write(`[sullam] ${e.message}\n`, () => process.exit(KEY_MISMATCH_CODE));
+    return;
+  }
+  if (!stopIfDamagedDb(e, 'start')) console.error(e);
   process.exit(1);
 });

@@ -11,6 +11,12 @@
 .ag-panel-foot .ag-facts { flex: 1; }
 .ag-saved { display: inline-flex; align-items: center; gap: 4px; font-size: var(--fs-small); color: var(--ok); }
 .ag-saved svg { width: 13px; height: 13px; }
+/* The numbers behind a piece of work (how long it took, tokens): closed until someone asks for them. */
+.ag-more { font-size: var(--fs-small); color: var(--ink-3); }
+.ag-more > summary { width: fit-content; cursor: pointer; }
+.ag-more > summary:hover { color: var(--ink); }
+.ag-more[open] { flex-basis: 100%; }
+.ag-more[open] > summary { margin-bottom: 6px; }
 .ag-result { padding: 12px 14px; border-radius: var(--r-s); background: var(--surface-2); border: 1px solid var(--line); }
 .ag-status .dot { margin-inline-end: 2px; }
 .ag-spin { width: 13px; height: 13px; border-width: 1.6px; }
@@ -106,6 +112,12 @@
 /* What will happen, in one sentence. */
 .ag-preview { white-space: pre-wrap; font-size: var(--fs-body); font-weight: 500; line-height: 1.5; color: var(--ink); max-height: 240px; overflow: auto; overflow-wrap: anywhere; }
 .ag-why { display: flex; flex-wrap: wrap; align-items: center; gap: 4px 10px; }
+/* The card's packet (round 19): whether the step can be undone, why now, what was read before it. */
+.ag-undo-no { color: var(--attention-ink); font-weight: 550; white-space: nowrap; }
+.ag-context { padding: 6px 0 2px; overflow-wrap: anywhere; }
+.ag-context b { font-weight: 550; color: var(--ink-3); }
+.ag-context ul { margin: 0; padding-inline-start: 16px; }
+.ag-why-specific { flex-basis: 100%; color: var(--ink-4); }
 /* What will be carried out, as rows: label on one side, value on the other. */
 .ag-rows { margin: 0; display: flex; flex-direction: column; border-top: 1px solid var(--line); }
 .ag-rows > div { display: flex; align-items: baseline; justify-content: space-between; gap: 16px; padding: 6px 0; border-bottom: 1px solid var(--line); font-size: var(--fs-body); }
@@ -127,7 +139,9 @@
 .ag-scope svg { flex: none; }
 .ag-waiting { display: flex; gap: 6px; align-items: center; font-size: var(--fs-small); color: var(--attention-ink); }
 .ag-options { display: flex; flex-wrap: wrap; gap: 6px; }
-.ag-rec { font-size: var(--fs-micro); opacity: 0.8; margin-inline-start: 4px; text-transform: uppercase; letter-spacing: 0.04em; }
+/* An answer to pick can be a whole sentence: it wraps onto as many lines as it needs, read from the start side. */
+.ag-options > .btn.sm { height: auto; max-width: 100%; padding: 7px 12px; border-radius: var(--r); white-space: normal; overflow-wrap: anywhere; text-align: start; justify-content: flex-start; line-height: 1.35; }
+.ag-rec { flex: none; font-size: var(--fs-micro); opacity: 0.8; margin-inline-start: 4px; text-transform: uppercase; letter-spacing: 0.04em; }
 
 /* ---------- facts ---------- */
 .ag-facts { display: flex; flex-wrap: wrap; gap: 6px 12px; align-items: center; font-size: var(--fs-small); color: var(--ink-2); }
@@ -186,9 +200,6 @@
 .ag-desk { display: inline-flex; align-items: center; gap: 6px; height: 30px; max-width: 220px; padding: 0 4px 0 10px; border-radius: var(--r-pill); border: 1px solid var(--accent-line); background: color-mix(in oklab, var(--accent-soft) 50%, transparent); color: var(--accent-text); font-size: var(--fs-small); font-weight: 550; }
 .ag-desk button { width: 22px; height: 22px; display: grid; place-items: center; flex: none; border: 0; border-radius: 50%; background: none; color: inherit; cursor: pointer; opacity: 0.7; }
 .ag-desk button:hover { opacity: 1; background: color-mix(in oklab, var(--accent) 14%, transparent); }
-/* Answer only: the same chip in the "read, do not act" colour. */
-.ag-desk.ag-ask { border-color: color-mix(in oklab, var(--info) 40%, var(--line)); background: color-mix(in oklab, var(--info) 10%, transparent); color: var(--info); }
-.ag-desk.ag-ask button:hover { background: color-mix(in oklab, var(--info) 16%, transparent); }
 .ag-chip-btn { display: inline-flex; align-items: center; gap: 5px; height: 30px; max-width: 200px; padding: 0 10px; border-radius: var(--r-pill); border: 1px solid var(--line); background: transparent; color: var(--ink-2); font: inherit; font-size: var(--fs-small); cursor: pointer; }
 .ag-chip-btn:hover, .ag-chip-btn.on { background: var(--surface-2); color: var(--ink); }
 .ag-chip-btn.set { border-color: var(--accent-line); color: var(--accent-text); background: color-mix(in oklab, var(--accent-soft) 50%, transparent); }
@@ -275,7 +286,6 @@ button.att-tile { cursor: pointer; }
 .att-table-tab { flex: none; padding: 4px 10px; border: 1px solid var(--line); border-radius: var(--r-s); background: var(--surface); color: var(--ink-2); font-size: var(--fs-small); cursor: pointer; }
 .att-table-tab.on { border-color: var(--accent); color: var(--ink); background: var(--surface-2); }
 .att-table-scroll { max-height: min(62vh, 560px); overflow: auto; border: 1px solid var(--line); border-radius: var(--r-s); background: var(--surface); }
-.att-table-scroll:focus-visible { outline: none; box-shadow: var(--focus); }
 .att-table table { border-collapse: separate; border-spacing: 0; font-size: var(--fs-small); min-width: 100%; }
 .att-table th, .att-table td { padding: 5px 10px; border-bottom: 1px solid var(--line); border-inline-end: 1px solid var(--line); text-align: start; white-space: nowrap; max-width: 260px; overflow: hidden; text-overflow: ellipsis; }
 .att-table th { position: sticky; top: 0; background: var(--surface-2); color: var(--ink); font-weight: 600; }
@@ -507,3 +517,16 @@ button.att-tile { cursor: pointer; }
 /* A picture of a page in Sullam's browser (stage 5C), on its step. */
 .ag-shot { display: block; margin-top: 6px; width: min(320px, 100%); }
 .ag-shot img { display: block; width: 100%; height: auto; border-radius: var(--r-s); border: 1px solid var(--line); }
+
+/* A question Sullam went on without: one line, and the other answers under it when "Change" is open. */
+.ag-assumed {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  min-width: 0;
+}
+.ag-assumed-pick {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}

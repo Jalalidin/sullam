@@ -189,7 +189,7 @@ export function OutsideAgents() {
           )}
           {d.egress === 'local-only' && (
             <Callout tone="ok" icon="shield">
-              {t('This installation only calls addresses inside your network. Outside agents elsewhere need SULLAM_EGRESS_ALLOW on the server.', 'لا يتصل هذا التثبيت إلا بعناوين داخل شبكتكم، والوكلاء خارجها يحتاجون SULLAM_EGRESS_ALLOW على الخادم.')}
+              {t('This installation only calls addresses inside your network. Outside agents elsewhere need SULLAM_EGRESS_ALLOW on the server, or egressAllow in sullam.config.yaml.', 'لا يتصل هذا التثبيت إلا بعناوين داخل شبكتكم، والوكلاء خارجها يحتاجون SULLAM_EGRESS_ALLOW على الخادم أو egressAllow في sullam.config.yaml.')}
             </Callout>
           )}
 
@@ -886,7 +886,7 @@ function AgentForm({ data, existing, start, onSaved }: { data: ListData; existin
       <div className="row wrap sheet-foot">
         {!existing && (
           <button className="btn ghost" onClick={() => setD(null)}>
-            <Icon name="arrow-left" className="flip-rtl" />
+            <Icon name="arrow-left" />
             {t('Back', 'رجوع')}
           </button>
         )}
@@ -1091,7 +1091,7 @@ function ItInstructions({ p, onBack }: { p: AgentPreset; onBack: () => void }) {
       </div>
       <div className="row">
         <button className="btn ghost" onClick={onBack}>
-          <Icon name="arrow-left" className="flip-rtl" />
+          <Icon name="arrow-left" />
           {t('Back', 'رجوع')}
         </button>
       </div>

@@ -9,10 +9,12 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { config, type DataClass } from '../config.ts';
 import { registerTool, type ToolContext } from '../agent/tools.ts';
-import { AttachError, MAX_FILE, addFile, citationFor, partsOf, pickParts } from '../attachments/service.ts';
+import { cutText } from '../agent/text.ts';
+import { jobDataClass } from '../agent/harness.ts';
+import { AttachError, MAX_FILE, addFile, citationFor, fileOf, partsOf, pickParts } from '../attachments/service.ts';
 import { attachToThread, mergeMeta, threadAttachments, type AttachmentRow } from '../attachments/store.ts';
 import { uid } from '../db.ts';
-import { FolderError, dayText, grantsFor, holdsKey, inside, listDir, resolvePath, secretName, shownPath, sizeText, unguarded, walk, type Resolved } from './access.ts';
+import { FolderError, autoRuns, dayText, grantsFor, holdsKey, inside, listDir, resolvePath, secretName, secretPath, shownPath, sizeText, unguarded, walk, type Resolved } from './access.ts';
 import { MacError, helperOn, mac } from '../mac/helper.ts';
 import type { Place } from '../agent/tools.ts';
 
@@ -60,7 +62,7 @@ function spotlight(dir: string, q: { words: string[]; types: Set<string>; contai
   });
 }
 
-const clip = (s: string, n: number) => (s.length > n ? s.slice(0, n - 1).trimEnd() + '…' : s);
+const clip = (s: string, n: number) => (s.length > n ? cutText(s, n - 1).trimEnd() + '…' : s);
 const fail = (content: string, en: string, ar: string) => ({ content, isError: true, summary: en, data: { summary: { en, ar } } });
 const folderFail = (e: unknown) => {
   if (e instanceof FolderError) return fail(e.message, clip(e.message, 160), clip(e.message, 160));
@@ -74,6 +76,35 @@ const fold = (s: string) =>
 
 const MAX_WRITE = 2 * 1024 * 1024;
 
+
+/**
+ * A change to a file that other programs run by themselves is the person's to look at every time, whatever
+ * they allowed always (ToolDef.holds). Judged by the name given and by where it really leads.
+ */
+function autoRunHold(ctx: ToolContext, ...raws: unknown[]): { en: string; ar: string } | null {
+  for (const raw of raws) {
+    if (raw == null || raw === '') continue;
+    let shown = String(raw);
+    const paths = [shown];
+    try {
+      const r = resolvePath(ctx.user, raw, { write: true });
+      shown = r.shown;
+      paths.push(r.abs);
+      if (r.stat) paths.push(fs.realpathSync(r.abs));
+    } catch {
+      // Not a path Sullam may change: the tool itself refuses it.
+    }
+    if (paths.some(autoRuns))
+      return {
+        en: `${shown} is a file that other programs run by themselves (a shell, an editor, git, an installer or the Mac), so Sullam asks before every change to it, whatever you allowed always.`,
+        ar: `${shown} ملف تشغّله برامج أخرى من تلقاء نفسها (الصدفة أو محرر أو git أو مثبّت أو الماك)، لذا يسأل سُلّم قبل كل تغيير فيه، مهما سمحت دائمًا.`,
+      };
+  }
+  return null;
+}
+/** Where a move, a copy or a save lands: the path given, or a file of that name inside the folder given. */
+const landing = (to: unknown, name: unknown) => (to && name ? path.join(String(to), path.basename(String(name))) : null);
+
 export function registerFolderTools() {
   registerTool({
     name: 'list_folder',
@@ -85,6 +116,7 @@ export function registerFolderTools() {
     risk: 'read',
     source: 'core',
     available: foldersOn,
+    listed: (u) => !grantsFor(u.id).length,
     promptNote: (u) => {
       const gs = grantsFor(u.id);
       if (!gs.length) return '- No folder on this computer is shared with you. If the person asks about their own files, tell them to add a folder with + → Add a folder.';
@@ -273,7 +305,8 @@ export function registerFolderTools() {
         const buf = fs.readFileSync(r.abs);
         if (holdsKey(buf.subarray(0, 4096))) return fail(`${r.shown} holds a private key; Sullam does not read it.`, 'Refused: the file holds a private key', 'رُفض: الملف يحتوي على مفتاح خاص');
         try {
-          a = await addFile(ctx.user, { name: path.basename(r.abs), buf }, { path: r.abs, shown: r.shown, mtime: r.stat.mtimeMs });
+          // A scan or a recording is read only by engines allowed the class of the work reading it.
+          a = await addFile(ctx.user, { name: path.basename(r.abs), buf }, { path: r.abs, shown: r.shown, mtime: r.stat.mtimeMs }, { readAt: jobDataClass(ctx) });
         } catch (e) {
           if (e instanceof AttachError) return fail(`Could not read ${r.shown}: ${e.message}`, `Could not read ${path.basename(r.abs)}: ${clip(e.message, 140)}`, `تعذّرت قراءة ${path.basename(r.abs)}: ${clip(e.message, 140)}`);
           throw e;
@@ -298,6 +331,8 @@ export function registerFolderTools() {
 
   registerTool({
     name: 'write_file',
+    // Put it back on the step returns it (folders/routes.ts), so the card can say so (round 19).
+    undo: () => 'yes',
     title: { en: 'Save a file', ar: 'حفظ ملف' },
     description:
       'Write a plain-text file (Markdown, text, CSV, JSON, HTML, SVG, code) into a folder the person shared. how: "create" a new file (the default; fails if it exists), "replace" all of its text, or "append" to the end. ' +
@@ -311,6 +346,7 @@ export function registerFolderTools() {
       },
       required: ['path', 'content'],
     },
+    holds: (a, ctx) => autoRunHold(ctx, a?.path),
     risk: 'write',
     // "Always allow" covers every change in shared folders (Settings → Permissions).
     remember: true,
@@ -387,6 +423,8 @@ export function registerFolderTools() {
 
   registerTool({
     name: 'move_file',
+    // Put it back on the step returns it (folders/routes.ts), so the card can say so (round 19).
+    undo: () => 'yes',
     title: { en: 'Move or rename a file', ar: 'نقل ملف أو إعادة تسميته' },
     description:
       'Move or rename a file or folder inside the folders the person shared. to may be a new name, a new path, or an existing folder to move it into. ' +
@@ -399,6 +437,7 @@ export function registerFolderTools() {
       },
       required: ['from', 'to'],
     },
+    holds: (a, ctx) => autoRunHold(ctx, a?.to, landing(a?.to, a?.from)),
     risk: 'write',
     // "Always allow" covers every change in shared folders (Settings → Permissions).
     remember: true,
@@ -464,6 +503,7 @@ export function registerFolderTools() {
       },
       required: ['file', 'to'],
     },
+    holds: (a, ctx) => autoRunHold(ctx, a?.to, landing(a?.to, a?.file)),
     risk: 'write',
     // "Always allow" covers every change in shared folders (Settings → Permissions).
     remember: true,
@@ -516,6 +556,8 @@ export function registerFolderTools() {
   });
   registerTool({
     name: 'copy_file',
+    // Put it back on the step returns it (folders/routes.ts), so the card can say so (round 19).
+    undo: () => 'yes',
     title: { en: 'Copy a file', ar: 'نسخ ملف' },
     description:
       'Copy a file or folder inside the folders Sullam may use. to may be a new name, a new path, or an existing folder to copy it into. ' +
@@ -528,6 +570,7 @@ export function registerFolderTools() {
       },
       required: ['from', 'to'],
     },
+    holds: (a, ctx) => autoRunHold(ctx, a?.to, landing(a?.to, a?.from)),
     risk: 'write',
     remember: true,
     resource: (a, ctx) => folderPlace(ctx.user, a?.to),
@@ -546,7 +589,7 @@ export function registerFolderTools() {
     preview: (a, ctx) => {
       try {
         const c = plannedCopy(ctx, a);
-        if (typeof c !== 'string') return `Copy ${c.from.shown} to ${c.toShown}${c.dir ? ` (${c.files} ${c.files === 1 ? 'file' : 'files'}, ${sizeText(c.bytes)})` : ''}`;
+        if (typeof c !== 'string') return `Copy ${c.from.shown} to ${c.toShown}${c.dir ? ` (${c.files} ${c.files === 1 ? 'file' : 'files'}, ${sizeText(c.bytes)})` : ''}${leftText(c.left)}`;
       } catch {
         /* the guard reports it */
       }
@@ -563,21 +606,26 @@ export function registerFolderTools() {
       const name = path.basename(c.from.abs);
       fs.mkdirSync(path.dirname(c.to), { recursive: true });
       try {
-        if (c.dir) fs.cpSync(c.from.abs, c.to, { recursive: true, errorOnExist: true, force: false, verbatimSymlinks: true });
+        if (c.dir) {
+          const left = new Set(c.left.map((r) => path.join(c.from.abs, r)));
+          fs.cpSync(c.from.abs, c.to, { recursive: true, errorOnExist: true, force: false, verbatimSymlinks: true, filter: (src) => !left.has(src) });
+        }
         else fs.copyFileSync(c.from.abs, c.to, fs.constants.COPYFILE_EXCL);
       } catch (e: any) {
         return fail(`Could not copy ${c.from.shown}: ${e?.code === 'EEXIST' ? `${c.toShown} appeared in the meantime` : e?.message}`, `Could not copy ${name}`, `تعذّر نسخ ${name}`);
       }
       return {
-        content: `Copied ${c.from.shown} to ${c.toShown}.`,
+        content: `Copied ${c.from.shown} to ${c.toShown}.${leftText(c.left)}`,
         summary: `Copied ${name}`,
-        data: { summary: { en: `Copied ${name} to ${c.toShown}`, ar: `نسخ ${name} إلى ${c.toShown}` }, file: { path: c.to, shown: c.toShown }, copied: true, from: { path: c.from.abs, shown: c.from.shown } },
+        data: { summary: { en: `Copied ${name} to ${c.toShown}${c.left.length ? ` (${c.left.length} left out)` : ''}`, ar: `نسخ ${name} إلى ${c.toShown}${c.left.length ? ` (تُرك ${c.left.length})` : ''}` }, left: c.left, file: { path: c.to, shown: c.toShown }, copied: true, from: { path: c.from.abs, shown: c.from.shown } },
       };
     },
   });
 
   registerTool({
     name: 'trash_file',
+    // Put it back on the step returns it (folders/routes.ts), so the card can say so (round 19).
+    undo: () => 'yes',
     title: { en: 'Move to the Trash', ar: 'نقل إلى سلة المهملات' },
     description:
       'Move a file or folder to the Trash on this Mac, as Finder does: nothing is deleted for good, and Finder\'s Put Back returns it. ' +
@@ -634,7 +682,28 @@ export function registerFolderTools() {
 }
 
 /** Where a copy would land and how much it holds, or why it cannot be made. */
-export function plannedCopy(ctx: Pick<ToolContext, 'user'>, a: any): { from: Resolved; to: string; toShown: string; dir: boolean; files: number; bytes: number } | string {
+/**
+ * Whether a copy leaves this out: what Sullam would refuse to open (a secret name, a repository's settings, a file
+ * holding a private key). Read once per file, its first 4 KB.
+ */
+function leftOutOfCopy(root: string, p: string, isFile: boolean): boolean {
+  const rel = path.relative(root, p);
+  if (rel && secretPath(rel.split(path.sep))) return true;
+  if (!isFile) return false;
+  try {
+    const fd = fs.openSync(p, 'r');
+    try {
+      const head = Buffer.alloc(4096);
+      return holdsKey(head.subarray(0, fs.readSync(fd, head, 0, 4096, 0)));
+    } finally {
+      fs.closeSync(fd);
+    }
+  } catch {
+    return false;
+  }
+}
+
+export function plannedCopy(ctx: Pick<ToolContext, 'user'>, a: any): { from: Resolved; to: string; toShown: string; dir: boolean; files: number; bytes: number; left: string[] } | string {
   const from = resolvePath(ctx.user, a?.from);
   if (!from.stat) return `${from.shown} does not exist.`;
   let to = resolvePath(ctx.user, a?.to, { write: true });
@@ -644,13 +713,19 @@ export function plannedCopy(ctx: Pick<ToolContext, 'user'>, a: any): { from: Res
   if (dir && inside(to.abs, from.abs)) return 'A folder cannot be copied into itself.';
   let files = dir ? 0 : 1;
   let bytes = dir ? 0 : from.stat.size;
+  // What the copy leaves out, as paths inside the folder: secret names, a repository's settings, private keys.
+  const left: string[] = [];
   if (dir) {
-    // Everything is counted, hidden files too, since everything is copied.
+    // Everything else is counted, hidden files too, since everything else is copied.
     const queue = [from.abs];
     while (queue.length) {
       const d = queue.shift()!;
       for (const e of fs.readdirSync(d, { withFileTypes: true })) {
         const p = path.join(d, e.name);
+        if (leftOutOfCopy(from.abs, p, e.isFile())) {
+          left.push(path.relative(from.abs, p));
+          continue;
+        }
         if (e.isDirectory()) queue.push(p);
         else if (e.isFile()) {
           files++;
@@ -661,25 +736,30 @@ export function plannedCopy(ctx: Pick<ToolContext, 'user'>, a: any): { from: Res
     }
   }
   if (bytes > MAX_COPY) return `${from.shown} is larger than ${sizeText(MAX_COPY)}; copy it in Finder.`;
-  return { from, to: to.abs, toShown: to.shown, dir, files, bytes };
+  return { from, to: to.abs, toShown: to.shown, dir, files, bytes, left };
 }
+
+/** What a copy left out, for the card and the result: a few names, then how many more. */
+const leftText = (left: string[]) =>
+  left.length ? ` Left out, because Sullam does not copy keys, passwords or sign-ins: ${left.slice(0, 6).join(', ')}${left.length > 6 ? ` and ${left.length - 6} more` : ''}.` : '';
 
 /** Where a file from the conversation would be saved, or why it cannot be. */
 function plannedSave(ctx: ToolContext, a: any): { att: AttachmentRow; src: string; to: string; toShown: string } | string {
   const key = String(a?.file || '').trim().toLowerCase();
   if (!key) return 'Give file: the id (att_…) or name of a file in this conversation.';
-  const rows = ctx.threadId ? threadAttachments(ctx.threadId).filter((x) => x.user_id === ctx.user.id && x.kind === 'file' && !!x.path) : [];
+  const rows = ctx.threadId ? threadAttachments(ctx.threadId).filter((x) => x.user_id === ctx.user.id && x.kind === 'file' && (!!x.path || !!x.meta?.localPath)) : [];
   // The newest first: a file made again under the same name is the one meant.
   const att = [...rows].reverse().find((x) => x.id.toLowerCase() === key || x.name.toLowerCase() === key);
   if (!att) return `No file "${a?.file}" in this conversation. Files here: ${rows.map((x) => `${x.name} (${x.id})`).join(', ') || 'none'}.`;
-  if (!fs.existsSync(att.path!)) return `Sullam no longer keeps ${att.name}.`;
+  const src = fileOf(att);
+  if (!src || !fs.existsSync(src)) return att.path ? `Sullam no longer keeps ${att.name}.` : `${att.meta?.localShown || att.name} has changed or moved since Sullam read it; read it again first.`;
   let to = resolvePath(ctx.user, a?.to, { write: true });
   // A folder, or a new place without a kind ("Documents/Reports"): the file goes inside under its own name.
   if (to.stat?.isDirectory() || (!to.stat && !path.extname(to.abs))) to = resolvePath(ctx.user, path.join(to.abs, att.name), { write: true });
   const ext = path.extname(att.name).toLowerCase();
   if (to.stat) return `${to.shown} already exists; Sullam does not replace files. Choose another name, e.g. "${path.basename(att.name, ext)} 2${ext}".`;
   if (path.extname(to.abs).toLowerCase() !== ext) return `Keep the kind of file: ${att.name} is a ${ext || 'plain'} file, so the new name must end in ${ext || 'nothing'}.`;
-  return { att, src: att.path!, to: to.abs, toShown: to.shown };
+  return { att, src, to: to.abs, toShown: to.shown };
 }
 
 /** Where a move would land, or why it cannot happen. */

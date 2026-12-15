@@ -382,13 +382,14 @@ export function startXai(ctx: CallCtx): Engine {
     sock.onerror = () => {};
   }
 
-  /** The connection is gone. Before it ever worked: say why. After: connect again and carry on. */
+  /** The connection is gone. Before it ever worked: the next voice the call may use, or say why. After: connect again and carry on. */
   function lost(why: string) {
     if (stopped) return;
     if (setupTimer) window.clearTimeout(setupTimer);
     if (!everReady) {
       shut();
-      ctx.fail('failed', why);
+      if (session.canFallBack) ctx.fallBack(why);
+      else ctx.fail('failed', why);
       return;
     }
     void reconnect(why);
@@ -423,7 +424,8 @@ export function startXai(ctx: CallCtx): Engine {
     } catch (e) {
       if (stopped) return;
       shut();
-      ctx.fail('lost', why || errorText(e));
+      if (session.canFallBack) ctx.fallBack(why || errorText(e));
+      else ctx.fail('lost', why || errorText(e));
     } finally {
       reconnecting = false;
     }

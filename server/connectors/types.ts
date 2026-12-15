@@ -3,9 +3,12 @@
 // or live. Live calls go through the egress check and read their secret from the environment.
 // See docs/PACK_FORMAT.md ("Connected systems").
 import type { Bi } from '../modules/manifest.ts';
+import { DATA_CLASSES, type DataClass } from '../config.ts';
 
 export const CONNECTOR_KINDS = ['rest', 'soap', 'file', 'portal', 'other'] as const;
 export const OP_RISKS = ['read', 'write', 'external'] as const;
+export const RISK_FROM = ['method', 'words', 'file', 'admin'] as const;
+export type RiskFrom = (typeof RISK_FROM)[number];
 export const AUTH_TYPES = ['none', 'bearer', 'basic', 'header'] as const;
 export type OpRisk = (typeof OP_RISKS)[number];
 export const CASE_OPS = ['eq', 'neq', 'empty', 'not_empty', 'gt', 'lt', 'in', 'not_in', 'contains', 'starts_with'] as const;
@@ -40,6 +43,13 @@ export interface OperationDef {
   name: Bi;
   description?: Bi;
   risk: OpRisk;
+  /**
+   * Why it has that risk, for a system connected from its API description: its HTTP method, words in its name
+   * that say it changes something, the description itself, or an administrator. riskSuggested: a looser risk a
+   * description fetched from a link gave it, which counts once an administrator accepts it.
+   */
+  riskFrom?: RiskFrom;
+  riskSuggested?: OpRisk;
   agent: boolean; // Sullam's agent may call it (risk rules still apply)
   method: string;
   path: string;
@@ -69,11 +79,19 @@ export interface ConnectorDef {
   kind: (typeof CONNECTOR_KINDS)[number];
   icon: string;
   mode: 'simulate' | 'live';
+  /**
+   * The most sensitive class a live call may send (max_class in a pack, or what an administrator set):
+   * Internal unless raised. Work or a record above it is refused before anything is sent.
+   */
+  maxClass: DataClass;
   baseUrl?: string;
-  auth: { type: (typeof AUTH_TYPES)[number]; secret?: string; sealed?: string; user?: string; header?: string };
+  /** sealedFor: the address (scheme, host and port) a typed key belongs to; the key is sent nowhere else. */
+  auth: { type: (typeof AUTH_TYPES)[number]; secret?: string; sealed?: string; sealedFor?: string; user?: string; header?: string };
   headers?: Record<string, string>; // sent with every call ({{user.login}}, {{user.id}}, {{uuid}})
   envelope?: Envelope;
   source: 'pack' | 'user'; // user: an administrator connected it from its API description
+  /** "May only read": every operation that changes stays off, and Sullam gets no tool for it. */
+  readOnly?: boolean;
   specUrl?: string;
   addedBy?: string;
   addedAt?: string;
@@ -81,6 +99,16 @@ export interface ConnectorDef {
   inbound: InboundDef[];
   inboundSecret?: string; // env var holding the key outside systems send in x-sullam-key
   runAs?: string; // persona whose authority received messages use
+}
+
+/** The scheme, host and port of an address ("https://erp.example:8443"); null when it is not an address. */
+export function originOf(url?: string | null): string | null {
+  try {
+    const o = url ? new URL(url).origin : null;
+    return o && o !== 'null' ? o : null;
+  } catch {
+    return null;
+  }
 }
 
 const bi = (v: any, fb = ''): Bi => (v == null ? { en: fb } : typeof v === 'string' ? { en: v } : { en: String(v.en ?? fb), ...(v.ar ? { ar: String(v.ar) } : {}) });
@@ -136,7 +164,10 @@ export function normalizeConnector(raw: any): ConnectorDef {
       name: bi(o.name, oid.replace(/_/g, ' ')),
       ...(o.description ? { description: bi(o.description) } : {}),
       risk,
-      agent: o.agent === true,
+      ...(RISK_FROM.includes(o.risk_from) ? { riskFrom: o.risk_from } : {}),
+      ...(OP_RISKS.includes(o.risk_suggested) && o.risk_suggested !== risk ? { riskSuggested: o.risk_suggested } : {}),
+      // "May only read" keeps every operation that changes off, whatever the stored switch says.
+      agent: o.agent === true && !(raw.read_only === true && risk !== 'read'),
       method: String(o.method || (risk === 'read' ? 'GET' : 'POST')).toUpperCase(),
       path: String(o.path || ''),
       ...(target(o.input) ? { input: target(o.input) } : {}),
@@ -190,11 +221,14 @@ export function normalizeConnector(raw: any): ConnectorDef {
     kind: CONNECTOR_KINDS.includes(raw.kind) ? raw.kind : 'rest',
     icon: String(raw.icon || 'plug'),
     mode,
+    // Secret material never leaves Sullam through an integration: Confidential at most.
+    maxClass: DATA_CLASSES.includes(raw.max_class) && raw.max_class !== 'secret' ? raw.max_class : raw.max_class === 'secret' ? 'confidential' : 'internal',
     ...(raw.base_url ? { baseUrl: String(raw.base_url).replace(/\/+$/, '') } : {}),
-    auth: { type: AUTH_TYPES.includes(at.type) ? at.type : 'none', ...(at.secret ? { secret: String(at.secret) } : {}), ...(at.sealed ? { sealed: String(at.sealed) } : {}), ...(at.user ? { user: String(at.user) } : {}), ...(at.header ? { header: String(at.header) } : {}) },
+    auth: { type: AUTH_TYPES.includes(at.type) ? at.type : 'none', ...(at.secret ? { secret: String(at.secret) } : {}), ...(at.sealed ? { sealed: String(at.sealed) } : {}), ...(at.sealed && at.sealed_for ? { sealedFor: String(at.sealed_for) } : {}), ...(at.user ? { user: String(at.user) } : {}), ...(at.header ? { header: String(at.header) } : {}) },
     ...(strMap(raw.headers) ? { headers: strMap(raw.headers) } : {}),
     ...(raw.envelope && typeof raw.envelope === 'object' ? { envelope: { ...(raw.envelope.ok ? { ok: String(raw.envelope.ok) } : {}), ...(raw.envelope.data ? { data: String(raw.envelope.data) } : {}), ...(raw.envelope.message ? { message: String(raw.envelope.message) } : {}) } } : {}),
     source: raw.source === 'user' ? 'user' : 'pack',
+    ...(raw.read_only === true ? { readOnly: true } : {}),
     ...(raw.spec_url ? { specUrl: String(raw.spec_url) } : {}),
     ...(raw.added_by ? { addedBy: String(raw.added_by) } : {}),
     ...(raw.added_at ? { addedAt: String(raw.added_at) } : {}),

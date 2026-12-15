@@ -35,6 +35,20 @@ const isImage = (a?: { docKind?: string | null } | null) => a?.docKind === 'imag
 const arCount = (n: number, num: (n: number) => string, one: string, two: string, few: string, many: string) => (n === 1 ? one : n === 2 ? two : n <= 10 ? `${num(n)} ${few}` : `${num(n)} ${many}`);
 
 /** "PDF · 12 pages", "Spreadsheet · 2 sheets · 140 rows", "example.com · Web page". */
+/** Page numbers with runs shortened: "4, 5, 9" and "31–40". */
+function pageRanges(ps: number[], num: (n: number) => string, ar: boolean) {
+  const s = [...new Set(ps)].sort((a, b) => a - b);
+  const out: string[] = [];
+  for (let i = 0; i < s.length; ) {
+    let j = i;
+    while (j + 1 < s.length && s[j + 1] === s[j] + 1) j++;
+    if (j - i >= 2) out.push(`${num(s[i])}–${num(s[j])}`);
+    else for (let n = i; n <= j; n++) out.push(num(s[n]));
+    i = j + 1;
+  }
+  return out.join(ar ? '، ' : ', ');
+}
+
 export function useAttText() {
   const { t, tx, num, lang } = useI18n();
   /** `compact` drops the kind word when the tile and the name already say it (the chat-box tray is narrow). */
@@ -49,10 +63,22 @@ export function useAttText() {
     if (s.slides) bits.push(lang === 'ar' ? arCount(s.slides, num, 'شريحة واحدة', 'شريحتان', 'شرائح', 'شريحة') : `${num(s.slides)} ${s.slides === 1 ? 'slide' : 'slides'}`);
     if (s.sheets && s.sheets > 1) bits.push(lang === 'ar' ? arCount(s.sheets, num, 'ورقة واحدة', 'ورقتان', 'أوراق', 'ورقة') : `${num(s.sheets)} sheets`);
     if (s.rows) bits.push(lang === 'ar' ? arCount(s.rows, num, 'صف واحد', 'صفّان', 'صفوف', 'صفًا') : `${num(s.rows)} ${s.rows === 1 ? 'row' : 'rows'}`);
+    // A sheet longer than the reading limit says how much of it was read (issue 222). The count is the
+    // workbook's, so it does not say "the first": a short second sheet was read whole.
+    if (s.rowsRead != null && s.rows) bits.push(t(`Read: ${num(s.rowsRead)}`, `قُرئ ${num(s.rowsRead)} منها فقط`));
     if (s.width && s.height) bits.push(`${num(s.width)}×${num(s.height)}`);
     if (a.kind === 'text') bits.push(word);
     if (bits.length < 2 && a.size && a.kind === 'file') bits.push(fileSize(a.size, lang));
     if (compact && a.kind === 'file' && bits.length > 1) bits.splice(bits.indexOf(word), 1);
+    // What text recognition did not read, in the Library page's words, so nobody takes a sample for the whole file.
+    const u = s.unread;
+    if (u) {
+      const list = (ps: number[]) => pageRanges(ps, num, lang === 'ar');
+      if (u.picture) bits.push(t('The text in this picture could not be read', 'تعذرت قراءة النص في هذه الصورة'));
+      if (u.notRead.length) bits.push(u.off ? t(`Not read (text recognition is off): ${list(u.notRead)}`, `لم تُقرأ (التعرف على النص متوقف): ${list(u.notRead)}`) : t(`Not read (over the page limit): ${list(u.notRead)}`, `لم تُقرأ (تجاوزت حد الصفحات): ${list(u.notRead)}`));
+      if (u.failed.length) bits.push(t(`Could not be read: ${list(u.failed)}`, `تعذرت قراءتها: ${list(u.failed)}`));
+      if (u.hard.length) bits.push(t(`Hard to read: page ${list(u.hard)}`, `صعبة القراءة: الصفحة ${list(u.hard)}`));
+    }
     return bits.join(' · ');
   };
 }
@@ -260,6 +286,7 @@ export function MadeFiles({ items }: { items?: AttachmentBrief[] | null }) {
                 <span className="ellipsis" dir="auto">
                   {a.saved ? t(`Saved in ${a.saved}`, `محفوظ في ${a.saved}`) : text(a)}
                 </span>
+                <Cls c={a.classification} />
               </div>
             </div>
             <div className="made-acts">
@@ -386,6 +413,7 @@ interface Preview {
   parts: { part: number; label: string; heading: string | null; text: string; href: string | null }[];
   total: number;
   canAddToLibrary: boolean;
+  canClassify?: boolean;
 }
 
 /** Opens the attachment in the side sheet, scrolled to one part when a source points there. */
@@ -404,6 +432,7 @@ export function AttachmentPreview({ id, focus }: { id: string; focus?: number })
   const { data, error, loading, reload } = useApi<Preview>(`attachments/${id}?limit=400`, [id]);
   const [open, setOpen] = useState<Set<number>>(() => new Set(focus != null ? [focus] : []));
   const [filing, setFiling] = useState(false);
+  const [lowering, setLowering] = useState<DataClass | null>(null);
   if (loading && !data) return <Loading lines={5} />;
   if (error || !data) return <ErrorNote error={error} onRetry={() => reload()} />;
   const a = data.attachment;
@@ -428,7 +457,7 @@ export function AttachmentPreview({ id, focus }: { id: string; focus?: number })
           </div>
           <div className="tiny muted row wrap" style={{ gap: 6 }}>
             <span dir="auto">{text(a)}</span>
-            <Cls c={a.classification} />
+            {data.canClassify ? <MadeClassMenu a={a} onChange={() => reload()} onLower={setLowering} /> : <Cls c={a.classification} />}
           </div>
         </div>
       </div>
@@ -467,6 +496,7 @@ export function AttachmentPreview({ id, focus }: { id: string; focus?: number })
       </div>
 
       {filing && <FileToLibrary a={a} onDone={() => setFiling(false)} />}
+      {lowering && <LowerClass a={a} to={lowering} onDone={(changed) => (setLowering(null), changed && reload())} />}
 
       {a.made && (
         <div className="att-note">
@@ -541,7 +571,19 @@ export function AttachmentPreview({ id, focus }: { id: string; focus?: number })
       {a.summary.truncated && (
         <div className="att-note attention">
           <Icon name="scissors" size={14} />
-          <span>{t('This is very long, so Sullam read only the first part. Attach the section you need for the rest.', 'الملف طويل جدًا، فقرأ سُلّم الجزء الأول فقط. أرفق القسم الذي تحتاجه لبقية المحتوى.')}</span>
+          <span>
+            {a.summary.rowsRead != null && a.summary.rows
+              ? (a.summary.sheets ?? 1) > 1
+                ? t(
+                    `Sullam read ${num(a.summary.rowsRead)} of the ${num(a.summary.rows)} rows, each sheet from its top, and answers about the whole workbook say so. Attach the other rows as a file of their own to ask about them.`,
+                    `قرأ سُلّم ${num(a.summary.rowsRead)} من ${num(a.summary.rows)} صفًا، كل ورقة من أولها، والإجابات عن الملف كله تذكر ذلك. أرفق بقية الصفوف في ملف مستقل للسؤال عنها.`,
+                  )
+                : t(
+                    `Sullam read the first ${num(a.summary.rowsRead)} of ${num(a.summary.rows)} rows, and answers about the whole sheet say so. Attach the other rows as a file of their own to ask about them.`,
+                    `قرأ سُلّم أول ${num(a.summary.rowsRead)} من ${num(a.summary.rows)} صفًا، والإجابات عن الورقة كلها تذكر ذلك. أرفق بقية الصفوف في ملف مستقل للسؤال عنها.`,
+                  )
+              : t('This is very long, so Sullam read only the first part. Attach the section you need for the rest.', 'الملف طويل جدًا، فقرأ سُلّم الجزء الأول فقط. أرفق القسم الذي تحتاجه لبقية المحتوى.')}
+          </span>
         </div>
       )}
 
@@ -588,7 +630,7 @@ export function AttachmentPreview({ id, focus }: { id: string; focus?: number })
                     <span className="grow" />
                     {p.href && (
                       <button className="ag-link" onClick={() => goLibrary(p.href!)}>
-                        {t('Open', 'فتح')} <Icon name="arrow-right" size={12} className="flip-rtl" />
+                        {t('Open', 'فتح')} <Icon name="arrow-right" size={12} />
                       </button>
                     )}
                   </div>
@@ -606,6 +648,88 @@ export function AttachmentPreview({ id, focus }: { id: string; focus?: number })
           </ol>
         </>
       )}
+    </div>
+  );
+}
+
+/**
+ * The class of a file Sullam made, for the person it was made for. It starts at the class of the work that made
+ * it; raising it takes one tap, marking it below that asks why first (LowerClass).
+ */
+function MadeClassMenu({ a, onChange, onLower }: { a: AttachmentBrief; onChange: () => void; onLower: (c: DataClass) => void }) {
+  const { t } = useI18n();
+  const { me } = useSession();
+  const mine = CLASSES.indexOf((me?.user?.clearance || 'internal') as DataClass);
+  const floor = a.inherited ? CLASSES.indexOf(a.inherited) : -1;
+  const set = async (c: DataClass) => {
+    try {
+      await api(`attachments/${a.id}`, { method: 'PATCH', body: { classification: c } });
+      onChange();
+    } catch (e) {
+      toastError(e);
+    }
+  };
+  const items: MenuItem[] = [
+    { heading: t('How sensitive is this?', 'ما درجة حساسيته؟') },
+    ...CLASSES.map((c, i) => ({ label: <Cls c={c} always />, icon: <Icon name={c === a.classification ? 'check' : 'circle-dashed'} />, disabled: i > mine || c === a.classification, onClick: () => (i < floor ? onLower(c) : set(c)) })),
+    {
+      heading: a.inherited
+        ? t('It took its class from the work that made it. Marking it lower asks why.', 'أخذ تصنيفه من العمل الذي أنشأه، وتصنيفه أدنى من ذلك يتطلب ذكر السبب.')
+        : t('Higher classes go only to models allowed to see them.', 'لا تُرسل الدرجات الأعلى إلا إلى النماذج المسموح لها.'),
+    },
+  ];
+  return (
+    <Dropdown
+      align="start"
+      items={items}
+      trigger={(_, toggle) => (
+        <button type="button" className="att-cls" onClick={toggle} title={t('Change how sensitive this is', 'تغيير درجة الحساسية')}>
+          <Cls c={a.classification} always />
+          <Icon name="chevron-down" size={10} />
+        </button>
+      )}
+    />
+  );
+}
+
+/** Marking a made file below the class of its work: the reason is asked for and kept in the activity record. */
+function LowerClass({ a, to, onDone }: { a: AttachmentBrief; to: DataClass; onDone: (changed: boolean) => void }) {
+  const { t } = useI18n();
+  const [why, setWhy] = useState('');
+  const [busy, setBusy] = useState(false);
+  const go = async () => {
+    setBusy(true);
+    try {
+      await api(`attachments/${a.id}`, { method: 'PATCH', body: { classification: to, reason: why.trim() } });
+      onDone(true);
+    } catch (e) {
+      toastError(e);
+    } finally {
+      setBusy(false);
+    }
+  };
+  return (
+    <div className="att-file col">
+      <div className="small row wrap gap-4">
+        <span>{t('Made from work marked', 'أُنشئ من عمل مصنّف')}</span>
+        <Cls c={a.inherited || a.classification} always />
+        <Icon name="arrow-right" size={12} />
+        <Cls c={to} always />
+      </div>
+      <label className="field">
+        <span className="label">{t('Why may it be marked lower?', 'لماذا يجوز تصنيفه أدنى؟')}</span>
+        <input className="input" dir="auto" value={why} maxLength={500} autoFocus onChange={(e) => setWhy(e.target.value)} onKeyDown={(e) => e.key === 'Enter' && why.trim().length >= 4 && !busy && go()} />
+      </label>
+      <div className="row wrap">
+        <span className="tiny muted grow">{t('Your reason is kept in the activity record.', 'يُحفظ السبب في سجل النشاط.')}</span>
+        <button className="btn sm ghost" onClick={() => onDone(false)}>
+          {t('Cancel', 'إلغاء')}
+        </button>
+        <button className="btn sm primary" onClick={go} disabled={busy || why.trim().length < 4}>
+          {busy ? <Spinner /> : <Icon name="check" />}
+          {t('Mark it lower', 'صنّفه أدنى')}
+        </button>
+      </div>
     </div>
   );
 }

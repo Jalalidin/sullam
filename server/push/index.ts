@@ -8,61 +8,30 @@
 // What a lock screen shows is one line; with "Hide details", or for confidential work, a fixed line.
 import { Hono } from 'hono';
 import type { Feature } from '../feature.ts';
-import { getUserById, requireUser, type AppEnv } from '../auth.ts';
-import { classRank } from '../config.ts';
+import { getActiveUser, getUserById, requireUser, type AppEnv } from '../auth.ts';
 import { get } from '../db.ts';
 import { record } from '../ledger.ts';
 import { onPush, type NoticeRow } from '../notify.ts';
 import { onPhone } from '../phone/door.ts';
-import * as A from '../agent/store.ts';
-import { getPrefs } from '../resident/prefs.ts';
+import { bannerText } from '../resident/outside.ts';
 import { endpointAllowed, sendPush, vapid } from './send.ts';
 import { dropDeviceSubs, dropEndpoint, dropSub, keepSub, markFail, markOk, subsOf, subsOfDevice } from './store.ts';
 
-const ar = (userId: string) => getUserById(userId)?.locale === 'ar';
-const T = (userId: string, en: string, arText: string) => (ar(userId) ? arText : en);
-const line = (s: string | null | undefined, n: number) => {
-  const t = String(s || '').replace(/\s+/g, ' ').trim();
-  return t.length > n ? `${t.slice(0, n - 1).trimEnd()}…` : t;
-};
+const T = (userId: string, en: string, arText: string) => (getUserById(userId)?.locale === 'ar' ? arText : en);
 
-/** A line that says what kind of thing it is and nothing more, for a lock screen that should not tell. */
-function fixedLine(n: NoticeRow) {
-  const u = n.user_id;
-  switch (n.kind) {
-    case 'approval':
-      return T(u, 'Needs your OK', 'يحتاج موافقتك');
-    case 'question':
-      return T(u, 'A question for you', 'سؤال لك');
-    case 'agent.long':
-      return T(u, 'Long work needs you', 'عمل طويل يحتاجك');
-    case 'reminder':
-      return T(u, 'A reminder', 'تذكير');
-    case 'agent.report':
-    case 'job.done':
-      return T(u, 'A report is ready', 'تقرير جاهز');
-    case 'job.failed':
-      return T(u, 'Something did not finish', 'لم يكتمل أمر ما');
-    default:
-      return T(u, 'Something new in Sullam', 'جديد في سُلّم');
-  }
-}
-
-/** What the phone shows: a title, one line, where a tap goes, and the number on the app's icon. */
+/** What the phone shows: a title, one line, where a tap goes, and the number on the app's icon. The words follow
+ * the one rule for what may leave Sullam (resident/outside.ts), as the Mac's banner and Telegram do. */
 export function payloadFor(n: NoticeRow) {
-  const job = n.data?.jobId ? A.getJob(n.data.jobId) : undefined;
-  const hidden = getPrefs(n.user_id).hideDetails || (!!job && classRank(job.data_class as any) >= classRank('confidential'));
   const badge = get<{ n: number }>('SELECT COUNT(*) AS n FROM notifications WHERE user_id = ? AND attention = 1 AND read_at IS NULL', n.user_id)?.n ?? 0;
-  const needs = n.kind === 'approval' || n.kind === 'question';
-  const title = hidden ? 'Sullam' : needs ? fixedLine(n) : line(n.title, 80);
-  const body = hidden ? fixedLine(n) : needs ? line(n.title.replace(/^Approve:\s*/, ''), 160) : line(n.body || '', 160);
+  const { title, body } = bannerText(n);
   return { id: n.id, kind: n.kind, title, body, href: n.href || '#/', badge };
 }
 
 // Everything that reaches out goes to each of this person's phones.
 onPush(async (n) => {
   const subs = subsOf(n.user_id);
-  if (!subs.length) return;
+  // Nothing reaches the phone of someone who left, even a subscription a path forgot to drop.
+  if (!subs.length || !getActiveUser(n.user_id)) return;
   const payload = payloadFor(n);
   const urgency = n.kind === 'approval' || n.kind === 'question' ? 'high' : 'normal';
   await Promise.all(

@@ -9,6 +9,7 @@ import { publish } from '../events.ts';
 import { type AttachmentRow } from '../attachments/store.ts';
 import * as S from './store.ts';
 import * as T from './transcript.ts';
+import { keepAwake } from '../parent.ts';
 
 // Helpers (stage 3C): each is a job of its own that only reads, with a few turns and minutes, and the
 // findings of all of them together are at most HELPER_CHARS characters in the asking job's view.
@@ -18,7 +19,7 @@ export const HELPER_CHARS = 11_000;
 /** Never given to a helper, whatever the asking job has: it reads, and does not plan, ask, remember or hand on. */
 // Some of these count as reading for the ladder (they change nothing outside Sullam), yet each makes or
 // sends something: a file, a reminder, a workflow, a draft in a review queue, a hand-over. Helpers only read.
-export const HELPER_NEVER = new Set(['ask_person', 'update_plan', 'ask_helpers', 'remember', 'forget_memory', 'agent_journal', 'set_reminder', 'save_progress', 'hand_to_agent', 'create_agent', 'change_agent', 'read_attachment', 'load_skill', 'read_skill_file', 'propose_skill', 'browser_hand_over', 'create_file', 'schedule_task', 'run_code', 'desk_draft']);
+export const HELPER_NEVER = new Set(['ask_person', 'update_plan', 'ask_helpers', 'remember', 'forget_memory', 'agent_journal', 'set_reminder', 'save_progress', 'hand_to_agent', 'create_agent', 'change_agent', 'read_attachment', 'load_skill', 'read_skill_file', 'propose_skill', 'browser_hand_over', 'create_file', 'schedule_task', 'run_code', 'desk_draft', 'command_check', 'command_stop']);
 
 /** Today's date on this computer's clock, with the weekday and time zone: a morning brief at 01:00 in Dubai
  * is about the Dubai day, not the UTC one. */
@@ -26,6 +27,16 @@ export const localToday = (at = new Date()) => {
   const zone = Intl.DateTimeFormat().resolvedOptions().timeZone || 'UTC';
   const date = new Intl.DateTimeFormat('en-CA', { year: 'numeric', month: '2-digit', day: '2-digit' }).format(at);
   return `${date}, a ${at.toLocaleDateString('en-GB', { weekday: 'long' })} (${zone} time)`;
+};
+
+/** Today's Umm al-Qura (Hijri) date, in the same time zone as localToday so both name the same day, in one fixed
+ * English form: "2 Rajab 1448 AH (Umm al-Qura)". Empty when this Node has no Umm al-Qura calendar. */
+export const hijriToday = (at = new Date(), timeZone?: string) => {
+  const f = new Intl.DateTimeFormat('en-u-ca-islamic-umalqura-nu-latn', { timeZone, day: 'numeric', month: 'long', year: 'numeric' });
+  if (f.resolvedOptions().calendar !== 'islamic-umalqura') return '';
+  const parts = f.formatToParts(at);
+  const of = (type: string) => parts.find((p) => p.type === type)?.value || '';
+  return `${of('day')} ${of('month')} ${of('year')} AH (Umm al-Qura)`;
 };
 
 /** Where the person said they are (Settings → General), so "the weather" and "near me" mean there. */
@@ -63,7 +74,8 @@ export interface FirstStepInput {
   /** The tools this job may use. */
   tools: string[];
 }
-export type FirstStep = (i: FirstStepInput) => { name: string; arguments: Record<string, unknown> } | null;
+/** title: what its step says, so the person sees it was not the model's own choice. */
+export type FirstStep = (i: FirstStepInput) => { name: string; arguments: Record<string, unknown>; title?: { en: string; ar: string } } | null;
 
 /**
  * How long a request from work nobody is watching waits (server/resident/reach.ts, from the person's
@@ -103,7 +115,9 @@ export const deskCtx = (deskId: string | null | undefined, taskId: string | null
 
 /** What Sullam remembers about the person, as a block for the system prompt. Filled in by the memory feature. */
 /** agentId: which of the person's agents the work runs as, so its own notes are read too (none: their first agent). */
-export type MemoryResolver = (user: User, request?: string, agentId?: string | null, hint?: unknown) => string | null;
+/** opts.sharedOnly: only the notes shared with everyone, for work whose answer reaches other people (#834). */
+/** opts.dataClass: the class of the work memory is read into; notes above it (or above the person's clearance) are left out. */
+export type MemoryResolver = (user: User, request?: string, agentId?: string | null, hint?: unknown, opts?: { sharedOnly?: boolean; unattended?: boolean; dataClass?: DataClass; clearance?: string }) => string | null;
 export let memoryResolver: MemoryResolver | null = null;
 // Stage 4A: work that may take a moment (the local model's reading of the request), done once before
 // the instructions are written; its result is handed to the resolver.
@@ -148,6 +162,8 @@ export interface Runtime {
   attachments: AttachmentRow[]; // attached to this message
   earlier: AttachmentRow[]; // attached earlier in the same conversation
   partial?: string; // the answer text streamed so far in the current turn
+  partialTurn?: number; // the model turn that text belongs to
+  listed?: string; // the job's status as the conversation's line in the list last said it
   waitingSince?: number; // when the job last started waiting for a person
   context?: string; // for a side chat: the conversation it is about, as the model is shown it
   resumable?: boolean; // where it stands is saved after every step, so it carries on after a restart
@@ -157,12 +173,14 @@ export interface Runtime {
   model?: RouteDecision; // the model the latest turn ran on
   timing?: S.JobTiming; // how long the person waited, in ms from the moment they asked
   thought?: string; // what the model has thought so far in this turn, when it shows its thinking
+  opening?: { callId: string; en: string; ar: string }; // the id of the call made before the model started, and what its step says
   ranAt?: number; // when the loop started (or picked up again) in this process
   waited?: number; // ms spent since then waiting for a person, which does not count against the time limit
   ended: Promise<void>; // settles when the job ends, however it ends
   markEnded: () => void;
   picked?: string | null; // the model the person chose for it, if any
   planDone?: number; // plan steps this job finished (a task that carries on alone must keep finishing some)
+  raisedBy?: { en: string; ar: string; found?: string[]; where?: string }; // why the data class last went up, when Sullam found something (issue 73)
   events?: boolean; // what the model is shown is kept in the job's event log (transcript.ts)
   eventSeq?: number; // the number of the last event written
   memoryHint?: unknown; // memory's reading of the request, worked out once before the instructions (stage 4A)
@@ -182,6 +200,8 @@ export const alive = (rt: Runtime) => {
 export const isLive = (jobId: string) => live.has(jobId);
 /** What a working job has written so far in this turn, for a page opened (or reloaded) mid-answer. */
 export const partialText = (jobId: string) => live.get(jobId)?.partial || '';
+/** The model turn that text belongs to, so the page can tell it from a turn it has already seen replaced. */
+export const partialTurn = (jobId: string) => live.get(jobId)?.partialTurn ?? 0;
 
 /** What a working job has thought so far in this turn, for a page opened mid-answer. */
 export const partialThought = (jobId: string) => live.get(jobId)?.thought || '';
@@ -299,18 +319,47 @@ export function jobBrief(j: S.JobRow) {
   };
 }
 
-export function emitJob(rt: Runtime) {
+/**
+ * Says how a job stands now: to its own page and its conversation always; to the person's lists (the
+ * sidebar, Activity, the agent's status) only when it changed something those show. `counters`: the
+ * change was only the token counts that every model turn updates.
+ */
+export function emitJob(rt: Runtime, counters = false) {
   const b = jobBrief(rt.job);
   publish(`job:${rt.job.id}`, 'job.updated', b);
   // A helper shows inside the work that asked for it, not in the person's list of work.
-  if (rt.job.origin !== 'helper') publish(`user:${rt.job.user_id}`, 'job.updated', b);
+  if (rt.job.origin !== 'helper' && !counters) publish(`user:${rt.job.user_id}`, 'job.updated', b);
   if (rt.job.thread_id) publish(`thread:${rt.job.thread_id}`, 'job.updated', b);
+  // Started, waiting, finished: the conversation's line in the list shows it (thread.row).
+  if (rt.job.thread_id && rt.job.origin !== 'helper' && rt.listed !== rt.job.status) {
+    rt.listed = rt.job.status;
+    S.rowChanged(rt.job.thread_id);
+  }
 }
+
+// What every model turn updates: the job's own page shows them, no list does.
+const COUNTERS = new Set<string>(['tokens_in', 'tokens_out', 'tokens_cached', 'usage']);
 
 export function setJob(rt: Runtime, patch: Partial<S.JobRow>) {
   alive(rt);
   rt.job = S.updateJob(rt.job.id, patch);
-  emitJob(rt);
+  emitJob(rt, Object.keys(patch).every((k) => COUNTERS.has(k)));
+  if (patch.status) syncAwake();
+}
+
+/**
+ * While work runs, the Sullam app keeps the Mac from going to sleep on its own (the screen may still turn
+ * off), so long work, the phone's view of it and its answer are not cut off. Work waiting for a person
+ * does not hold it.
+ */
+export function syncAwake() {
+  let on = false;
+  for (const r of live.values())
+    if (!r.dead && (r.job.status === 'running' || r.job.status === 'queued')) {
+      on = true;
+      break;
+    }
+  keepAwake(on);
 }
 
 export function addStep(rt: Runtime, s: Parameters<typeof S.insertStep>[0] extends infer P ? Omit<P & object, 'jobId'> : never) {

@@ -8,13 +8,15 @@ import { getSetting } from '../db.ts';
 import { listAliases, listPersonalAliases, listConnections, getAlias, getConnection, getAdapter, effectiveClass } from './store.ts';
 import { resolveBaseUrl, CLASS_INFO, RESIDENCY_INFO } from './catalog.ts';
 import { egressCheck } from '../integrations/egress.ts';
-import { fitEffort, type Effort } from './effort.ts';
+import { effortSpec, fitEffort, type Effort } from './effort.ts';
 import { notePlanLimit, recordUse } from '../usage/store.ts';
 import { costMicro, factsFor } from './facts.ts';
 import type { Alias, ChatRequest, RouteDecision, StreamEvent, ToolCall } from './types.ts';
 
 export class RouteError extends Error {
   code = 'NO_COMPLIANT_MODEL';
+  /** Where each model passed over for the class runs (its residency), for a record that names no model. */
+  refused: string[] = [];
 }
 
 const PURPOSE_FALLBACK: Record<Alias['purpose'], Alias['purpose'][]> = {
@@ -30,6 +32,7 @@ const PURPOSE_FALLBACK: Record<Alias['purpose'], Alias['purpose'][]> = {
 
 export function route(opts: { aliasId?: string | null; purpose: Alias['purpose']; dataClass: DataClass; userId?: string | null }): RouteDecision {
   const tried: string[] = [];
+  const refused: string[] = [];
   const consider = (a: Alias | undefined, why: string, whyAr: string): RouteDecision | null => {
     const seen = new Set<string>();
     while (a && !seen.has(a.id)) {
@@ -55,6 +58,7 @@ export function route(opts: { aliasId?: string | null; purpose: Alias['purpose']
           return { alias: a, connection: conn, model: a.model, reason, reasonAr };
         }
         tried.push(`${a.name} (allowed up to ${eff})`);
+        if (!refused.includes(conn.residency)) refused.push(conn.residency);
       } else tried.push(`${a.name} (${conn && !egress?.ok ? 'blocked by the egress rule' : conn && !conn.enabled ? 'turned off' : 'unavailable'})`);
       a = a.fallbackAliasId ? getAlias(a.fallbackAliasId) : undefined;
     }
@@ -85,9 +89,11 @@ export function route(opts: { aliasId?: string | null; purpose: Alias['purpose']
       }
   }
   if (org) return org;
-  throw new RouteError(
+  const e = new RouteError(
     `No model is approved for ${opts.dataClass} data. Tried: ${tried.join(', ') || 'none configured'}. An admin can add an on-box or in-country model under Settings → Models.`,
   );
+  e.refused = refused;
+  throw e;
 }
 
 const cap = (s: string) => s.charAt(0).toUpperCase() + s.slice(1);
@@ -129,11 +135,17 @@ export function seesImages(d: RouteDecision): boolean {
   }
 }
 
+/**
+ * Whether models may be asked to show a summary of their thinking as they go (Settings → Models, on unless the
+ * administrator switched it off). A caller asks (thinkingSummary) only where someone sees it: the chat turn.
+ */
+export const showsThinking = () => getSetting<{ showThinking?: boolean }>('models_policy', {}).showThinking !== false;
+
 export function chatStream(d: RouteDecision, req: Omit<ChatRequest, 'model'>): AsyncIterable<StreamEvent> {
   const adapter = getAdapter(d.connection.kind);
   if (!adapter) throw new RouteError(`No adapter for ${d.connection.kind}`);
   const { use, ...rest } = req;
-  return counted(adapter.chat(d.connection, { ...rest, model: d.model, effort: fitEffort(d.connection.kind, d.model, req.effort) }), d, use ?? null, req);
+  return counted(adapter.chat(d.connection, { ...rest, model: d.model, effort: fitEffort(d.connection.kind, d.model, req.effort), thinkingSummary: !!req.thinkingSummary && showsThinking() }), d, use ?? null, req);
 }
 
 /**
@@ -152,36 +164,66 @@ async function* counted(inner: AsyncIterable<StreamEvent>, d: RouteDecision, use
     }
   } finally {
     try {
-      const t = { in: usage?.inputTokens ?? Math.round(JSON.stringify(req.messages).length / 4), out: usage?.outputTokens ?? Math.round(out / 4), cached: usage?.cachedInputTokens || 0, cacheWrite: usage?.cacheWriteTokens || 0 };
       // Priced when it is made, at the price known then: a later price change never rewrites history.
-      const f = factsFor(d.connection, d.model);
-      const cost = costMicro(f, t);
-      recordUse(use ?? { userId: null, source: 'own', what: 'other' }, d.connection.id, d.model, { ...t, cost, unpriced: f.billing === 'metered' && cost == null });
+      const record = (model: string, t: { in: number; out: number; cached: number; cacheWrite: number }) => {
+        const f = factsFor(d.connection, model);
+        const cost = costMicro(f, t);
+        recordUse(use ?? { userId: null, source: 'own', what: 'other' }, d.connection.id, model, { ...t, cost, unpriced: f.billing === 'metered' && cost == null });
+      };
+      // Another model answered after the one asked declined (Claude's refusal fallback): each billed attempt
+      // is counted against the model that ran it, so the count says where the work went (none, when no
+      // attempt was billed).
+      if (usage?.parts) for (const p of usage.parts) record(p.model, { in: p.inputTokens, out: p.outputTokens, cached: p.cachedInputTokens, cacheWrite: p.cacheWriteTokens });
+      else record(usage?.model || d.model, { in: usage?.inputTokens ?? Math.round(JSON.stringify(req.messages).length / 4), out: usage?.outputTokens ?? Math.round(out / 4), cached: usage?.cachedInputTokens || 0, cacheWrite: usage?.cacheWriteTokens || 0 });
     } catch (e) {
       console.warn('[models] usage', (e as Error).message);
     }
   }
 }
 
-/** Non-streaming helper: runs a completion and returns the text and any tool calls. */
+export type StopReason = Extract<StreamEvent, { type: 'done' }>['stopReason'];
+
+/**
+ * Non-streaming helper: runs a completion and returns the text, any tool calls and why the reply ended.
+ * A stopReason of 'length' means the reply was cut off at the output limit: the text is not a whole answer.
+ */
 export async function complete(d: RouteDecision, req: Omit<ChatRequest, 'model'>) {
   let text = '';
   const toolCalls: ToolCall[] = [];
   let usage: { inputTokens?: number; outputTokens?: number } = {};
+  let stopReason: StopReason | null = null;
   for await (const ev of chatStream(d, req)) {
     if (ev.type === 'text') text += ev.delta;
     else if (ev.type === 'tool_call') toolCalls.push(ev.call);
     else if (ev.type === 'usage') usage = ev;
+    else if (ev.type === 'done') stopReason = ev.stopReason;
     else if (ev.type === 'error') throw new Error(ev.message);
   }
-  return { text, toolCalls, usage };
+  return { text, toolCalls, usage, stopReason };
 }
 
-/** Route + complete in one call, for features that just need text (titles, manifests, lessons). */
-export async function ask(opts: { purpose: Alias['purpose']; dataClass?: DataClass; aliasId?: string | null; userId?: string | null; system?: string; prompt: string; maxTokens?: number; effort?: Effort; use?: { source: 'you' | 'own'; what: string } }) {
+/** The room a model that thinks is given for a short answer: its thinking is counted in the same limit. */
+export const THINKING_ROOM = 8000;
+/**
+ * The output limit for a short answer (a verdict, a title) on the routed model. Every vendor counts thinking
+ * against the output limit, so a model that thinks gets at least THINKING_ROOM, or all it can write when that
+ * is less; a model that does not think keeps the limit asked for.
+ */
+export function roomFor(d: Pick<RouteDecision, 'connection' | 'model'>, want: number): number {
+  const f = factsFor(d.connection, d.model);
+  if (!f.reasoning && !effortSpec(d.connection.kind, d.model)) return want;
+  return Math.max(want, Math.min(THINKING_ROOM, f.maxOutput));
+}
+
+/**
+ * Route + complete in one call, for features that just need text (titles, manifests, lessons). With
+ * roomToThink, a model that thinks gets room for its thinking as well as the answer (roomFor).
+ */
+export async function ask(opts: { purpose: Alias['purpose']; dataClass?: DataClass; aliasId?: string | null; userId?: string | null; system?: string; prompt: string; maxTokens?: number; roomToThink?: boolean; effort?: Effort; use?: { source: 'you' | 'own'; what: string } }) {
   const d = route({ aliasId: opts.aliasId, purpose: opts.purpose, dataClass: opts.dataClass || 'internal', userId: opts.userId });
   const messages = [...(opts.system ? [{ role: 'system' as const, content: opts.system }] : []), { role: 'user' as const, content: opts.prompt }];
-  const r = await complete(d, { messages, maxTokens: opts.maxTokens || 1500, effort: opts.effort, use: { userId: opts.userId ?? null, source: opts.use?.source ?? 'you', what: opts.use?.what ?? opts.purpose } });
+  const want = opts.maxTokens || 1500;
+  const r = await complete(d, { messages, maxTokens: opts.roomToThink ? roomFor(d, want) : want, effort: opts.effort, use: { userId: opts.userId ?? null, source: opts.use?.source ?? 'you', what: opts.use?.what ?? opts.purpose } });
   return { ...r, decision: d };
 }
 

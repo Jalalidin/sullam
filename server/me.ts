@@ -6,6 +6,7 @@ import { get, getSetting } from './db.ts';
 import { ROLE_INFO, RUNG_LABEL } from './policy.ts';
 import { signInInfo, signInWays, workspaceKind } from './signin.ts';
 import { examples } from './workspace.ts';
+import { noticeFor } from './admin/notice.ts';
 
 export function mePayload(u: any | null, door: string | null) {
   return {
@@ -27,5 +28,7 @@ export function mePayload(u: any | null, door: string | null) {
     roles: ROLE_INFO,
     rungs: RUNG_LABEL,
     sso: getSetting('sso_public', null),
+    // The organisation's AI-use notice, once an administrator has published one (server/admin/notice.ts).
+    aiNotice: u ? noticeFor(u.id) : null,
   };
 }

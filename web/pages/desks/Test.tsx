@@ -222,7 +222,7 @@ function BigScore({ label, s }: { label: string; s: Score }) {
       <span className="caps">{label}</span>
       <span className="desk-bigscore-v">
         <span className="desk-num muted">{num(s.before)}</span>
-        <Icon name="arrow-right" size={15} className="flip-rtl" />
+        <Icon name="arrow-right" size={15} />
         <span className={cx('desk-num', s.after === s.total ? 'full' : '')}>{num(s.after)}</span>
         <span className="tiny muted">{t(`of ${s.total}`, `من ${num(s.total)}`)}</span>
       </span>
@@ -237,7 +237,7 @@ function ScoreCell({ s }: { s: Score }) {
   return (
     <span className="desk-scorecell desk-num">
       {num(s.before)}
-      <Icon name="arrow-right" size={11} className="flip-rtl" />
+      <Icon name="arrow-right" size={11} />
       <b className={cx(up && 'desk-ok-text', down && 'desk-bad-text')}>{num(s.after)}</b>
       <span className="muted" dir="ltr">/{num(s.total)}</span>
     </span>

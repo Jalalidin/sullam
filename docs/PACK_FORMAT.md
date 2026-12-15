@@ -37,6 +37,7 @@ terms:            # optional renames shown in the UI, both languages
 theme:
   accent: "#1f4e79"                    # optional: the client's brand colour; leave it out for Sullam's own ink and amber
   logoText: "WN"
+  letterArabicSide: right              # optional: right (default) or left, the Arabic column of a bilingual printed document
   product: { en: Sullam, ar: سُلّم }   # optional: a client product name; sign-in then adds "powered by Sullam"
   tagline: { en: "...", ar: "..." }    # optional: replaces the sign-in headline
   lead: { en: "...", ar: "..." }       # optional: replaces the sign-in paragraph
@@ -52,11 +53,18 @@ examples:         # optional: wording the app shows as examples, so each client 
   reference: TL-2026-0408                              # a record reference used in examples
 demo: { anchor: '2026-11-02' }   # optional: the day the sample data was written for (see "Sample dates")
 calendar:         # optional: working days for every "N working days" rule (default: sat/sun weekend, no holidays)
-  weekend: [sat, sun]
+  weekend: [sat, sun]   # also what "weekdays", "every working day" and the morning briefing mean; [fri, sat] gives Sunday to Thursday
   holidays:
     - { date: '2026-12-02', name: { en: National Day, ar: اليوم الوطني } }   # or just '2026-12-02'
 groups:           # how each group reads in a sentence ("notify the licensing team")
   licensing: { en: the licensing team, ar: فريق الترخيص }
+sensitive:        # optional: what raises a conversation's data class (see "What raises the data class")
+  raise_to: confidential   # or secret
+  off: []                  # kinds not to look for: emirates_id, saudi_id, passport, iban, card, contacts
+  contacts: 10             # different phone numbers or addresses in what a person sends that make a list; false is off
+  mail:
+    senders: ['@hr.example.gov.ae']   # mail from these addresses or domains is Confidential
+    folders: [HR, Legal]               # and mail in these folders
 personas:         # demo sign-in users; ids are stable and referenced elsewhere
   - id: u_noura
     name: Noura Al Hammadi
@@ -99,6 +107,34 @@ things.
   and the sample data each year.
 - `SULLAM_DEMO_DATES=fixed` (or `demoDates: fixed` in sullam.config.yaml) keeps every date as written,
   for tests that compare exact dates.
+
+### What raises the data class (`sensitive`)
+
+Sullam raises a conversation to Confidential (or the `raise_to` class) as soon as it sees personal data
+in what is about to reach a model: what the person typed or attached, earlier messages in the
+conversation, and what any tool brought back (an email, a connector's answer, a page, a file). From
+then on the work goes only to models approved for that class; with none set up, it stops before the
+next model call and tells the person why, in English or Arabic. It looks for:
+
+| Kind | Found when |
+|---|---|
+| `emirates_id` | 784 and 12 more digits, the last a Luhn check over all 15 (dashes and spaces ignored) |
+| `saudi_id` | a national ID (1…) or residence number (2…) of 10 digits with a Luhn check, beside a word for it ("iqama", "national ID", «هوية», «إقامة», «السجل المدني») |
+| `passport` | a passport's machine-readable line with its check digits right, or a number beside "passport" or «جواز» |
+| `iban` | an IBAN of its country's length with its check digits right |
+| `card` | a card number of a real card network with its Luhn check right |
+| `contacts` | at least `contacts` different phone numbers or email addresses, in what the person sent only (a list of mail has many) |
+
+Arabic-Indic digits count the same as 0-9. A number whose check digit is wrong is left alone, so a
+mistyped number does not raise anything. The step that says so, and the `job.class_raised` line in the
+ledger, name the kind and where it was found, never the number.
+
+Mail its sender marked is handled at the class the mark names: `[Confidential]`, `CONFIDENTIAL:` or
+«سري» at the start of the subject or in brackets, a first line that is only the mark, or Outlook's
+`Sensitivity: Private` / `Company-Confidential` header (mail accounts signed in inside Sullam).
+"Secret", "Top secret" and «سري للغاية» are Secret. A list of mail with a marked subject in it counts
+too. `mail.marks: false` turns the marks off; `mail.senders` (an address, or a domain with or without
+`@`) and `mail.folders` add mail that is always Confidential in this organisation.
 
 ### Rule settings (`parameters`)
 
@@ -145,7 +181,7 @@ entities:
     label: { en: Application, ar: طلب }
     plural: { en: Applications, ar: الطلبات }
     titleField: ref
-    subtitleField: business_name
+    subtitleField: business_name   # or { en: business_name, ar: business_name_ar }: the name shown beside the reference
     classification: confidential
     acl: [group:licensing, role:section_head, role:auditor, role:admin]
     keywords: [licence, application, رخصة, طلب ترخيص]   # words people use for this list (workflow drafting, chat)
@@ -174,6 +210,7 @@ next to it. The organisation name in letters and prompts comes from `tenant`, ne
 ```yaml
 fields:
   - { id: number, type: autonumber, format: "INV-{YYYY}-{seq:5}", start: 1 }   # INV-2026-00001, never reused
+  - { id: outgoing_no, type: autonumber, format: "{dept}/{YYYY}/{seq:4}" }      # HR/2027/0001: one sequence per department, from 0001 each year
   - { id: contract, type: ref, entity: contracts.contract }                     # a record in another app
   - { id: rate, type: money, currency: AED }
   - { id: area_sqm, type: number }
@@ -183,6 +220,11 @@ fields:
   - { id: tenant, type: text, compute: "contract.tenant_name" }               # read through a link
 ```
 
+- **`subtitleField`:** the field shown beside the reference in lists, on the board, on the record page and in
+  search. In Arabic the Arabic field is shown instead when the record holds it: name it with
+  `{ en: …, ar: … }`, or give the English field a twin with `_ar` after its id (`business_name_ar`), which is
+  taken without being named. Either one stands in when the other is empty, and a list column for it is headed
+  without "(English)".
 - **Formulas** (`compute`) see the record's fields by id and a linked record's fields through the
   link (`contract.rate`). Operators: `+ - * / %`, comparisons, `&& || !`, and `+` also joins text.
   Functions: `round floor ceil abs min max pow if coalesce today days_between add_days add_months
@@ -193,7 +235,12 @@ fields:
   refused when the app is installed.
 - Calculated and numbered fields are read-only. They are filled on every create and update,
   including seed records, so a seed record must not carry a value for them.
-- **Numbering** (`autonumber`) needs `{seq}` (`{seq:5}` pads to five digits) and may use `{YYYY}`.
+- **Numbering** (`autonumber`) needs `{seq}` (`{seq:5}` pads to five digits). It may use `{YYYY}`,
+  `{YY}`, `{MM}` and `{DD}` (the day in Asia/Dubai, whatever the server's clock is set to), `{HYYYY}`
+  (the Umm al-Qura year), and `{field}` for a text or choice field of the same list, which keeps one
+  sequence for each value (`{dept}/{YYYY}/{seq:4}`). A pattern with a year starts again at `start`
+  each year (in the Hijri year for `{HYYYY}`); `restart: never` carries the sequence on instead. A
+  number is never given twice, even when its record is deleted.
 - **Summaries** (`rollup`) count or total the records in another list that link to this one:
 
   ```yaml
@@ -221,6 +268,11 @@ entities:
       - { id: period, type: text, unique: true }                       # one close per period
       - { id: archive_ref, type: text, editors: [user:u_khalid, group:licensing] }
       - { id: remark, type: longtext, notice: true }                   # shown, never blocking
+      - { id: question, type: longtext, outside: true }                # written by someone outside the organisation
+      - { id: fee, type: money, min: 0, max: 1000000 }                  # never negative, never a typo of 1e9
+      - { id: received_on, type: date, max: today }                    # not in the future
+      - { id: lease_ends, type: date, after: received_on }             # not before the day it was received
+      - { id: summary, type: text, maxLength: 140 }
     freeze: { status: [closed, reported] }      # figures stay as they were when the period closed
     flow:
       start: [draft]                            # a person creates a record only as Draft
@@ -235,12 +287,26 @@ entities:
     merge: { match: [emirates_id, trade_licence_no], by: [group:licensing] }
 ```
 
-- **`unique`:** no two records in the list may hold the same non-empty value. A second one is refused
-  with the value named.
+- **`min`, `max`, `maxLength`, `after`:** limits every write is held to, by a person, a workflow, an
+  import or the assistant, with the field and the limit named in English and Arabic. `min` and `max` are
+  numbers on number and money fields, and a day (`2026-01-01`) or `today` (Dubai time) on date fields.
+  `maxLength` counts characters; a text field without one takes 500 and a long text field 50,000.
+  `after` names another date field this one may not come before. A value already stored outside a
+  limit stays until that field is changed. Whatever the limits, a date must be a real day (31 February
+  is refused, not moved) and a value of only spaces counts as empty.
+- **`unique`:** no two records in the list may hold the same non-empty value. A second one is refused with
+  the value named. The refusal links to the record that holds the value when the person may open it. An
+  entity whose `titleField` is a reference (`ref`, `reference`, `tag`, or an id ending in `_ref`, `_no` or
+  `_number`) must make it unique; the pack checker says so.
 - **`editors`:** only the named people, groups or roles change the field by hand (an archive
   correction by one designated user and a backup). Workflows and connected systems are not limited.
 - **`notice`:** a text field shown as a remark on the record and on every record that links to it (a
   plot's remark on the request for that plot). It never blocks anything.
+- **`outside`:** on a field, `true` says people outside the organisation write it (a citizen's question,
+  an applicant's name). Once Sullam has read a record with such a field filled in, the conversation
+  has read outside text: memory notes wait for the person and standing permissions stop, as after a
+  web page. On a list, `outside: true` counts every field and `outside: false` none (the
+  organisation's own records). A list that marks nothing counts its text and long text fields.
 - **`freeze`:** while the conditions hold, calculated fields and summaries keep their last values, so
   a closed period's figures do not move when an invoice is paid later.
 - **`flow`:** the status moves people (and Sullam acting for a person) may make by hand. A status not
@@ -287,12 +353,26 @@ other letters and the client can change it without touching the list.
 
 - The record page lists the documents whose `when` holds. Opening one shows an A4 sheet with the
   letterhead and both languages side by side; Print opens the browser's print dialog.
+- The sheet is the same whoever prints it. A bilingual one puts its Arabic on the side the organisation
+  chose (`theme.letterArabicSide`, or Settings → Branding) and labels Number, Date and Copy in both
+  languages; an `en` or `ar` one is in that language only, whatever the screen's language.
+- A document is dated when its original is printed: `{{date}}` and the sheet's Date stay that day on
+  every copy, and a copy adds a line saying when and by whom it was printed. Until the original is
+  printed it shows today's date, marked as a draft.
 - Placeholders are the same as in letters: every field of the record (`{{total}}`), the linked
   record's title for a link, `{{date}}`, `{{officer_name}}`, plus `{{org_name}}` and `{{org_name_ar}}`.
   Use a formula field (`compute: customer.trn`) to bring in a value from a linked record.
+- `{{approver_name}}` and `{{approver_title}}` are the person who signed the record off in a workflow's
+  approval step (the last to sign, when there were several) and the job title on their own profile, in
+  the letter's language. Until every sign-off on the record is given, the whole line that holds them
+  reads "Approved by: awaiting approval" / "اعتمده: بانتظار الاعتماد". `{{section_head_name}}` is an
+  older name for `{{approver_name}}`. The same holds in workflow letters.
+- A placeholder the record cannot fill, or a sign-off not given yet, is named above the sheet in the
+  reader's language. Printing it then asks for a reason, which the ledger keeps with the copy.
 - Every print is written to the ledger as `document.issued`, with the copy number, so a second print
-  reads "Copy 2" and the history shows who printed what and when.
-- The pack checker (`node scripts/lint-pack.mts`) checks that the template exists in both languages and that `when` names real fields.
+  reads "Copy 2" and the history shows who printed what and when, and who had signed the record off.
+- The pack checker (`node scripts/lint-pack.mts`) checks that the template exists in both languages, that `when` names real fields,
+  and that every placeholder in the letter text is a field of the list, one of the values above, or one of its tables.
 
 ### Dashboards
 
@@ -745,6 +825,7 @@ target: finance.statement_line        # <app>.<list> that receives one record pe
 format: auto                          # auto | csv | xlsx
 header: { find: [Date, Description, Deposits] }   # the header row is the first row with all of these
 date_format: DD/MM/YYYY
+decimal: "."                          # "." for 1,234.50 (the default) or "," for 1.234,50
 columns:
   posted_at: { from: [Date/Time, Date], type: datetime, date_format: "DD/MM/YYYY HH:mm" }
   description: Description
@@ -774,7 +855,14 @@ match:
     note: { en: "Cleared by statement line {{bank_ref}}", ar: "..." }
   - { id: fees, when: { kind: charge }, status: skipped, reason: { en: Bank charge, ar: رسوم بنكية } }
 roles: [treasury]                     # optional; default anyone who may add lines
+run_workflows: false                  # optional; true when the lines are new work (see below)
 ```
+
+- Lines are past records by default: creating them starts no workflow that runs "when a record is
+  created", and each keeps the status, assignee and dates its file gives. The preview names those
+  workflows and says they will not start. Set `run_workflows: true` for a file whose lines really are
+  new work, such as a daily export of new requests; the preview then says they will start. Changes
+  that `then` makes to the records found are ordinary edits and start the workflows for those.
 
 - A match needs exactly one record. Two candidates, or one another line already took through the
   same `link` field, leave the line unmatched with the reason. Rules with different `link` fields may
@@ -788,6 +876,27 @@ roles: [treasury]                     # optional; default anyone who may add lin
   near misses, for example `suggest: { investor_name: "{{sender}}" }` when a transfer's amount does
   not match. Suggestions show which fields agree and which are close (a name that contains the
   other, or an amount within 10%), and the person picks one.
+- Numbers may carry AED or درهم, brackets or a trailing DR for an amount out, a trailing CR for an
+  amount in, and Arabic-Indic digits. A cell with brackets or a minus and also CR or DR (`(500.00) CR`)
+  refuses the file as unclear and names the row, rather than one sign being picked.
+  A cell written with the other decimal sign (`1.234,50` when `decimal` is `"."`, or `1,5`) refuses the
+  file and names the row, rather than being guessed. Any other currency sign (`SAR`, `د.إ`, `$`) refuses
+  the file too, and the message names it. A workbook (.xlsx) keeps numbers as numbers, so `decimal` only
+  applies to CSV files. A cell with only a currency or brackets in it is empty.
+- A date that does not exist (31/02) or has more than a date and a time of day in it refuses the file.
+  A date column may carry AM/PM, or ص/م, after the time. Every such date or number is named at once, the
+  first 20 with their rows, so one upload shows all that needs correcting.
+- The preview runs the checks the import runs: a line it would refuse (a value outside its list, an email
+  that is not one, a required field left empty) is marked "Will be refused" with why, and nothing can be
+  imported until the file is corrected.
+- A CSV file may be UTF-8 (with or without a byte-order mark), UTF-16 with its mark (Excel's "Unicode
+  text"), or Windows-1256, which Excel on an Arabic Windows writes for "CSV (comma delimited)". The preview
+  says when a file was not read as UTF-8. A text cell whose letters were lost before it reached Sullam (the
+  replacement character �, or a word of question marks such as `????`) is listed with its row and column,
+  and the file is imported only when the person confirms it as it is; the Ledger line says so.
+- In CSV files, row numbers in messages and in the preview are the ones a spreadsheet shows, blank rows
+  included. In Excel files (.xlsx) rows with nothing in them are not counted, so a number there can be
+  lower than the one the spreadsheet shows.
 - `sample: demo/files/statement.csv` offers "Use the sample file" next to the upload, for
   walk-throughs. The file must be inside the pack.
 
@@ -915,6 +1024,11 @@ operations:
 - `body` (instead of `request`) holds a raw body such as a SOAP envelope.
 - **Live** calls pass the egress allow-list, read the secret from the named environment variable,
   refuse redirects and time out. On a live system, the Test button only runs `read` operations.
+- `max_class` (`public`, `internal` or `confidential`; Internal when left out) is the most sensitive
+  material a live call may carry. A call for a record above it is held, and in work above it the
+  system's operations are refused; above Internal, Sullam asks every time. An administrator can
+  change it in Settings → Connected systems; `secret` is read as `confidential`, since Secret
+  material never leaves through an integration.
 - Every call, simulated or live, is logged with its request, response and duration.
 
 ### One system, several files (`extends`)

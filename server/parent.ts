@@ -20,6 +20,16 @@ export function toApp(m: Record<string, unknown>) {
   parentPort?.postMessage(m);
 }
 
+let awake = false;
+/** Whether the app was last told that work is running (for the checks). */
+export const isAwake = () => awake;
+/** Tells the app whether work is running, so it keeps the Mac from going to sleep meanwhile. Nothing happens outside the app. */
+export function keepAwake(on: boolean) {
+  if (on === awake) return;
+  awake = on;
+  toApp({ t: 'awake', on });
+}
+
 /** Listens to the app's messages (the ports a message carries come second). */
 export function onApp(fn: (m: any, ports: Port[]) => void) {
   parentPort?.on('message', (e) => fn(e.data, e.ports || []));

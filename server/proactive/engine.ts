@@ -4,6 +4,7 @@
 import { plainError } from '../errors.ts';
 import { contactOf } from '../modules/contact.ts';
 import { Cron } from 'croner';
+import { workingWeek } from '../calendar.ts';
 import { now, run } from '../db.ts';
 import { publish, subscribe } from '../events.ts';
 import { record as ledger } from '../ledger.ts';
@@ -99,7 +100,7 @@ export function runCheck(id: string, o: { dry?: boolean; today?: string; manual?
   }
   if (o.dry) return { check: id, ran: true, result };
   const created = store(row.def, result, s);
-  saveLastRun(id, { at, looked: result.looked, found: result.found.length, quiet: result.quiet.slice(0, 60) });
+  saveLastRun(id, { at, looked: result.looked, found: result.found.length, quiet: result.quiet.slice(0, 60), ...(result.cut ? { cut: result.cut } : {}) });
   return { check: id, ran: true, result, created };
 }
 
@@ -494,12 +495,14 @@ function push(f: FindingRow, s: Settings) {
   if (f.severity !== 'high' || !f.audience.length || !deskOn(f.desk_id)) return;
   const since = dayStart();
   for (const id of f.audience) {
-    if (levelFor(id) !== 'all' || delivered(f.id, id, 'push') || pushesSince(id, since) >= s.budget) continue;
+    if (levelFor(id) !== 'all' || delivered(f.id, id, 'push') || delivered(f.id, id, 'bell') || pushesSince(id, since) >= s.budget) continue;
     const u = getUserById(id);
     if (!u || (f.record_id && !getRecordFor(u, f.record_id)) || mutedFor(u, f)) continue;
     const l: Lang = u.locale === 'ar' ? 'ar' : 'en';
-    notify(id, { kind: 'proactive', title: f.title[l], body: f.why[l], href: '#/', push: true, data: { findingId: f.id, checkId: f.check_id } });
-    markDelivered(f.id, id, 'push');
+    const [row] = notify(id, { kind: 'proactive', title: f.title[l], body: f.why[l], href: '#/', push: true, data: { findingId: f.id, checkId: f.check_id } });
+    // Sent or waiting for quiet hours to end: a push, counted in the budget. Kept in the bell only (the
+    // person's day's number was reached): marked so it is not written again, and not counted as a push.
+    markDelivered(f.id, id, row && (row.push || row.held) ? 'push' : 'bell');
   }
 }
 
@@ -530,23 +533,97 @@ let debounce: NodeJS.Timeout | null = null;
 let unsub: (() => void) | null = null;
 let briefingCron: Cron | null = null;
 
+// Runs from the schedule and from changes go through one queue (issue 393): one check at a time, with a turn
+// of the event loop between checks so requests are answered, never two sweeps at once. A change re-runs only the
+// checks that read its list, and a check a change ran less than SULLAM_PROACTIVE_GAP_MS ago (30 s) waits out
+// the rest of the gap, so a burst of edits costs one run of each check it touches, not one run of every check each.
+const gapMs = () => Math.max(0, Number(process.env.SULLAM_PROACTIVE_GAP_MS ?? 30_000) || 0);
+const queued = new Set<string>(); // ready to run, in order
+const waiting = new Set<string>(); // touched by a change, waiting for the debounce or the gap
+const ranFromChange = new Map<string, number>();
+let draining = false;
+
+async function drain() {
+  if (draining) return;
+  draining = true;
+  try {
+    while (queued.size) {
+      const id = queued.values().next().value as string;
+      queued.delete(id);
+      try {
+        runCheck(id);
+      } catch (e) {
+        console.warn('[proactive]', id, (e as Error).message);
+      }
+      await new Promise((r) => setImmediate(r));
+    }
+  } finally {
+    draining = false;
+  }
+}
+
+/** Puts checks in the queue to run soon, one at a time; a check already queued keeps its place. */
+export function queueChecks(ids: string[]) {
+  for (const id of ids) queued.add(id);
+  void drain();
+}
+
 function due() {
   const t = Date.now();
-  for (const c of listChecks()) {
-    if (!c.enabled) continue;
-    if (c.last_run_at && t - Date.parse(c.last_run_at) < everyMs(c.def.every)) continue;
-    try {
-      runCheck(c.id);
-    } catch (e) {
-      console.warn('[proactive]', c.id, (e as Error).message);
-    }
+  queueChecks(listChecks().filter((c) => c.enabled && !(c.last_run_at && t - Date.parse(c.last_run_at) < everyMs(c.def.every))).map((c) => c.id));
+}
+
+/** The lists a change touched: "<module>.<entity>", "<module>.*" when only the app is known, or "*" for all. */
+function touched(ev: { topic: string; type: string; data?: any }): string | null {
+  if (ev.type === 'job.done') return '*';
+  if (ev.topic !== 'records') return null;
+  if (ev.type === 'records.seeded') return ev.data?.module ? `${ev.data.module}.*` : '*';
+  if (ev.type.startsWith('record.')) {
+    const rec = ev.data?.recordId ? getRecord(ev.data.recordId) : undefined;
+    return rec ? `${rec.module}.${rec.entity}` : '*';
   }
+  const [module, entity] = ev.type.split('.');
+  return module && entity ? `${module}.${entity}` : '*';
+}
+
+function readsFrom(def: CheckDef, list: string) {
+  if (list === '*' || !def.entity) return true; // a check that names no list may read any
+  return list.endsWith('.*') ? String(def.entity).startsWith(list.slice(0, -1)) : def.entity === list;
+}
+
+/** Flushes the waiting checks in ms, or sooner if a flush is already due sooner. A later change never pushes it back. */
+let flushAt = 0;
+function flushSoon(ms: number) {
+  const at = Date.now() + ms;
+  if (debounce && flushAt <= at) return;
+  if (debounce) clearTimeout(debounce);
+  flushAt = at;
+  debounce = setTimeout(flushWaiting, ms);
+  debounce.unref();
+}
+
+function flushWaiting() {
+  debounce = null;
+  const t = Date.now();
+  let next = Infinity;
+  const ready: string[] = [];
+  for (const id of waiting) {
+    const left = (ranFromChange.get(id) || 0) + gapMs() - t;
+    if (left > 0) next = Math.min(next, left);
+    else ready.push(id);
+  }
+  for (const id of ready) {
+    waiting.delete(id);
+    ranFromChange.set(id, t);
+  }
+  if (ready.length) queueChecks(ready);
+  if (next < Infinity) flushSoon(next);
 }
 
 export function scheduleBriefing() {
   briefingCron?.stop();
   const [hh, mm] = getSettings().briefing.split(':').map(Number);
-  briefingCron = new Cron(`${mm || 0} ${hh || 7} * * 1-5`, { timezone: 'Asia/Dubai', protect: true, unref: true }, () => {
+  briefingCron = new Cron(`${mm || 0} ${hh || 7} * * ${workingWeek().cron}`, { timezone: 'Asia/Dubai', protect: true, unref: true }, () => {
     try {
       sendBriefings();
     } catch (e) {
@@ -559,15 +636,15 @@ export function startEngine() {
   stopEngine();
   ticker = setInterval(due, 60_000);
   ticker.unref();
-  // Re-run soon after the work changes: a record moves, a note or draft lands, a job finishes.
+  // Re-run soon after the work changes: a record moves, a note or draft lands, a job finishes. Only the checks
+  // that read the changed list run, two seconds after the first change and no closer together than the gap.
   unsub = subscribe(['*'], (ev) => {
-    if (ev.topic !== 'records' && ev.type !== 'job.done') return;
-    if (debounce) clearTimeout(debounce);
-    debounce = setTimeout(() => {
-      debounce = null;
-      runAll();
-    }, 2000);
-    debounce.unref();
+    const list = touched(ev);
+    if (!list) return;
+    const ids = listChecks().filter((c) => readsFrom(c.def, list)).map((c) => c.id);
+    if (!ids.length) return;
+    for (const id of ids) waiting.add(id);
+    flushSoon(2000);
   });
   scheduleBriefing();
 }
@@ -577,6 +654,8 @@ export function stopEngine() {
   if (debounce) clearTimeout(debounce);
   unsub?.();
   briefingCron?.stop();
+  waiting.clear();
+  queued.clear();
   ticker = debounce = null;
   unsub = null;
   briefingCron = null;

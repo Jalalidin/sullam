@@ -6,6 +6,7 @@ import { registerMigration, all, get, run, now, uid, J, P } from '../db.ts';
 import { config } from '../config.ts';
 import { publish } from '../events.ts';
 import type { Manifest } from './manifest.ts';
+import { highestClass } from '../agent/clearance.ts';
 
 registerMigration(
   '040_modules',
@@ -31,6 +32,22 @@ CREATE INDEX record_outbox_rec ON record_outbox(record_id);
 CREATE TABLE record_files (id TEXT PRIMARY KEY, name TEXT, mime TEXT, size INTEGER, path TEXT, by TEXT, at TEXT);
 `,
 );
+
+// A message waiting in a record's outbox keeps the class it was written at: the highest of its record's and its
+// work's (insertOutbox). Messages from before take the class their record and work have now.
+registerMigration('326_record_outbox_class', () => {
+  run("ALTER TABLE record_outbox ADD COLUMN data_class TEXT NOT NULL DEFAULT 'internal'");
+  // On a new installation the records and jobs tables may come later; there is nothing to fill in then.
+  const have = (t: string) => !!get("SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = ?", t);
+  if (have('records') && have('jobs'))
+    run(`UPDATE record_outbox SET data_class = COALESCE((
+        SELECT c FROM (
+          SELECT classification AS c FROM records WHERE records.id = record_outbox.record_id
+          UNION ALL SELECT data_class FROM jobs WHERE jobs.id = record_outbox.job_id
+        ) WHERE c IN ('public','internal','confidential','secret')
+        ORDER BY CASE c WHEN 'secret' THEN 3 WHEN 'confidential' THEN 2 WHEN 'internal' THEN 1 ELSE 0 END DESC LIMIT 1
+      ), 'internal')`);
+});
 
 // Sample records a catalogue or builder app brings with it, seeded on first install.
 registerMigration('041_modules_samples', `ALTER TABLE modules ADD COLUMN samples_json TEXT;`);
@@ -143,11 +160,17 @@ export interface OutboxRow {
   run_id: string | null;
   job_id: string | null;
   data: any;
+  /** The class the message was written at: the highest of its record's and its work's (326_record_outbox_class). */
+  data_class: string;
 }
-export function insertOutbox(o: Omit<OutboxRow, 'id' | 'at' | 'data'> & { data?: any }): OutboxRow {
+export function insertOutbox(o: Omit<OutboxRow, 'id' | 'at' | 'data' | 'data_class'> & { data?: any }): OutboxRow {
   const id = uid('out_');
+  const cls = highestClass([
+    get<{ classification: string }>('SELECT classification FROM records WHERE id = ?', o.record_id)?.classification,
+    o.job_id ? get<{ data_class: string }>('SELECT data_class FROM jobs WHERE id = ?', o.job_id)?.data_class : null,
+  ]);
   run(
-    'INSERT INTO record_outbox (id, record_id, module, tool, kind, to_addr, subject, body, body_ar, status, by, by_type, at, run_id, job_id, data_json) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)',
+    'INSERT INTO record_outbox (id, record_id, module, tool, kind, to_addr, subject, body, body_ar, status, by, by_type, at, run_id, job_id, data_json, data_class) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)',
     id,
     o.record_id,
     o.module,
@@ -164,6 +187,7 @@ export function insertOutbox(o: Omit<OutboxRow, 'id' | 'at' | 'data'> & { data?:
     o.run_id,
     o.job_id,
     J(o.data ?? null),
+    cls,
   );
   publish('records', 'record.outbox', { recordId: o.record_id, id, status: o.status });
   return listOutbox(o.record_id).find((x) => x.id === id)!;
@@ -191,6 +215,30 @@ export function deleteFile(id: string) {
   if (!f) return;
   fs.rmSync(f.path, { force: true });
   run('DELETE FROM record_files WHERE id = ?', id);
+}
+
+/** Erasure (issue 577): a record's notes, messages and files go with it. */
+export function eraseRecordExtras(recordId: string, fileIds: string[]) {
+  run('DELETE FROM record_notes WHERE record_id = ?', recordId);
+  run('DELETE FROM record_outbox WHERE record_id = ?', recordId);
+  for (const f of fileIds) deleteFile(f);
+}
+/** One field's erased values, taken out of what was written about the record: its notes and its messages. */
+export function scrubRecordText(recordId: string, values: string[]) {
+  const words = [...new Set(values.map((v) => v.trim()).filter((v) => v.length >= 3))].sort((a, b) => b.length - a.length);
+  if (!words.length) return 0;
+  const clear = (s: string | null) => (s == null ? s : words.reduce((x, w) => x.split(w).join('[erased]'), s));
+  let changed = 0;
+  for (const n of all<any>('SELECT id, body, body_ar FROM record_notes WHERE record_id = ?', recordId)) {
+    const body = clear(n.body)!;
+    const bodyAr = clear(n.body_ar);
+    if (body !== n.body || bodyAr !== n.body_ar) changed += Number(run('UPDATE record_notes SET body = ?, body_ar = ? WHERE id = ?', body, bodyAr, n.id).changes);
+  }
+  for (const o of all<any>('SELECT id, to_addr, subject, body, body_ar, data_json FROM record_outbox WHERE record_id = ?', recordId)) {
+    const next = [clear(o.to_addr), clear(o.subject), clear(o.body), clear(o.body_ar), clear(o.data_json)];
+    if (next.some((v, i) => v !== [o.to_addr, o.subject, o.body, o.body_ar, o.data_json][i])) changed += Number(run('UPDATE record_outbox SET to_addr = ?, subject = ?, body = ?, body_ar = ?, data_json = ? WHERE id = ?', ...next, o.id).changes);
+  }
+  return changed;
 }
 
 // ---- drafts -----------------------------------------------------------------------------------

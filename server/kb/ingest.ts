@@ -14,10 +14,12 @@ import type { DataClass } from '../config.ts';
 import { HASH_MODEL, hashEmbed, toBlob } from './embed.ts';
 import { indexText, plain, slug } from './text.ts';
 import { docById, ensureCollection, invalidate, MD_KINDS, TABLE_KINDS, type DocRow, type Kind } from './store.ts';
-import { extractEml, extractOdt, extractPptx, extractRtf, extractXlsx, htmlToMarkdown, looksLikeText, srtToVtt, zip } from './formats.ts';
-import { ocrEnabled, pageImages, recognize, type OcrResult } from './ocr.ts';
+import { extractDocx, extractEml, extractOdt, extractPptx, extractRtf, formulaPattern, hiddenWordPart, htmlToMarkdown, looksLikeText, openZip, readWorkbook, type Sheet, srtToVtt, takeHiddenWord } from './formats.ts';
+import { imageCoverage, ocrEnabled, pageImages, recognize, type OcrResult } from './ocr.ts';
+import { pageText } from './pdftext.ts';
 import { readingSettings } from './reading.ts';
 import { speechEnabled, toVtt, transcribe } from './transcribe.ts';
+import { plainTitle } from '../invisible.ts';
 
 export interface ChunkIn {
   section?: string | null;
@@ -283,6 +285,11 @@ function parseTxt(src: string): ChunkIn[] {
 
 // A page with less text than this is treated as a scan and read with text recognition.
 const SCAN_CHARS = 40;
+// A page with more text than SCAN_CHARS but less than this is still a scan when one image covers most
+// of it: scanners and document systems add a real line of text (a footer, a stamped reference number,
+// "Page 1 of 4") on top of the scanned picture, and that line alone used to make the page count as read.
+const STAMP_CHARS = 400;
+const SCAN_COVER = 0.6;
 
 async function parsePdf(buf: Buffer, lang: string | null | undefined, ctx: ReadCtx): Promise<{ chunks: ChunkIn[]; pages: number; ocr?: Record<string, any> }> {
   const { getDocumentProxy } = await import('unpdf');
@@ -301,29 +308,49 @@ async function parsePdf(buf: Buffer, lang: string | null | undefined, ctx: ReadC
 /**
  * The text of each page, the same way unpdf's extractText joins it, but one page at a time with a turn
  * of the event loop between pages: all pages at once froze the server (1.6 s for 1,500 pages) and held
- * every page in memory together.
+ * every page in memory together. Pages with Arabic are repaired (pdftext.ts).
  */
 async function pageTexts(pdf: any): Promise<string[]> {
   const out: string[] = [];
   for (let n = 1; n <= pdf.numPages; n++) {
     const page = await pdf.getPage(n);
-    const content = await page.getTextContent();
-    out.push(content.items.filter((it: any) => it.str != null).map((it: any) => it.str + (it.hasEOL ? '\n' : '')).join(''));
+    out.push(await pageText(page));
     page.cleanup();
     await new Promise((r) => setImmediate(r));
   }
   return out;
 }
 
-/** Reads pages that carry (almost) no text with OCR, in place. Returns what the Library shows about it. */
+/**
+ * The pages that are scans: those with (almost) no text, and those with only a line or two of text on
+ * top of one image that covers most of the page. Pages with more text are never opened again, so a long
+ * digital PDF costs nothing extra.
+ */
+async function scannedPages(pdf: any, text: string[]): Promise<{ scans: number[]; stamped: number[] }> {
+  const scans: number[] = [];
+  const stamped: number[] = [];
+  for (let i = 0; i < text.length; i++) {
+    const chars = text[i].replace(/\s/g, '').length;
+    if (chars < SCAN_CHARS) scans.push(i + 1);
+    else if (chars < STAMP_CHARS && (await imageCoverage(pdf, i + 1)) >= SCAN_COVER) {
+      scans.push(i + 1);
+      stamped.push(i + 1);
+    }
+  }
+  return { scans, stamped };
+}
+
+/** Reads the scanned pages with OCR, in place. Returns what the Library shows about it. */
 async function readScannedPages(pdf: any, text: string[], lang: string | null | undefined, ctx: ReadCtx): Promise<Record<string, any> | undefined> {
-  const thin = text.map((t, i) => (t.replace(/\s/g, '').length < SCAN_CHARS ? i + 1 : 0)).filter(Boolean);
+  const { scans: thin, stamped } = await scannedPages(pdf, text);
   if (!thin.length) return undefined;
-  if (!ocrEnabled()) return { off: true, pages: [], notRead: thin };
+  const marks = stamped.length ? { stamped } : {};
+  if (!ocrEnabled()) return { off: true, pages: [], notRead: thin, ...marks };
   const { maxPages } = readingSettings();
   const pages: number[] = [];
   const lowConfidence: number[] = [];
   const failed: { page: number; reason: string }[] = [];
+  const unsure: { page: number; text: string; line: string }[] = [];
   const results: OcrResult[] = [];
   const t0 = Date.now();
   for (const page of thin.slice(0, maxPages)) {
@@ -337,6 +364,7 @@ async function readScannedPages(pdf: any, text: string[], lang: string | null | 
       text[page - 1] = [text[page - 1], ...got.map((r) => r.text)].filter((s) => s.trim()).join('\n');
       pages.push(page);
       results.push(...got);
+      for (const r of got) for (const u of r.unsure || []) unsure.push({ page, text: u.text, line: u.line });
       const conf = got.find((r) => r.confidence != null)?.confidence;
       if (conf != null && conf < 60) lowConfidence.push(page);
     } catch (e) {
@@ -353,10 +381,17 @@ async function readScannedPages(pdf: any, text: string[], lang: string | null | 
     pages,
     confidence: chars ? Math.round(weighed.reduce((n, r) => n + r.confidence! * r.text.length, 0) / chars) : null,
     lowConfidence,
+    ...unsureMeta(unsure),
     notRead: thin.slice(maxPages),
     failed,
+    ...marks,
     ms: Date.now() - t0,
   };
+}
+
+/** The figures a scan may have misread, for the Library and the attachment line (at most 40 listed). */
+function unsureMeta<T>(list: T[]): { unsure?: T[]; unsureCount?: number } {
+  return list.length ? { unsure: list.slice(0, 40), unsureCount: list.length } : {};
 }
 
 function pdfChunks(text: string[], lang: string | null | undefined, ocrPages: Set<number>): ChunkIn[] {
@@ -393,20 +428,37 @@ function pdfChunks(text: string[], lang: string | null | undefined, ocrPages: Se
 
 // ---- Word ---------------------------------------------------------------------------------
 
-async function parseDocx(buf: Buffer, lang?: string | null): Promise<ChunkIn[]> {
-  await zip(buf); // size and part checks before mammoth unpacks it
-  const mammoth: any = await import('mammoth');
-  const conv = mammoth.convertToMarkdown || mammoth.default?.convertToMarkdown;
-  const res = await conv({ buffer: buf });
+/**
+ * The most XML a Word file may hold for the converter to read it. The converter builds the whole document in
+ * memory, about 100 to 180 times the size of its XML (measured with mammoth 1.x), so a longer file is read
+ * paragraph by paragraph instead (extractDocx), and one past the limit for every Office file is not opened.
+ */
+export const WORD_CONVERT_MAX = 2 * 1024 * 1024;
+
+async function parseDocx(buf: Buffer, lang?: string | null): Promise<{ chunks: ChunkIn[]; hidden: number }> {
+  const { z, xml } = await openZip(buf); // what it really expands to, before anything is read
+  // What Word hides from the reader is taken out where it stood and kept apart, labelled, at the end (#383).
+  const hidden = await takeHiddenWord(z);
+  const part = hiddenWordPart(hidden, lang === 'ar');
+  if (xml > WORD_CONVERT_MAX) return { chunks: parseMarkdown((await extractDocx(z)) + part, lang), hidden: hidden.length };
+  const mod: any = await import('mammoth');
+  const mammoth = mod.convertToMarkdown ? mod : mod.default;
+  // A picture is kept as its description. Its bytes are not read: the converter would write each one into the text.
+  const res = await mammoth.convertToMarkdown({ buffer: hidden.length ? await z.generateAsync({ type: 'nodebuffer' }) : buf }, { convertImage: mammoth.images.imgElement(() => ({ src: '' })) });
   const md = String(res.value || '')
+    .replace(/!\[((?:\\.|[^\]\\])*)\]\(\)/g, '$1')
     .replace(/\\([\\`*_{}[\]()#+\-.!])/g, '$1')
     .replace(/__(.+?)__/g, '**$1**');
-  return parseMarkdown(md, lang);
+  return { chunks: parseMarkdown(md + part, lang), hidden: hidden.length };
 }
 
 // ---- CSV ----------------------------------------------------------------------------------
 
 export function parseCsvRows(src: string, delim = ','): string[][] {
+  return csvRows(src, delim, Infinity, true);
+}
+
+function csvRows(src: string, delim: string, maxRows: number, keepTail: boolean): string[][] {
   const rows: string[][] = [];
   let row: string[] = [];
   let cell = '';
@@ -424,41 +476,192 @@ export function parseCsvRows(src: string, delim = ','): string[][] {
       if (ch === '\r' && s[i + 1] === '\n') i++;
       row.push(cell);
       cell = '';
-      if (row.some((c) => c.trim())) rows.push(row);
+      if (row.some((c) => c.trim())) {
+        rows.push(row);
+        if (rows.length >= maxRows) return rows;
+      }
       row = [];
     } else cell += ch;
   }
   row.push(cell);
-  if (row.some((c) => c.trim())) rows.push(row);
+  if (keepTail && row.some((c) => c.trim())) rows.push(row);
   return rows;
 }
 
-function parseCsv(src: string, lang?: string | null, delim = ','): { chunks: ChunkIn[]; meta: any } {
+/** Infer a delimiter from up to five complete, non-empty records, using the normal quote rules. */
+export function detectCsvDelimiter(src: string): string {
+  const sample = src.slice(0, 64 * 1024);
+  let best = ',';
+  let bestMatches = 0;
+  let bestWidth = 0;
+  let tied = false;
+  for (const delim of [',', ';', '\t', '|']) {
+    const rows = csvRows(sample, delim, 5, sample.length === src.length);
+    // The first row names the columns. This keeps decimal commas in the data from looking like separators.
+    const width = rows[0]?.length ?? 0;
+    if (width < 2) continue;
+    const matches = rows.filter((row) => row.length === width).length;
+    if (matches * 2 <= rows.length) continue;
+    if (matches > bestMatches || (matches === bestMatches && width > bestWidth)) {
+      best = delim;
+      bestMatches = matches;
+      bestWidth = width;
+      tied = false;
+    } else if (matches === bestMatches && width === bestWidth) tied = true;
+  }
+  return tied ? ',' : best;
+}
+
+function parseCsv(src: string, lang?: string | null, delim = detectCsvDelimiter(src)): { chunks: ChunkIn[]; meta: any } {
   const rows = parseCsvRows(src, delim);
   const header = rows[0] || [];
   const body = rows.slice(1);
   return { chunks: tableChunks(header, body, lang), meta: { columns: header, rows: body.slice(0, 2000), totalRows: body.length } };
 }
 
+// How much of a workbook is read: up to 20,000 rows of a sheet and 50,000 in all, with at least 1,000 for
+// each sheet after the budget is spent, so a summary sheet behind a long register is still read (issue 222).
+const SHEET_ROWS = 20_000;
+const BOOK_ROWS = 50_000;
+const SHEET_FLOOR = 1_000;
+
+/** A cell that reads as a value (a number, an amount, a date) rather than a word. A year can head a column. */
+const looksLikeValue = (v: string) => !/^(19|20)\d{2}$/.test(v) && /^[-+(]?[\d٠-٩.,٫٬\s]+%?\)?$|^\d{4}-\d{2}-\d{2}/.test(v);
+
+/**
+ * The column names: the header row, or two rows joined when the second is a sub-header under groups (issue 608),
+ * so "Q1" over "Plan" and "Actual" gives "Q1 Plan" and "Q1 Actual". The second row is a sub-header only when it is
+ * all words, and either a cell of the first row is merged across columns above some of them (and the second row is
+ * blank under a column that is not in a group, or its words repeat), or, with no merged cells, the first row's gaps
+ * sit above its words and those words repeat (Plan, Actual, Plan, Actual). Otherwise one row, as before.
+ */
+export function headerOf(s: Pick<Sheet, 'rows' | 'merges'>, hi: number, width: number): { names: string[]; rows: number } {
+  const top = Array.from({ length: width }, (_, j) => s.rows[hi]?.[j]?.trim() || '');
+  const one = { names: top.map((n, j) => n || `Column ${j + 1}`), rows: 1 };
+  const next = s.rows[hi + 1];
+  if (!next) return one;
+  const sub = Array.from({ length: width }, (_, j) => next[j]?.trim() || '');
+  const words = sub.filter(Boolean);
+  if (words.length < 2 || words.some(looksLikeValue)) return one;
+  const seen = new Map<string, number>();
+  for (const w of words) seen.set(w, (seen.get(w) || 0) + 1);
+  const repeats = [...seen.values()].some((n) => n > 1);
+  const across = [...top];
+  const grouped = new Set<number>();
+  let merged = false;
+  for (const m of s.merges || []) {
+    if (m.r1 !== hi || m.c2 <= m.c1 || m.c1 >= width) continue;
+    for (let j = m.c1; j <= Math.min(m.c2, width - 1); j++) {
+      grouped.add(j);
+      if (!across[j]) across[j] = top[m.c1];
+    }
+    if (top[m.c1] && sub.slice(m.c1, m.c2 + 1).some(Boolean)) merged = true;
+  }
+  if (merged) {
+    const blankUnderPlain = top.some((t, j) => t && !grouped.has(j) && !sub[j]);
+    if (!repeats && !blankUnderPlain) return one;
+  } else {
+    const gaps = top.map((t, j) => !t && !!sub[j]);
+    if (!gaps.some(Boolean) || !repeats) return one;
+    for (let j = 1; j < width; j++) if (gaps[j] && across[j - 1]) across[j] = across[j - 1];
+  }
+  const names = across.map((t, j) => (t && sub[j] && t !== sub[j] ? `${t} ${sub[j]}` : t || sub[j] || `Column ${j + 1}`));
+  return { names, rows: 2 };
+}
+
+/**
+ * What a sheet's formulas add to its rows (issue 222): "[=B2*C2]" after the value where a formula starts, not again
+ * on the rows below that repeat it (a filled-down column says it once), and "[=B3+B4, not worked out in the file]"
+ * wherever the writer saved no value, which would otherwise be an empty cell.
+ */
+function formulaNotes(s: Sheet, start: number, ar: boolean) {
+  const notes = new Map<number, Map<number, string>>();
+  // Formula cells in each column, to name the columns worked out row by row (not a totals row's).
+  const columns = new Map<number, number>();
+  if (!s.formulas) return { notes, columns };
+  const last = new Map<number, { row: number; pattern: string }>();
+  for (const [key, text] of s.formulas) {
+    const [r, c] = key.split(':').map(Number);
+    if (r < start) continue;
+    const b = r - start;
+    columns.set(c, (columns.get(c) || 0) + 1);
+    const pattern = formulaPattern(text, s.rowNumbers?.[r] ?? r + 1, c);
+    const prev = last.get(c);
+    last.set(c, { row: b, pattern });
+    const unworked = !!s.uncalculated?.has(key);
+    if (!unworked && prev && prev.row === b - 1 && prev.pattern === pattern) continue;
+    if (!notes.has(b)) notes.set(b, new Map());
+    notes.get(b)!.set(c, unworked ? (ar ? `[=${text}، لم تُحسب في الملف]` : `[=${text}, not worked out in the file]`) : `[=${text}]`);
+  }
+  return { notes, columns };
+}
+
 /** Excel: the same row groups per sheet. Sections are "<sheet>:<from>-<to>" when there are several sheets. */
 async function parseXlsx(buf: Buffer, lang?: string | null): Promise<{ chunks: ChunkIn[]; meta: any }> {
-  const sheets = await extractXlsx(buf);
+  const book = await readWorkbook(buf, { countAll: true, formulas: true, maxRows: (before) => Math.min(SHEET_ROWS, Math.max(SHEET_FLOOR, BOOK_ROWS - before)) });
+  const sheets = book.sheets;
   const many = sheets.length > 1;
   const chunks: ChunkIn[] = [];
+  const ar = lang === 'ar';
+  let hiddenRows = 0;
+  let hiddenColumns = 0;
+  let formulaCells = 0;
+  let unworked = 0;
   const meta = sheets.map((s, i) => {
     // The header is the first row with at least two filled cells (titles above a table are common).
     const hi = Math.max(0, s.rows.findIndex((r) => r.filter((c) => c.trim()).length >= 2));
     const above = s.rows.slice(0, hi).map((r) => r.filter(Boolean).join(' ')).filter(Boolean);
     const width = Math.max(...s.rows.map((r) => r.length));
-    const header = Array.from({ length: width }, (_, j) => s.rows[hi]?.[j]?.trim() || `Column ${j + 1}`);
-    const body = s.rows.slice(hi + 1).map((r) => Array.from({ length: width }, (_, j) => r[j] ?? ''));
-    chunks.push(...tableChunks(header, body, lang, many ? { name: s.name, n: i + 1 } : undefined, above.join(' · ')));
-    return { name: s.name, columns: header, rows: body.slice(0, 1000), totalRows: body.length };
+    const head = headerOf(s, hi, width);
+    // A column or row Excel hides is labelled wherever its values appear (#383).
+    const header = head.names.map((name, j) => (s.hiddenColumns?.has(j) ? `${name} (${ar ? 'عمود مخفي' : 'hidden column'})` : name));
+    const start = hi + head.rows;
+    const body = s.rows.slice(start).map((r) => Array.from({ length: width }, (_, j) => r[j] ?? ''));
+    const hiddenBody = new Map([...(s.hiddenRows || [])].filter(([at]) => at >= start).map(([at, n]) => [at - start, n] as [number, number]));
+    hiddenRows += hiddenBody.size;
+    hiddenColumns += [...(s.hiddenColumns || [])].filter((j) => j < width).length;
+    const { notes, columns } = formulaNotes(s, start, ar);
+    const worked = [...columns].filter(([j, n]) => n >= 2 && n * 2 >= body.filter((r) => r[j]?.trim()).length).map(([j]) => j);
+    const sheetUnworked = [...(s.uncalculated || [])].filter((k) => Number(k.split(':')[0]) >= start).length;
+    formulaCells += [...(s.formulas?.keys() || [])].filter((k) => Number(k.split(':')[0]) >= start).length;
+    unworked += sheetUnworked;
+    // The sheet's true size, and what was left out of it, said where the model and the reader start reading.
+    const total = Math.max(body.length, (s.total ?? s.rows.length) - start);
+    const facts: string[] = [];
+    if (worked.length) facts.push(`${ar ? 'أعمدة محسوبة بصيغ' : 'Worked out by formula'}: ${worked.sort((a, b) => a - b).map((j) => header[j]).join(ar ? '، ' : ', ')}.`);
+    if (sheetUnworked)
+      facts.push(ar ? `${sheetUnworked} من خلايا الصيغ بلا قيمة محفوظة في الملف (لم تُحسب).` : `${sheetUnworked} formula ${sheetUnworked === 1 ? 'cell has' : 'cells have'} no value saved in the file (not worked out).`);
+    if (i === 0 && book.hiddenSheets.length) facts.push(`${ar ? 'أوراق مخفية لم تُقرأ' : book.hiddenSheets.length === 1 ? 'Hidden sheet, not read' : 'Hidden sheets, not read'}: ${book.hiddenSheets.join(ar ? '، ' : ', ')}.`);
+    chunks.push(...tableChunks(header, body, lang, many ? { name: s.name, n: i + 1 } : undefined, above.join(' · '), hiddenBody, { notes, total, facts }));
+    // The Library's table shows a formula nobody worked out instead of an empty cell.
+    const shown = body.slice(0, 1000).map((r, b) => (s.uncalculated ? r.map((v, j) => (!v && s.uncalculated!.has(`${b + start}:${j}`) ? `=${s.formulas?.get(`${b + start}:${j}`) ?? ''}` : v)) : r));
+    return { name: s.name, columns: header, rows: shown, totalRows: total, ...(s.cut ? { rowsRead: body.length } : {}) };
   });
-  return { chunks, meta: { sheets: meta, columns: meta[0].columns, rows: meta[0].rows, totalRows: meta[0].totalRows } };
+  const hidden = { ...(hiddenRows ? { rows: hiddenRows } : {}), ...(hiddenColumns ? { columns: hiddenColumns } : {}) };
+  return {
+    chunks,
+    meta: {
+      sheets: meta,
+      columns: meta[0].columns,
+      rows: meta[0].rows,
+      totalRows: meta[0].totalRows,
+      ...(hiddenRows || hiddenColumns ? { hidden } : {}),
+      ...(meta.some((m) => m.rowsRead != null) ? { truncated: true } : {}),
+      ...(book.hiddenSheets.length ? { hiddenSheets: book.hiddenSheets } : {}),
+      ...(formulaCells ? { formulas: { cells: formulaCells, ...(unworked ? { notWorkedOut: unworked } : {}) } } : {}),
+    },
+  };
 }
 
-function tableChunks(header: string[], body: string[][], lang?: string | null, sheet?: { name: string; n: number }, caption = ''): ChunkIn[] {
+function tableChunks(
+  header: string[],
+  body: string[][],
+  lang?: string | null,
+  sheet?: { name: string; n: number },
+  caption = '',
+  hiddenRows?: Map<number, number>,
+  more: { notes?: Map<number, Map<number, string>>; total?: number; facts?: string[] } = {},
+): ChunkIn[] {
   // Small tables get small groups so one row can win a search; big ones stay in blocks of 12.
   const per = body.length <= 30 ? 3 : body.length <= 120 ? 6 : 12;
   const out: ChunkIn[] = [];
@@ -473,16 +676,38 @@ function tableChunks(header: string[], body: string[][], lang?: string | null, s
   };
   const pre = sheet ? `${sheet.name} · ` : '';
   const cols = lang === 'ar' ? 'الأعمدة' : 'Columns';
+  // Rows past the reading limit are counted and said, never passed off as the whole sheet (issue 222).
+  const total = Math.max(more.total ?? body.length, body.length);
+  const size =
+    total > body.length
+      ? lang === 'ar'
+        ? `${total} صفًا؛ قُرئ أول ${body.length} منها فقط`
+        : `${total} rows; only the first ${body.length} were read`
+      : `${body.length} ${lang === 'ar' ? 'صفًا' : 'rows'}`;
   out.push({
     label: `${pre}${cols}`,
     heading: sheet?.name ?? null,
     section: sheet ? `${sheet.n}:cols` : null,
-    text: `${sheet ? `${sheet.name}. ` : ''}${caption ? `${caption}. ` : ''}${cols}: ${header.map(humanise).join(', ')} (${body.length} ${lang === 'ar' ? 'صفًا' : 'rows'})`,
+    text: `${sheet ? `${sheet.name}. ` : ''}${caption ? `${caption}. ` : ''}${cols}: ${header.map(humanise).join(', ')} (${size})${more.facts?.length ? ` ${more.facts.join(' ')}` : ''}`,
   });
   // Blank cells are left out so wide sheets stay readable.
   for (let i = 0; i < body.length; i += per) {
     const part = body.slice(i, i + per);
-    const text = part.map((r) => header.map((h, j) => ((r[j] ?? '').trim() ? `${humanise(h)}: ${cell(r[j])}` : '')).filter(Boolean).join(' · ')).join('\n');
+    const text = part
+      .map((r, k) => {
+        const notes = more.notes?.get(i + k);
+        const line = header
+          .map((h, j) => {
+            const v = (r[j] ?? '').trim() ? cell(r[j]) : '';
+            const note = notes?.get(j);
+            return v || note ? `${humanise(h)}: ${[v, note].filter(Boolean).join(' ')}` : '';
+          })
+          .filter(Boolean)
+          .join(' · ');
+        const n = hiddenRows?.get(i + k);
+        return n ? `${lang === 'ar' ? `صف مخفي (${n} في Excel)` : `Hidden row (${n} in Excel)`} · ${line}` : line;
+      })
+      .join('\n');
     const from = i + 1;
     const to = i + part.length;
     const label = from === to ? (lang === 'ar' ? `الصف ${from}` : `row ${from}`) : lang === 'ar' ? `الصفوف ${from}–${to}` : `rows ${from}–${to}`;
@@ -649,7 +874,11 @@ function parsePptxSlides(slides: Awaited<ReturnType<typeof extractPptx>>, lang?:
     .filter((s) => s.title || s.text || s.notes)
     .map((s) => {
       const notes = s.notes ? `${ar ? 'ملاحظات المتحدث' : 'Speaker notes'}: ${s.notes}` : '';
-      return { label: `${ar ? 'شريحة' : 'Slide'} ${s.n}`, section: `S${s.n}`, heading: s.title, level: 2, head: !!s.title, text: [s.text, notes].filter(Boolean).join('\n\n') || s.title || '' };
+      // A slide left out of the slideshow says so, in its label and its text (#383).
+      const shown = [s.text, notes].filter(Boolean).join('\n\n') || s.title || '';
+      const label = s.hidden ? `${ar ? 'شريحة مخفية' : 'Hidden slide'} ${s.n}` : `${ar ? 'شريحة' : 'Slide'} ${s.n}`;
+      const text = s.hidden ? `${ar ? 'هذه الشريحة مخفية في العرض.' : 'This slide is hidden in the slideshow.'}\n\n${shown}` : shown;
+      return { label, section: `S${s.n}`, heading: s.title, level: 2, head: !!s.title, text };
     });
 }
 
@@ -666,12 +895,26 @@ export async function parseFile(file: string, buf: Buffer, input: Pick<IngestInp
     const r = await parsePdf(buf, lang, input);
     return { kind, chunks: r.chunks, meta: { pages: r.pages, ...(r.ocr ? { ocr: r.ocr } : {}) } };
   }
-  if (kind === 'docx') return { kind, chunks: await parseDocx(buf, lang), meta: {} };
+  if (kind === 'docx') {
+    const r = await parseDocx(buf, lang);
+    return { kind, chunks: r.chunks, meta: r.hidden ? { hidden: { text: r.hidden } } : {} };
+  }
   if (kind === 'odt') return { kind, chunks: parseMarkdown(await extractOdt(buf), lang), meta: {} };
   if (kind === 'rtf') return { kind, chunks: parseTxt(extractRtf(buf)), meta: {} };
   if (kind === 'html') {
     const page = htmlToMarkdown(decodeHtml(buf));
-    return { kind, chunks: parseMarkdown(page.markdown, lang || page.lang), meta: { pageTitle: page.title, description: page.description, pageLang: page.lang } };
+    // The text says what a visitor does not see was left out (#375), so whoever reads it, a model or a person, knows.
+    const ar = (lang || page.lang) === 'ar';
+    const note = page.allHidden
+      ? ar
+        ? '> كل نص هذه الصفحة مخفي عن زائرها. وهو هنا كما هو، فاقرأه بحذر.\n\n'
+        : "> All of this page's text is hidden from its visitors. It is here as it is: read it with care.\n\n"
+      : page.hidden
+        ? ar
+          ? `> ترك سُلّم ${page.hidden} من أجزاء هذه الصفحة لا يراها زائرها.\n\n`
+          : `> Sullam left out ${page.hidden} ${page.hidden === 1 ? 'part' : 'parts'} of this page that a visitor does not see.\n\n`
+        : '';
+    return { kind, chunks: parseMarkdown(note + page.markdown, lang || page.lang), meta: { pageTitle: page.title, description: page.description, pageLang: page.lang } };
   }
   if (kind === 'eml') {
     const m = extractEml(buf);
@@ -702,10 +945,11 @@ export async function parseFile(file: string, buf: Buffer, input: Pick<IngestInp
   }
   if (kind === 'pptx') {
     const slides = await extractPptx(buf);
-    return { kind, chunks: parsePptxSlides(slides, lang), meta: { slides: slides.length } };
+    const hiddenSlides = slides.filter((s) => s.hidden).length;
+    return { kind, chunks: parsePptxSlides(slides, lang), meta: { slides: slides.length, ...(hiddenSlides ? { hidden: { slides: hiddenSlides } } : {}) } };
   }
   if (kind === 'csv') {
-    const r = parseCsv(decodeText(buf), lang, path.extname(file).toLowerCase() === '.tsv' ? '\t' : ',');
+    const r = parseCsv(decodeText(buf), lang, path.extname(file).toLowerCase() === '.tsv' ? '\t' : undefined);
     return { kind, chunks: r.chunks, meta: r.meta };
   }
   if (kind === 'xlsx') {
@@ -731,7 +975,7 @@ export async function parseFile(file: string, buf: Buffer, input: Pick<IngestInp
       const letters = (r?.text.match(/\p{L}/gu) || []).length;
       if (r && letters >= 8 && (r.via === 'model' || (r.confidence ?? 0) >= 50)) {
         chunks.push({ label: lang === 'ar' ? 'النص في الصورة' : 'Text in the image', text: r.text });
-        meta.ocr = { engine: r.engine, via: r.via, note: r.note ?? null, confidence: r.confidence, ms: r.ms };
+        meta.ocr = { engine: r.engine, via: r.via, note: r.note ?? null, confidence: r.confidence, ...unsureMeta((r.unsure || []).map((u) => ({ text: u.text, line: u.line }))), ms: r.ms };
       }
     } catch (e) {
       meta.ocr = { failed: (e as Error).message };
@@ -753,7 +997,11 @@ async function parseRecording(file: string, buf: Buffer, kind: Kind, lang: strin
   };
 }
 
-export function noTextReason(kind: string) {
+/** Why a file gave no text. `ocr` is what text recognition reported for a PDF, so an error is not mistaken for an unclear scan. */
+export function noTextReason(kind: string, ocr?: { pages?: number[]; failed?: { page: number; reason: string }[] } | null) {
+  const failed = Array.isArray(ocr?.failed) ? ocr!.failed : [];
+  if (kind === 'pdf' && ocrEnabled() && failed.length && !ocr?.pages?.length)
+    return `This PDF has no text layer, and its scanned pages could not be read: ${failed[0].reason.replace(/\.$/, '')}. This is a problem with text recognition on this server, not with the scan; an administrator can check Settings → Reading files.`;
   if (kind === 'pdf')
     return ocrEnabled()
       ? 'This PDF has no text layer, and text recognition found nothing readable in it. Check that the scan is clear and upright, or add the original document.'
@@ -784,10 +1032,12 @@ function uniqueId(base: string) {
 }
 
 export async function ingest(input: IngestInput): Promise<DocRow> {
+  // A title holds no character nobody sees, whether it came from a file's name, a web page or a person.
+  input = { ...input, title: plainTitle(input.title) || 'Untitled', title_ar: input.title_ar ? plainTitle(input.title_ar) || null : input.title_ar };
   const buf = fs.readFileSync(input.file);
   const parsed = await parseFile(input.file, buf, input);
   const searchable = parsed.chunks.filter((c) => c.searchable !== false && c.text.trim());
-  if (!searchable.length && parsed.kind !== 'image') throw new Error(noTextReason(parsed.kind));
+  if (!searchable.length && parsed.kind !== 'image') throw new Error(noTextReason(parsed.kind, parsed.meta.ocr));
   const id = input.id || uniqueId(slug(`${input.title}${input.version ? ` v${input.version}` : ''}${input.lang ? ` ${input.lang}` : ''}`) || 'doc');
   const family = input.family || (input.relPath ? familyOf(input.relPath) : id);
   const ext = path.extname(input.file).toLowerCase();
@@ -890,6 +1140,25 @@ export function removeDoc(id: string) {
   invalidate();
 }
 
+/** A passage without the formula notes a sheet's rows carry ("[=VLOOKUP(A2,Rates!A:B,2,FALSE)]"), brackets inside them and all. */
+export function withoutFormulas(text: string) {
+  let out = '';
+  for (let i = 0; i < text.length; i++) {
+    if (text[i] === '[' && text[i + 1] === '=') {
+      let depth = 0;
+      let j = i;
+      for (; j < text.length; j++) {
+        if (text[j] === '[') depth++;
+        else if (text[j] === ']' && --depth === 0) break;
+      }
+      i = j;
+      continue;
+    }
+    out += text[i];
+  }
+  return out;
+}
+
 /**
  * Text of a passage as embedded: document title, section heading, then the passage. The title
  * gives short or numeric passages (table rows, transcript cues) the context they lack alone.
@@ -898,7 +1167,8 @@ export function embedTextOf(c: { heading: string | null; text: string; title?: s
   let body = MD_KINDS.has(kind) ? plain(c.text) : c.text;
   // Table rows are mostly numbers, which say nothing about meaning; keep column and month names,
   // and both titles, since a table answers questions in either language.
-  if (TABLE_KINDS.has(kind)) body = body.replace(/(?<![\p{L}])\d+(?:[-.,:/]\d+)*(?![\p{L}])/gu, ' ').replace(/\s+/g, ' ');
+  // A sheet's formulas ([=SUM(D2:D3)]) are for reading, not meaning: cell references would only blur it.
+  if (TABLE_KINDS.has(kind)) body = withoutFormulas(body).replace(/(?<![\p{L}])\d+(?:[-.,:/]\d+)*(?![\p{L}])/gu, ' ').replace(/\s+/g, ' ');
   return [c.title, TABLE_KINDS.has(kind) ? c.title_alt : null, c.heading, body].filter(Boolean).join('\n').trim();
 }
 

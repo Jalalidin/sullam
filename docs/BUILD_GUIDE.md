@@ -30,7 +30,12 @@ built-in offline demo model, look polished in English and Arabic (RTL), and work
 - UI copy is plain, short and bilingual: every visible string goes through `t('English', 'عربي')`
   or `tx({en, ar})` from `useI18n()`. Arabic must be natural Modern Standard Arabic.
 - Use logical CSS properties (`inset-inline-start`, `margin-inline-end`, `padding-inline`) so RTL
-  works. Icons that point left/right get `className="flip-rtl"`.
+  works. Icons that point along the line (arrows, chevrons, opening elsewhere, sign in and out, send,
+  side panels: `MIRROR` in `scripts/gen-icons.mts`, written to `web/ui/icon-set.ts`) turn round in RTL by
+  themselves, and every other icon is drawn as it is; never add `flip-rtl` to an icon (check-style fails
+  it). To turn an icon everywhere, add it to `MIRROR` and run the script. An icon in `MIRROR` takes no
+  class with a transform (a chevron that rotates when open): show `chevron-down` instead.
+  `mirror={false}` keeps one as drawn beside text that has its own direction.
 
 ## Architecture in one screen
 
@@ -47,7 +52,7 @@ server/
   events.ts        publish(topic, type, data) / subscribe. Topics: global, user:<id>, job:<id>, thread:<id>, records
   notify.ts        notify(targets, {kind, title, body, href, attention}) → bell + live event
   records.ts       generic module records: createRecord/updateRecord/listRecords/getRecordFor/recordHistory, setEntityMeta
-  search.ts        registerSearchProvider(id, (user, q, limit) => SearchHit[]) for the ⌘K palette
+  search.ts        registerSearchProvider(id, (user, q, limit) => SearchHit[], kinds?) for the ⌘K palette; searchKinds → {hits, more}
   lifecycle.ts     seedAll(), resetAll() (Admin → Reset demo)
   feature.ts       Feature {id, register(api), seed(pack), start(), reset(), mountRoot(app)}
   seed/pack.ts     loadPack(dir) → { meta, modules[], records{}, library{files}, desks[], tests{}, history{}, signals{}, routines[] }

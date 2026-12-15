@@ -1,8 +1,47 @@
 // When a goal runs, as a croner pattern in this computer's own time zone, and in words.
+import fs from 'node:fs';
 import { Cron } from 'croner';
+import { workingWeek } from '../calendar.ts';
 import type { Bi, When } from './types.ts';
 
-export const TIME_ZONE = Intl.DateTimeFormat().resolvedOptions().timeZone || 'UTC';
+// ---- the computer's time zone ----------------------------------------------------------------------------
+// Read again while Sullam runs (round 19): a Mac taken to another country changes zone, and quiet hours,
+// the morning brief and every schedule follow it. A zone given in TZ (as the checks do) always wins.
+let ownTz = false;
+function zoneNow(): string {
+  if (!process.env.TZ || ownTz) {
+    try {
+      // macOS and Linux keep the system's zone as a link: /var/db/timezone/zoneinfo/Asia/Dubai.
+      const m = /zoneinfo\/(.+)$/.exec(fs.readlinkSync('/etc/localtime'));
+      if (m && m[1] && !m[1].startsWith('posix/') && isZone(m[1])) return m[1];
+    } catch {
+      /* not a link here */
+    }
+  }
+  return Intl.DateTimeFormat().resolvedOptions().timeZone || 'UTC';
+}
+const isZone = (tz: string) => {
+  try {
+    new Intl.DateTimeFormat('en-US', { timeZone: tz });
+    return true;
+  } catch {
+    return false;
+  }
+};
+/** The time zone in use now. A live binding: modules that import it see a change. */
+export let TIME_ZONE = zoneNow();
+/** Looks at the computer's zone again; true when it changed (the caller rebuilds the schedules). */
+export function refreshTimeZone(): boolean {
+  const tz = zoneNow();
+  if (tz === TIME_ZONE) return false;
+  TIME_ZONE = tz;
+  // Dates written with local methods follow too. Node starts over with its zone when TZ is set.
+  if (!process.env.TZ || ownTz) {
+    ownTz = true;
+    process.env.TZ = tz;
+  }
+  return true;
+}
 const HOURS = [1, 2, 3, 4, 6, 12];
 const DAYS: Bi[] = [
   { en: 'Sunday', ar: 'الأحد' },
@@ -47,10 +86,10 @@ export function cronOf(w: When): string | null {
     case 'daily':
       return `${m} ${h} * * *`;
     case 'weekdays':
-      // Monday to Friday: the working week in most places this runs; a pack's calendar is for team deadlines.
-      return `${m} ${h} * * 1-5`;
+      // The working week from the calendar: Monday to Friday by default, Sunday to Thursday with a Friday–Saturday weekend.
+      return `${m} ${h} * * ${workingWeek().cron}`;
     case 'weekly':
-      return `${m} ${h} * * ${w.day ?? 1}`;
+      return `${m} ${h} * * ${w.day ?? workingWeek().first}`;
   }
   return null;
 }
@@ -75,10 +114,12 @@ export function describeWhen(w: When): Bi {
       return w.hours === 1 ? { en: 'Every hour', ar: 'كل ساعة' } : { en: `Every ${w.hours} hours`, ar: `كل ${w.hours} ساعات` };
     case 'daily':
       return { en: `Every day at ${w.at}`, ar: `كل يوم الساعة ${w.at}` };
-    case 'weekdays':
-      return { en: `Weekdays at ${w.at}`, ar: `أيام العمل الساعة ${w.at}` };
+    case 'weekdays': {
+      const days = workingWeek().text;
+      return { en: `Weekdays (${days.en}) at ${w.at}`, ar: `أيام العمل (${days.ar}) الساعة ${w.at}` };
+    }
     case 'weekly': {
-      const d = DAYS[w.day ?? 1];
+      const d = DAYS[w.day ?? workingWeek().first];
       return { en: `Every ${d.en} at ${w.at}`, ar: `كل ${d.ar} الساعة ${w.at}` };
     }
   }
@@ -94,16 +135,48 @@ const offsetAt = (ts: number, tz: string) => {
   const q = parts(ts, tz);
   return Date.UTC(q.y, q.mo - 1, q.d, q.h, q.mi, q.s) - Math.floor(ts / 1000) * 1000;
 };
-/** "2026-11-18T15:00" on this computer's clock (or tz) as a moment, or null when it is not a time. */
+/** A moment's distance from UTC on this computer's clock (or tz), as it is written after a time: "+04:00", "-05:00". */
+export function offsetOf(at: Date | string | number, tz = TIME_ZONE) {
+  const min = Math.round(offsetAt(new Date(at).getTime(), tz) / 60_000);
+  const pad = (n: number) => String(n).padStart(2, '0');
+  return `${min < 0 ? '-' : '+'}${pad(Math.floor(Math.abs(min) / 60))}:${pad(Math.abs(min) % 60)}`;
+}
+/**
+ * "2026-11-18T15:00" on this computer's clock (or tz) as a moment. With a zone written after it
+ * ("…15:00Z", "…15:00+04:00", "…15:00+0400", "…15:00 +04") it is that exact moment, whatever the clock
+ * here. Seconds may follow the minutes; parts of a second are dropped. Null when it is not a real day and
+ * time: 31 February, month 13, 25:00, or anything else written after the time.
+ */
 export function localToDate(local: string, tz = TIME_ZONE): Date | null {
-  const m = /^(\d{4})-(\d{2})-(\d{2})(?:[T ](\d{2}):(\d{2}))?/.exec(local.trim());
+  const m = /^(\d{4})-(\d{2})-(\d{2})(?:[T ](\d{2}):(\d{2})(?::(\d{2})(?:\.\d+)?)?(?:\s?(Z|[+-]\d{2}(?::?\d{2})?))?)?$/i.exec(local.trim());
   if (!m) return null;
-  const guess = Date.UTC(+m[1], +m[2] - 1, +m[3], +(m[4] ?? 0), +(m[5] ?? 0));
+  const [y, mo, d, h, mi, s] = [+m[1], +m[2], +m[3], +(m[4] ?? 0), +(m[5] ?? 0), +(m[6] ?? 0)];
+  if (mo < 1 || mo > 12 || d < 1 || d > new Date(Date.UTC(y, mo, 0)).getUTCDate() || h > 23 || mi > 59 || s > 59) return null;
+  const guess = Date.UTC(y, mo - 1, d, h, mi, s);
+  const zone = m[7];
+  if (zone) {
+    if (/^z$/i.test(zone)) return new Date(guess);
+    const [, sign, oh, om = '0'] = /^([+-])(\d{2})(?::?(\d{2}))?$/.exec(zone)!;
+    if (+oh > 23 || +om > 59) return null;
+    return new Date(guess - (sign === '-' ? -1 : 1) * (+oh * 60 + +om) * 60_000);
+  }
   let ts = guess - offsetAt(guess, tz);
   const again = guess - offsetAt(ts, tz);
   if (again !== ts) ts = again;
-  const d = new Date(ts);
-  return Number.isNaN(d.getTime()) ? null : d;
+  const out = new Date(ts);
+  return Number.isNaN(out.getTime()) ? null : out;
+}
+/**
+ * The calendar date n days after a "2026-11-18" date (n may be negative). It steps by date, not by 24 hours,
+ * so a day when the clocks change (23 or 25 hours long) still counts as one day.
+ */
+export function addDays(date: string, n: number): string {
+  const [y, m, d] = date.split('-').map(Number);
+  return new Date(Date.UTC(y, m - 1, d + n)).toISOString().slice(0, 10);
+}
+/** The local midnight that starts a date and the one that starts the next: 23, 24 or 25 hours apart. */
+export function dayBounds(date: string, tz = TIME_ZONE) {
+  return { start: localToDate(`${date}T00:00`, tz)!, end: localToDate(`${addDays(date, 1)}T00:00`, tz)! };
 }
 /** A moment as this computer's wall clock: date, time and weekday. */
 export function localOf(at: Date | string | number, tz = TIME_ZONE) {

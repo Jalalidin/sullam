@@ -2,8 +2,9 @@
 // which checks the routine's own secret token instead.
 import crypto from 'node:crypto';
 import { Hono, type Context } from 'hono';
-import { requireUser, type AppEnv } from '../auth.ts';
+import { freshBody, requireUser, type AppEnv } from '../auth.ts';
 import { getSetting, now } from '../db.ts';
+import { workCalendar } from '../calendar.ts';
 import { publish } from '../events.ts';
 import { can, ROLE_INFO, type User } from '../policy.ts';
 import { record as ledger } from '../ledger.ts';
@@ -11,6 +12,7 @@ import { getRecord } from '../records.ts';
 import { installedModules, people, resolveRecord, actorName } from '../modules/registry.ts';
 import { canSee } from '../policy.ts';
 import { slug } from '../modules/manifest.ts';
+import { BriefClassError, briefClass } from '../modules/builder.ts';
 import { describeChain } from './describe.ts';
 import { bi, lint, normalizeConditions, normalizeSteps, normalizeTrigger, serverCtx } from './define.ts';
 import { draftRoutine, sentencesFor } from './draft.ts';
@@ -113,7 +115,8 @@ function changed(id: string) {
   publish('global', 'routines.changed', { id });
 }
 
-const body = async (c: Context) => (await c.req.json().catch(() => ({}))) as any;
+/** The body, and then the person acting asked about again (freshBody): a change acts on who they are when it arrives. */
+const body = async (c: Context) => (await freshBody(c as Context<AppEnv>)) as any;
 
 function uniqueRoutineId(name: string) {
   const base = slug(name).replace(/_/g, '-').slice(0, 40) || 'routine';
@@ -193,15 +196,18 @@ routinesRouter.get('/meta', (c) => {
     egressAllowed: getSetting<boolean>('routines.webhooks.allowEgress', false),
     systems: listConnectors().map((d) => ({ id: d.id, name: d.name, mode: d.mode, icon: d.icon, operations: d.operations.map((o) => ({ id: o.id, name: o.name, risk: o.risk, input: o.input || null })) })),
     groups: getSetting<Record<string, any>>('groups', {}),
+    weekend: workCalendar().weekend,
   });
 });
 
 routinesRouter.post('/draft', async (c) => {
   const b = await body(c);
   try {
-    return c.json(await draftRoutine(String(b.text || '')));
+    // Drafted only by a model allowed the brief's class (briefClass).
+    const text = String(b.text || '');
+    return c.json(await draftRoutine(text, briefClass(c.get('user'), b.dataClass, text)));
   } catch (e) {
-    return fail(c, e);
+    return fail(c, e, e instanceof BriefClassError ? e.status : 400);
   }
 });
 
@@ -296,11 +302,11 @@ routinesRouter.get('/:id', (c) => {
 });
 
 routinesRouter.put('/:id', async (c) => {
+  const b = await body(c);
   const me = c.get('user');
   const d = getRoutine(c.req.param('id'));
   if (!d || !canView(me, d)) return c.json({ error: 'Workflow not found.' }, 404);
   if (!canEdit(me, d)) return c.json({ error: 'Only the workflow owner or a desk owner can change it.' }, 403);
-  const b = await body(c);
   try {
     const p = parseDef(b, d);
     if (p.desk_id && p.desk_id !== d.desk_id && !can(me, 'admin') && !inDesk(me, p.desk_id)) return c.json({ error: 'You can only move workflows to your own desk.' }, 403);
@@ -321,10 +327,10 @@ routinesRouter.put('/:id', async (c) => {
 });
 
 routinesRouter.post('/:id/status', async (c) => {
+  const { status } = await body(c);
   const me = c.get('user');
   const d = getRoutine(c.req.param('id'));
   if (!d || !canView(me, d)) return c.json({ error: 'Workflow not found.' }, 404);
-  const { status } = await body(c);
   if (!['live', 'paused', 'draft'].includes(status)) return c.json({ error: 'Status must be live, paused or draft.' }, 400);
   if (status === d.status) return c.json({ routine: brief(d, me) });
   if (status === 'live') {

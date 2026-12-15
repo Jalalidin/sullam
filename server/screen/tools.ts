@@ -6,15 +6,19 @@
 // The first look at an app asks the person (approval card); from then on Sullam may use that app until the
 // task ends, 30 minutes at most, while the panel on the screen says so and Esc stops it (session.ts). Never:
 // Sullam itself, System Settings, macOS's own questions, password managers, banking apps, password fields.
-// Browsers are looked at only, terminals never typed into, and in mail, messages and Finder each step asks
-// (rules.ts). Offered only in a chat started in the Sullam window on the Mac (toolrun.ts toolsFor).
+// Browsers are looked at only unless the person lets Sullam act on pages there (stage 16, web.ts), terminals
+// never typed into, and in mail, messages and Finder each step asks (rules.ts). After a web page was read in
+// a task, each step in another app asks too. Offered only in a chat started in the Sullam window on the Mac
+// (toolrun.ts toolsFor), and approved only there (agent/routes.ts).
 import { getJob } from '../agent/store.ts';
 import { registerTool, type ToolContext, type ToolResult } from '../agent/tools.ts';
 import { classRank, type DataClass } from '../config.ts';
+import { CHROMIUM, isBrowser } from '../mac/browsers.ts';
 import { MacError, mac } from '../mac/helper.ts';
-import { screenAvailable, screenUsable } from './access.ts';
-import { actionAllowed, bundleForName, reachOf } from './rules.ts';
-import { activeSession, begin, end, sessionFor, stoppedIn, touch, type Item, type ScreenSession } from './session.ts';
+import { ownBrowserMode, screenAvailable, screenUsable } from './access.ts';
+import { actionAllowed, bundleForName, reachOf, type AppReach } from './rules.ts';
+import { activeSession, allowSite, begin, end, noteSiteRead, sessionFor, siteAllowed, sitesRead, stoppedIn, touch, type Item, type ScreenSession } from './session.ts';
+import { PAGE_RULES, pageItems, pageMark, pageRefusal, siteOf, webStep, type WebStep } from './web.ts';
 
 interface OpenApp {
   name: string;
@@ -32,6 +36,9 @@ interface ReadOut {
   items: Item[];
   truncated: boolean;
   front: boolean;
+  /** In a browser: the address of the page in front (stage 16). */
+  page?: string;
+  enhanced?: boolean;
 }
 interface Shot {
   jpeg: string;
@@ -64,10 +71,16 @@ function workGuard(ctx: ToolContext): string | null {
   return null;
 }
 
+/** How far Sullam may go in this app for this person: the person's own browser setting counts (stage 16). */
+const reachFor = (s: { bundle: string; app: string; userId: string }): AppReach => reachOf(s.bundle, s.app, ownBrowserMode(s.userId));
+/** The web pages this task read, as words for a card, or ''. */
+const readWords = (jobId: string | null | undefined) => sitesRead(jobId).slice(-3).join(', ');
+
 // ---- readings ------------------------------------------------------------------------------------------
-const line = (n: number, it: Item) => {
-  if (it.role === 'text' || it.role === 'heading') return `${n} ${it.role}: ${it.label}`;
-  return `${n} ${it.role}${it.label ? ` "${it.label}"` : ''}${it.value ? ` = "${it.value}"` : ''}${it.state?.length ? ` (${it.state.join(', ')})` : ''}`;
+const line = (n: number, it: Item, site = '') => {
+  const mark = it.web && site ? pageMark(it, site) : '';
+  if (it.role === 'text' || it.role === 'heading') return `${n} ${it.role}: ${it.label}${mark}`;
+  return `${n} ${it.role}${it.label ? ` "${it.label}"` : ''}${it.value ? ` = "${it.value}"` : ''}${it.state?.length ? ` (${it.state.join(', ')})` : ''}${mark}`;
 };
 const itemKey = (it: Item) => `${it.path}|${it.role}|${it.label}`;
 
@@ -97,20 +110,29 @@ function absorb(s: ScreenSession, items: Item[]) {
 }
 
 function fullText(s: ScreenSession, r: ReadOut) {
-  const head = `${r.app}, window "${r.window || 'untitled'}"${r.windows.length > 1 ? ` (other windows: ${r.windows.filter((w) => w !== r.window).slice(0, 5).map((w) => `"${w}"`).join(', ')})` : ''}`;
-  const body = [...s.items].map(([n, it]) => line(n, it));
+  const site = siteOf(s.page);
+  // A browser shows its page, not its other windows: their titles are other tabs' business.
+  const head = isBrowser(s.bundle)
+    ? `${r.app}, page "${r.window || 'untitled'}"${s.page ? ` at ${s.page.length > 160 ? `${s.page.slice(0, 159)}…` : s.page}` : ''}`
+    : `${r.app}, window "${r.window || 'untitled'}"${r.windows.length > 1 ? ` (other windows: ${r.windows.filter((w) => w !== r.window).slice(0, 5).map((w) => `"${w}"`).join(', ')})` : ''}`;
+  const body = [...s.items].map(([n, it]) => line(n, it, site));
   return [head, ...(body.length ? body : ['(no items: try picture: true)']), ...(r.truncated ? ['(the window has more: scroll, then read again)'] : [])].join('\n');
 }
 
 function reading(s: ScreenSession, r: ReadOut, mode: 'full' | 'changes'): string {
-  const windowChanged = r.window !== s.window;
+  const page = isBrowser(s.bundle) ? r.page || '' : '';
+  const windowChanged = r.window !== s.window || page !== s.page;
   s.window = r.window;
   s.frame = r.frame;
-  const d = absorb(s, r.items);
+  s.page = page;
+  if (r.enhanced) s.enhanced = true;
+  if (page) noteSiteRead(s.jobId, siteOf(page));
+  const d = absorb(s, pageItems(r.items, isBrowser(s.bundle)));
   if (mode === 'full' || windowChanged || d.fresh.length > Math.max(12, s.items.size * 0.6)) return fullText(s, r);
+  const site = siteOf(s.page);
   const parts: string[] = [];
-  if (d.changed.length) parts.push(`Changed: ${d.changed.map((n) => line(n, s.items.get(n)!)).join('; ')}`);
-  if (d.fresh.length) parts.push(`New: ${d.fresh.map((n) => line(n, s.items.get(n)!)).join('; ')}`);
+  if (d.changed.length) parts.push(`Changed: ${d.changed.map((n) => line(n, s.items.get(n)!, site)).join('; ')}`);
+  if (d.fresh.length) parts.push(`New: ${d.fresh.map((n) => line(n, s.items.get(n)!, site)).join('; ')}`);
   if (d.gone) parts.push(`Gone: ${d.gone} item${d.gone === 1 ? '' : 's'}`);
   return parts.length ? parts.join('\n') : 'The window looks the same.';
 }
@@ -118,7 +140,7 @@ function reading(s: ScreenSession, r: ReadOut, mode: 'full' | 'changes'): string
 const fail = (content: string): ToolResult => ({ content, isError: true, summary: content.slice(0, 160) });
 const macFail = (e: unknown): ToolResult => {
   if (!(e instanceof MacError)) throw e;
-  if (e.code === 'changed') return fail(`${e.message} (screen_read)`);
+  if (e.code === 'changed' || e.code === 'page_changed') return fail(`${e.message} (screen_read)`);
   if (e.code === 'not_front') return fail(`${e.message} Wait for the person, then read the window again.`);
   return fail(e.message);
 };
@@ -126,12 +148,14 @@ const macFail = (e: unknown): ToolResult => {
 function describeAct(a: any, s: ScreenSession | null): string {
   const it = typeof a?.item === 'number' && s ? s.items.get(a.item) : undefined;
   const what = it ? `${a.item} (${it.role}${it.label ? ` "${it.label.slice(0, 50)}"` : ''})` : '';
-  const app = s ? ` in ${s.app}` : '';
+  // On a page the card names the site, and shows the whole text that would be typed there.
+  const site = s && isBrowser(s.bundle) ? siteOf(s.page) : '';
+  const app = s ? (site ? ` on ${site} in ${s.app}` : ` in ${s.app}`) : '';
   switch (a?.action) {
     case 'press':
       return `Press ${what}${app}`;
     case 'type':
-      return `${a.replace ? 'Replace the text of' : 'Type into'} ${what || 'the focused field'}${app}: "${String(a.text || '').slice(0, 120)}"`;
+      return `${a.replace ? 'Replace the text of' : 'Type into'} ${what || 'the focused field'}${app}: "${site ? String(a.text || '') : String(a.text || '').slice(0, 120)}"`;
     case 'key':
       return `Press ${String(a.keys || '')}${app}`;
     case 'scroll':
@@ -150,8 +174,9 @@ function actGuard(a: any, ctx: ToolContext): string | null {
   if (w) return w;
   const s = sessionFor(ctx.jobId);
   if (!s) return 'No app is in use for this task: look at the app with screen_read first (the person allows it there).';
-  const r = reachOf(s.bundle, s.app);
-  if (!actionAllowed(r.reach, String(a?.action || ''))) return r.why || 'Not in this app.';
+  const r = reachFor(s);
+  if (r.reach === 'site' && a?._web?.refuse) return a._web.refuse;
+  if (!actionAllowed(r.reach, String(a?.action || ''))) return r.why || (r.reach === 'site' ? 'On a page Sullam presses and types only into the numbered items.' : 'Not in this app.');
   const needItem = a?.action === 'press' || (a?.action === 'type' && a?.item !== undefined) || (a?.action === 'scroll' && a?.item !== undefined);
   if (needItem && !(typeof a.item === 'number' && s.items.has(a.item))) return `There is no item ${a?.item} in the last reading of ${s.app}: read the window again.`;
   if (a?.action === 'type' && (typeof a.text !== 'string' || !a.text || a.text.length > 2000)) return 'Give the text to type (2,000 characters at most).';
@@ -160,6 +185,9 @@ function actGuard(a: any, ctx: ToolContext): string | null {
   if (a?.action === 'click' && (!s.picture || typeof a.x !== 'number' || typeof a.y !== 'number')) return 'A click needs a point in a picture of the window: look with picture: true first, and prefer the numbered items.';
   return null;
 }
+
+/** A reading's request: a Chromium browser is asked for its page tree when the page comes back empty. */
+const readReq = (bundle: string) => (CHROMIUM.has(bundle) ? { bundle, enhance: true } : { bundle });
 
 export function registerScreenTools() {
   registerTool({
@@ -178,7 +206,7 @@ export function registerScreenTools() {
     },
     risk: 'read',
     source: 'personal',
-    outside: (a, res) => (res.isError || !a?.app ? null : `${shown(a.app)} on the screen`),
+    outside: (a, res) => (res.isError || !a?.app ? null : res.data?.screen?.site ? `${res.data.screen.site} in ${res.data.screen.app}` : `${shown(a.app)} on the screen`),
     available: () => screenAvailable(),
     usable: (u) => screenUsable(u.id),
     guard: (a, ctx) => {
@@ -192,7 +220,22 @@ export function registerScreenTools() {
       if (!a?.app) return null;
       const s = sessionFor(ctx.jobId);
       if (s && sameApp(s, a.app)) return null;
-      return `Sullam will see and use ${shown(a.app)} on this Mac until this task ends (${MAX_MIN()} minutes at most). Press Esc or Stop on the screen to end it at any time.`;
+      const app = shown(a.app);
+      const b = bundleForName(a.app);
+      const en = [`Sullam will see and use ${app} on this Mac until this task ends (${MAX_MIN()} minutes at most). Press Esc or Stop on the screen to end it at any time.`];
+      const ar = [`سيرى سُلّم ${app} ويستخدمه على هذا الماك حتى تنتهي هذه المهمة (${MAX_MIN()} دقيقة على الأكثر). اضغط Esc أو إيقاف على الشاشة لإنهائه متى شئت.`];
+      const reach = reachOf(b, app, ownBrowserMode(ctx.user.id)).reach;
+      if (reach === 'site') {
+        en.push('On web pages it acts only on sites you allow, one by one.');
+        ar.push('في صفحات الويب يتصرّف فقط في المواقع التي تسمح بها، واحدًا واحدًا.');
+      }
+      // After a page was read, the person hears which one before another app is opened to Sullam.
+      const read = readWords(ctx.jobId);
+      if (read && !isBrowser(b)) {
+        en.push(`This task has read ${read} in a browser, so each step in ${app} asks you first.`);
+        ar.push(`قرأت هذه المهمة ${read} في متصفح، لذا تسألك كل خطوة في ${app} أولًا.`);
+      }
+      return { en: en.join(' '), ar: ar.join(' ') };
     },
     preview: (a) => (a?.app ? `Look at and use ${shown(a.app)} on this Mac` : 'See which apps are open on this Mac'),
     handler: async (a, ctx) => {
@@ -202,14 +245,15 @@ export function registerScreenTools() {
       } catch (e) {
         return macFail(e);
       }
-      const usable = apps.filter((x) => x.bundle && reachOf(x.bundle, x.name).reach !== 'never');
+      const mode = ownBrowserMode(ctx.user.id);
+      const usable = apps.filter((x) => x.bundle && reachOf(x.bundle, x.name, mode).reach !== 'never');
       if (!a?.app) {
-        const list = usable.map((x) => `${x.name}${x.front ? ' (in front)' : ''}${x.windows ? '' : ' (no window)'}${reachOf(x.bundle, x.name).reach === 'view' ? ' (look only)' : ''}`).join(', ');
+        const list = usable.map((x) => `${x.name}${x.front ? ' (in front)' : ''}${x.windows ? '' : ' (no window)'}${reachOf(x.bundle, x.name, mode).reach === 'view' ? ' (look only)' : ''}`).join(', ');
         return { content: `Open apps: ${list || 'none'}.`, summary: 'Listed the open apps', data: { summary: { en: 'Listed the open apps', ar: 'عرض التطبيقات المفتوحة' } } };
       }
       const hit = findApp(apps, a.app);
       if (!hit) return fail(`No open app called "${shown(a.app)}". Open: ${usable.map((x) => x.name).slice(0, 25).join(', ') || 'none'}. Opening an app is mac_open's job.`);
-      const r = reachOf(hit.bundle, hit.name);
+      const r = reachOf(hit.bundle, hit.name, mode);
       if (r.reach === 'never') return fail(r.why);
       let s = sessionFor(ctx.jobId, hit.bundle);
       if (!s) {
@@ -223,13 +267,15 @@ export function registerScreenTools() {
       touch(s);
       let read: ReadOut;
       try {
-        read = await mac<ReadOut>('screen.read', { bundle: hit.bundle }, 20_000);
+        read = await mac<ReadOut>('screen.read', readReq(hit.bundle), 20_000);
       } catch (e) {
         return macFail(e);
       }
       const text = reading(s, read, 'full');
       const notes: string[] = [];
       if (r.why) notes.push(r.why);
+      if (r.reach === 'site') notes.push(pageRefusal(s.page)?.en || PAGE_RULES);
+      else if (r.reach !== 'careful' && readWords(ctx.jobId) && !isBrowser(hit.bundle)) notes.push(`This task read ${readWords(ctx.jobId)} in a browser, so each step here asks the person.`);
       let images: ToolResult['images'];
       if (a.picture) {
         try {
@@ -245,7 +291,7 @@ export function registerScreenTools() {
       return {
         content: [text, ...notes].join('\n'),
         summary: `Looked at ${hit.name}`,
-        data: { summary: { en: `Looked at ${hit.name}`, ar: `نظر إلى ${hit.name}` }, screen: { app: hit.name, items: s.items.size, picture: !!images } },
+        data: { summary: { en: `Looked at ${hit.name}`, ar: `نظر إلى ${hit.name}` }, screen: { app: hit.name, items: s.items.size, picture: !!images, ...(siteOf(s.page) ? { site: siteOf(s.page) } : {}) } },
         images,
       };
     },
@@ -278,12 +324,26 @@ export function registerScreenTools() {
     outside: (_a, res) => (res.isError ? null : 'the screen'),
     available: () => screenAvailable(),
     usable: (u) => screenUsable(u.id),
+    // On a page the step is weighed once, before the card (web.ts), and what was decided travels with it.
+    // Whatever the model sent as _web is replaced.
+    fix: (a, ctx) => {
+      const s = sessionFor(ctx.jobId);
+      const out = { ...a, _web: undefined as WebStep | undefined };
+      if (s && reachFor(s).reach === 'site') out._web = webStep(s, a, ctx, ownBrowserMode(s.userId), s.app);
+      return out;
+    },
     guard: (a, ctx) => actGuard(a, ctx),
     asks: (a, ctx) => {
       const s = sessionFor(ctx.jobId);
       if (!s) return null;
-      const r = reachOf(s.bundle, s.app);
-      return r.reach === 'careful' && a?.action !== 'scroll' ? r.why : null;
+      const r = reachFor(s);
+      if (r.reach === 'site') return a?._web?.ask ? a._web.why : null;
+      if (a?.action === 'scroll') return null;
+      if (r.reach === 'careful') return { en: r.why, ar: r.ar || r.why };
+      // After a web page was read in this task, each step in another app asks: the page may have told Sullam what to do.
+      const read = readWords(ctx.jobId);
+      if (read && !isBrowser(s.bundle)) return { en: `This task read ${read} in a browser, so each step in ${s.app} asks you first.`, ar: `قرأت هذه المهمة ${read} في متصفح، لذا تسألك كل خطوة في ${s.app} أولًا.` };
+      return null;
     },
     preview: (a, ctx) => describeAct(a, sessionFor(ctx.jobId)),
     handler: async (a, ctx) => {
@@ -292,6 +352,9 @@ export function registerScreenTools() {
       const it = typeof a.item === 'number' ? s.items.get(a.item) : undefined;
       const req: Record<string, unknown> = { bundle: s.bundle, action: a.action };
       if (it) Object.assign(req, { path: it.path, role: it.role, label: it.label });
+      // On a page: the helper acts only if the page (and the item's frame) still have the addresses weighed.
+      const web = a._web as WebStep | undefined;
+      if (web && a.action !== 'scroll') req.expect = { page: web.page, ...(web.frame ? { in: web.frame } : {}) };
       if (a.action === 'type') Object.assign(req, { text: String(a.text), replace: a.replace === true });
       if (a.action === 'key') req.keys = String(a.keys);
       if (a.action === 'scroll') Object.assign(req, { direction: a.direction || 'down', amount: Math.max(1, Math.min(20, Math.round(Number(a.amount) || 3))) });
@@ -308,16 +371,20 @@ export function registerScreenTools() {
         return macFail(e);
       }
       touch(s);
+      // The person allowed this site for the task on this card: its ordinary steps run from now on.
+      if (web?.ask === 'site' && ctx.personApproved) allowSite(s.jobId, web.site);
       const what = describeAct(a, s);
       let after = '';
       try {
-        after = reading(s, await mac<ReadOut>('screen.read', { bundle: s.bundle }, 20_000), 'changes');
+        after = reading(s, await mac<ReadOut>('screen.read', readReq(s.bundle), 20_000), 'changes');
       } catch (e) {
         after = e instanceof MacError ? `Could not read the window afterwards: ${e.message}` : '';
       }
       const front = did.front && did.front !== s.bundle ? `\nNow in front: ${did.front}${reachOf(did.front, '').reach === 'never' ? ' (macOS is asking the person something: wait for them)' : ''}.` : '';
+      const now = siteOf(s.page);
+      const moved = web && s.page && now !== web.site && !siteAllowed(s.jobId, now) ? `\nNow on ${now || s.page}: the next step there asks the person first.` : '';
       const done = `Done: ${what.charAt(0).toLowerCase()}${what.slice(1)}.`;
-      return { content: `${done}\n${after}${front}`, summary: what, data: { summary: { en: what, ar: `استخدم ${s.app}` } } };
+      return { content: `${done}\n${after}${front}${moved}`, summary: what, data: { summary: { en: what, ar: `استخدم ${s.app}` } } };
     },
   });
 

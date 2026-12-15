@@ -6,14 +6,16 @@ import './briefing.css';
 import { useEffect, useRef, useState } from 'react';
 import { api, useApi, useEvents } from '../../lib/api.ts';
 import { useI18n } from '../../lib/i18n.tsx';
-import { Link, navigate } from '../../lib/router.tsx';
+import { askNow, Link, navigate } from '../../lib/router.tsx';
 import { refreshSummary } from '../../lib/summary.ts';
 import { useSession } from '../../lib/session.tsx';
+import { scrollBehavior } from '../../lib/viewport.ts';
 import { openJob, setPresence } from '../../shell/panel.ts';
 import { INITIATIVE, LEVELS, Orb, type Initiative, type Level, type OrbState } from '../../shell/Presence.tsx';
 import { cx, Icon, Badge, Dropdown, Kbd, RelTime, LoadError, Spinner, confirmDialog, toast, toastError } from '../../ui/index.tsx';
 import { DraftLetter, useDraftEdit, type DraftField } from '../../agent/DraftLetter.tsx';
 import { openSourceHref } from '../../agent/SourceReader.tsx';
+import { APPROVAL_ATTR, isApproveChord, shortcutCard } from './approve-shortcut.ts';
 
 type Bi = { en: string; ar: string };
 interface Guard {
@@ -118,21 +120,22 @@ export function Briefing({ compact }: { compact?: boolean } = {}) {
     if (ev.type === 'proactive.changed' || ev.type === 'emergency.changed') b.reload(true);
   });
 
-  // ⌘↵ / Ctrl+↵ approves the card under the pointer or in focus (the first one otherwise), never while typing.
-  const keys = useRef<{ list: FindingCard[]; armed: string | null; act: (f: FindingCard, w: Answer) => void } | null>(null);
+  // ⌘↵ / Ctrl+↵ approves the approval card that holds the keyboard focus, and only that card: never the one
+  // under the pointer, never the first one by default, never while typing. With focus anywhere else on the page
+  // (and in the short view, which shows no full cards) it does nothing.
+  const keys = useRef<{ list: FindingCard[]; act: (f: FindingCard, w: Answer) => void } | null>(null);
   // Cards whose letter is open for editing: the shortcut never approves them, so edits can't be skipped by accident.
   const editingIds = useRef(new Set<string>());
   useEffect(() => {
     const on = (e: KeyboardEvent) => {
-      if (!(e.metaKey || e.ctrlKey) || e.key !== 'Enter' || !keys.current) return;
-      const el = e.target as HTMLElement;
-      if (/^(INPUT|TEXTAREA|SELECT)$/.test(el?.tagName) || el?.isContentEditable) return;
-      const { list, armed: id, act } = keys.current;
-      const ok = (x: FindingCard) => x.canApprove && !editingIds.current.has(x.id);
-      const f = list.find((x) => x.id === id && ok(x)) || list.find(ok);
-      if (!f || editingIds.current.size) return;
+      if (!isApproveChord(e) || !keys.current) return;
+      const el = e.target as HTMLElement | null;
+      if (/^(INPUT|TEXTAREA|SELECT)$/.test(el?.tagName || '') || el?.isContentEditable) return;
+      const focusedId = el?.closest?.(`[${APPROVAL_ATTR}]`)?.getAttribute(APPROVAL_ATTR);
+      const f = shortcutCard(keys.current.list, focusedId, editingIds.current);
+      if (!f) return;
       e.preventDefault();
-      act(f, 'approve');
+      keys.current.act(f, 'approve');
     };
     window.addEventListener('keydown', on);
     return () => window.removeEventListener('keydown', on);
@@ -242,17 +245,22 @@ export function Briefing({ compact }: { compact?: boolean } = {}) {
       setBusy(null);
     }
   };
-  keys.current = { list: approvals, armed, act };
+  keys.current = { list: approvals, act };
   const onEditing = (id: string, on: boolean) => (on ? editingIds.current.add(id) : editingIds.current.delete(id));
 
   const discuss = (f: FindingCard) => {
     const ev = f.evidence.map((e) => tx(e.label)).join(', ');
     const text = lang === 'ar' ? `لاحظ سُلّم: ${tx(f.title)}. ${tx(f.why)}${ev ? ` (${ev})` : ''}. ما الذي تقترحه؟` : `Sullam noticed: ${tx(f.title)}. ${tx(f.why)}${ev ? ` (${ev})` : ''}. What do you suggest?`;
-    navigate(`/?prompt=${encodeURIComponent(text)}&send=1`);
+    askNow(text);
   };
+  // Takes the person to a card and moves the focus into it (to its Approve button, when that can be pressed),
+  // so the card that looks selected is the one ⌘↵ acts on. Focus already inside the card (a letter being
+  // edited) stays where it is.
   const jump = (id: string) => {
-    setArmed(id);
-    document.getElementById(`ap-${id}`)?.scrollIntoView({ behavior: 'smooth', block: 'center' });
+    const card = document.getElementById(`ap-${id}`);
+    if (!card) return;
+    card.scrollIntoView({ behavior: scrollBehavior(), block: 'center' });
+    if (!card.contains(document.activeElement)) card.querySelector<HTMLButtonElement>('.ap-btns .btn.primary:not(:disabled)')?.focus({ preventScroll: true });
   };
 
   const orb: OrbState = s.stop ? 'stopped' : approvals.length ? 'waiting' : 'watching';
@@ -440,8 +448,8 @@ export function Briefing({ compact }: { compact?: boolean } = {}) {
             <span className="brief-sec-sub">{t('The next step is ready. Nothing leaves the building without a yes.', 'الخطوة التالية جاهزة، ولا يخرج شيء دون موافقة.')}</span>
           </div>
           <div className="ap-grid stagger">
-            {approvals.map((f, i) => (
-              <ApprovalCard key={f.id} f={f} busy={busy} armed={armed ? armed === f.id : i === 0} onArm={() => setArmed(f.id)} onAct={act} onDiscuss={discuss} onEditing={onEditing} editNow={editOn === f.id} />
+            {approvals.map((f) => (
+              <ApprovalCard key={f.id} f={f} busy={busy} armed={armed === f.id} onArm={() => setArmed(f.id)} onDisarm={() => setArmed((a) => (a === f.id ? null : a))} onAct={act} onDiscuss={discuss} onEditing={onEditing} editNow={editOn === f.id} />
             ))}
           </div>
         </>
@@ -560,8 +568,10 @@ function MiniApproval({ f, busy, onAct, onEdit }: { f: FindingCard; busy: string
 
 type Act = (f: FindingCard, w: Answer, edits?: Edits) => Promise<boolean | undefined> | void;
 
-function ApprovalCard({ f, busy, armed, onArm, onAct, onDiscuss, onEditing, editNow }: { f: FindingCard; busy: string | null; armed: boolean; onArm: () => void; onAct: Act; onDiscuss: (f: FindingCard) => void; onEditing?: (id: string, on: boolean) => void; editNow?: boolean }) {
+function ApprovalCard({ f, busy, armed, onArm, onDisarm, onAct, onDiscuss, onEditing, editNow }: { f: FindingCard; busy: string | null; armed: boolean; onArm: () => void; onDisarm: () => void; onAct: Act; onDiscuss: (f: FindingCard) => void; onEditing?: (id: string, on: boolean) => void; editNow?: boolean }) {
   const { t, tx } = useI18n();
+  // Whether the keyboard focus is inside this card: the ⌘↵ hint shows only then, because only then does it act here.
+  const [within, setWithin] = useState(false);
   const edit = useDraftEdit(f.draft ? { ...f.draft, editable: f.draft.editable || [] } : null);
   const isBusy = !!busy && busy.startsWith(`${f.id}:`);
   const canEdit = !!f.draft?.canEdit && f.stage === 'drafted';
@@ -584,7 +594,20 @@ function ApprovalCard({ f, busy, armed, onArm, onAct, onDiscuss, onEditing, edit
   const openHref = f.action?.type === 'open_review' ? f.action.href : f.href;
 
   return (
-    <article id={`ap-${f.id}`} className={cx('ap', `sev-${f.severity}`, drafted && 'drafted', armed && 'armed', isBusy && 'busy', edit.editing && 'editing')} onMouseEnter={onArm} onFocusCapture={onArm}>
+    <article
+      id={`ap-${f.id}`}
+      {...{ [APPROVAL_ATTR]: f.id } /* the ⌘↵ shortcut finds the card that holds focus by this attribute */}
+      className={cx('ap', `sev-${f.severity}`, drafted && 'drafted', armed && 'armed', isBusy && 'busy', edit.editing && 'editing')}
+      onFocusCapture={() => {
+        setWithin(true);
+        onArm();
+      }}
+      onBlurCapture={(e) => {
+        if (e.currentTarget.contains(e.relatedTarget as Node | null)) return;
+        setWithin(false);
+        onDisarm();
+      }}
+    >
       <header className="ap-top">
         <span className={cx('ap-ico', f.kind, drafted && 'drafted', f.severity === 'high' && 'high')}>
           <Icon name={drafted ? 'mail' : KIND_ICON[f.kind] || 'circle-dot'} size={16} />
@@ -688,10 +711,16 @@ function ApprovalCard({ f, busy, armed, onArm, onAct, onDiscuss, onEditing, edit
         </div>
       ) : (
       <div className={cx('ap-btns', !f.canAnswer && 'one')}>
-        <button className="btn primary" disabled={!f.canApprove || isBusy} onClick={() => onAct(f, 'approve')} title={!f.canApprove && guard ? tx(guard.reason) : undefined}>
+        <button
+          className="btn primary"
+          disabled={!f.canApprove || isBusy}
+          onClick={() => onAct(f, 'approve')}
+          title={!f.canApprove && guard ? tx(guard.reason) : undefined}
+          aria-keyshortcuts={f.canApprove ? (isMac ? 'Meta+Enter' : 'Control+Enter') : undefined}
+        >
           {busy === `${f.id}:approve` ? <Spinner /> : <Icon name={drafted ? 'send' : 'check'} />}
           <span className="ellipsis">{drafted ? t('Approve and queue', 'اعتماد ووضع في قائمة الإرسال') : label ? tx(label) : t('Approve', 'موافقة')}</span>
-          {armed && f.canApprove && (
+          {within && f.canApprove && (
             <span className="ap-kbd" aria-hidden>
               <Kbd>{isMac ? '⌘' : 'Ctrl'}</Kbd>
               <Kbd>↵</Kbd>
@@ -720,7 +749,7 @@ function ApprovalCard({ f, busy, armed, onArm, onAct, onDiscuss, onEditing, edit
         </button>
         {openHref && (
           <Link to={strip(openHref)}>
-            <Icon name="arrow-up-right" size={13} className="flip-rtl" />
+            <Icon name="arrow-up-right" size={13} />
             {t('Open', 'فتح')}
           </Link>
         )}
@@ -771,7 +800,7 @@ function TrackRow({ f, busy, onAct, onDiscuss }: { f: FindingCard; busy: string 
         <span className="trk-acts">
           {f.href && (
             <Link to={strip(f.href)} className="btn icon sm ghost" title={t('Open', 'فتح')} aria-label={t('Open', 'فتح')}>
-              <Icon name="arrow-up-right" className="flip-rtl" />
+              <Icon name="arrow-up-right" />
             </Link>
           )}
           <button className="btn icon sm ghost" onClick={() => onDiscuss(f)} title={t('Discuss', 'ناقش')} aria-label={t('Discuss', 'ناقش')}>

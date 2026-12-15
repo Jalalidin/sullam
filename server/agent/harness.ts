@@ -3,7 +3,10 @@
 // Authority is decided here and in policy.ts, never by the model. Every step is stored and
 // published, so the person sees plain-language progress ("Searched the library", "Waiting for
 // Khalid to approve") and an auditor can replay it later.
-import { markOutside } from './outside.ts';
+import { importLabel, markOutside } from './outside.ts';
+import { actLevel } from './level.ts';
+import { rungNow, underCheck } from './rules.ts';
+import { missionOf } from './missions.ts';
 import { plainError } from '../errors.ts';
 import { route, chatStream, ask, RouteError, seesImages, smallerOf } from '../providers/router.ts';
 import { getAlias } from '../providers/store.ts';
@@ -13,29 +16,31 @@ import { contextWindow, factsFor, noteOverflow } from '../providers/facts.ts';
 import { keepsContext, releasePlan } from '../providers/cli.ts';
 import { allBlocked, ownBlocked } from '../usage/store.ts';
 import { getModelsPolicy } from '../providers/service.ts';
-import type { ChatMessage, RouteDecision, StreamEvent, ToolCall, ToolSpec } from '../providers/types.ts';
+import type { ChatMessage, Fallback, RouteDecision, StreamEvent, ToolCall, ToolSpec } from '../providers/types.ts';
 import { getTool, type ToolDef, type ToolContext, type Citation, type ToolResult } from './tools.ts';
 import { decide, rungRank, can, principals, type Risk, type Rung, type User } from '../policy.ts';
 import { classRank, config, type DataClass } from '../config.ts';
 import { publish } from '../events.ts';
 import { notify } from '../notify.ts';
 import { record as ledger } from '../ledger.ts';
-import { getUserById } from '../auth.ts';
-import { defaultAgentBrief, setJobStarter, threadContext, type Effort, type SkillBrief, type StartJobInput, type StartedJob } from './api.ts';
+import { getUserById, stillFor } from '../auth.ts';
+import { chatAgent, defaultAgentBrief, setJobStarter, threadContext, type Effort, type SkillBrief, type StartJobInput, type StartedJob } from './api.ts';
 import { attachmentBrief, claimAttachments, earlierNote, linkToMessage, madeBy, prepareForModel } from '../attachments/service.ts';
 import { getAttachment, threadAttachments, type AttachmentRow } from '../attachments/store.ts';
 import * as S from './store.ts';
 import * as Q from './queue.ts';
 import * as T from './transcript.ts';
 import { codeSummary, compactPrompt, COMPACT_SYSTEM, keepFrom } from './compact.ts';
-import { HELPER_TURNS, HELPER_MINUTES, HELPER_NEVER, lapseClock, unattended, useOf, askedNow, firstStep, type DeskContext, deskCtx, StopError, DeadError, type Runtime, live, alive, BusyError, activeJobsFor, waitFor, takeSlot, pause, jobBrief, emitJob, setJob, addStep, editStep, advancePlan } from './runtime.ts';
+import { HELPER_TURNS, HELPER_MINUTES, HELPER_NEVER, lapseClock, unattended, useOf, askedNow, firstStep, type DeskContext, deskCtx, StopError, DeadError, type Runtime, live, alive, BusyError, activeJobsFor, waitFor, takeSlot, pause, jobBrief, emitJob, setJob, syncAwake, addStep, editStep, advancePlan } from './runtime.ts';
 import { prepareMemory, systemPrompt, promptMeasure, requestContext } from './prompt.ts';
-import { verbFor, toolsFor, touch, approverFor, requestApproval, type Ran, runTool, tierSpecs, unwrapCall, toolHelp, TOOL_HELP } from './toolrun.ts';
+import { verbFor, toolsFor, touch, raiseFor, noModelFor, approverFor, requestApproval, type Ran, runTool, tierSpecs, unwrapCall, toolHelp, TOOL_HELP, CALL_TOOL, OFFER_WORK } from './toolrun.ts';
 import { argsObject } from './validate.ts';
 import { halt } from './decisions.ts';
 import { checkDone, repairNote } from './donecheck.ts';
 import { foldThread, handoffNote, keepVersion, sideContext, threadHistory, titleThread } from './upkeep.ts';
-import { clip, estimateTokens, isArabicChar } from './text.ts';
+import { clip, cutText, estimateTokens, isArabicChar, workName, WorkName } from './text.ts';
+import { className, cleared, highestClass, ownCleared, viewedOnce } from './clearance.ts';
+import { aboveClearance, mayReadThread } from './threadAccess.ts';
 // Parts moved to their own files (stage 9E); importers of harness.ts keep their names.
 export { answerQuestion, decideApproval, haltJob, lapse, mayDecide, placeOf, startLapses, stopJob, stopLapses } from './decisions.ts';
 export { cleanNext, cleanTitle, suggestNext, titleThread } from './upkeep.ts';
@@ -84,7 +89,21 @@ export async function askPerson(ctx: ToolContext, q: { question: string; why?: s
   if (remembered) return { content: `The person already answered this: "${remembered}".`, summary: `Answered earlier: ${remembered}` };
   const stepId = (ctx as any).stepId as string;
   const options = (q.options || []).slice(0, 4).map((o, i) => ({ id: String(o.id || `o${i + 1}`), label: String(o.label || o.id), recommended: !!o.recommended }));
-  const a = await putQuestion(rt, stepId, { question: q.question, why: q.why, options });
+  // At "Act and report" a question does not hold the work up: with nobody watching it is answered at once
+  // with the recommended option, and in a chat after a minute. The person can still answer; that reaches
+  // the work as a message of theirs (server/agent/routes.ts).
+  const wait = assumeAfter(rt);
+  const a = await putQuestion(rt, stepId, { question: q.question, why: q.why, options }, wait === null ? undefined : { ms: wait, answer: options.find((o) => o.recommended)?.label ?? null });
+  if (a.assumed) {
+    editStep(rt, stepId, { status: 'done', detail: a.answer ? `Assumed: ${a.answer}` : 'Nobody answered yet: Sullam went on' });
+    advancePlan(rt);
+    return {
+      content: a.answer
+        ? `Nobody answered yet, so go on with "${a.answer}" and say in your report that you assumed it. If the person answers differently later, you will be told.`
+        : 'Nobody answered yet. Go on with the safest option and say in your report what you assumed. If the person answers later, you will be told.',
+      summary: a.answer ? `Assumed: ${a.answer}` : 'Went on without an answer',
+    };
+  }
   if (a.lapsed) {
     editStep(rt, stepId, { detail: `Nobody answered within ${a.lapsed} hours` });
     return { content: `Nobody answered within ${a.lapsed} hours. Continue with the safest option and say what you assumed.`, summary: 'Nobody answered' };
@@ -99,19 +118,42 @@ export async function askPerson(ctx: ToolContext, q: { question: string; why?: s
  * Inside a tool handler: puts a question to the person on the tool's own step and waits (a connector
  * that asks something mid-call). Returns their words, or null when nobody can be asked or nobody answered.
  */
-export async function askInTool(ctx: ToolContext, q: { question: string; why?: string; options: { id: string; label: string }[] }): Promise<string | null> {
+export async function askInTool(ctx: ToolContext, q: { question: string; why?: string; options: { id: string; label: string }[] }, opts: { giveUpMs?: number } = {}): Promise<string | null> {
   const rt = ctx.jobId ? live.get(ctx.jobId) : undefined;
   const stepId = (ctx as any).stepId as string | undefined;
   if (!rt || !stepId) return null;
   const st = S.getStep(stepId);
   const before = { title: st?.title, status: st?.status };
-  const a = await putQuestion(rt, stepId, { question: q.question.slice(0, 500), why: q.why?.slice(0, 500), options: q.options.slice(0, 4) });
-  editStep(rt, stepId, { status: (before.status as any) || 'running', ...(before.title ? { title: before.title } : {}), detail: a.lapsed ? `Nobody answered within ${a.lapsed} hours` : `You answered: ${a.answer}` });
-  return a.lapsed ? null : a.answer;
+  // With giveUpMs the wait ends after that long and the question is closed: the work goes on without the answer.
+  const a = await putQuestion(rt, stepId, { question: q.question.slice(0, 500), why: q.why?.slice(0, 500), options: q.options.slice(0, 4) }, opts.giveUpMs != null ? { ms: opts.giveUpMs, answer: null, as: 'expired' } : undefined);
+  const gaveUp = !!a.assumed;
+  editStep(rt, stepId, { status: (before.status as any) || 'running', ...(before.title ? { title: before.title } : {}), detail: gaveUp ? 'Nobody answered in time' : a.lapsed ? `Nobody answered within ${a.lapsed} hours` : `You answered: ${a.answer}` });
+  return a.lapsed || gaveUp ? null : a.answer;
 }
 
-/** Puts a question on a step and waits for the person. A question already waiting there (after a restart) is picked up. */
-async function putQuestion(rt: Runtime, stepId: string, q: { question: string; why?: string; options: { id: string; label: string; recommended?: boolean }[] }) {
+/** Whether a person is with this work now (a chat they are in), not work Sullam runs on its own. */
+export const watched = (ctx: ToolContext) => {
+  const rt = ctx.jobId ? live.get(ctx.jobId) : undefined;
+  return !!rt && !unattended(rt);
+};
+
+const ASSUME_MS = () => Math.max(0, Number(process.env.SULLAM_ASSUME_MS ?? 60_000) || 0);
+/** How long a question of the model's waits before Sullam goes on with the recommended answer; null when it waits for the person. */
+function assumeAfter(rt: Runtime): number | null {
+  if (!underCheck(rt) || rungNow(rt) !== 'act') return null;
+  return unattended(rt) ? 0 : ASSUME_MS();
+}
+
+/**
+ * Puts a question on a step and waits for the person. A question already waiting there (after a restart) is
+ * picked up. With `quick`, the wait ends after that long and the question is kept as assumed, with that answer.
+ */
+async function putQuestion(
+  rt: Runtime,
+  stepId: string,
+  q: { question: string; why?: string; options: { id: string; label: string; recommended?: boolean }[] },
+  quick?: { ms: number; answer: string | null; as?: 'assumed' | 'expired' },
+): Promise<{ answer: string; applySimilar?: boolean; lapsed?: number; assumed?: boolean }> {
   alive(rt);
   const held = S.listQuestions("status = 'pending' AND step_id = ?", stepId)[0];
   const row = held || S.insertQuestion({ jobId: rt.job.id, stepId, question: q.question, why: q.why, options: q.options });
@@ -132,9 +174,33 @@ async function putQuestion(rt: Runtime, stepId: string, q: { question: string; w
       data: { questionId: row.id, jobId: rt.job.id, ...(until ? { lapsesAt: until.toISOString() } : {}) },
     });
   }
-  const a = await waitFor<{ answer: string; applySimilar?: boolean; lapsed?: number }>(rt, row.id);
+  const answered = waitFor<{ answer: string; applySimilar?: boolean; lapsed?: number }>(rt, row.id);
+  if (!quick) {
+    const a = await answered;
+    setJob(rt, { status: 'running' });
+    return a;
+  }
+  let timer: NodeJS.Timeout | undefined;
+  const timed = new Promise<null>((resolve) => {
+    timer = setTimeout(() => resolve(null), quick.ms);
+    timer.unref?.();
+  });
+  let a: Awaited<typeof answered> | null;
+  try {
+    a = await Promise.race([answered, timed]);
+  } finally {
+    clearTimeout(timer);
+  }
   setJob(rt, { status: 'running' });
-  return a;
+  if (a) return a;
+  // Nobody answered in time: Sullam goes on, and the question stays open to a later answer.
+  rt.waiters.delete(row.id);
+  answered.catch(() => {});
+  const out = S.answerQuestionRow(row.id, quick.as || 'assumed', quick.answer, null);
+  publish(`job:${rt.job.id}`, 'question.answered', out);
+  if (rt.job.thread_id) publish(`thread:${rt.job.thread_id}`, 'question.answered', out);
+  publish(`user:${rt.job.user_id}`, 'question.answered', out);
+  return { answer: quick.answer || '', assumed: true };
 }
 
 /** The visible checklist. `doneWhen` says what must be true when the work is finished; it is checked before "done". */
@@ -177,6 +243,11 @@ export async function approveInTool(ctx: ToolContext, a: { tool: string; risk: R
   const st = addStep(rt, { kind: 'approval', verb: verbFor({ name: a.tool, risk: a.risk }), title: a.preview, tool: a.tool, args: a.args });
   const res = await requestApproval(rt, st.id, { name: a.tool, risk: a.risk }, a.args ?? null, a.preview, a.reason, approverFor(rt, { risk: a.risk } as ToolDef));
   const by = getUserById(res.by)?.name || res.by;
+  // Approved after the access of the person it is for changed: not done with the access they had (toolrun.ts does the same).
+  if (res.status === 'approved' && !stillFor(undefined, rt.user)) {
+    editStep(rt, st.id, { status: 'denied', detail: 'Not done: the access of the person this work is for changed while it waited.' });
+    return { ok: false, by, note: 'The access of the person this work is for changed while this step waited.' };
+  }
   const ok = res.status === 'approved';
   editStep(rt, st.id, { status: ok ? 'done' : 'denied', detail: res.lapsed ? `Nobody answered within ${res.lapsed} hours` : `${ok ? 'Approved' : 'Rejected'} by ${by}${res.note ? `: ${res.note}` : ''}` });
   return { ok, by, note: res.note };
@@ -261,11 +332,26 @@ export function sideStep(ctx: ToolContext, s: { verb: string; title: string; tit
 /** The highest data level this job has touched so far. */
 /** The model this job's latest turn ran on, so a tool can use the same provider (web search does). */
 export const jobModel = (ctx: ToolContext): RouteDecision | null => (ctx.jobId ? live.get(ctx.jobId)?.model : undefined) || null;
-export const jobDataClass = (ctx: ToolContext): DataClass => (ctx.jobId ? live.get(ctx.jobId)?.dataClass : undefined) || 'internal';
+/**
+ * How sensitive the work a tool runs in is: what this work has read so far (its running class, or its row once
+ * it has ended) and what its conversation already holds. A guard that keeps confidential material from leaving
+ * (the web, the browser, outside agents) and work handed on from here both ask this.
+ */
+export const jobDataClass = (ctx: ToolContext): DataClass => {
+  const own = ctx.jobId ? (live.get(ctx.jobId)?.dataClass ?? S.getJob(ctx.jobId)?.data_class) : null;
+  return highestClass([own, ctx.threadId ? S.threadClass(ctx.threadId) : null]);
+};
 
 // ---- the loop ---------------------------------------------------------------------------------------
 function rungFor(input: StartJobInput, desk: DeskContext | null): Rung {
-  let rung: Rung = desk?.rung || 'draft';
+  // The person's own level (server/agent/level.ts) counts for what they asked themselves. Work a routine,
+  // another program or one of their agents started, a side chat, and a request spoken in a call (which may
+  // have been misheard) stay at Draft.
+  // A part of a mission they started from their own chat at "Act and report" counts as theirs too
+  // (server/agent/missions.ts): checked against the stored mission, not the job's own say-so.
+  const mission = input.mandate?.long ? missionOf({ user_id: input.userId, mandate: input.mandate }) : null;
+  const own = ((!input.origin || input.origin === 'chat') && !input.sideOf && !input.mandate?.spoken) || mission?.level === 'act';
+  let rung: Rung = desk?.rung || (own ? actLevel(input.userId) : 'draft');
   const m = input.mandate?.rung;
   if (m && rungRank(m) < rungRank(rung)) rung = m;
   return rung;
@@ -318,12 +404,15 @@ function finish(rt: Runtime, status: 'done' | 'failed' | 'stopped', patch: Parti
   }
   setJob(rt, { status, ended_at: new Date().toISOString(), ...patch });
   live.delete(rt.job.id);
+  syncAwake();
   rt.markEnded();
   S.dropJobState(rt.job.id);
   if (rt.events) T.endEvents(rt.job.id, status, rt.dataClass, rt.job.final_text);
-  // What the person sent while it worked, and did not join this work, starts the next piece now.
+  // What the person sent while it worked, and did not join this work, starts the next piece now; after
+  // a Stop or a failure it is held for the person instead (queue.ts, holdWaiting).
   if (rt.job.thread_id) {
     const tid = rt.job.thread_id;
+    if (status !== 'done' && rt.job.origin !== 'helper' && Q.holdWaiting(tid)) publishQueue(tid);
     setImmediate(() => void drainQueue(tid));
   }
   const secs = rt.job.started_at ? Math.round((Date.parse(rt.job.ended_at!) - Date.parse(rt.job.started_at)) / 1000) : 0;
@@ -334,7 +423,7 @@ function finish(rt: Runtime, status: 'done' | 'failed' | 'stopped', patch: Parti
     subject: rt.job.id,
     deskId: rt.job.desk_id,
     jobId: rt.job.id,
-    summary: `${rt.job.title}: ${status}${status === 'stopped' && rt.stoppedBy ? ` by ${rt.stoppedBy}` : ''} after ${secs}s`,
+    summary: `${WorkName(rt.job)}: ${status}${status === 'stopped' && rt.stoppedBy ? ` by ${rt.stoppedBy}` : ''} after ${secs}s`,
     data: { status, steps: S.listSteps(rt.job.id).length, model: rt.job.alias?.name, dataClass: rt.dataClass },
   });
   publish(`job:${rt.job.id}`, 'job.done', jobBrief(rt.job));
@@ -460,6 +549,8 @@ export interface LoopState {
   lastIn?: number; // tokens the provider counted for the last request, and the characters it held
   lastChars?: number;
   forcedRoom?: boolean; // a "too long" refusal was answered by making room once
+  refused?: boolean; // the model declined to answer (its refusal stop)
+  answeredBy?: string; // the model that gave the last turn, when the vendor says it was not the one asked
 }
 
 /** The loop's state as it is stored after each step (job_state). */
@@ -641,12 +732,21 @@ async function runChat(rt: Runtime, hist: { msgs: ChatMessage[]; saved: number }
   let st: LoopState;
   try {
     setJob(rt, { status: 'running', started_at: new Date().toISOString() });
-    ledger({ actor: job.user_id, actorType: 'agent', action: 'job.started', subject: job.id, deskId: job.desk_id, jobId: job.id, summary: `${rt.user.name} started: ${job.title}`, data: { origin: job.origin, rung: rt.rung, attachments: rt.attachments.map((a) => a.id), ...(job.mandate?.skills?.length ? { skills: (job.mandate.skills as SkillBrief[]).map((s) => s.slug) } : {}) } });
+    ledger({ actor: job.user_id, actorType: 'agent', action: 'job.started', subject: job.id, deskId: job.desk_id, jobId: job.id, summary: `${rt.user.name} started: ${workName(job)}`, data: { origin: job.origin, rung: rt.rung, attachments: rt.attachments.map((a) => a.id), ...(job.mandate?.skills?.length ? { skills: (job.mandate.skills as SkillBrief[]).map((s) => s.slug) } : {}) } });
     for (const s of (job.mandate?.skills || []) as SkillBrief[])
       addStep(rt, { kind: 'note', verb: 'skill', title: `Using the “${s.name.en}” skill`, titleAr: `يستخدم مهارة «${s.name.ar || s.name.en}»`, detail: `/${s.slug}`, status: 'done' });
+    // A conversation brought in from another assistant (or a branch of one): its text is handled at the class
+    // the person gave the import, and it counts as outside text, so nothing in it acts as an instruction.
+    const own = job.thread_id ? S.getThread(job.thread_id) : undefined;
+    if (own?.data_class) touch(rt, own.data_class as DataClass);
+    if (own?.imported_from) markOutside(job, importLabel(own.imported_from));
     const att = rt.attachments.length ? readAttachments(rt, aliasId) : { text: '', images: [] };
-    // A web page the person attached is outside text like one Sullam read itself (server/agent/outside.ts).
-    for (const a of rt.attachments) if (a.kind === 'link') markOutside(job, (() => { try { return new URL(a.final_url || a.url || '').hostname.replace(/^www\./, ''); } catch { return 'an attached link'; } })());
+    // Personal data in what is about to be sent (an ID number, an IBAN) raises the class before any model is picked (issue 73).
+    raiseFor(rt, [job.prompt, rt.handoff].filter(Boolean).join('\n\n'), job.origin === 'chat' || !job.origin ? 'message' : 'request');
+    raiseFor(rt, att.text, 'attachments');
+    raiseFor(rt, hist.msgs.map((m) => (typeof m.content === 'string' ? m.content : '')).join('\n\n'), 'earlier');
+    // What the person attached (a web page, a file, pasted text) is outside text like a page Sullam read itself (server/agent/outside.ts).
+    for (const a of rt.attachments) if (a.kind !== 'library' || a.meta?.source) markOutside(job, a.kind !== 'link' ? `an attachment (${a.name})` : (() => { try { return new URL(a.final_url || a.url || '').hostname.replace(/^www\./, ''); } catch { return 'an attached link'; } })());
     await prepareMemory(rt);
     // The instructions stay the same for the whole conversation; what belongs to this request rides with it (stage 6G).
     // Only Sullam writes the request's context: the same tags inside a message, a file or a page are defused.
@@ -695,6 +795,7 @@ async function runChat(rt: Runtime, hist: { msgs: ChatMessage[]; saved: number }
     const pre = plain && firstStep ? firstStep({ user: rt.user, prompt: job.prompt, web: !!job.mandate?.web, tools: toolsFor(rt).map((t) => t.name) }) : null;
     if (pre) {
       const call: ToolCall = { id: `first_${job.id.slice(-8)}`, name: pre.name, arguments: pre.arguments };
+      if (pre.title) rt.opening = { callId: call.id, ...pre.title };
       append(rt, st, { role: 'assistant', content: '', toolCalls: [call] });
       st.pending = [call];
     }
@@ -797,7 +898,7 @@ function continueAlone(rt: Runtime) {
       whenBusy: 'after',
     }).catch((e) => console.warn('[agent] could not carry on', (e as Error).message)),
   );
-  ledger({ actor: job.user_id, actorType: 'agent', action: 'job.continued', subject: job.id, jobId: job.id, summary: `${job.title}: reached its step limit; carries on by itself (${n + 1} of ${CONT_MAX})` });
+  ledger({ actor: job.user_id, actorType: 'agent', action: 'job.continued', subject: job.id, jobId: job.id, summary: `${WorkName(job)}: reached its step limit; carries on by itself (${n + 1} of ${CONT_MAX})` });
 }
 
 // ---- long work's claim that it is finished (stage 3B) ----------------------------------------------------
@@ -826,8 +927,30 @@ function projected(st: LoopState): number {
 }
 
 const FLUSH_NOTE = 'The earlier steps of this work are about to be summarised to make room. If there is anything you will need later that is not yet saved (a finding, a decision, a figure), save it now with agent_journal or remember, then carry on.';
+/** Work above Internal keeps what it needs in its own steps: memory and the journal are read by lower work. */
+const flushNote = (c: DataClass) =>
+  classRank(c) > classRank('internal')
+    ? `The earlier steps of this work are about to be summarised to make room. This work is ${className(c)}, so do not save its findings to memory or to your journal, which other work reads. Write anything you will need later (a finding, a decision, a figure) in your next message, where the summary keeps it, then carry on.`
+    : FLUSH_NOTE;
 const FULL_EN = 'This work filled what the model can hold, even after summarising its earlier steps. Continue carries it on from a summary of what was done.';
 const FULL_AR = 'ملأ هذا العمل ما يتسع له النموذج حتى بعد تلخيص خطواته السابقة. «تابِع» يكمله من ملخص لما أُنجز.';
+// The model declined (its own refusal stop): said as that, not as a step limit or an empty answer, with
+// the reason the vendor gave when it gave one.
+const refusedText = (ar: boolean, why: string) => (ar ? `رفض النموذج الإجابة عن هذا الطلب${why}.` : `The model declined to answer this request${why}.`);
+const refusedCut = (ar: boolean, why: string) => (ar ? `_توقّف النموذج هنا ورفض المتابعة${why}._` : `_The model stopped here and declined to go on${why}._`);
+// Claude's reasons for declining (stop_details.category) in plain words; a reason not listed is shown as given.
+const REFUSAL_WHY: Record<string, { en: string; ar: string }> = {
+  cyber: { en: 'cybersecurity', ar: 'الأمن السيبراني' },
+  bio: { en: 'biology', ar: 'علم الأحياء' },
+  cryptanalysis: { en: 'code-breaking', ar: 'كسر الشيفرات' },
+  frontier_llm: { en: 'building advanced AI models', ar: 'بناء نماذج ذكاء اصطناعي متقدمة' },
+  reasoning_extraction: { en: 'asking for its hidden reasoning', ar: 'طلب تفكيره الداخلي' },
+  general_harms: { en: 'possible harm', ar: 'ضرر محتمل' },
+};
+/** " (cybersecurity)" for a reason the vendor gave, or nothing. */
+const refusalWhy = (category: string | null | undefined, ar: boolean) => (category ? ` (${REFUSAL_WHY[category]?.[ar ? 'ar' : 'en'] ?? category})` : '');
+const EMPTY_EN = 'The model sent back an empty answer. Try again, or choose another model.';
+const EMPTY_AR = 'أعاد النموذج إجابة فارغة. حاول مرة أخرى، أو اختر نموذجًا آخر.';
 
 /**
  * Before a model turn: when the model is getting full, make room. First old results are shortened (not
@@ -891,7 +1014,7 @@ async function makeRoom(rt: Runtime, st: LoopState, d: RouteDecision, appendOnly
   // 3. An agent's own work saves what it will need before its steps are summarised.
   if (job.mandate?.autonomous && config.agentLoop.flushBeforeCompact && !st.flushed && !force) {
     st.flushed = true;
-    append(rt, st, { role: 'user', content: FLUSH_NOTE });
+    append(rt, st, { role: 'user', content: flushNote(rt.dataClass) });
     checkpoint(rt, st);
     return 'waits';
   }
@@ -953,7 +1076,9 @@ async function runLoop(rt: Runtime, st: LoopState) {
   const saver = config.agentLoop.tokenSaver;
   const effort = job.mandate?.effort as Effort | undefined;
   const helper = job.origin === 'helper';
-  const maxTurns = helper ? HELPER_TURNS : job.mandate?.autonomous ? Math.max(MAX_TURNS, config.agentLoop.taskTurns) : MAX_TURNS;
+  const base = job.mandate?.autonomous ? Math.max(MAX_TURNS, config.agentLoop.taskTurns) : MAX_TURNS;
+  // The person's own "Act and report": enough steps to finish real work on websites without stopping to be told "continue".
+  const maxTurns = helper ? HELPER_TURNS : underCheck(rt) ? Math.max(base, config.agentLoop.actTurns) : base;
   let final = '';
   let limit = false;
   let open: S.PlanCheck['points'] = []; // what the last check still found missing
@@ -985,8 +1110,12 @@ async function runLoop(rt: Runtime, st: LoopState) {
         d = route({ aliasId: st.aliasId, purpose: 'agent', dataClass: rt.dataClass, userId: job.user_id });
       } catch (e) {
         if (e instanceof RouteError) {
-          addStep(rt, { kind: 'error', verb: 'error', title: 'No approved model for this information', detail: e.message, status: 'error' });
-          finish(rt, 'failed', { error: e.message });
+          // When Sullam raised the class itself (it found an ID number, or the mail was marked), the person is told
+          // what was found and that nothing went out, in their language; never the number itself.
+          const said = rt.raisedBy ? noModelFor(rt.raisedBy, rt.dataClass) : null;
+          const ns = addStep(rt, { kind: 'error', verb: 'error', title: 'No approved model for this information', titleAr: 'لا يوجد نموذج معتمد لهذه المعلومات', detail: said?.en || e.message, status: 'error' });
+          if (said) editStep(rt, ns.id, { result: { summary: said, data: null } });
+          finish(rt, 'failed', { error: said ? (rt.user.locale === 'ar' ? said.ar : said.en) : e.message });
           return;
         }
         throw e;
@@ -1011,8 +1140,9 @@ async function runLoop(rt: Runtime, st: LoopState) {
         setJob(rt, { alias: modelInfo(d) });
         st.lastKey = key;
       }
-      // Worked out on the first model turn (and again after a restart), when every feature's tools are registered.
-      if (!st.specs) {
+      // Worked out on the first model turn (and again after a restart), when every feature's tools are registered,
+      // and once more when a step switched something on (ToolResult.retool).
+      if (!st.specs || !rt.offered) {
         // Two tiers (stage 6F): the core tools in full, the rest listed in the instructions and run through call_tool.
         const tiers = tierSpecs(rt);
         st.specs = tiers.specs;
@@ -1069,6 +1199,7 @@ async function runLoop(rt: Runtime, st: LoopState) {
       let usage: Extract<StreamEvent, { type: 'usage' }> | null = null;
       const calls: ToolCall[] = [];
       rt.partial = '';
+      rt.partialTurn = turn;
       let clean = new MarkupFilter();
       let turnFirst: number | null = null;
       rt.thought = '';
@@ -1078,22 +1209,29 @@ async function runLoop(rt: Runtime, st: LoopState) {
         if (calls.length) return;
         turnFirst ??= sinceAsked(rt);
         mark(rt, 'first', turnFirst);
+        // Each piece says where it goes in the text shown (`at`): a page that joins mid-answer, or gets a
+        // piece twice after a reconnect, puts it in place without guessing (web/pages/home/live-text.ts).
+        const at = st.carry.length + text.length - delta.length;
         rt.partial = st.carry + text;
-        if (job.thread_id) publish(`thread:${job.thread_id}`, 'message.delta', { jobId: job.id, turn, delta });
-        publish(`job:${job.id}`, 'job.delta', { turn, delta });
+        if (job.thread_id) publish(`thread:${job.thread_id}`, 'message.delta', { jobId: job.id, turn, at, delta });
+        publish(`job:${job.id}`, 'job.delta', { turn, at, delta });
       };
       // A reply carried on after the output limit keeps adding to the same answer on screen.
       if (job.thread_id && !st.carry) publish(`thread:${job.thread_id}`, 'message.turn', { jobId: job.id, turn });
       const cacheKey = saver ? `sullam-${job.thread_id || job.id}` : undefined;
       let stop: string | undefined;
+      let refusalCategory: string | null = null;
+      let fell: Fallback | undefined; // another model answered after the one asked declined
       for (let attempt = 0; ; attempt++) {
         let failed = '';
         stop = undefined;
+        refusalCategory = null;
+        fell = undefined;
         let got = false; // anything the person has seen, or a tool call: too late to start over
         const release = await takeSlot(rt.abort.signal);
         mark(rt, 'model');
         try {
-          for await (const ev of chatStream(d, { messages, tools: lastTurn && !appendOnly ? undefined : specs, ...(rt.deferred?.length ? { alsoKnown: rt.deferred } : {}), ...(lastTurn && appendOnly ? { toolChoice: 'none' as const } : {}), maxTokens: outputCap(d), signal: rt.abort.signal, cacheKey, cache: saver, cacheAt: st.userAt - 1, effort, session: helper && d.connection.kind === 'cli-plan' ? undefined : `job:${job.id}`, ...(planThread(rt) ? { thread: planThread(rt)! } : {}), use: useOf(rt, job.origin === 'chat' ? 'chat' : job.origin) })) {
+          for await (const ev of chatStream(d, { messages, tools: lastTurn && !appendOnly ? undefined : specs, ...(rt.deferred?.length ? { alsoKnown: rt.deferred } : {}), ...(lastTurn && appendOnly ? { toolChoice: 'none' as const } : {}), maxTokens: outputCap(d), signal: rt.abort.signal, cacheKey, cache: saver, cacheAt: st.userAt - 1, effort, thinkingSummary: true, session: helper && d.connection.kind === 'cli-plan' ? undefined : `job:${job.id}`, ...(planThread(rt) ? { thread: planThread(rt)! } : {}), use: useOf(rt, job.origin === 'chat' ? 'chat' : job.origin) })) {
             if (ev.type === 'reasoning') {
               // Thinking the model shows is passed on as it comes, so the line under the question is not still.
               if (ev.delta && !text) {
@@ -1113,8 +1251,11 @@ async function runLoop(rt: Runtime, st: LoopState) {
               }
               calls.push(ev.call);
             } else if (ev.type === 'usage') usage = ev;
-            else if (ev.type === 'done') stop = ev.stopReason;
-            else if (ev.type === 'error') {
+            else if (ev.type === 'done') {
+              stop = ev.stopReason;
+              refusalCategory = ev.refusalCategory ?? null;
+              fell = ev.fallback;
+            } else if (ev.type === 'error') {
               if (rt.abort.signal.aborted) throw new StopError(rt.stoppedBy);
               failed = ev.message || 'The model failed to answer.';
               break;
@@ -1159,6 +1300,19 @@ async function runLoop(rt: Runtime, st: LoopState) {
       st.tin += tIn;
       st.tout += tOut;
       st.tcached += tCached;
+      st.answeredBy = usage?.model;
+      // The model asked declined and another took over (Claude's refusal fallback): said in the steps,
+      // with both models and the reason. When that one declined too, the refusal below says so.
+      if (fell) {
+        const also = stop === 'refusal';
+        addStep(rt, {
+          kind: 'model',
+          verb: 'model',
+          title: `${also ? 'Tried' : 'Answered by'} ${fell.to} after ${fell.from} declined${refusalWhy(fell.category, false)}`,
+          titleAr: `${also ? 'جُرّب' : 'أجاب'} ${fell.to} بعد أن رفض ${fell.from}${refusalWhy(fell.category, true)}`,
+          status: 'done',
+        });
+      }
       st.meter.push({ turn, sent: sentChars, full: sentChars + st.saved, in: tIn, out: tOut, cached: tCached, est, masked: results.filter((r) => r.masked).length });
       setJob(rt, { tokens_in: st.tin, tokens_out: st.tout, tokens_cached: st.tcached, usage: { ...usageOf(st.meter, saver, st.reused, rt.timing), ...(rt.measure ? { prompt: rt.measure } : {}) } });
       st.turn = turn + 1;
@@ -1177,6 +1331,17 @@ async function runLoop(rt: Runtime, st: LoopState) {
         checkpoint(rt, st);
         continue;
       }
+      // A refusal is the answer: no nudge, no check sent back for another round, no carrying on alone.
+      if (stop === 'refusal' && !calls.length) {
+        const ar = mostlyArabic(job.prompt);
+        const before = (st.carry + text).trim();
+        addStep(rt, { kind: 'note', verb: 'note', title: `The model declined to answer${refusalWhy(refusalCategory, false)}`, titleAr: `رفض النموذج الإجابة${refusalWhy(refusalCategory, true)}`, status: 'done' });
+        const why = refusalWhy(refusalCategory, ar);
+        final = before ? `${before}\n\n${refusedCut(ar, why)}` : refusedText(ar, why);
+        st.refused = true;
+        if (turnFirst != null) mark(rt, 'answer', turnFirst);
+        break;
+      }
       if (!calls.length && !lastTurn && specs.length && !st.nudged && !st.carry && promisedOnly(text)) {
         st.nudged = true;
         rt.partial = '';
@@ -1188,7 +1353,8 @@ async function runLoop(rt: Runtime, st: LoopState) {
       }
       if (!calls.length) {
         // Before the work is called done it is checked once with fresh eyes. What the check finds
-        // missing goes back for one more round; what is still missing after that is said plainly.
+        // missing and more work could meet goes back for one more round; what is still missing after
+        // that, or needs the person, or cannot be done here, is said plainly.
         // A part of long work is not the whole work: the run judges its progress instead (server/resident/long.ts).
         const whole = st.carry + text;
         // A helper's findings are checked by the work that asked for them, which reads them all together.
@@ -1204,12 +1370,18 @@ async function runLoop(rt: Runtime, st: LoopState) {
         }
         if (check && !check.met) {
           const missing = check.points.filter((p) => !p.met);
-          if (st.repairs < 1) {
+          // Only what more steps with the tools could meet goes back. A point that needs the person (an
+          // approval, a signature, a sign-in) or cannot be done here is not work for the model: it is said
+          // as it is, without extra turns or a second check, and without inviting another way round.
+          // A point with no `needs` counts as more work, as before the check said what each point needs
+          // (the checker in measure-agent.mts never sets it).
+          const work = missing.filter((p) => !p.needs || p.needs === 'more_work');
+          if (st.repairs < 1 && work.length) {
             st.repairs++;
             rt.partial = '';
             if (job.thread_id) publish(`thread:${job.thread_id}`, 'message.turn', { jobId: job.id, turn, clear: true });
             st.carry = '';
-            append(rt, st, { role: 'assistant', content: text }, { role: 'user', content: repairNote(missing) });
+            append(rt, st, { role: 'assistant', content: text }, { role: 'user', content: repairNote(work, work.length < missing.length) });
             checkpoint(rt, st);
             continue;
           }
@@ -1230,7 +1402,8 @@ async function runLoop(rt: Runtime, st: LoopState) {
     }
     alive(rt);
     // Said in the language of the conversation, which is not always the language of the account.
-    final = final.trim() || (st.full ? (mostlyArabic(job.prompt) ? FULL_AR : FULL_EN) : mostlyArabic(job.prompt) ? 'لم أتمكن من إنهاء هذا ضمن حد الخطوات.' : 'I could not finish this within the step limit.');
+    const inAr = mostlyArabic(job.prompt);
+    final = final.trim() || (st.full ? (inAr ? FULL_AR : FULL_EN) : limit ? (inAr ? 'لم أتمكن من إنهاء هذا ضمن حد الخطوات.' : 'I could not finish this within the step limit.') : inAr ? EMPTY_AR : EMPTY_EN);
     // What is still open, by what it needs: the person, more work, or nothing that can be done here.
     if (open.length) {
       const ar = mostlyArabic(final);
@@ -1246,13 +1419,15 @@ async function runLoop(rt: Runtime, st: LoopState) {
     if (job.thread_id) {
       // Files made on the way are shown as cards under the answer.
       const used = shapedBy(rt);
-      const meta = { ...(limit ? { limit: true } : {}), ...(used ? { used } : {}) };
-      const msg = S.addMessage({ threadId: job.thread_id, role: 'assistant', content: final, jobId: job.id, citations, attachments: madeBy(job.id), model: st.lastDecision ? modelInfo(st.lastDecision) : null, meta: Object.keys(meta).length ? meta : null });
+      // In Chat, a request that needs Work shows a button that continues there (round 18).
+      const offerWork = !!job.mandate?.chat && S.listSteps(job.id).some((x) => x.tool === OFFER_WORK && x.status === 'done');
+      const meta = { ...(limit ? { limit: true } : {}), ...(used ? { used } : {}), ...(offerWork ? { offerWork: true } : {}) };
+      const msg = S.addMessage({ threadId: job.thread_id, role: 'assistant', content: final, jobId: job.id, citations, attachments: madeBy(job.id), model: st.lastDecision ? { ...modelInfo(st.lastDecision), ...(st.answeredBy && st.answeredBy !== st.lastDecision.model ? { model: st.answeredBy, asked: st.lastDecision.model } : {}) } : null, meta: Object.keys(meta).length ? meta : null });
       publish(`thread:${job.thread_id}`, 'message.added', msg);
     }
     rt.limit = limit;
     // The process saw everything that answer holds only when Sullam added nothing to it.
-    rt.parkPlan = !limit && !open.length && !st.full;
+    rt.parkPlan = !limit && !open.length && !st.full && !st.refused;
     finish(rt, 'done', { final_text: final });
     if (limit && !job.mandate?.long) continueAlone(rt);
     if (job.thread_id) void foldThread(job.thread_id, st.aliasId);
@@ -1267,10 +1442,14 @@ async function answerCalls(rt: Runtime, st: LoopState) {
   const turn = st.turn - 1;
   // A call through call_tool runs as the call to the tool it names (stage 6F); its result keeps the name
   // the model used, which some vendors match on. tool_help is answered here, with no step of its own.
+  // Arguments that were cut off, or that do not fit the tool's form, are answered here with why: no step,
+  // no card. A call picked up after a restart that already has its step carries on as it was.
   const wire = new Map<string, string>();
   const unfit = new Map<string, string>();
+  rt.offered ??= new Set(toolsFor(rt).map((x) => x.name));
+  const started = (c: ToolCall) => st.recover && c.name !== CALL_TOOL && !!S.stepForCall(rt.job.id, `t${turn}:${c.id}`);
   st.pending = st.pending.map((c) => {
-    const u = unwrapCall(c);
+    const u: { call: ToolCall; problem?: string } = started(c) ? { call: c } : unwrapCall(c, rt.offered);
     if (u.call !== c) wire.set(c.id, c.name);
     if (u.problem) unfit.set(c.id, u.problem);
     return u.call;
@@ -1283,11 +1462,29 @@ async function answerCalls(rt: Runtime, st: LoopState) {
     // Helpers run alone and are never answered from an earlier result: each call asks new helpers.
     return !!t && t.risk === 'read' && !t.alwaysApprove && t.name !== 'ask_person' && t.name !== 'update_plan' && t.name !== 'ask_helpers';
   };
-  const acting = (c: ToolCall) => {
+  // A look-up whose answer depends on something its input does not name (ToolDef.same) always runs again.
+  const reusable = (c: ToolCall) => lookup(c) && !getTool(c.name)?.same;
+  const acting =(c: ToolCall) => {
     const t = getTool(c.name);
     return !!t && (t.risk !== 'read' || !!t.alwaysApprove);
   };
-  const sigOf = (c: ToolCall) => `${c.name}:${stableJson(c.arguments || {})}`;
+  // What makes two calls the same step: the tool, its input and, for a tool that works on something its input
+  // does not name (ToolDef.same: the page open in the browser), that thing as it was before the call ran.
+  const sigs = new Map<string, string>();
+  const sigOf = (c: ToolCall) => {
+    let x = sigs.get(c.id);
+    if (x === undefined) {
+      let mark: string | null = null;
+      try {
+        mark = getTool(c.name)?.same?.(c.arguments || {}, { user: rt.user, jobId: rt.job.id }) ?? null;
+      } catch {
+        mark = null;
+      }
+      x = `${c.name}:${stableJson(c.arguments || {})}${mark ? `@${mark}` : ''}`;
+      sigs.set(c.id, x);
+    }
+    return x;
+  };
   // A step asked for three times running, or two steps taken in turn three times each, is a loop.
   const looping = (c: ToolCall) => {
     if (!guard) return false;
@@ -1307,15 +1504,17 @@ async function answerCalls(rt: Runtime, st: LoopState) {
     if (st.recent.length > 6) st.recent.shift();
   };
   // The same look-up twice in one job: answer from the first result instead of running it again.
-  const keyOf = (c: ToolCall) => (saver && lookup(c) ? `${c.name}:${stableJson(c.arguments || {})}` : '');
+  const keyOf = (c: ToolCall) => (saver && reusable(c) ? `${c.name}:${stableJson(c.arguments || {})}` : '');
   const idOf = (c: ToolCall) => `t${turn}:${c.id}`;
   const run = (c: ToolCall) => (st.recover ? recoverCall(rt, c, idOf(c)) : runTool(rt, c, idOf(c)));
   while (st.pending.length) {
     if (rt.abort.signal.aborted) throw new StopError(rt.stoppedBy);
     const call = st.pending[0];
-    // A call through call_tool that cannot run (no name, arguments that do not fit) is answered with why.
+    // A call that cannot run (cut off, no name for call_tool, arguments that do not fit) is answered with why.
+    // It still counts for the loop guard: the same unfit call asked for a third time running is a loop below.
     const problem = unfit.get(call.id);
-    if (problem || (call.name === TOOL_HELP && !wire.has(call.id))) {
+    if ((problem && !looping(call)) || (!problem && call.name === TOOL_HELP && !wire.has(call.id))) {
+      if (problem) noteCall(call);
       const r = problem ? { content: problem, isError: true } : toolHelp(rt, argsObjectOf(call).names);
       append(rt, st, { role: 'tool', toolCallId: call.id, name: wireName(call), content: r.content, ...(r.isError ? { isError: true } : {}) });
       st.results.push({ at: st.messages.length - 1, turn, full: r.content, stub: problem ? 'A call that did not fit its tool.' : 'Tool forms, shown earlier.', masked: false, ...(r.isError ? { error: true } : {}) });
@@ -1365,11 +1564,12 @@ async function answerCalls(rt: Runtime, st: LoopState) {
     }
     // Look-ups asked for together run side by side. Anything that changes something, asks the person
     // or needs approval runs alone, in the order the model gave.
+    // A look-up that works on something its input does not name (the open page) runs alone too, in order.
     const batch = [call];
-    if (lookup(call)) {
+    if (reusable(call)) {
       const keys = new Set([key]);
       for (const next of st.pending.slice(1)) {
-        if (batch.length >= READ_AT_ONCE || !lookup(next)) break;
+        if (batch.length >= READ_AT_ONCE || !reusable(next)) break;
         const k = keyOf(next);
         if (k && (keys.has(k) || st.seen.has(k))) break;
         keys.add(k);
@@ -1390,7 +1590,7 @@ async function answerCalls(rt: Runtime, st: LoopState) {
     if (batch.some((c) => getTool(c.name)?.risk !== 'read')) st.seen.clear();
     batch.forEach((c, i) => {
       const r = out[i];
-      const content = r.content.length > MAX_TOOL_CONTENT ? r.content.slice(0, MAX_TOOL_CONTENT) + '\n…(cut)' : r.content;
+      const content = r.content.length > MAX_TOOL_CONTENT ? cutText(r.content, MAX_TOOL_CONTENT) + '\n…(cut)' : r.content;
       // A tool's pictures (stage 9B) go with its result to a model that sees them; another is told.
       const pics = r.images?.length ? r.images : null;
       const sees = !!pics && !!st.lastDecision && seesImages(st.lastDecision);
@@ -1519,6 +1719,7 @@ function newRuntime(job: S.JobRow, user: User, rung: Rung, desk: DeskContext | n
   const ended = new Promise<void>((r) => (markEnded = r));
   const rt: Runtime = { job, user, rung, dataClass: (job.data_class as DataClass) || 'internal', abort: new AbortController(), waiters: new Map(), autoApprove: new Set(), answers: new Map(), desk, attachments, earlier, ended, markEnded };
   live.set(job.id, rt);
+  syncAwake();
   return rt;
 }
 
@@ -1537,6 +1738,10 @@ export async function startChatJob(input: StartJobInput): Promise<StartedJob> {
   // One piece of work per conversation: a message for a conversation Sullam is working in waits, joins
   // the work, stops it, or is refused (StartJobInput.whenBusy). It never starts a second answer beside it.
   const asked0 = input.threadId ? S.getThread(input.threadId) : undefined;
+  // A conversation of theirs that holds more than their clearance now covers takes no more messages: an answer
+  // in it would carry what it holds.
+  for (const t of [asked0, !asked0 && input.sideOf ? S.getThread(input.sideOf) : undefined])
+    if (t && t.user_id === user.id && !mayReadThread(user, t)) throw new Error(aboveClearance(user));
   const busyRt = asked0 && asked0.user_id === user.id ? liveOn(asked0.id) : undefined;
   if (busyRt && asked0) return whileBusy(input, user, asked0, busyRt);
   const max = config.agentLoop.maxJobsPerPerson;
@@ -1573,7 +1778,7 @@ export async function startChatJob(input: StartJobInput): Promise<StartedJob> {
     if (!thread || !edited || edited.thread_id !== thread.id || edited.role !== 'user' || !['chat', 'branch', 'side'].includes(thread.kind)) throw new Error(ar ? 'لا يمكن تعديل هذه الرسالة.' : 'That message cannot be edited.');
     if (S.threadBusy(thread.id)) throw new BusyError(ar ? 'ما زال Sullam يعمل في هذه المحادثة. انتظر انتهاءه أو أوقفه ثم عدّل.' : 'Sullam is still working in this conversation. Wait for it to finish or stop it, then edit.');
   }
-  if (!thread) thread = S.createThread(user.id, clip(input.title || asked, 70), input.deskId ?? sideOf?.desk_id, { ...(sideOf ? { kind: 'side' as const, parentId: sideOf.id } : input.task ? { kind: input.origin === 'agent' ? ('agent' as const) : ('task' as const) } : { projectId: input.projectId ?? null }), titleAuto });
+  if (!thread) thread = S.createThread(user.id, clip(input.title || asked, 70), input.deskId ?? sideOf?.desk_id, { ...(sideOf ? { kind: 'side' as const, parentId: sideOf.id } : input.task ? { kind: input.origin === 'agent' ? ('agent' as const) : ('task' as const) } : { projectId: input.projectId ?? null, mode: input.mode }), titleAuto });
 
   // Everything asked in a task's conversation is worked on alone, in the background.
   const task = thread.kind === 'task' || thread.kind === 'agent';
@@ -1583,9 +1788,18 @@ export async function startChatJob(input: StartJobInput): Promise<StartedJob> {
   const carry = prev && prev.user_id === user.id && (prev.thread_id === thread.id || (!!thread.parent_id && prev.thread_id === thread.parent_id)) ? prev : undefined;
   const { spoken: _spoken, ...carried } = (carry?.mandate || {}) as NonNullable<StartJobInput['mandate']>;
   const base: StartJobInput['mandate'] = carry ? { ...carried, ...(input.mandate || {}), goal: carry.mandate?.goal || carry.prompt } : input.mandate;
+  // An agent's own conversation: everything said there is worked on as that agent, with its model unless another was picked.
+  const owner = thread.kind === 'agent_chat' && !base?.agent ? chatAgent(thread.id, user.id) : null;
   // A task works as one of the person's agents: the one named, else their default (its instructions and journal).
-  const asAgent = task && !base?.agent ? defaultAgentBrief(user.id) : null;
-  const mandate = task ? { ...(base || {}), autonomous: true, ...(asAgent ? { agent: asAgent } : {}) } : (base ?? null);
+  const asAgent = owner ? owner.agent : task && !base?.agent ? defaultAgentBrief(user.id) : null;
+  let mandate = task ? { ...(base || {}), autonomous: true, ...(asAgent ? { agent: asAgent } : {}) } : asAgent ? { ...(base || {}), agent: asAgent } : (base ?? null);
+  // Chat or Work (round 18) is the conversation's, read for every piece of work: never what earlier work carried.
+  if (mandate?.chat) {
+    const { chat: _was, ...rest } = mandate;
+    mandate = Object.keys(rest).length ? rest : null;
+  }
+  // A message from the desktop app's Chat tab (chatOnly) already answers only, with its own list of tools.
+  if (!mandate?.chatOnly && chatMode(input, thread)) mandate = { ...(mandate || {}), chat: true };
   // A conversation that hangs off another without a copy of its messages reads the other as background.
   const about = thread.parent_id && thread.branch_seq == null ? S.getThread(thread.parent_id) : undefined;
   const mine = new Set(attached.map((a) => a.id));
@@ -1596,6 +1810,10 @@ export async function startChatJob(input: StartJobInput): Promise<StartedJob> {
   let job = S.insertJob({
     thread_id: thread.id,
     user_id: user.id,
+    // A conversation is as sensitive as the most sensitive work in it (a branch: the answers it copied; a side
+    // chat: the conversation it reads), and everything said there comes back as history: the next message starts
+    // at that class, as does work handed on from sensitive work (dataClass). Never lower; it can only rise.
+    data_class: highestClass([S.threadClass(thread.id), input.dataClass]),
     desk_id: input.deskId ?? thread.desk_id ?? null,
     task_id: input.taskId ?? null,
     title: clip(input.title || asked, 90),
@@ -1605,18 +1823,21 @@ export async function startChatJob(input: StartJobInput): Promise<StartedJob> {
     mandate,
     background: input.background || task ? 1 : 0,
   });
+  for (const src of input.outside || []) markOutside(job, src, { request: true });
   if (carry?.plan?.steps?.length) job = S.updateJob(job.id, { plan: { steps: carry.plan.steps, ...(carry.plan.doneWhen?.length ? { doneWhen: carry.plan.doneWhen } : {}) } });
   const history = threadHistory(thread.id, job.id);
   const skills = input.mandate?.skills?.map(({ id, slug, name, icon }) => ({ id, slug, name, icon }));
+  // Not the person's own words: a routine, one of their agents, another program, a desk task, or Sullam carrying on alone.
+  const from = sentFor(input);
   const meta =
-    skills?.length || input.mandate?.effort || input.mandate?.spoken || input.secondOpinion || earlierVersion
-      ? { ...(skills?.length ? { skills } : {}), ...(input.mandate?.effort ? { effort: input.mandate.effort } : {}), ...(input.mandate?.spoken ? { voice: true } : {}), ...(input.secondOpinion ? { secondOpinion: input.secondOpinion } : {}), ...(earlierVersion ? { edited: { earlier: earlierVersion } } : {}) }
+    skills?.length || input.mandate?.effort || input.mandate?.spoken || input.mandate?.heard || input.secondOpinion || earlierVersion || from
+      ? { ...(skills?.length ? { skills } : {}), ...(input.mandate?.effort ? { effort: input.mandate.effort } : {}), ...(input.mandate?.spoken ? { voice: true } : {}), ...(input.mandate?.heard ? { heard: input.mandate.heard } : {}), ...(input.secondOpinion ? { secondOpinion: input.secondOpinion } : {}), ...(earlierVersion ? { edited: { earlier: earlierVersion } } : {}), ...(from ? { from } : {}) }
       : null;
   const um = S.addMessage({ threadId: thread.id, role: 'user', content: input.display?.trim() || input.prompt, jobId: job.id, attachments: attached.map((a) => ({ ...attachmentBrief(a), sent: true, threadId: thread.id })), meta });
   linkToMessage(attached, thread.id, um.id);
   publish(`thread:${thread.id}`, 'message.added', um);
   const rt = newRuntime(job, user, rung, desk, attached, earlier);
-  rt.picked = pickedAlias(input.aliasId, user.id);
+  rt.picked = pickedAlias(input.aliasId || owner?.aliasId || null, user.id);
   if (about && about.user_id === user.id) rt.context = sideContext(about);
   // What the conversation itself brings (a meeting's transcript so far), read fresh for each job.
   const own = threadContext(thread.id, user.id);
@@ -1654,6 +1875,13 @@ function liveOn(threadId: string): Runtime | undefined {
 
 const publishQueue = (threadId: string) => publish(`thread:${threadId}`, 'thread.queue', { items: Q.queueView(threadId) });
 
+/** Who sent a job's request when it was not the person typing it; undefined when it was. */
+function sentFor(input: StartJobInput): NonNullable<S.MessageRow['meta']>['from'] {
+  if (input.mandate?.cont || input.fixedWords) return 'sullam';
+  const o = input.origin;
+  return o && o !== 'chat' ? o : undefined;
+}
+
 /** What a message does when the conversation is busy, unless the caller says. */
 function busyDefault(origin: StartJobInput['origin']): NonNullable<StartJobInput['whenBusy']> {
   if (!origin || origin === 'chat') return 'steer';
@@ -1661,6 +1889,14 @@ function busyDefault(origin: StartJobInput['origin']): NonNullable<StartJobInput
   if (origin === 'mcp' || origin === 'a2a' || origin === 'api') return 'reject';
   return 'after';
 }
+
+/**
+ * Whether what the person asks in this conversation is worked on in Chat mode (round 18). Never a task or an
+ * assistant's own work or conversation, and not a message from the desktop app's Chat tab, which answers
+ * only whatever the conversation's mode (toolrun.ts chatMandate).
+ */
+const chatMode = (input: StartJobInput, thread: S.ThreadRow) =>
+  (input.origin || 'chat') === 'chat' && thread.mode === 'chat' && !input.mandate?.chatOnly && thread.kind !== 'task' && thread.kind !== 'agent' && thread.kind !== 'agent_chat';
 
 async function whileBusy(input: StartJobInput, user: User, thread: S.ThreadRow, busy: Runtime): Promise<StartedJob> {
   const ar = user.locale === 'ar';
@@ -1677,6 +1913,7 @@ async function whileBusy(input: StartJobInput, user: User, thread: S.ThreadRow, 
       !!input.mandate?.spoken ||
       !!input.mandate?.web ||
       (input.mandate?.rung ?? null) !== (busy.job.mandate?.rung ?? null) ||
+      chatMode(input, thread) !== !!busy.job.mandate?.chat ||
       (input.mandate?.effort ?? null) !== (busy.job.mandate?.effort ?? null) ||
       (pickedAlias(input.aliasId, user.id) ?? null) !== (busy.picked ?? null))
   )
@@ -1715,7 +1952,7 @@ function takeSteers(rt: Runtime, st: LoopState) {
     Q.settle(q.id, 'steered', rt.job.id);
     settledWith(q.id, { status: 'steered', text: '' });
     // The record says that it happened, not what was said.
-    ledger({ actor: rt.job.user_id, actorType: 'user', action: 'job.steered', subject: rt.job.id, deskId: rt.job.desk_id, jobId: rt.job.id, summary: `${rt.user.name} added to the work in hand: ${rt.job.title}` });
+    ledger({ actor: rt.job.user_id, actorType: 'user', action: 'job.steered', subject: rt.job.id, deskId: rt.job.desk_id, jobId: rt.job.id, summary: `${rt.user.name} added to the work in hand: ${workName(rt.job)}` });
   }
   publishQueue(tid);
   checkpoint(rt, st);
@@ -1724,7 +1961,7 @@ function takeSteers(rt: Runtime, st: LoopState) {
 /** The conversation is free: the next waiting message starts (words sent one after another go as one). */
 async function drainQueue(threadId: string) {
   if (liveOn(threadId)) return;
-  const items = Q.waiting(threadId);
+  const items = Q.waiting(threadId).filter((q) => q.mode !== 'held');
   if (!items.length) return;
   const first = items[0];
   const group = [first];
@@ -1751,14 +1988,15 @@ async function drainQueue(threadId: string) {
   publishQueue(threadId);
 }
 
-/** The person took a waiting message back. Returns its words, for the message box. */
-export function withdrawQueued(user: User, threadId: string, qid: string): { text: string } | { error: string; status: 404 } {
+/** The person took a waiting message back. Returns it for the message box: its words, files, skills and Web switch. */
+export function withdrawQueued(user: User, threadId: string, qid: string): { text: string; attachments: ReturnType<typeof attachmentBrief>[]; skills: string[]; web: boolean } | { error: string; status: 404 } {
   const q = Q.getQueued(qid);
   if (!q || q.thread_id !== threadId || q.user_id !== user.id || q.status !== 'waiting') return { error: 'That message is no longer waiting.', status: 404 };
   Q.settle(q.id, 'withdrawn');
   settledWith(q.id, { status: 'withdrawn', text: '' });
   publishQueue(threadId);
-  return { text: q.input.display || q.input.prompt || '' };
+  const files = (q.input.attachments || []).map((id) => getAttachment(id)).filter((a): a is AttachmentRow => !!a && a.user_id === user.id);
+  return { text: q.input.display || q.input.prompt || '', attachments: files.map(attachmentBrief), skills: (q.input.mandate?.skills || []).map((s) => s.id), web: !!q.input.mandate?.web };
 }
 
 /** "Stop and send now": the work in hand stops, and this message starts first. */
@@ -1832,6 +2070,10 @@ export async function runStructuredJob(
     approve: async (a) => {
       const stepId = a.stepId || addStep(rt, { kind: 'approval', verb: verbFor({ name: a.tool, risk: a.risk }), title: a.preview, tool: a.tool, args: a.args }).id;
       const res = await requestApproval(rt, stepId, { name: a.tool, risk: a.risk }, a.args ?? null, a.preview, a.reason, a.assignee || approverFor(rt, { risk: a.risk } as ToolDef));
+      if (res.status === 'approved' && !stillFor(undefined, rt.user)) {
+        editStep(rt, stepId, { status: 'denied', detail: 'Not done: the access of the person this work is for changed while it waited.' });
+        return false;
+      }
       editStep(rt, stepId, { status: res.status === 'approved' ? 'done' : 'denied', detail: res.lapsed ? `Nobody answered within ${res.lapsed} hours` : `${res.status === 'approved' ? 'Approved' : 'Rejected'} by ${getUserById(res.by)?.name || res.by}${res.note ? `: ${res.note}` : ''}` });
       return res.status === 'approved';
     },
@@ -1864,13 +2106,31 @@ export async function runStructuredJob(
 }
 
 // ---- visibility -------------------------------------------------------------------------------------
-export function canViewJob(user: User, job: S.JobRow): boolean {
-  if (job.user_id === user.id || can(user, 'admin') || can(user, 'ledger.read')) return true;
+/**
+ * Who may see a piece of work.
+ *   own    it is theirs.
+ *   view   it is someone else's, they have a reason to see it (an administrator, an auditor, the desk's
+ *          people, whoever must approve a step of it) and their clearance covers what it read.
+ *   class  the same people when their clearance does not cover it: nothing of it is shown, whatever their
+ *          role or seat.
+ *   null   everyone else.
+ * Job detail, proof of work, the lists, search and the live stream all ask here (server/agent/clearance.ts).
+ */
+export function jobAccess(user: User, job: S.JobRow): 'own' | 'view' | 'class' | null {
+  // The person's own work, while their clearance as it is now covers what it read (ownCleared).
+  if (job.user_id === user.id) return ownCleared(user, job.data_class) ? 'own' : 'class';
   // A helper is part of the work that asked for it: whoever may see that work may see the helper.
   if (job.origin === 'helper' && job.parent_job_id) {
     const parent = S.getJob(job.parent_job_id);
-    return !!parent && parent.origin !== 'helper' && canViewJob(user, parent);
+    const above = parent && parent.origin !== 'helper' ? jobAccess(user, parent) : null;
+    return !above ? null : above === 'class' || !cleared(user, job.data_class) ? 'class' : 'view';
   }
+  if (!hasPart(user, job)) return null;
+  return cleared(user, job.data_class) ? 'view' : 'class';
+}
+/** A reason to see work that is not one's own, before clearance is asked. */
+function hasPart(user: User, job: S.JobRow): boolean {
+  if (can(user, 'admin') || can(user, 'ledger.read')) return true;
   const mine = principals(user);
   if (S.listApprovals('job_id = ?', job.id).some((a) => mine.includes(a.assignee))) return true;
   if (job.desk_id) {
@@ -1879,6 +2139,34 @@ export function canViewJob(user: User, job: S.JobRow): boolean {
   }
   return false;
 }
+/**
+ * A condition on jobs (as `j`) that holds for every piece of work the person could see: their own; all of it for
+ * those who may read all work; a helper's part (the work that asked for it decides); desk work (the desk's people
+ * are worked out per desk); work that waits on their approval. Never narrower than jobAccess, which still decides
+ * each piece: it only keeps work the person has no part in from filling a search's first places (issue 71).
+ */
+export function workScopeSql(user: User): { sql: string; params: string[] } {
+  if (can(user, 'admin') || can(user, 'ledger.read')) return { sql: '1', params: [] };
+  const mine = principals(user);
+  return {
+    sql: `(j.user_id = ? OR j.origin = 'helper' OR j.desk_id IS NOT NULL OR j.id IN (SELECT job_id FROM approvals WHERE assignee IN (${mine.map(() => '?').join(', ')})))`,
+    params: [user.id, ...mine],
+  };
+}
+export function canViewJob(user: User, job: S.JobRow): boolean {
+  const a = jobAccess(user, job);
+  return a === 'own' || a === 'view';
+}
+/**
+ * Someone other than its owner opened a piece of work (its detail, its proof, its live stream): written to
+ * the activity record once for that person, that work and that day. The line names the work by its kind and
+ * its class, never by its title.
+ */
+export function noteJobViewed(user: User, job: S.JobRow) {
+  if (job.user_id === user.id) return;
+  viewedOnce({ user, action: 'job.viewed', subject: job.id, jobId: job.id, deskId: job.desk_id, summary: `${user.name} opened ${otherWork(job)} of ${getUserById(job.user_id)?.name || 'another person'} (${className(job.data_class)})`, data: { dataClass: job.data_class, origin: job.origin } });
+}
+const otherWork = (job: S.JobRow) => (job.origin === 'helper' ? 'a helper’s part of the work' : job.origin === 'desk' ? 'desk work' : job.origin === 'routine' ? 'a workflow’s run' : job.origin === 'agent' ? 'an assistant’s task' : 'work');
 
 // ---- carrying on after a restart --------------------------------------------------------------------
 let planned: { job: S.JobRow; saved: SavedState }[] | null = null;
@@ -1975,7 +2263,7 @@ function resumeJob(job: S.JobRow, saved: SavedState) {
       }
       if (working) {
         addStep(rt, { kind: 'note', verb: 'resume', title: 'Picked up where it stopped, after a restart', titleAr: 'استُكمل العمل من حيث توقف، بعد إعادة التشغيل', status: 'done' });
-        ledger({ actor: job.user_id, actorType: 'agent', action: 'job.resumed', subject: job.id, deskId: job.desk_id, jobId: job.id, summary: `Carried on after a restart: ${job.title}` });
+        ledger({ actor: job.user_id, actorType: 'agent', action: 'job.resumed', subject: job.id, deskId: job.desk_id, jobId: job.id, summary: `Carried on after a restart: ${workName(job)}` });
       }
       st.images = attachmentImages(rt, st.aliasId);
       setJob(rt, { status: 'running' });

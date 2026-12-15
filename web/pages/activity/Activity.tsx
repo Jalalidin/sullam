@@ -206,7 +206,7 @@ export function ActivityPage({ route }: { route: Route }) {
                 </span>
                 <span className="act-side">
                   <RelTime at={n.at} className="tiny muted" />
-                  <Icon name="chevron-right" size={15} className="flip-rtl muted" />
+                  <Icon name="chevron-right" size={15} className="muted" />
                 </span>
               </Link>
             ))}

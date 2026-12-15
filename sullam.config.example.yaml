@@ -3,15 +3,20 @@
 # Model connections, sign-in (SSO), branding, roles and modules are managed in the app under
 # Admin, and are stored in this installation's own database.
 
-tenant:
-  id: wadi-al-noor                      # SULLAM_TENANT_ID
-  name: Wadi Al Noor Municipality       # SULLAM_TENANT_NAME
-  name_ar: بلدية وادي النور
+# The organisation's name. Left out, it is "Your organisation"; the first administrator can also set it in the app.
+# tenant:
+#   id: wadi-al-noor                    # SULLAM_TENANT_ID
+#   name: Wadi Al Noor Municipality     # SULLAM_TENANT_NAME
+#   name_ar: بلدية وادي النور
 
 server:
   host: 127.0.0.1                       # SULLAM_HOST (use 0.0.0.0 inside a container)
-  port: 4310                            # SULLAM_PORT or PORT
-  publicUrl: https://sullam.example.internal   # SULLAM_PUBLIC_URL (used for SSO callbacks, MCP and A2A cards)
+  port: 4310                            # PORT, then SULLAM_PORT (PORT wins when both are set)
+  # The address people type to open Sullam. Single sign-on, connector sign-in, MCP and A2A cards and links in
+  # messages use it. Left out, it is http://localhost and the port above, which works on this computer only.
+  # Use https:// only when a proxy in front of Sullam serves https: with an https address the sign-in cookie is
+  # marked Secure, and browsers drop it on a plain http page, so people land back on the sign-in page.
+  # publicUrl: http://sullam.example.lan:4310   # SULLAM_PUBLIC_URL
 
 # Where the database, uploaded files and the secrets key live. Back this folder up.
 dataDir: data                           # SULLAM_DATA_DIR
@@ -25,7 +30,8 @@ packDir: packs/starter                  # SULLAM_PACK_DIR
 # Optional local models for search (embeddings and image search). Nothing is downloaded at run
 # time; fetch them once with `npm run models:fetch` or copy the folders in. See docs/KNOWLEDGE.md.
 modelsDir: models                       # SULLAM_MODELS_DIR
-# SULLAM_EMBED_MODEL=Xenova/multilingual-e5-small   pins one text model when several are present
+# Pins one text model when several are present. Left out, the first one found is used.
+# embedModel: Xenova/multilingual-e5-small   # SULLAM_EMBED_MODEL
 
 auth:
   # auto:     email and password (plus single sign-on when configured). The sample-person chooser
@@ -40,14 +46,21 @@ auth:
 # On first start, model keys found in the environment become admin-managed connections:
 #   ANTHROPIC_API_KEY (+ ANTHROPIC_MODEL), OPENAI_API_KEY (+ OPENAI_MODEL),
 #   XAI_API_KEY (+ XAI_MODEL), GEMINI_API_KEY (+ GEMINI_MODEL)
+# XAI_API_KEY and GEMINI_API_KEY (the realtime voices of a call) are also connected on a later
+# start that first sees them, once each. The desktop app reads those two from the login shell too.
 # Azure OpenAI, Vertex AI, Bedrock, Ollama, vLLM, LM Studio and any OpenAI- or
 # Anthropic-compatible endpoint are added in Admin → Models.
 bootstrapModels: true
 
 # open: model and connector calls may go to any configured endpoint.
-# local-only: only loopback and private addresses (air-gapped installs). Add exceptions with
-#   SULLAM_EGRESS_ALLOW=llm.gateway.internal,*.example.gov
+# local-only: only loopback and private addresses (air-gapped installs). Names ending in .internal,
+#   .lan, .local or .localhost count as private already.
 egress: open                            # SULLAM_EGRESS
+# Hosts allowed even with local-only, as a list ("*.suffix", in quotes, allows every name under it).
+# Also the only way to allow a cloud metadata address. In the environment: comma-separated.
+# egressAllow:                          # SULLAM_EGRESS_ALLOW
+#   - llm.gateway.example.gov
+#   - "*.example.gov"
 
 # How much initiative Sullam may take in this installation. Admins choose a level in
 # Admin → Proactivity but can never go above the one set here.
@@ -57,9 +70,10 @@ egress: open                            # SULLAM_EGRESS
 proactivity:
   mode: autonomous                      # SULLAM_PROACTIVITY
   cap: draft                            # SULLAM_PROACTIVITY_CAP (suggest | draft)
-  capNote:
-    en: "Client policy: no autonomous sends in 2026"
-    ar: "سياسة الجهة: لا إرسال تلقائي في 2026"
+  # The note people see where sending on its own is off. Left out, a plain default is shown.
+  # capNote:
+  #   en: "Organisation policy: a person sends every message"
+  #   ar: "سياسة الجهة: يرسل شخص كل رسالة"
   # Let Sullam learn from people's edits and answers: it proposes lessons (tested on past cases and
   # approved before use) and suggests calmer alert thresholds. Lessons already adopted stay.
   selfImprove: true                     # SULLAM_SELF_IMPROVE
@@ -109,13 +123,42 @@ agents:
     #   env: { ANTHROPIC_API_KEY: "$ANTHROPIC_API_KEY" }
     #   description: Anthropic's coding and research agent (sends its input to Anthropic).
 
-# Personal model accounts (Admin → My AI accounts) must use public https addresses. To allow named
-# hosts anyway: SULLAM_PERSONAL_HOSTS=models.partner.example
-# Cloud metadata addresses are never called unless listed in SULLAM_EGRESS_ALLOW.
+# Personal model accounts (Admin → My AI accounts) must use public https addresses. Hosts listed
+# here are allowed anyway. Cloud metadata addresses are never called unless listed in egressAllow.
+# personalHosts: [models.partner.example]   # SULLAM_PERSONAL_HOSTS
 
-# Reading scans and recordings is set in Admin → Reading files. SULLAM_OCR=off or SULLAM_SPEECH=off
-# switch an engine off regardless; SULLAM_SPEECH_MODEL pins a Whisper folder; SULLAM_FFMPEG points
-# at ffmpeg if it is not on the path.
+# Internal hosts a pasted link may open (pasted links never reach inside the network otherwise).
+# linkAllow: [intranet.example, "*.wiki.example"]   # SULLAM_LINK_ALLOW
+
+# Sites allowed to show Sullam in a panel inside their own pages (Admin → Systems gives the line to add).
+# embedOrigins: ["https://leasing.example.com"]     # SULLAM_EMBED_ORIGINS
+
+# Largest file upload accepted, in MB: any number 0 or more, fractions too (0.5). Anything else is
+# ignored with a warning and 200 is used.
+# maxUploadMb: 200                      # SULLAM_MAX_UPLOAD_MB
+
+# Largest ChatGPT or Claude export one chat import reads, in MB, unzipped size included. Same rules.
+# maxChatImportMb: 50                   # SULLAM_MAX_CHAT_IMPORT_MB
+
+# Connectors that run a command on this computer. Left out: allowed in the desktop app only.
+# true allows them on this server too (an admin could then run any command here); false turns them off.
+# mcp:
+#   local: false                        # SULLAM_MCP_LOCAL (1 or 0; once set, it alone decides)
+
+# Reading scans and recordings is set in Admin → Reading files. off switches an engine off
+# regardless of Admin.
+# reading:
+#   ocr: off                            # SULLAM_OCR
+#   speech: off                         # SULLAM_SPEECH
+# Environment only: SULLAM_SPEECH_MODEL pins a Whisper folder; SULLAM_FFMPEG points at ffmpeg if it
+# is not on the path.
 
 # Secrets (API keys, client secrets) are encrypted at rest. By default the key is generated in
-# dataDir/.secret.key; set SULLAM_SECRET to manage it from your vault instead.
+# dataDir/.secret.key; set SULLAM_SECRET to manage it from your vault instead. To move an existing
+# data folder's key there, use the file's content with "base64:" in front:
+#   SULLAM_SECRET=base64:<content of dataDir/.secret.key>
+# Any other value is a passphrase, turned into a key; a data folder that already keeps secrets does not
+# start with a key that cannot open them, and says which setting to fix. If the earlier key is lost, set
+# SULLAM_SECRET_ACCEPT to the fingerprint that message gives (8 letters and digits) and start: the new key
+# is used from then on, and the stored secrets must be entered again. It accepts only the key it names;
+# once the key is in use it is ignored, and you can remove it.

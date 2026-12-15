@@ -1,6 +1,7 @@
 // Turns pack YAML, editor input and drafted routines into one clean RoutineDef shape, and gives the
 // describer the entity, people and template names it needs on the server.
 import { getSetting } from '../db.ts';
+import { workCalendar } from '../calendar.ts';
 import crypto from 'node:crypto';
 import { slug, getEntity, type EntityDef } from '../modules/manifest.ts';
 import { entityFor, manifestFor, people } from '../modules/registry.ts';
@@ -38,6 +39,7 @@ export function serverCtx(): DescribeCtx {
       return d && o ? { system: d.name, operation: o.name, mode: d.mode } : undefined;
     },
     group: (id) => getSetting<Record<string, Bi>>('groups', {})?.[id],
+    weekend: workCalendar().weekend,
   };
 }
 
@@ -157,6 +159,8 @@ export function normalizeSteps(list: any): Step[] {
         if (!s.prompt) throw new Error('An “ask Sullam” step needs instructions.');
         if (raw.task) s.task = String(raw.task);
         if (raw.always) s.always = true;
+        if (raw.may_change) s.may_change = true;
+        if (Array.isArray(raw.outside)) s.outside = raw.outside.map(String).filter(Boolean).slice(0, 6);
         if (raw.write_to) s.write_to = slug(raw.write_to);
         if (raw.output) s.output = slug(raw.output);
         break;

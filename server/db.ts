@@ -14,11 +14,14 @@ export const db = new DatabaseSync(path.join(config.dataDir, 'sullam.db'));
 // a working job writes a row per step. The cache and temp settings keep lists and sorts in memory.
 db.exec('PRAGMA journal_mode = WAL; PRAGMA synchronous = NORMAL; PRAGMA foreign_keys = ON; PRAGMA busy_timeout = 5000; PRAGMA cache_size = -16000; PRAGMA temp_store = MEMORY;');
 
-type Migration = { id: string; sql: string };
+type Migration = { id: string; sql: string | (() => void) };
 const migrations: Migration[] = [];
 
-/** Each feature area registers its own tables. Ids must be unique and stable. */
-export function registerMigration(id: string, sql: string) {
+/**
+ * Each feature area registers its own tables. Ids must be unique and stable. A function changes stored data
+ * that SQL alone cannot (sealing a value); it runs once, in the same transaction, like SQL.
+ */
+export function registerMigration(id: string, sql: string | (() => void)) {
   migrations.push({ id, sql });
 }
 
@@ -36,7 +39,8 @@ export function migrate() {
     if (done.has(m.id)) continue;
     db.exec('BEGIN');
     try {
-      db.exec(m.sql);
+      if (typeof m.sql === 'function') m.sql();
+      else db.exec(m.sql);
       db.prepare('INSERT INTO _migrations (id, at) VALUES (?, ?)').run(m.id, now());
       db.exec('COMMIT');
     } catch (e) {
@@ -73,6 +77,29 @@ export function run(sql: string, ...params: any[]) {
 }
 export function tx<T>(fn: () => T): T {
   db.exec('BEGIN');
+  try {
+    const r = fn();
+    db.exec('COMMIT');
+    return r;
+  } catch (e) {
+    db.exec('ROLLBACK');
+    throw e;
+  }
+}
+/**
+ * Like tx(), but holding the database's write lock from the first read (BEGIN IMMEDIATE), so another process writing
+ * the same file (the server's command line beside a running Sullam) cannot come in between what fn reads and what it
+ * writes. Inside a transaction already open, fn joins it.
+ */
+export function writeTx<T>(fn: () => T): T {
+  if (db.isTransaction) return fn();
+  try {
+    db.exec('BEGIN IMMEDIATE');
+  } catch (e) {
+    // A Node older than 22.16 cannot say whether a transaction is open: inside one, fn joins it.
+    if (/within a transaction/i.test((e as Error).message)) return fn();
+    throw e;
+  }
   try {
     const r = fn();
     db.exec('COMMIT');
@@ -134,6 +161,20 @@ registerMigration('123_session_device', `ALTER TABLE sessions ADD COLUMN device_
 export function getSetting<T = any>(key: string, fallback?: T): T {
   const r = get<any>('SELECT value_json FROM settings WHERE key = ?', key);
   return r ? P(r.value_json, fallback as T) : (fallback as T);
+}
+/** When the setting was last saved: its revision, for a save that must not overwrite a change made meanwhile. */
+export const settingRev = (key: string) => get<{ updated_at: string | null }>('SELECT updated_at FROM settings WHERE key = ?', key)?.updated_at || '';
+/**
+ * Saves only if nobody saved the setting since `rev` was read (a whole list sent back from a page, so two
+ * people editing at once cannot silently undo each other). Returns false, and saves nothing, if someone did.
+ */
+export function setSettingIf(key: string, value: any, rev: string): boolean {
+  const cur = settingRev(key);
+  if (cur !== rev) return false;
+  // Each save gets a revision of its own, even within one millisecond.
+  const at = now() > cur ? now() : new Date(Date.parse(cur) + 1).toISOString();
+  run('INSERT INTO settings (key, value_json, updated_at) VALUES (?, ?, ?) ON CONFLICT(key) DO UPDATE SET value_json = excluded.value_json, updated_at = excluded.updated_at', key, J(value), at);
+  return true;
 }
 export function setSetting(key: string, value: any) {
   run(

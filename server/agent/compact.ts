@@ -7,10 +7,11 @@ import type { ChatMessage } from '../providers/types.ts';
 import { COMPACT_HEAD } from './prompts.ts';
 import type { JobRow, StepRow } from './store.ts';
 import type { Citation } from './tools.ts';
+import { cutText } from './text.ts';
 
 const clip = (s: string, n: number) => {
   const one = s.replace(/\s+/g, ' ').trim();
-  return one.length > n ? one.slice(0, n - 1).trimEnd() + '…' : one;
+  return one.length > n ? cutText(one, n - 1).trimEnd() + '…' : one;
 };
 
 /** The note that opens the summary in the model's view. */

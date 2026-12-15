@@ -90,6 +90,20 @@ check('briefing: Sullam drafted the 0425 and 0415 letters on its own, not sent',
 check('briefing: the 0425 draft is filled in both languages', /TL-2026-0425/.test(f425?.draft?.subject || '') && !/\{\{/.test((f425?.draft?.body || '') + (f425?.draft?.body_ar || '')) && /[\u0600-\u06FF]/.test(f425?.draft?.body_ar || ''), f425?.draft?.subject);
 const f413 = card(nb.notify, 'app_0413', 'lease-expiring');
 check('briefing: 0413 lease is for information only', !!f413 && !f413.canApprove, nb.notify.map((f: any) => [f.checkId, f.recordId]));
+{
+  // The ⌘↵ / Ctrl+↵ shortcut on the Activity page approves only the approval card that holds the keyboard focus:
+  // never the first card by default, never the one under the pointer, nothing with focus elsewhere.
+  const { shortcutCard, isApproveChord } = await import('../web/pages/home/approve-shortcut.ts');
+  const cards = [...nb.ask, ...nb.done.filter((f: any) => f.status === 'open' && f.stage === 'drafted')];
+  const none = new Set<string>();
+  check('shortcut: focus outside every card approves nothing (no first-card default)', cards[0]?.canApprove && shortcutCard(cards, null, none) === null && shortcutCard(cards, undefined, none) === null, cards.map((f: any) => f.id));
+  const later = cards.find((f: any, i: number) => i > 0 && f.canApprove);
+  check('shortcut: approves the focused card, not the first one', !!later && shortcutCard(cards, later.id, none)?.id === later.id && shortcutCard(cards, f425?.id, none)?.id === f425?.id, cards.map((f: any) => f.id));
+  check('shortcut: a card that cannot be approved, or is not an approval, is never approved', shortcutCard(cards, f413?.id, none) === null && shortcutCard(cards.map((f: any) => (f.id === f425?.id ? { ...f, canApprove: false } : f)), f425?.id, none) === null);
+  check('shortcut: nothing is approved while a letter is open for editing', shortcutCard(cards, f425?.id, new Set([f415?.id])) === null && shortcutCard(cards, f415?.id, new Set([f415?.id])) === null);
+  const key = (o: object) => ({ key: 'Enter', metaKey: false, ctrlKey: false, ...o });
+  check('shortcut: only ⌘↵ or Ctrl+↵, pressed once', isApproveChord(key({ ctrlKey: true })) && isApproveChord(key({ metaKey: true })) && !isApproveChord(key({})) && !isApproveChord(key({ ctrlKey: true, repeat: true })) && !isApproveChord(key({ ctrlKey: true, shiftKey: true })) && !isApproveChord(key({ key: 'a', ctrlKey: true })));
+}
 check('heartbeat says what it looked at and kept quiet', nb.heartbeat.looked > 0 && nb.heartbeat.quiet > 0 && nb.heartbeat.quietReasons.length > 0 && nb.heartbeat.worth === nb.ask.length + nb.done.length + nb.notify.length, nb.heartbeat);
 const ns = await as('u_noura', 'GET', '/api/activity/summary');
 check('drafts and proposals show in Needs you', ns.needsYou.some((i: any) => i.kind === 'proactive' && i.id === `fnd-${f425?.id}`), ns.counts);
@@ -233,8 +247,10 @@ d = await as('u_khalid', 'GET', '/api/desks/licensing');
 const pending = d.reviews.filter((r: any) => r.status === 'pending');
 check('15 pending reviews after the run', pending.length === 15, pending.length);
 const plain = pending.filter((r: any) => !r.blocked && r.ref !== 'TL-2026-0408');
-const bulk = await as('u_khalid', 'POST', '/api/reviews/bulk-accept', { ids: plain.map((r: any) => r.id) });
-check('bulk accept', true, bulk.accepted ?? bulk);
+const sentIds: string[] = plain.map((r: any) => r.id);
+const bulk = await as('u_khalid', 'POST', '/api/reviews/bulk-accept', { ids: sentIds });
+const afterBulk = await Promise.all(sentIds.map((id) => as('u_khalid', 'GET', `/api/reviews/${id}`).then((x: any) => x.review?.status, () => 'unreadable')));
+check('bulk accept: every draft sent is accepted, none is skipped, and each now reads as accepted', sentIds.length > 0 && JSON.stringify([...(bulk.accepted || [])].sort()) === JSON.stringify([...sentIds].sort()) && !bulk.skipped?.length && afterBulk.every((s) => s === 'accepted'), { sent: sentIds.length, bulk, afterBulk });
 
 // 2. The lesson: test, two approvals, canary.
 const t1 = await as('u_khalid', 'POST', '/api/lessons/L-1/test', {});
@@ -405,6 +421,7 @@ if (ap) {
   const fp = await raw('u_noura', 'GET', `/api/attachments/${img.attachment.id}/file`);
   const fx = await raw('u_noura', 'GET', `/api/attachments/${xl.attachment.id}/file`);
   check('photos open in the browser, other files download', fp.headers.get('content-type') === 'image/png' && /^inline/.test(fp.headers.get('content-disposition') || '') && /^attachment/.test(fx.headers.get('content-disposition') || '') && fx.headers.get('x-content-type-options') === 'nosniff', [fp.headers.get('content-disposition'), fx.headers.get('content-disposition'), fx.headers.get('x-content-type-options')]);
+  check('files keep their own short cache, and only Sullam\'s own pages load them', [fp, fx].every((r) => r.headers.get('cache-control') === 'private, max-age=300' && r.headers.get('cross-origin-resource-policy') === 'same-origin'), [fp, fx].map((r) => [r.headers.get('cache-control'), r.headers.get('cross-origin-resource-policy')]));
   const tl = await as('u_noura', 'POST', `/api/attachments/${xl.attachment.id}/to-library`, { access: 'me' });
   check('an attachment can be added to the Library, in the file\'s own language', !!tl.document?.id && tl.document.lang === 'en', tl.document && [tl.document.id, tl.document.lang]);
   const proof = await as('u_noura', 'GET', `/api/jobs/${chat.jobId}/proof`);
@@ -605,7 +622,9 @@ if (ap) {
     check('Try a file: only the scanned page of a mixed PDF is read', mixed.status === 200 && JSON.stringify(mixed.ocr?.pages) === '[2]' && mixed.ocr?.via === 'builtin', mixed.ocr || mixed);
     const photo = await tryFile('notice.png', fixture('notice.png'), 'image/png');
     check('Try a file: a photo of a document gives its text', photo.status === 200 && photo.passages.some((p: any) => /INS-2026-0731/.test(p.text)), photo.passages?.map((p: any) => p.text.slice(0, 60)));
-  } else check('text recognition is not installed: scans are skipped (skipped test)', true);
+  } else
+    for (const label of ['the scanned notice was read by text recognition when the pack loaded', 'what was read from the scan can be searched', 'Try a file: only the scanned page of a mixed PDF is read', 'Try a file: a photo of a document gives its text'])
+      console.log(`SKIP  ${label} (text recognition is not installed here)`);
   if (builtinSpeech().ok && voice) {
     const vd = await as('u_khalid', 'GET', `/api/library/documents/${voice.id}`);
     check('the voice note was transcribed with timed passages', vd.document.kind === 'audio' && vd.passages.length > 0 && vd.passages.every((p: any) => typeof p.t === 'number') && vd.passages.some((p: any) => /temperature/i.test(p.text)) && vd.document.meta.speech?.via === 'builtin', { speech: vd.document.meta.speech, first: vd.passages[0]?.text });
@@ -647,6 +666,12 @@ if (ap) {
     const part = await app.fetch(new Request(`http://x/api/library/file/${notice.id}`, { headers: { cookie, range: 'bytes=0-99' } }));
     const bytes = new Uint8Array(await part.arrayBuffer());
     check('a byte range comes back as 206 with exactly those bytes', part.status === 206 && /^bytes 0-99\//.test(part.headers.get('content-range') || '') && bytes.length === 100, [part.status, part.headers.get('content-range'), bytes.length]);
+    // The Library sends its files through the same sendFile as attachments and record files (#570): if it stopped,
+    // these headers would go.
+    const dl = await app.fetch(new Request(`http://x/api/library/file/${notice.id}?download=1`, { headers: { cookie } }));
+    await dl.arrayBuffer();
+    const hd = (r: Response) => ({ disposition: r.headers.get('content-disposition'), sniff: r.headers.get('x-content-type-options'), csp: r.headers.get('content-security-policy') });
+    check('a Library file downloads under its own name, with no sniffing and in a sandbox, like every other file', dl.status === 200 && /^attachment; filename\*=UTF-8''/.test(dl.headers.get('content-disposition') || '') && [dl, part].every((r) => r.headers.get('x-content-type-options') === 'nosniff' && /sandbox/.test(r.headers.get('content-security-policy') || '')), [hd(dl), hd(part)]);
   }
   const hf = new FormData();
   hf.append('file', new File(['<script>alert(1)</script>'], 'page.html', { type: 'text/html' }));
@@ -673,11 +698,17 @@ if (ap) {
   check('pages carry a strict content policy', /script-src 'self'/.test(csp) && /frame-ancestors 'none'/.test(csp) && /object-src 'none'/.test(csp), csp);
   const hj = await raw('u_noura', 'GET', '/api/health');
   check('every answer says: no sniffing, no framing, no referrer outside', hj.headers.get('x-content-type-options') === 'nosniff' && hj.headers.get('x-frame-options') === 'DENY' && hj.headers.get('referrer-policy') === 'same-origin', [...hj.headers.entries()].filter(([k]) => /x-|referrer|permissions/.test(k)));
+  // What /api answers stays out of the browser's disk cache (a shared computer at a counter) and out of other sites' pages.
+  const apiAnswers = [await raw('u_noura', 'GET', '/api/me'), await raw('u_noura', 'GET', '/api/threads')];
+  check('api answers: not kept by the browser, not loaded by other sites', apiAnswers.every((r) => r.status === 200 && r.headers.get('cache-control') === 'no-store' && r.headers.get('cross-origin-resource-policy') === 'same-origin'), apiAnswers.map((r) => [r.status, r.headers.get('cache-control'), r.headers.get('cross-origin-resource-policy')]));
+  const embedJs = await raw('u_noura', 'GET', '/embed.js');
+  check('the embed script keeps its own headers: loadable from other sites, cached a few minutes', embedJs.status === 200 && embedJs.headers.get('cross-origin-resource-policy') === 'cross-origin' && embedJs.headers.get('cache-control') === 'public, max-age=300', [embedJs.status, embedJs.headers.get('cross-origin-resource-policy'), embedJs.headers.get('cache-control')]);
 
   const theirs = (await as('u_khalid', 'GET', '/api/routines')).routines.map((r: any) => r.id);
   const saras = new Set((await as('u_sara', 'GET', '/api/routines')).routines.map((r: any) => r.id));
   const hidden = theirs.find((id: string) => !saras.has(id));
   const es = await raw('u_sara', 'GET', `/api/events?topics=${encodeURIComponent(['made-up:1', `routine:${hidden}`, 'ledger', ...Array.from({ length: 30 }, (_, i) => `job:x${i}`)].join(','))}`);
+  check('live events: still a stream, never cached', (es.headers.get('content-type') || '').startsWith('text/event-stream') && /no-(cache|store)/.test(es.headers.get('cache-control') || '') && es.headers.get('cross-origin-resource-policy') === 'same-origin', [es.headers.get('content-type'), es.headers.get('cache-control'), es.headers.get('cross-origin-resource-policy')]);
   const reader = es.body!.getReader();
   const first = new TextDecoder().decode((await reader.read()).value);
   await reader.cancel();
@@ -695,6 +726,36 @@ if (ap) {
   check('Test on a personal draft does not reach internal addresses either', /inside the organisation's network|https/.test(dt.error || dt.message || ''), dt);
   const at = await (await raw('u_aisha', 'POST', '/api/models/draft/test', { kind: 'openai-compatible', name: 'x', baseUrl: 'http://169.254.169.254/latest', residency: 'client-network', maxClass: 'internal', model: 'x' })).json() as any;
   check('IT cannot point a model at the metadata address either', !at.ok && /metadata/.test(JSON.stringify(at)), at);
+  // A user name and password in an address: refused when saved; one saved before loses them, once, everywhere.
+  const pw = await mine('https://me:hunter2@api.example.com/v1');
+  check('a personal address with a user name and password is refused', /user name and password/.test(pw.error || ''), pw);
+  const pwOrg = await raw('u_aisha', 'POST', '/api/models/connections', { kind: 'openai-compatible', name: 'x', baseUrl: 'http://me:hunter2@models.internal/v1', residency: 'client-network', maxClass: 'internal' });
+  check('an organisation address with a user name and password is refused', pwOrg.status === 400 && /user name and password/.test(await pwOrg.text()));
+  {
+    const { run: sql, get: one, setSetting: set } = await import('../server/db.ts');
+    const { scrubStoredUserinfo, getConnection } = await import('../server/providers/store.ts');
+    const said = 'Old: Request cannot be constructed from a URL that includes credentials: http://me:hunter2@models.internal/v1/chat/completions';
+    sql("INSERT INTO connections (id, kind, name, base_url, status_json, residency, max_class, enabled, created_at, updated_at) VALUES ('conn_pw', 'openai-compatible', 'Old', 'http://me:hunter2@models.internal/v1', ?, 'client-network', 'internal', 1, '', '')", JSON.stringify({ ok: false, message: said }));
+    sql("INSERT INTO messages (id, thread_id, seq, role, content, created_at) VALUES ('m_pw', 'th_pw', 1, 'assistant', ?, '')", `Something went wrong: ${said}`);
+    check('an address saved before is used and shown without its password', getConnection('conn_pw')?.baseUrl === 'http://models.internal/v1', getConnection('conn_pw')?.baseUrl);
+    set('scrubbed_userinfo', false);
+    scrubStoredUserinfo();
+    const row = one<any>("SELECT base_url, status_json FROM connections WHERE id = 'conn_pw'");
+    const msg = one<any>("SELECT content FROM messages WHERE id = 'm_pw'");
+    check('the stored address, its test result and the chat lose the password', row.base_url === 'http://models.internal/v1' && !/hunter2/.test(row.status_json) && !/hunter2/.test(msg.content) && /models\.internal/.test(msg.content), { row, msg });
+    sql("DELETE FROM connections WHERE id = 'conn_pw'");
+    sql("DELETE FROM messages WHERE id = 'm_pw'");
+  }
+  // Two administrators changing the rules for everyone at once: a change sent from an old copy is refused.
+  {
+    const shown = await as('u_aisha', 'GET', '/api/tools/policy');
+    const first = await as('u_aisha', 'PUT', '/api/tools/policy', { rules: [{ tool: '@run_code', effect: 'deny' }], rev: shown.rev });
+    const stale = await raw('u_aisha', 'PUT', '/api/tools/policy', { rules: [{ tool: '@web', effect: 'ask' }], rev: shown.rev });
+    const body = (await stale.json()) as any;
+    check('a change to the rules made on an old copy is refused, and the current rules come back', stale.status === 409 && body.rules?.length === 1 && body.rules[0].tool === '@run_code' && body.rev === first.rev && /Someone else changed/.test(body.error), body);
+    const next = await as('u_aisha', 'PUT', '/api/tools/policy', { rules: [], rev: body.rev });
+    check('made again on the current copy, it is saved', Array.isArray(next.rules) && next.rules.length === 0 && next.rev !== body.rev, next);
+  }
 
   // One person cannot flood the models: a cap on jobs working at once (routines and waiting jobs aside).
   const { config: cfg } = await import('../server/config.ts');
@@ -1019,6 +1080,66 @@ if (ap) {
   const promote = await raw('u_aisha', 'PATCH', '/api/admin/users/u_gateway', { roles: ['service', 'officer'] });
   const demote = await raw('u_aisha', 'PATCH', '/api/admin/users/u_sara', { roles: ['service'] });
   check('service: it cannot gain a person’s role, and a person cannot become one', promote.status === 400 && demote.status === 400, [promote.status, demote.status]);
+}
+
+// 5m. The wait timer reads each run again before it acts: a run that a person carried on while the timer was
+// busy with another is not run twice, and a sign-off answered meanwhile is not escalated or reopened.
+{
+  const E = await import('../server/routines/engine.ts');
+  const RS = await import('../server/routines/store.ts');
+  const { getUserById } = await import('../server/auth.ts');
+  const { listNotifications } = await import('../server/notify.ts');
+  const khalid = getUserById('u_khalid')!;
+  const make = async (name: string, steps: any[]) => {
+    const id = (await as('u_khalid', 'POST', '/api/routines', { name: { en: name, ar: name }, desk_id: 'licensing', trigger: { type: 'manual', module: 'licensing', entity: 'application' }, steps })).routine.id;
+    await as('u_khalid', 'POST', `/api/routines/${id}/status`, { status: 'live' });
+    return id as string;
+  };
+  const note = (n: number) => ({ type: 'add_note', text: { en: `Step ${n} after the wait.`, ar: `الخطوة ${n} بعد الانتظار.` } });
+  const slow = await make('Wait, then five notes', [{ type: 'wait', days: 1 }, note(1), note(2), note(3), note(4), note(5)]);
+  const quick = await make('Wait, then one note', [{ type: 'wait', days: 1 }, note(1)]);
+  const signoff = await make('Sign-off with a deadline', [{ type: 'approval', approvers: ['u_khalid'], sla_hours: 1, escalate_to: 'u_mariam' }, note(1)]);
+  // Each run waits, and is made due in this order: the slow one first, so the round is busy with it. Its
+  // five steps are quick; the round is "slow" because each step's awaits let the other calls below run first.
+  const due = async (routine: string, recordId: string, minutesAgo: number) => {
+    const runId = (await as('u_khalid', 'POST', `/api/routines/${routine}/run`, { recordId, dry: false })).run.id as string;
+    for (let i = 0; i < 100 && RS.getRun(runId)?.status !== 'waiting'; i++) await new Promise((r) => setTimeout(r, 20));
+    const r = RS.getRun(runId)!;
+    r.resume_at = new Date(Date.now() - minutesAgo * 60_000).toISOString();
+    RS.saveRun(r);
+    return runId;
+  };
+  const r1 = await due(slow, 'app_0412', 3);
+  const r2 = await due(quick, 'app_0410', 2);
+  const r3 = await due(signoff, 'app_0418', 1);
+  const notes = async (recordId: string, routine: string) => ((await as('u_khalid', 'GET', `/api/records/${recordId}`)).notes || []).filter((n: any) => n.by === `routine:${routine}`).length;
+
+  // The round starts on the slow run; a second call meanwhile does not start a second round alongside it.
+  const first = E.tick();
+  const second = E.tick();
+  // While the round works, a person skips the quick run's wait and answers the sign-off; both finish first.
+  await Promise.all([E.skipWait(r2, khalid), E.decide(r3, khalid, 'approve', 'Checked while the timer was busy.')]);
+  const quickDone = RS.getRun(r2)!;
+  const signDone = RS.getRun(r3)!;
+  await Promise.all([first, second]);
+
+  const a = RS.getRun(r1)!;
+  const b = RS.getRun(r2)!;
+  const c = RS.getRun(r3)!;
+  check('wait timer: the slow run carries on once, every step once', a.status === 'done' && a.steps.every((x) => x.status === 'done') && (await notes('app_0412', slow)) === 5, { status: a.status, steps: a.steps.map((x) => x.status), notes: await notes('app_0412', slow) });
+  check('wait timer: a run a person carried on meanwhile is not run again', quickDone.status === 'done' && b.status === 'done' && JSON.stringify(b.steps) === JSON.stringify(quickDone.steps) && (await notes('app_0410', quick)) === 1, { status: b.status, notes: await notes('app_0410', quick) });
+  const esc = (await as('u_omar', 'GET', '/api/ledger?limit=800')).entries.filter((e: any) => e.action === 'routine.signoff_escalated' && e.data?.runId === r3);
+  const overdue = ['u_khalid', 'u_mariam'].flatMap((u) => listNotifications(u)).filter((n: any) => n.data?.runId === r3 && n.kind === 'signoff' && /Overdue|تجاوز الموعد|passed to|أُحيل/.test(`${n.title} ${n.body || ''}`));
+  check('wait timer: a sign-off answered meanwhile stays done and is not escalated', signDone.status === 'done' && c.status === 'done' && JSON.stringify(c.steps) === JSON.stringify(signDone.steps) && !esc.length && !overdue.length && (await notes('app_0418', signoff)) === 1, { status: c.status, escalated: esc.length, overdue: overdue.map((n: any) => n.title) });
+
+  // A copy of a run read before it moved on cannot take it again.
+  const r4 = await due(quick, 'app_0412', 1);
+  const stale = RS.getRun(r4)!;
+  await E.skipWait(r4, khalid);
+  const after = RS.getRun(r4)!;
+  check('wait timer: a stale copy cannot claim a run that has moved on', after.status === 'done' && !RS.claimWaitingRun(stale.id, stale.cursor) && !RS.claimEscalation(stale.id, stale.cursor, stale.resume_at) && RS.getRun(r4)!.status === 'done', { status: RS.getRun(r4)!.status });
+  check('wait timer: skipping a wait that already ended is refused', (await raw('u_khalid', 'POST', `/api/routines/runs/${r4}/skip-wait`, {})).status >= 400);
+  for (const id of [slow, quick, signoff]) await as('u_khalid', 'POST', `/api/routines/${id}/status`, { status: 'paused' });
 }
 
 // 6. Ledger.

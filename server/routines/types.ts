@@ -66,6 +66,8 @@ export interface Step {
   // run_agent
   prompt?: string;
   always?: boolean; // run_agent: ask Sullam even when only the built-in model is connected (tasks people schedule from a conversation)
+  may_change?: boolean; // run_agent: the work may change things, each change asked for as usual; otherwise it only reads and answers
+  outside?: string[]; // run_agent: what the conversation that set this step up had read from outside; each run starts marked with it
   task?: string;
   output?: string; // run_agent / call_system / create_record: a name for the answer or new record, used later as {{name}} or {{name.path}}
   // create_record / create_series
@@ -114,7 +116,17 @@ export interface ApprovalState {
   mode: ApprovalMode;
   min?: number; // any: approvals needed before it is settled (default 1)
   level: number; // sequence: who decides now
-  votes: { by: string; decision: 'approve' | 'reject'; comment?: string; at: string; on_behalf?: string[] }[];
+  votes: {
+    by: string;
+    decision: 'approve' | 'reject';
+    comment?: string;
+    at: string;
+    on_behalf?: string[];
+    /** The values the approver saw, of the fields the sign-off covers (approval.ts boundFields). */
+    seen?: Record<string, any>;
+    /** Set when one of those values changed afterwards: who changed which, and when. The sign-off no longer counts. */
+    void?: { at: string; by: string; fields: string[] };
+  }[];
   asked_at: string;
   due_at: string | null;
   escalated: { to: string[]; at: string } | null;

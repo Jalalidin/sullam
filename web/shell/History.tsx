@@ -1,16 +1,19 @@
-// The sidebar's list wherever the page has none of its own: the person's projects, the tasks handed to
-// the agent, then the conversation history (pinned first, then today, the last week and older). Chats
+// The sidebar's list wherever the page has none of its own: the person's assistants, their projects, the
+// tasks handed to Sullam, then the conversation history (pinned first, then today, the last week and older). Chats
 // in a project are listed in the project, not here.
-import { useEffect, useMemo, useState } from 'react';
-import { useApi, useEvents } from '../lib/api.ts';
+import { useEffect, useMemo, useRef, useState } from 'react';
+import { useApi, useEvents, useOnReconnect } from '../lib/api.ts';
 import { useI18n } from '../lib/i18n.tsx';
 import { Link, type Route } from '../lib/router.tsx';
 import { useSession } from '../lib/session.tsx';
 import { api } from '../lib/api.ts';
 import { navigate } from '../lib/router.tsx';
 import { cx, Dropdown, Icon, LoadError, type MenuItem, toastError } from '../ui/index.tsx';
-import { ArchivedChats, archiveChat, chatsChanged, deleteChat, useLongPress } from './chats.tsx';
+import { ArchivedChats, archiveChat, chatsChanged, deleteChat, importedLabel, restoreChat, useLongPress } from './chats.tsx';
 import { MoveToProject, NameField, ProjectsGroup, projectsChanged } from './Projects.tsx';
+import { HISTORY, TASK_LIST, dropRow, keepLists, patchRows, readLists, type RowLike } from '../lib/thread-rows.ts';
+import { AgentsGroup } from './Agents.tsx';
+import { useWorkMode } from './workMode.ts';
 
 interface ThreadItem {
   id: string;
@@ -23,16 +26,45 @@ interface ThreadItem {
   unread?: number;
   /** branch: a copy of another conversation that continues on its own. */
   kind?: 'chat' | 'branch' | 'side' | 'task' | 'meeting' | 'agent';
+  /** Brought in from another assistant's export (Settings → General → Bring your chats). */
+  imported_from?: 'chatgpt' | 'claude' | 'sullam' | null;
+  /** Found by a search among what the person archived (#779). */
+  inArchive?: boolean;
 }
-// How many tasks the sidebar lists before "All tasks".
+// How many tasks the sidebar lists before "All", which opens the rest (up to 40) in place.
 const TASKS = 5;
+const TASK_RULE = TASK_LIST(40);
+type Lists = { threads: ThreadItem[]; tasks: ThreadItem[] };
 
 export function History({ route }: { route: Route }) {
   const { t } = useI18n();
   const { me } = useSession();
-  const { data, error, reload } = useApi<{ threads: ThreadItem[] }>('threads?limit=80&projects=none');
+  const userId = me?.user?.id;
+  const loaded = useApi<{ threads: ThreadItem[] }>(`threads?limit=${HISTORY.limit}&projects=none`);
+  const { error, reload } = loaded;
   // Tasks the agent works on by itself have their own group above the chats.
-  const tasks = useApi<{ threads: ThreadItem[] }>(`threads?kind=task&limit=${TASKS + 1}`);
+  const tasks = useApi<{ threads: ThreadItem[] }>(`threads?kind=task&limit=${TASK_RULE.limit}`);
+  // The lists as they were last drawn on this device, shown at once until the first load is in.
+  const [kept] = useState(() => readLists<Lists>(userId));
+  const data = useMemo(() => loaded.data ?? (kept ? { threads: kept.threads } : undefined), [loaded.data, kept]);
+  const taskRows = tasks.data?.threads ?? kept?.tasks ?? [];
+  useEffect(() => {
+    if (loaded.data && tasks.data) keepLists(userId, { threads: loaded.data.threads, tasks: tasks.data.threads });
+  }, [userId, loaded.data, tasks.data]);
+  // Both lists again, once, after things settle: on a new live line, or when a line left a full list (one
+  // further down now belongs in it).
+  const again = useRef<ReturnType<typeof setTimeout>>(undefined);
+  const reloadSoon = () => {
+    clearTimeout(again.current);
+    again.current = setTimeout(() => {
+      reload(true);
+      tasks.reload(true);
+    }, 300);
+  };
+  useEffect(() => () => clearTimeout(again.current), []);
+  const [allTasks, setAllTasks] = useState(false);
+  // In Chat (desktop app) the assistants and their tasks are left out (shell/workMode.ts).
+  const chat = useWorkMode() === 'chat';
   const [q, setQ] = useState('');
   // Which chats to show: all, or only those waiting for the person, still working, or not yet read.
   const [only, setOnly] = useState<'all' | 'needs' | 'working' | 'unread'>('all');
@@ -42,7 +74,7 @@ export function History({ route }: { route: Route }) {
   const personal = me?.workspace?.kind === 'personal';
   // The filter also finds what was said (stage 7E): conversations whose messages mention the words, with the
   // passage that matched; titles are matched here as before.
-  const [said, setSaid] = useState<{ q: string; hits: (Pick<ThreadItem, 'id' | 'title' | 'kind' | 'updated_at'> & { snippet: string })[] } | null>(null);
+  const [said, setSaid] = useState<{ q: string; hits: (Pick<ThreadItem, 'id' | 'title' | 'kind' | 'updated_at' | 'imported_from'> & { archived?: boolean; snippet: string })[] } | null>(null);
   useEffect(() => {
     const term = q.trim();
     if (term.length < 2) return void setSaid(null);
@@ -54,22 +86,32 @@ export function History({ route }: { route: Route }) {
     return () => clearTimeout(id);
   }, [q]);
   const snippets = useMemo(() => new Map(said && said.q === q.trim() ? said.hits.map((h) => [h.id, nearMatch(h.snippet, q)] as const) : []), [said, q]);
-  useEvents([`user:${me?.user?.id}`], (ev) => {
-    if (ev.type.startsWith('job.') || ev.type.startsWith('thread')) {
-      reload(true);
-      tasks.reload(true);
-    }
-  });
-  // A chat renamed, pinned or archived on its own page (Chat.tsx) says so with this event.
-  useEffect(() => {
-    const changed = () => {
-      reload(true);
-      tasks.reload(true);
+  // One conversation's line changed: it is put in place in each list (thread-rows.ts). Work going on in a
+  // conversation changes its line only when it starts, waits or ends, so the lists are not loaded again.
+  const patch = (change: (list: ThreadItem[], rule: typeof HISTORY) => { list: ThreadItem[]; short: boolean }) => {
+    const apply = (rule: typeof HISTORY) => (d: { threads: ThreadItem[] } | undefined) => {
+      if (!d) return d!;
+      const r = change(d.threads, rule);
+      if (r.short) reloadSoon();
+      return r.list === d.threads ? d : { ...d, threads: r.list };
     };
-    window.addEventListener('sullam:threads', changed);
-    return () => window.removeEventListener('sullam:threads', changed);
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, []);
+    loaded.setData(apply(HISTORY));
+    tasks.setData(apply(TASK_RULE));
+  };
+  useEvents(
+    [`user:${userId}`],
+    (ev) => {
+      if (ev.type === 'thread.row') patch((list, rule) => patchRows(list, ev.data as RowLike, rule));
+      else if (ev.type === 'thread.deleted') patch((list, rule) => dropRow(list, ev.data?.id, rule));
+      // Many at once (chats brought in, or an import removed): both lists are read again, once.
+      else if (ev.type === 'threads.changed') reloadSoon();
+    },
+    !!userId,
+  );
+  // On the live line (when it first comes up, and after a drop): what changed before is read once. Changes
+  // made on this page (rename, pin, archive, branch, a move) come back as thread.row or thread.deleted, and
+  // many at once (an import) as threads.changed.
+  useOnReconnect(reloadSoon);
   const current = route.path.startsWith('/chat/') || route.path.startsWith('/meeting/') ? route.parts[1] : null;
 
   const groups = useMemo(() => {
@@ -92,7 +134,9 @@ export function History({ route }: { route: Route }) {
     // Conversations further back than the list goes, found by what was said in them.
     if (q && only === 'all' && said && said.q === q.trim()) {
       const listed = new Set((data?.threads || []).map((th) => th.id));
-      g.push({ id: 'said', label: t('Further back', 'أقدم من ذلك'), items: said.hits.filter((h) => !listed.has(h.id)).map((h) => ({ ...h, pinned: 0, desk_id: null, last_status: null })) });
+      g.push({ id: 'said', label: t('Further back', 'أقدم من ذلك'), items: said.hits.filter((h) => !listed.has(h.id) && !h.archived).map(({ archived, ...h }) => ({ ...h, pinned: 0, desk_id: null, last_status: null })) });
+      // What the person archived, found by its words, in a group of its own with Restore in its menu (#779).
+      g.push({ id: 'archived', label: t('Archived', 'المؤرشفة'), items: said.hits.filter((h) => !listed.has(h.id) && h.archived).map(({ archived, ...h }) => ({ ...h, inArchive: true, pinned: 0, desk_id: null, last_status: null })) });
     }
     return g.filter((x) => x.items.length);
   }, [data, q, t, only, snippets, said]);
@@ -105,7 +149,7 @@ export function History({ route }: { route: Route }) {
     return c;
   }, [data]);
 
-  const taskList = tasks.data?.threads || [];
+  const taskList = taskRows;
   const rename = async (th: ThreadItem, title: string | null) => {
     setRenaming(null);
     if (!title) return;
@@ -122,14 +166,24 @@ export function History({ route }: { route: Route }) {
   };
   // Leaving the conversation on screen when it goes: there is nothing left there to read.
   const gone = (th: ThreadItem) => current === th.id && navigate('/');
-  const menu = (th: ThreadItem): MenuItem[] => [
+  const restore = async (th: ThreadItem) => {
+    if (!(await restoreChat(th, t))) return;
+    setSaid((s) => s && { ...s, hits: s.hits.map((h) => (h.id === th.id ? { ...h, archived: false } : h)) });
+  };
+  const menu = (th: ThreadItem): MenuItem[] =>
+    th.inArchive
+      ? [
+          { icon: <Icon name="archive-restore" />, label: t('Restore', 'استعادة'), onClick: () => void restore(th) },
+          ...(th.kind === 'meeting' ? [] : [{ icon: <Icon name="trash-2" />, label: t('Delete', 'حذف'), danger: true, onClick: async () => (await deleteChat(th, t, personal)) && gone(th) }]),
+        ]
+      : [
     { icon: <Icon name="pencil-line" />, label: t('Rename', 'إعادة التسمية'), onClick: () => setRenaming(th.id) },
     ...(th.kind === 'task' ? [] : [{ icon: <Icon name={th.pinned ? 'pin-off' : 'pin'} />, label: th.pinned ? t('Unpin', 'إلغاء التثبيت') : t('Pin', 'تثبيت'), onClick: () => void pin(th) }]),
     ...(th.kind === 'chat' || th.kind === 'branch' ? [{ icon: <Icon name="folder" />, label: t('Move to a project…', 'نقل إلى مشروع…'), onClick: () => setMoving(th) }] : []),
     { divider: true },
     { icon: <Icon name="archive" />, label: t('Archive', 'أرشفة'), onClick: async () => (await archiveChat(th, t)) && gone(th) },
     ...(th.kind === 'meeting' ? [] : [{ icon: <Icon name="trash-2" />, label: t('Delete', 'حذف'), danger: true, onClick: async () => (await deleteChat(th, t, personal)) && gone(th) }]),
-  ];
+        ];
   const row = (th: ThreadItem, icon: React.ReactNode) =>
     renaming === th.id ? (
       <NameField key={th.id} className="side-name" initial={th.title} label={t('Name of the chat', 'اسم المحادثة')} onDone={(n) => void rename(th, n)} />
@@ -149,20 +203,19 @@ export function History({ route }: { route: Route }) {
 
   return (
     <div className="side-body side-history">
+      {!chat && <AgentsGroup route={route} />}
       <ProjectsGroup route={route} />
-      {taskList.length > 0 && (
+      {!chat && taskList.length > 0 && (
         <div className="side-group side-tasks">
           <div className="caps">
-            <Link to="/agent" className="grow side-caps-link" title={t('All tasks', 'كل المهام')}>
-              {t('Tasks', 'المهام')}
-            </Link>
+            <span className="grow">{t('Tasks', 'المهام')}</span>
             {taskList.length > TASKS && (
-              <Link to="/agent" className="side-all">
-                {t('All', 'الكل')}
-              </Link>
+              <button type="button" className="side-all" onClick={() => setAllTasks(!allTasks)} aria-expanded={allTasks}>
+                {allTasks ? t('Less', 'أقل') : t('All', 'الكل')}
+              </button>
             )}
           </div>
-          {taskList.slice(0, TASKS).map((th) => row({ ...th, kind: 'task' }, <Icon name="bot" />))}
+          {(allTasks ? taskList : taskList.slice(0, TASKS)).map((th) => row({ ...th, kind: 'task' }, <Icon name="bot" />))}
         </div>
       )}
       {counts.needs + counts.working + counts.unread > 0 && (
@@ -188,7 +241,7 @@ export function History({ route }: { route: Route }) {
       {groups.map((g) => (
         <div key={g.id} className="side-group">
           <div className="caps">{g.label}</div>
-          {g.items.map((th) => row(th, th.pinned ? <Icon name="pin" /> : th.kind === 'branch' ? <Icon name="git-branch" /> : th.kind === 'meeting' ? <Icon name="users" /> : null))}
+          {g.items.map((th) => row(th, th.pinned ? <Icon name="pin" /> : th.kind === 'branch' ? <Icon name="git-branch" /> : th.kind === 'meeting' ? <Icon name="users" /> : th.imported_from ? <Icon name="import" /> : null))}
         </div>
       ))}
       {error && !data && <LoadError compact error={error} onRetry={reload} />}
@@ -229,12 +282,14 @@ function stateOf(th: ThreadItem): 'needs' | 'working' | 'unread' | null {
 function ChatRow({ th, on, icon, status, items, snippet }: { th: ThreadItem; on: boolean; icon: React.ReactNode; status: React.ReactNode; items: MenuItem[]; snippet?: string }) {
   const { t } = useI18n();
   const hold = useLongPress((el) => el.parentElement?.querySelector<HTMLButtonElement>('.side-proj-btn')?.click());
+  const from = th.imported_from ? importedLabel(th.imported_from, t) : '';
   return (
     <div className="side-proj side-row">
-      <Link to={th.kind === 'meeting' ? `/meeting/${th.id}` : `/chat/${th.id}`} className={cx('side-item side-chat', on && 'on')} aria-current={on ? 'page' : undefined} {...hold}>
+      <Link to={th.kind === 'meeting' ? `/meeting/${th.id}` : `/chat/${th.id}`} className={cx('side-item side-chat', on && 'on')} aria-current={on ? 'page' : undefined} title={from || undefined} {...hold}>
         {icon}
         <span className="label" dir="auto">
           {th.title}
+          {from && <span className="sr-only"> ({from})</span>}
           {snippet && (
             <small className="side-snip" dir="auto">
               {snippet}

@@ -1,4 +1,6 @@
 // The agent's way back to attachments from earlier messages in the same conversation.
+import { outsideHead } from '../agent/outside.ts';
+import { hasUnsure, UNSURE_NOTE } from '../kb/figures.ts';
 import { registerTool } from '../agent/tools.ts';
 import type { DataClass } from '../config.ts';
 import { citationFor, partsOf, pickParts } from './service.ts';
@@ -22,6 +24,9 @@ export function registerAttachmentTools() {
       },
     },
     risk: 'read',
+    // Files, links and pasted text are someone else's words (server/agent/outside.ts); a Library document is the
+    // organisation's own unless it was filed from a link or a chat.
+    outside: (_args, res) => (res.data?.outside?.length ? `an attachment (${String(res.data.outside.join(', ')).slice(0, 80)})` : null),
     source: 'knowledge',
     preview: (a) => (a?.query ? `Look in the attachments for "${a.query}"` : `Read ${a?.id || 'the attachments'}`),
     handler: async (args, ctx) => {
@@ -52,9 +57,9 @@ export function registerAttachmentTools() {
       }
       const summary = `Read ${shown} ${shown === 1 ? 'part' : 'parts'} of ${chosen.length === 1 ? chosen[0].name : `${chosen.length} attachments`}`;
       return {
-        content: lines.join('\n') || 'No parts matched.',
+        content: lines.length ? `${outsideHead('an attached file')}\n${lines.join('\n')}${lines.some(hasUnsure) ? `\n(${UNSURE_NOTE})` : ''}` : 'No parts matched.',
         summary,
-        data: { summary: { en: summary, ar: `قراءة ${shown} من أجزاء ${chosen.length === 1 ? chosen[0].name : `${chosen.length} مرفقات`}` } },
+        data: { summary: { en: summary, ar: `قراءة ${shown} من أجزاء ${chosen.length === 1 ? chosen[0].name : `${chosen.length} مرفقات`}` }, outside: chosen.filter((a) => a.kind !== 'library' || a.meta?.source).map((a) => a.name) },
       };
     },
   });

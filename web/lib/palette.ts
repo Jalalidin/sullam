@@ -197,6 +197,26 @@ export function avatarColors(): string[] {
   return [0.3, 0.46, 0.36, 0.52, 0.4, 0.26, 0.49, 0.33].map((l) => oklchToHex({ l, c: 0, h: 0 }));
 }
 
+/**
+ * The tones of an agent's picture (web/ui/agent-pic.tsx), the same in both themes, each with the colour
+ * its rungs take on it (at least 3:1). Muted and earthy, none near the red that means stopped or failed:
+ * they tell the agents apart and say nothing about state. The one use of hue outside red, and only there.
+ */
+export const AGENT_TONES: Record<string, { fill: string; eye: string }> = {
+  graphite: { fill: '#4b4d50', eye: '#f6f5f1' },
+  stone: { fill: '#a9a49b', eye: '#22211f' },
+  sand: { fill: '#d9c8a5', eye: '#2b2620' },
+  ochre: { fill: '#bc8d43', eye: '#231d14' },
+  clay: { fill: '#9c6b4e', eye: '#fbf7f2' },
+  olive: { fill: '#77754a', eye: '#f8f6ee' },
+  moss: { fill: '#5b7656', eye: '#f4f7f1' },
+  teal: { fill: '#3d716d', eye: '#f1f7f6' },
+  slate: { fill: '#566c8a', eye: '#f3f5f9' },
+  dusk: { fill: '#4b4d78', eye: '#f3f3fa' },
+  plum: { fill: '#775270', eye: '#faf4f8' },
+  mist: { fill: '#c6ccd0', eye: '#1f2326' },
+};
+
 // ---------- roles ----------
 // The semantic layer the components use. Names are stable; values point at scale steps.
 // A value is either a primitive name ("gray-2" → var(--gray-2)) or a literal colour.

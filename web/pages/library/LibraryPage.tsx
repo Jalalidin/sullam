@@ -99,7 +99,7 @@ export function LibraryPage({ route }: { route: Route }) {
         eyebrow={
           collection || tab !== 'documents' ? (
             <Link to="/library" className="lib-crumb">
-              <Icon name="arrow-left" size={13} className="flip-rtl" />
+              <Icon name="arrow-left" size={13} />
               {t('Library', 'المكتبة')}
             </Link>
           ) : undefined
@@ -430,7 +430,7 @@ function ResultCard({ r, mode, model, collectionName }: { r: Result; mode: Mode;
         <WhyPopover why={r.why} model={model} mode={mode} />
         <Link to={r.href} className="btn sm">
           {t('Open passage', 'فتح المقطع')}
-          <Icon name="arrow-right" className="flip-rtl" />
+          <Icon name="arrow-right" />
         </Link>
       </div>
     </article>

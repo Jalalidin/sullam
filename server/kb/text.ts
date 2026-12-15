@@ -5,27 +5,10 @@
 // Arabic-Indic digits → Latin, then a light stemmer (definite article and common affixes).
 // English: lower case, fold accents, then a light suffix stemmer.
 
-const TASHKEEL = /[\u0610-\u061A\u064B-\u065F\u0670\u06D6-\u06DC\u06DF-\u06E8\u06EA-\u06ED]/g;
-const TATWEEL = /\u0640/g;
-const AR_DIGITS = /[\u0660-\u0669\u06F0-\u06F9]/g;
+import { fold } from '../fold.ts';
 
-/** Character-level normalisation, safe to run on whole documents. */
-export function normalizeText(s: string): string {
-  return (s || '')
-    .normalize('NFKC')
-    .replace(TASHKEEL, '')
-    .replace(TATWEEL, '')
-    .replace(/[\u0622\u0623\u0625\u0671]/g, '\u0627')
-    .replace(/\u0649/g, '\u064A')
-    .replace(/\u0624/g, '\u0648')
-    .replace(/\u0626/g, '\u064A')
-    .replace(/\u0629/g, '\u0647')
-    .replace(AR_DIGITS, (d) => String((d.charCodeAt(0) & 0xf) % 10))
-    .replace(/[\u2018\u2019]/g, "'")
-    .toLowerCase()
-    .normalize('NFKD')
-    .replace(/[\u0300-\u036f]/g, '');
-}
+/** Character-level normalisation, safe to run on whole documents: the fold every search shares (server/fold.ts). */
+export const normalizeText = fold;
 
 const isArabicWord = (w: string) => /[\u0600-\u06FF]/.test(w);
 
@@ -150,12 +133,73 @@ export interface Seg {
   hit?: boolean;
 }
 
+/** The words of `text` that match a word of the query (the same test the Library screen highlights with). */
+function queryHits(text: string, q: string) {
+  const qs = [...new Set(terms(q))];
+  const isHit = (norm: string) => qs.some((t) => norm === t || (t.length >= 4 && norm.startsWith(t)) || (norm.length >= 4 && t.startsWith(norm)));
+  return tokenizeWithPos(text).filter((t) => isHit(t.norm));
+}
+
+/** Positions just after a sentence or table-row end (. ! ? ؟ ۔ before a space, or a line break) in [from, to]. */
+function sentenceStarts(text: string, from: number, to: number) {
+  const out: number[] = [];
+  const re = /[.!?؟۔](?=\s)|\n/g;
+  re.lastIndex = Math.max(0, from - 1);
+  for (let m = re.exec(text); m && m.index < to; m = re.exec(text)) if (m.index + 1 >= from) out.push(m.index + 1);
+  return out;
+}
+
+/**
+ * The part of a passage the question matched, at most `maxLen` characters: the stretch holding the most
+ * query words, with room after them for the answer (a fee follows "the fee for category 12 is").
+ * It starts at a sentence or row start and ends at a sentence or row end when one is near, else at a
+ * space, so no word or number is cut. A passage that fits is returned whole. `cut` says text was left out.
+ */
+export function matchWindow(text: string, q: string, maxLen: number): { text: string; start: number; end: number; cut: boolean } {
+  const len = text.length;
+  if (len <= maxLen) return { text, start: 0, end: len, cut: false };
+  const slack = Math.max(20, Math.min(200, Math.floor(maxLen / 4)));
+  const hits = queryHits(text, q);
+  let from = 0;
+  let to = 0;
+  let best = 0;
+  for (let i = 0, j = 0; i < hits.length; i++) {
+    j = Math.max(j, i);
+    while (j + 1 < hits.length && hits[j + 1].end - hits[i].start <= maxLen - 2 * slack) j++;
+    if (j - i + 1 > best) {
+      best = j - i + 1;
+      from = hits[i].start;
+      to = hits[j].end;
+    }
+  }
+  let start = Math.max(0, Math.min(from - Math.floor((maxLen - (to - from)) / 3), len - maxLen));
+  if (start > 0) {
+    // Only forward, and never past the first matched word, so the end still reaches the last one.
+    const near = sentenceStarts(text, start, Math.min(from, start + slack));
+    if (near.length) start = near[0];
+    else {
+      const sp = text.indexOf(' ', start);
+      if (sp >= 0 && sp < Math.min(from, start + slack)) start = sp + 1;
+    }
+    while (start < len && /\s/.test(text[start])) start++;
+    if (start < len && /[\uDC00-\uDFFF]/.test(text[start])) start++;
+  }
+  let end = Math.min(len, start + maxLen);
+  if (end < len) {
+    const near = sentenceStarts(text, Math.max(to, end - slack), end);
+    if (near.length) end = near[near.length - 1];
+    else {
+      const sp = text.lastIndexOf(' ', end);
+      if (sp > Math.max(start, to - 1)) end = sp;
+    }
+    if (/[\uDC00-\uDFFF]/.test(text[end])) end--;
+  }
+  return { text: text.slice(start, end).trim(), start, end, cut: start > 0 || end < len };
+}
+
 /** Picks the window of `text` with the most query hits and marks them. */
 export function highlight(text: string, q: string, maxLen = 280): Seg[] {
-  const qs = [...new Set(terms(q))];
-  const toks = tokenizeWithPos(text);
-  const isHit = (norm: string) => qs.some((t) => norm === t || (t.length >= 4 && norm.startsWith(t)) || (norm.length >= 4 && t.startsWith(norm)));
-  const hits = toks.filter((t) => isHit(t.norm));
+  const hits = queryHits(text, q);
   let start = 0;
   if (hits.length && text.length > maxLen) {
     let best = 0;

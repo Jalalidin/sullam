@@ -1,7 +1,7 @@
 // Sullam UI kit. Small, typed wrappers over the CSS in styles/components.css. Every area of the
 // app uses these so screens stay consistent and translate cleanly to Arabic.
 import type { LucideProps } from 'lucide-react';
-import { ICONS } from './icon-set.ts';
+import { ICONS, MIRROR } from './icon-set.ts';
 import { useEffect, useRef, useState, type ReactNode, type CSSProperties, type KeyboardEvent } from 'react';
 import { useI18n, type Bi } from '../lib/i18n.tsx';
 import type { DataClass, Rung } from '../lib/types.ts';
@@ -11,6 +11,7 @@ import { useSession } from '../lib/session.tsx';
 import { MARK } from '../lib/mark.ts';
 
 export * from './overlays.tsx';
+import { toastError } from './overlays.tsx';
 export * from './markdown.tsx';
 
 export const cx = (...c: any[]) => c.filter(Boolean).join(' ');
@@ -18,10 +19,14 @@ export const cx = (...c: any[]) => c.filter(Boolean).join(' ');
 /**
  * A lucide icon by kebab-case name, e.g. <Icon name="file-badge" />. Only the icons in icon-set.ts are
  * in the build (scripts/gen-icons.mts lists every name in use); unknown names fall back to a circle.
+ * An icon that points along the line (MIRROR in icon-set.ts: arrows, chevrons, opening elsewhere, sign in and
+ * out, send, side panels) turns round in right to left by itself, and any other icon is drawn as it is in both
+ * directions, so never add flip-rtl to an icon. mirror={false} keeps one in MIRROR as drawn, for an icon beside
+ * text that has its own direction, where that text's CSS turns it instead.
  */
-export function Icon({ name, size = 16, className, style, strokeWidth = 1.75, ...rest }: { name: string; size?: number } & Omit<LucideProps, 'ref'>) {
+export function Icon({ name, size = 16, className, style, strokeWidth = 1.75, mirror = true, ...rest }: { name: string; size?: number; mirror?: boolean } & Omit<LucideProps, 'ref'>) {
   const C = ICONS[name] || ICONS.circle;
-  return <C size={size} strokeWidth={strokeWidth} className={className} style={style} aria-hidden {...rest} />;
+  return <C size={size} strokeWidth={strokeWidth} className={cx(mirror && MIRROR.has(name) && 'flip-rtl', className) || undefined} style={style} aria-hidden {...rest} />;
 }
 
 export function Spinner({ className }: { className?: string }) {
@@ -277,9 +282,9 @@ export function Tabs({ tabs, value, onChange, className }: { tabs: TabDef[]; val
   );
 }
 
-export function Seg<T extends string>({ options, value, onChange, className }: { options: { id: T; label: ReactNode; icon?: string }[]; value: T; onChange: (v: T) => void; className?: string }) {
+export function Seg<T extends string>({ options, value, onChange, className, label }: { options: { id: T; label: ReactNode; icon?: string }[]; value: T; onChange: (v: T) => void; className?: string; label?: string }) {
   return (
-    <div className={cx('seg', className)} role="radiogroup" onKeyDown={tabArrows(options.map((o) => o.id), value, onChange)}>
+    <div className={cx('seg', className)} role="radiogroup" aria-label={label} onKeyDown={tabArrows(options.map((o) => o.id), value, onChange)}>
       {options.map((o, i) => (
         <button key={o.id} role="radio" aria-checked={o.id === value} tabIndex={o.id === value || (i === 0 && !options.some((x) => x.id === value)) ? 0 : -1} className={cx(o.id === value && 'on')} onClick={() => onChange(o.id)} type="button">
           {o.icon && <Icon name={o.icon} />}
@@ -393,6 +398,47 @@ export function Section({ title, extra, children, style }: { title: ReactNode; e
       </div>
       {children}
     </section>
+  );
+}
+
+/** An answer as plain text for another app: no source numbers ([3]), no Markdown marks, links as their words and address. */
+export function shareText(md: string): string {
+  return md
+    .replace(/\s?\[\d+(?:[,–-]\s?\d+)*\]/g, '')
+    .replace(/!\[[^\]]*\]\([^)]*\)/g, '')
+    .replace(/\[([^\]]+)\]\((https?:[^)\s]+)\)/g, '$1 ($2)')
+    .replace(/^#{1,6}\s+/gm, '')
+    .replace(/(\*\*|__)(.+?)\1/g, '$2')
+    .replace(/`{1,3}([^`]*)`{1,3}/g, '$1')
+    .replace(/\n{3,}/g, '\n\n')
+    .trim();
+}
+
+/**
+ * Share button (round 15): the phone's own share sheet (Messages, WhatsApp, Mail, Notes…) with the answer as
+ * plain text. Shown only where the browser has one: iPhone and iPad, Safari on the Mac; the Mac app has Copy.
+ */
+export function ShareButton({ text, title }: { text: string; title?: string }) {
+  const { t } = useI18n();
+  if (typeof navigator === 'undefined' || typeof navigator.share !== 'function') return null;
+  const say = t('Share', 'مشاركة');
+  return (
+    <button
+      type="button"
+      className="btn icon sm ghost"
+      title={say}
+      aria-label={say}
+      onClick={async () => {
+        try {
+          await navigator.share({ text: shareText(text), ...(title ? { title } : {}) });
+        } catch (e) {
+          // Closing the share sheet is not an error.
+          if ((e as Error)?.name !== 'AbortError') toastError(e);
+        }
+      }}
+    >
+      <Icon name="share" />
+    </button>
   );
 }
 

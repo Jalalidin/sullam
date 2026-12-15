@@ -1,12 +1,18 @@
 // Agent tools for the Library. All read-only. Every passage returned is cited (so the answer can
 // say [n] and open the exact place) and raises the conversation's data class to the passage's.
+import { outsideHead } from '../agent/outside.ts';
+import { hasUnsure, UNSURE_NOTE } from './figures.ts';
 import { registerTool, type ToolContext } from '../agent/tools.ts';
+import { cutText } from '../agent/text.ts';
 import type { DataClass } from '../config.ts';
-import { relevant, searchForThread, searchImages, passageText, type Hit } from './search.ts';
+import { pickPassages, relevant, searchForThread, searchImages, passageText, type Hit } from './search.ts';
+import { matchWindow } from './text.ts';
 import { readDocument } from './api.ts';
 import { addGap } from './gaps.ts';
+import { getJob, threadClass } from '../agent/store.ts';
+import { highestClass } from '../agent/clearance.ts';
 import { isPersonal } from '../workspace.ts';
-import { docTitle, docs, userMaySee, versionLabel } from './store.ts';
+import { docById, docTitle, docs, userMaySee, versionLabel } from './store.ts';
 
 // The library tools are offered once the library holds something this person may see.
 const hasDocs = (u: Parameters<typeof userMaySee>[0], kind?: string) => {
@@ -16,19 +22,38 @@ const hasDocs = (u: Parameters<typeof userMaySee>[0], kind?: string) => {
 
 const clip = (s: string, n: number) => {
   const one = s.replace(/\s*\n\s*/g, ' ').trim();
-  return one.length > n ? one.slice(0, n - 1).trimEnd() + '…' : one;
+  return one.length > n ? cutText(one, n - 1).trimEnd() + '…' : one;
 };
+
+const oneLine = (s: string) => s.replace(/\s*\n\s*/g, ' ').trim();
+
+/** The part of a passage the question matched (the whole passage when it fits), on one line, with … where text was left out. */
+function shownText(h: Hit, q: string, n: number) {
+  const text = passageText(h);
+  const w = matchWindow(text, q, n);
+  return { text: `${w.start > 0 ? '… ' : ''}${oneLine(w.text)}${w.end < text.length ? ' …' : ''}`, cut: w.cut };
+}
+
+// What search_knowledge sends the model: whole passages up to this many characters each, within this many
+// in all (a passage is about 1,100; six whole ones are about 6,600, under read_source's 9,000), and the
+// place matched in a longer one. Measured on 13 Dec: with the first 700 characters only, the fee asked for
+// reached the model for 8 of 14 articles of a regulation; the rest sat later in the right passage.
+const PASSAGE_MAX = 1600;
+const PASSAGES_MAX = 12000;
+// Relevant passages looked at before places are given out, so the result can say how many were left out.
+const POOL = 40;
 
 const href = (docId: string, chunkId: string) => `#/library/doc/${docId}?chunk=${encodeURIComponent(chunkId)}`;
 
-function cite(ctx: ToolContext, h: Hit) {
+/** Cites a passage; the snippet under the answer is the part the question matched, not the passage's opening. */
+function cite(ctx: ToolContext, h: Hit, q = '') {
   ctx.touchClass(h.doc.classification as DataClass);
   return ctx.cite({
     docId: h.doc.id,
     chunkId: h.chunk.id,
     title: docTitle(h.doc),
     locator: h.chunk.label,
-    snippet: clip(passageText(h), 240),
+    snippet: shownText(h, q, 240).text,
     version: h.doc.version ?? undefined,
     classification: h.doc.classification,
     url: href(h.doc.id, h.chunk.id),
@@ -38,6 +63,28 @@ function cite(ctx: ToolContext, h: Hit) {
 const docCount = (hits: Hit[]) => new Set(hits.map((h) => h.doc.id)).size;
 const plural = (n: number, one: string, many: string) => `${n} ${n === 1 ? one : many}`;
 
+
+/**
+ * A Library document filed from a web link or kept from a chat attachment was written by someone else, so
+ * reading it is outside text (server/agent/outside.ts). Documents from the pack or added in the Library are
+ * the organisation's own.
+ */
+function filedFromOutside(ids: unknown[]): string | null {
+  for (const id of new Set(ids)) {
+    const d = typeof id === 'string' ? docById(id) : undefined;
+    const src = d?.meta?.source;
+    if (!d || !src) continue;
+    let from = 'kept from a chat attachment';
+    try {
+      if (src.finalUrl || src.url) from = `from ${new URL(src.finalUrl || src.url).hostname.replace(/^www\./, '')}`;
+    } catch {
+      from = 'from a web link';
+    }
+    return `the Library document “${d.title.slice(0, 60)}” (${from})`;
+  }
+  return null;
+}
+
 export function registerKnowledgeTools() {
   registerTool({
     name: 'search_knowledge',
@@ -45,6 +92,7 @@ export function registerKnowledgeTools() {
     description:
       'Search the organisation library (policies, circulars, templates, guides, meeting transcripts, datasets) in English or Arabic. ' +
       'Returns numbered passages; cite them in your answer as [n]. Only documents valid today are searched unless as_of (YYYY-MM-DD) is given. ' +
+      'The result says when a passage was cut or matching passages were left out; read those with read_source or ask again with a larger k. ' +
       'If nothing relevant comes back, say you cannot answer from the sources available.',
     parameters: {
       type: 'object',
@@ -58,17 +106,25 @@ export function registerKnowledgeTools() {
     },
     usable: (u) => hasDocs(u),
     risk: 'read',
+    outside: (_args, res) => filedFromOutside(((res.data?.passages || []) as any[]).map((p) => p.docId)),
     source: 'knowledge',
     preview: (a) => `Search the library for "${a?.query ?? ''}"`,
     handler: async (args, ctx) => {
       const query = String(args?.query || '').trim();
       if (!query) return { content: 'Give a query to search for.', summary: 'No query given', isError: true };
       // A chat in a project searches the project's files first, then the rest of the library.
-      const r = await searchForThread(ctx.user, query, { k: Math.min(12, Number(args?.k) || 6), collection: args?.collection || null, asOf: args?.as_of || null, perDoc: 2, deskId: null }, ctx.threadId);
+      const k = Math.max(1, Math.min(12, Number(args?.k) || 6));
+      const r = await searchForThread(ctx.user, query, { k: POOL, collection: args?.collection || null, asOf: args?.as_of || null, perDoc: POOL, deskId: null }, ctx.threadId);
       // Only passages that actually cover the question; a ranked list always has a "best" item.
-      r.hits = r.hits.filter(relevant);
+      const pool = r.hits;
+      const matching = pool.filter(relevant);
+      // Two places per document while other documents match, then more from one that has them.
+      const picked = pickPassages(matching, k);
+      r.hits = picked.hits;
       if (!r.hits.length) {
-        addGap({ question: query, userId: ctx.user.id, deskId: ctx.deskId, jobId: ctx.jobId, note: 'The agent found no source that answers this.' });
+        // The search words can quote what the work has read: the gap keeps that work's class (gaps.ts).
+        const dataClass = highestClass([ctx.jobId ? getJob(ctx.jobId)?.data_class : null, ctx.threadId ? threadClass(ctx.threadId) : null]);
+        addGap({ question: query, userId: ctx.user.id, deskId: ctx.deskId, jobId: ctx.jobId, dataClass, note: 'The agent found no source that answers this.' });
         // One person on their own has no library owner to tell: the question is kept on the Library's
         // list all the same, and the answer just says nothing was found.
         if (isPersonal())
@@ -85,19 +141,45 @@ export function registerKnowledgeTools() {
       }
       const lines: string[] = [];
       const passages: any[] = [];
+      const each = Math.max(600, Math.min(PASSAGE_MAX, Math.floor(PASSAGES_MAX / r.hits.length)));
       for (const h of r.hits) {
-        const n = cite(ctx, h);
+        const n = cite(ctx, h, query);
         const head = h.chunk.heading && h.chunk.label.startsWith('§') ? ` ${h.chunk.heading.replace(/^\d+(\.\d+)*\.?\s*/, '')}` : '';
         const ver = h.doc.version ? ` (${versionLabel(h.doc.version)})` : '';
-        lines.push(`[${n}] ${docTitle(h.doc)}${ver} · ${h.chunk.label}${head} — ${clip(passageText(h), 700)}`);
-        passages.push({ n, docId: h.doc.id, chunkId: h.chunk.id, label: h.chunk.label, score: h.score });
+        const s = shownText(h, query, each);
+        const more = s.cut ? ` (passage continues; read all of it with read_source, doc_id "${h.doc.id}", section "${h.chunk.label}")` : '';
+        lines.push(`[${n}] ${docTitle(h.doc)}${ver} · ${h.chunk.label}${head} — ${s.text}${more}`);
+        passages.push({ n, docId: h.doc.id, chunkId: h.chunk.id, label: h.chunk.label, score: h.score, ...(s.cut ? { cut: true } : {}) });
       }
+      // Say what matched and was not shown, so a list built from these passages is not taken as complete.
+      // A full pool is often only weak matches at its end; a count is a lower bound only when the last one counted.
+      const last = pool.length >= POOL ? pool[pool.length - 1] : null;
+      const atLeast = last && relevant(last) ? 'at least ' : '';
+      const titleOf = (id: string) => docTitle(pool.find((h) => h.doc.id === id)!.doc);
+      const leftOut = [...picked.left].reduce((a, [, c]) => a + c, 0);
+      if (leftOut) {
+        const byDoc = [...picked.left].map(([id, c]) => `${atLeast}${plural(c, 'more matching passage', 'more matching passages')} in ${titleOf(id)} (doc_id "${id}")`);
+        lines.push(`(Not shown: ${byDoc.join('; ')}. ${k < 12 ? 'Ask again with a larger k (up to 12), or read' : 'Read'} a document with read_source.)`);
+      }
+      // Passages of a document already shown that hold fewer of the question's words: a question that needs
+      // several articles ("which categories pay more than AED 2,500?") often names words only one of them has.
+      const shownDocs = new Set(r.hits.map((h) => h.doc.id));
+      const weaker = new Map<string, number>();
+      for (const h of pool) if (shownDocs.has(h.doc.id) && h.keywordRank && !relevant(h)) weaker.set(h.doc.id, (weaker.get(h.doc.id) || 0) + 1);
+      for (const [id, c] of weaker)
+        lines.push(`(Also in ${titleOf(id)}: ${last && shownDocs.has(last.doc.id) ? 'at least ' : ''}${plural(c, 'passage that matches', 'passages that match')} fewer of the question's words, not shown. Read it with read_source, doc_id "${id}", if the answer may be among them.)`);
       const nd = docCount(r.hits);
-      const summary = `Found ${plural(r.hits.length, 'passage', 'passages')} in ${plural(nd, 'document', 'documents')}`;
+      const summary = `Found ${plural(r.hits.length, 'passage', 'passages')} in ${plural(nd, 'document', 'documents')}${leftOut ? `; ${atLeast}${leftOut} more matched` : ''}`;
       return {
-        content: lines.join('\n'),
+        content: `${outsideHead('the document library')}\n${lines.join('\n')}${lines.some(hasUnsure) ? `\n(${UNSURE_NOTE})` : ''}`,
         summary,
-        data: { summary: { en: summary, ar: `وُجد ${r.hits.length} مقطعًا في ${nd} مستندًا` }, asOf: r.asOf, model: r.model.name, passages },
+        data: {
+          summary: { en: summary, ar: `وُجد ${r.hits.length} مقطعًا في ${nd} مستندًا${leftOut ? `، ولم يُعرض غيرها مما يطابق: ${atLeast ? 'على الأقل ' : ''}${leftOut}` : ''}` },
+          asOf: r.asOf,
+          model: r.model.name,
+          passages,
+          ...(leftOut ? { leftOut } : {}),
+        },
       };
     },
   });
@@ -118,6 +200,7 @@ export function registerKnowledgeTools() {
     },
     usable: (u) => hasDocs(u),
     risk: 'read',
+    outside: (_args, res) => filedFromOutside([res.data?.docId]),
     source: 'knowledge',
     preview: (a) => `Read ${a?.doc_id ?? 'a document'}${a?.section ? ` §${a.section}` : ''}`,
     handler: async (args, ctx) => {
@@ -138,7 +221,8 @@ export function registerKnowledgeTools() {
       for (const p of shown) {
         if (used > 9000) break;
         const n = ctx.cite({ docId: doc.doc.id, chunkId: p.chunkId, title: doc.title, locator: p.label, snippet: clip(p.text, 240), version: doc.doc.version ?? undefined, classification: doc.doc.classification, url: p.href });
-        const text = clip(p.text, 1800);
+        // One passage asked for by name is given whole (search_knowledge points here for the rest of a cut one).
+        const text = clip(p.text, shown.length === 1 ? 9000 : 1800);
         used += text.length;
         lines.push(`[${n}] ${p.label}${p.heading && !p.label.includes(p.heading) ? ` ${p.heading.replace(/^\d+(\.\d+)*\.?\s*/, '')}` : ''} — ${text}`);
       }
@@ -148,7 +232,7 @@ export function registerKnowledgeTools() {
       const where = args?.section ? `§${String(args.section).replace(/^§/, '')}` : 'whole document';
       const summary = `Read ${doc.doc.title}${args?.section ? ` ${where}` : ''}`;
       return {
-        content: `${head}\n${lines.join('\n')}${more > 0 ? `\n(${more} more passages not shown; ask for a section.)` : ''}`,
+        content: `${outsideHead('the document library')}\n${head}\n${lines.join('\n')}${more > 0 ? `\n(${more} more passages not shown; ask for a section.)` : ''}${lines.some(hasUnsure) ? `\n(${UNSURE_NOTE})` : ''}`,
         summary,
         data: { summary: { en: summary, ar: `قراءة ${doc.doc.title_ar || doc.doc.title}${args?.section ? ` ${where}` : ''}` }, docId: doc.doc.id },
       };
@@ -166,6 +250,7 @@ export function registerKnowledgeTools() {
     },
     usable: (u) => hasDocs(u, 'image'),
     risk: 'read',
+    outside: (_args, res) => filedFromOutside(((res.data?.images || []) as any[]).map((h) => h.docId)),
     source: 'knowledge',
     preview: (a) => `Search images for "${a?.query ?? ''}"`,
     handler: async (args, ctx) => {

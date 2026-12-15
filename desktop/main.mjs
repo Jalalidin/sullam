@@ -5,18 +5,25 @@
 //   only this window may talk to it.
 // - "Connect to my organisation's server" (Sullam menu, or the link on first run): opens the
 //   organisation's Sullam address instead.
-// Nothing here talks to an AI provider; sign-ins happen in Sullam itself and the system browser.
-import { app, BrowserWindow, Menu, MessageChannelMain, Notification, Tray, desktopCapturer, dialog, globalShortcut, ipcMain, nativeImage, nativeTheme, powerMonitor, safeStorage, screen, session, shell, systemPreferences, utilityProcess } from 'electron';
+// Nothing here talks to an AI provider. Sign-ins to AI accounts and connected systems happen in the
+// system browser; an organisation's single sign-on runs in the main window (guard.mjs), and the
+// identity provider's pages never get the bridge.
+import { app, BrowserWindow, Menu, MessageChannelMain, Notification, Tray, crashReporter, desktopCapturer, dialog, globalShortcut, ipcMain, nativeImage, nativeTheme, powerMonitor, powerSaveBlocker, safeStorage, screen, session, shell, systemPreferences, utilityProcess } from 'electron';
 import { execFile, execFileSync, spawnSync } from 'node:child_process';
 import crypto from 'node:crypto';
 import fs from 'node:fs';
 import net from 'node:net';
-import os from 'node:os';
 import path from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 import * as tailscale from './tailscale.mjs';
 import { createBrowserHost } from './browser.mjs';
 import { loadSecret } from './secret.mjs';
+import { askLoginShell, mergePath } from './shell-path.mjs';
+import { appendLine, createTimeline, pruneOld } from './logs.mjs';
+import { MIN_SIZE, windowPlace } from './window-place.mjs';
+import { afterNavigation, navDecision, originOf, trustedSender } from './guard.mjs';
+
+const MAIN_AT = performance.now(); // the start-up timeline's first step (desktop/logs.mjs)
 
 const HERE = path.dirname(fileURLToPath(import.meta.url));
 const ROOT = path.resolve(HERE, '..');
@@ -24,6 +31,7 @@ const IS_MAC = process.platform === 'darwin';
 const PREFERRED_PORT = 47310;
 const WELCOME = path.join(HERE, 'welcome.html');
 const WELCOME_URL = pathToFileURL(WELCOME).href;
+const PANEL_URL = pathToFileURL(path.join(HERE, 'panel.html')).href;
 
 // A client edition (desktop/build.json, written by pack.mjs) carries its own name and pack, so it
 // keeps its own profile and data apart from any other Sullam on the same computer.
@@ -60,7 +68,8 @@ if (TRIAL) app.commandLine.appendSwitch('use-mock-keychain');
 // menu-bar icon and no keyboard shortcut, so the installed Sullam stays the only one the person sees.
 // It is reached through its own port (and a debugging port).
 const QUIET = TRIAL && process.env.SULLAM_TRIAL_SHOW !== '1';
-if (!app.requestSingleInstanceLock()) app.quit();
+const FIRST = app.requestSingleInstanceLock();
+if (!FIRST) app.quit();
 
 // ---- settings ------------------------------------------------------------------------
 const userData = app.getPath('userData');
@@ -68,6 +77,24 @@ const settingsFile = path.join(userData, 'desktop.json');
 const logDir = path.join(userData, 'logs');
 const dataDir = path.join(userData, 'data');
 fs.mkdirSync(logDir, { recursive: true });
+
+// ---- what the app keeps about itself (desktop/logs.mjs), on this computer only -----------------------
+// The start-up timeline (logs/startup.log, one line per launch), the window's troubles (logs/desktop.log), and
+// crash reports: Electron writes them to the profile's Crashpad folder, readable by this account only, and never
+// uploads them; they are deleted after 30 days. They are there for the person to attach to a support request.
+const timeline = createTimeline({ file: path.join(logDir, 'startup.log') });
+timeline.mark('main', MAIN_AT);
+const desktopLog = (line) => appendLine(path.join(logDir, 'desktop.log'), `${new Date().toISOString()} ${line}`);
+const crashDir = path.join(userData, 'Crashpad');
+if (FIRST) {
+  try {
+    fs.mkdirSync(crashDir, { recursive: true, mode: 0o700 });
+    app.setPath('crashDumps', crashDir);
+    crashReporter.start({ uploadToServer: false });
+  } catch (e) {
+    desktopLog(`crash reports are off: ${e.message}`);
+  }
+}
 
 function readSettings() {
   try {
@@ -82,22 +109,25 @@ function saveSettings(patch) {
   return next;
 }
 
-// Apps opened from the Dock get a minimal PATH, so Codex, Claude Code or Grok installed through
-// Homebrew, npm or their own installers would look missing. Ask the login shell once.
-function fixPath() {
-  if (process.platform === 'win32') return;
-  const parts = (process.env.PATH || '').split(':');
-  try {
-    const out = execFileSync(process.env.SHELL || '/bin/zsh', ['-ilc', 'printf "__SULLAM__%s__SULLAM__" "$PATH"'], { encoding: 'utf8', timeout: 5000, stdio: ['ignore', 'pipe', 'ignore'] });
-    const m = out.match(/__SULLAM__(.*)__SULLAM__/);
-    if (m) parts.unshift(...m[1].split(':'));
-  } catch {
-    /* fall back to the usual places below */
-  }
-  const home = os.homedir();
-  parts.push('/opt/homebrew/bin', '/usr/local/bin', path.join(home, '.local/bin'), path.join(home, '.grok/bin'), path.join(home, '.npm-global/bin'));
-  process.env.PATH = [...new Set(parts.filter(Boolean))].join(':');
-}
+// Apps opened from the Dock get a minimal PATH, so Codex, Claude Code or Grok installed through Homebrew, npm
+// or their own installers would look missing. The login shell is asked at once, in the background
+// (desktop/shell-path.mjs): the window opens meanwhile, and only the server, which needs the PATH to find those
+// tools, waits for the answer. A shell that has not answered within five seconds is left, and the usual places
+// are used. The same question asks for the Grok and Gemini keys, which the Dock does not pass on either: the
+// server connects a key it has not met before (server/providers/index.ts), so a key kept in a shell profile
+// makes calls work without pasting it. A key already set for the app is left alone; the values go only into the
+// server's environment and are never logged.
+const SHELL_KEYS = ['XAI_API_KEY', 'GEMINI_API_KEY'];
+const pathReady =
+  !FIRST || process.platform === 'win32'
+    ? Promise.resolve()
+    : askLoginShell({ keys: SHELL_KEYS }).then((r) => {
+        process.env.PATH = mergePath(process.env.PATH, r.dirs);
+        for (const [name, value] of Object.entries(r.values)) if (!process.env[name]) process.env[name] = value;
+        timeline.mark('path');
+        timeline.note('shell', { status: r.status, ms: r.ms });
+        if (r.status !== 'ok') desktopLog(`the login shell gave no PATH (${r.status} after ${r.ms} ms); the usual places are used`);
+      });
 
 // The server seals API keys and tokens with SULLAM_SECRET, kept in a file only this account can read
 // (desktop/secret.mjs says why it left the keychain). When the keychain is still read, once to move the
@@ -200,6 +230,29 @@ function helperHost(s) {
   };
 }
 
+// 78: the secrets key does not open what the data folder keeps (server/key-check.ts, KEY_MISMATCH_CODE). The
+// server stopped before changing anything and wrote what to do into server.log; the window says it in plain words.
+const KEY_MISMATCH_CODE = 78;
+function keyMismatch() {
+  const e = new Error(
+    "Sullam's key does not open the secrets kept in its data folder (model keys, sign-in secrets, connector tokens, mail passwords), so it stopped without changing anything. Sullam's key file (secret.key) was changed or is missing. Quit Sullam, put the earlier secret.key back, and open Sullam again. Show log says where it goes, and what to do if the earlier key is lost.",
+  );
+  e.messageAr =
+    'مفتاح سُلّم لا يفتح الأسرار المحفوظة في مجلد بياناته (مفاتيح النماذج وأسرار تسجيل الدخول ورموز الموصلات وكلمات مرور البريد)، فتوقف دون أن يغيّر شيئًا. ملف مفتاح سُلّم (secret.key) تغيّر أو فُقد. أغلقوا سُلّم، وأعيدوا ملف secret.key السابق، ثم افتحوا سُلّم مجددًا. يبيّن «عرض السجل» أين يوضع الملف، وما العمل إذا ضاع المفتاح السابق.';
+  return e;
+}
+
+// 73: another Sullam already uses this data folder (server/data-lock.ts, IN_USE_CODE). The server stopped before opening
+// anything and wrote which process holds the folder into server.log.
+const IN_USE_CODE = 73;
+function inUse() {
+  const e = new Error(
+    'Another Sullam is already using this data folder, so this one stopped without changing anything. Only one can use it at a time. Quit the other one (Show log says which process it is), then open Sullam again.',
+  );
+  e.messageAr = 'نسخة أخرى من سُلّم تستخدم مجلد البيانات هذا الآن، فتوقفت هذه دون أن تغيّر شيئًا. لا يستخدم المجلدَ إلا سُلّم واحد في كل مرة. أغلقوا النسخة الأخرى (يبيّن «عرض السجل» أيّ عملية هي)، ثم افتحوا سُلّم مجددًا.';
+  return e;
+}
+
 async function startServer() {
   const port = await freePort(readSettings().port || PREFERRED_PORT);
   saveSettings({ port });
@@ -210,7 +263,8 @@ async function startServer() {
   fs.writeSync(log, `\n---- ${new Date().toISOString()} starting on ${origin}\n`);
   let secret;
   try {
-    secret = await serverSecret();
+    // The login shell's PATH (asked since the app started) goes into the server's environment.
+    [secret] = await Promise.all([serverSecret().then((v) => (timeline.mark('secret'), v)), pathReady]);
   } catch (e) {
     throw new Error(`Sullam could not read its key (${e.message}). If macOS asked for your password, choose Allow, then try again.`);
   }
@@ -231,6 +285,7 @@ async function startServer() {
   delete env.ELECTRON_RUN_AS_NODE;
   if (fs.existsSync(userConfig)) env.SULLAM_CONFIG = userConfig;
   const child = utilityProcess.fork(path.join(HERE, 'server-entry.mjs'), [], { cwd: ROOT, env, stdio: ['ignore', 'pipe', 'pipe'], serviceName: `${APP_NAME} Server` });
+  timeline.mark('fork');
   const write = (b) => {
     try {
       fs.writeSync(log, b);
@@ -241,7 +296,8 @@ async function startServer() {
   child.stdout?.on('data', write);
   child.stderr?.on('data', write);
   child.postMessage({ t: 'secrets', token, secret: secret || null });
-  const s = { child, port, token, origin, exited: false };
+  // `starting`: set until the server listens, so its word (or its exit) ends the wait below.
+  const s = { child, port, token, origin, exited: false, starting: null };
   // The channel also carries Sullam's browser (desktop/browser.mjs): its pages are windows of this app.
   const browser = createBrowserHost((m) => {
     if (!s.exited) child.postMessage(m);
@@ -251,31 +307,75 @@ async function startServer() {
     if (m?.t === 'browser') void browser.handle(m);
     else if (m?.t === 'helper') helpers.handle(m);
     else if (m?.t === 'screen') m.op === 'begin' ? screenBegin(String(m.app || '')) : screenEnd();
+    else if (m?.t === 'awake') setAwake(m.on === true);
+    else if (m?.t === 'listening') s.starting?.listening(m);
   });
   server = s;
   child.once('exit', (code) => {
     s.exited = true;
+    s.starting?.exited(code);
     browser.closeAll();
     helpers.stopAll();
     screenEnd();
+    setAwake(false);
     fs.closeSync(log);
     if (server === s) server = null;
     // 75: Sullam stopped to be started again (a restore from Settings → Backups applies at the next start).
     if (code === 75 && !quitting) return void openSullam();
-    if (!quitting) showError(`Sullam stopped unexpectedly (exit code ${code}).`);
-  });
-  const until = Date.now() + 90_000; // the first start seeds the demo and may load search models
-  while (Date.now() < until) {
-    if (s.exited) throw new Error('Sullam stopped while starting.');
-    try {
-      const r = await fetch(`${origin}/api/health`);
-      if (r.ok) return server;
-    } catch {
-      /* not listening yet */
+    if (quitting) return;
+    if (code === KEY_MISMATCH_CODE) {
+      const e = keyMismatch();
+      return void showError(e.message, 'server.log', e.messageAr);
     }
-    await new Promise((r) => setTimeout(r, 250));
+    if (code === IN_USE_CODE) {
+      const e = inUse();
+      return void showError(e.message, 'server.log', e.messageAr);
+    }
+    showError(`Sullam stopped unexpectedly (exit code ${code}).`);
+  });
+  // The server says when it listens (server/index.ts), over the channel above. Its health is asked as well, once a
+  // second, only in case that word is lost. The first start seeds the demo and may load search models: 90 s.
+  const how = await new Promise((resolve, reject) => {
+    let poll = null;
+    const limit = setTimeout(() => done(new Error('Sullam took too long to start.')), 90_000);
+    function done(err, v) {
+      clearTimeout(limit);
+      clearTimeout(poll);
+      s.starting = null;
+      if (err) reject(err);
+      else resolve(v);
+    }
+    s.starting = { listening: (m) => done(null, { by: 'message', boot: m.boot }), exited: (code) => done(code === KEY_MISMATCH_CODE ? keyMismatch() : code === IN_USE_CODE ? inUse() : new Error('Sullam stopped while starting.')) };
+    if (s.exited) return done(new Error('Sullam stopped while starting.'));
+    const ask = async () => {
+      try {
+        const r = await fetch(`${origin}/api/health`, { signal: AbortSignal.timeout(2000) });
+        if (r.ok && s.starting) return done(null, { by: 'health' });
+      } catch {
+        /* not listening yet */
+      }
+      if (s.starting) poll = setTimeout(ask, 1000);
+    };
+    poll = setTimeout(ask, 1000);
+  });
+  timeline.mark('listening');
+  timeline.note('listened', how.by);
+  if (how.boot && typeof how.boot === 'object') timeline.note('server', Object.fromEntries(Object.entries(how.boot).filter(([k, v]) => /^[a-z]{1,20}$/.test(k) && Number.isFinite(v)).slice(0, 12)));
+  return server;
+}
+
+// ---- keeping the Mac awake while Sullam works ------------------------------------------------------------
+// The server says when work starts running and when none is left (server/agent/runtime.ts, syncAwake).
+// Meanwhile macOS does not put the Mac to sleep for being idle, so long work, routines that are running
+// and the phone's view of them carry on; the screen still turns off and locks as usual. Work waiting for
+// a person does not hold it, and closing the lid still sleeps the Mac.
+let awakeId = null;
+function setAwake(on) {
+  if (on && awakeId == null) awakeId = powerSaveBlocker.start('prevent-app-suspension');
+  else if (!on && awakeId != null) {
+    powerSaveBlocker.stop(awakeId);
+    awakeId = null;
   }
-  throw new Error('Sullam took too long to start.');
 }
 
 // ---- using apps on the screen (stage 14) --------------------------------------------------------------
@@ -283,10 +383,15 @@ async function startServer() {
 // Esc stops it too, and so does locking the screen. The server says when it begins and ends; a stop goes
 // back to it. Sullam's own key presses go straight to the app (the helper posts them to it), so they never
 // reach this Esc.
+// Meanwhile the display is kept awake: Sullam's own clicks and keys do not count as the person being there, so
+// an idle display would dim, sleep and lock the Mac, and locking ends the work half-way. The person can still
+// lock the screen themselves, which stops it as before.
 let screenPanel = null;
 let screenOn = false;
+let displayAwakeId = null;
 function screenBegin(appName) {
   screenOn = true;
+  if (displayAwakeId == null) displayAwakeId = powerSaveBlocker.start('prevent-display-sleep');
   const { workArea } = screen.getPrimaryDisplay();
   const W = 360;
   const H = 44;
@@ -321,6 +426,10 @@ function screenBegin(appName) {
 }
 function screenEnd() {
   screenOn = false;
+  if (displayAwakeId != null) {
+    powerSaveBlocker.stop(displayAwakeId);
+    displayAwakeId = null;
+  }
   if (globalShortcut.isRegistered('Escape')) globalShortcut.unregister('Escape');
   if (screenPanel && !screenPanel.isDestroyed()) screenPanel.hide();
 }
@@ -330,7 +439,7 @@ function stopScreen(why) {
   screenEnd();
 }
 ipcMain.on('panel:stop', (e) => {
-  if (screenPanel && !screenPanel.isDestroyed() && e.sender === screenPanel.webContents) stopScreen('stop');
+  if (screenPanel && !screenPanel.isDestroyed() && trustedSender(e, screenPanel.webContents, { files: [PANEL_URL] })) stopScreen('stop');
 });
 
 function stopServer() {
@@ -408,14 +517,16 @@ let allowedOrigin = null; // the only web origin this window may show
 let pendingRoute = null;
 
 function createWindow() {
-  const { bounds } = readSettings();
+  // The size and place it last had as an ordinary window, on a display that is there now (desktop/window-place.mjs).
+  const displays = [screen.getPrimaryDisplay(), ...screen.getAllDisplays()].filter((d, i, all) => all.findIndex((o) => o.id === d.id) === i);
+  const place = windowPlace(readSettings(), displays.map((d) => d.workArea));
   win = new BrowserWindow({
-    width: bounds?.width || 1440,
-    height: bounds?.height || 900,
-    x: bounds?.x,
-    y: bounds?.y,
-    minWidth: 1024,
-    minHeight: 680,
+    width: place.width,
+    height: place.height,
+    x: place.x,
+    y: place.y,
+    minWidth: MIN_SIZE.width,
+    minHeight: MIN_SIZE.height,
     show: false,
     title: APP_NAME,
     titleBarStyle: IS_MAC ? 'hiddenInset' : 'hidden',
@@ -435,27 +546,76 @@ function createWindow() {
       additionalArguments: [`--sullam-version=${app.getVersion()}`],
     },
   });
-  win.once('ready-to-show', () => !QUIET && win.show());
-  const remember = () => win && !win.isMinimized() && !win.isFullScreen() && saveSettings({ bounds: win.getBounds() });
-  win.on('resize', debounce(remember, 400));
-  win.on('move', debounce(remember, 400));
-  win.on('closed', () => (win = null));
+  timeline.mark('window');
+  const self = win;
+  self.once('ready-to-show', () => {
+    if (QUIET) return;
+    if (place.maximized) self.maximize();
+    self.show();
+  });
+  // Its ordinary size and place (what it returns to when no longer maximised), and whether it is maximised.
+  const remember = () => {
+    if (self.isDestroyed() || self.isMinimized() || self.isFullScreen()) return;
+    saveSettings({ bounds: self.getNormalBounds(), maximized: self.isMaximized() });
+  };
+  const later = debounce(remember, 400);
+  for (const ev of ['resize', 'move', 'maximize', 'unmaximize']) self.on(ev, later);
+  // On the Mac, closing the window leaves Sullam running (as other Mac apps do) and only hides the window, so
+  // opening it again from the Dock, the menu-bar icon or a notification is immediate and keeps the chat, its
+  // scroll and what was being typed. Quitting closes it for real; elsewhere closing it quits Sullam.
+  self.on('close', (e) => {
+    remember();
+    if (!IS_MAC || quitting) return;
+    e.preventDefault();
+    if (self.isFullScreen()) {
+      self.once('leave-full-screen', () => self.hide());
+      self.setFullScreen(false);
+    } else self.hide();
+  });
+  self.on('closed', () => win === self && (win = null));
 
-  keepInside(win.webContents, true);
+  const wc = self.webContents;
+  wc.on('did-finish-load', () => wc.getURL().split(/[?#]/)[0] === WELCOME_URL && timeline.mark('welcome'));
+  // A page whose process crashed, or was ended for using too much memory, would leave an empty window: it is
+  // loaded again, once. Stopping again within a minute shows the welcome screen's error, with the log, instead.
+  let reloadedAt = 0;
+  wc.on('render-process-gone', (_e, d) => {
+    desktopLog(`window: the page stopped (${d.reason}, exit code ${d.exitCode})`);
+    if (quitting || self.isDestroyed()) return;
+    if (Date.now() - reloadedAt > 60_000) {
+      reloadedAt = Date.now();
+      desktopLog('window: loading the page again');
+      wc.reload();
+    } else showError(`Sullam's window stopped twice in a minute (${d.reason}).`, 'desktop.log');
+  });
+  self.on('unresponsive', () => desktopLog('window: the page is not answering'));
+  self.on('responsive', () => desktopLog('window: the page answers again'));
+
+  keepInside(wc, { welcome: true, signIn: true });
 }
 
-// Both windows show Sullam and nothing else: new windows and other sites go to the system browser.
-function keepInside(wc, welcome = false) {
+// Both windows show Sullam and nothing else: new windows and other sites go to the system browser,
+// whether the page asked to go there or a server redirected it. The one exception is single sign-on in
+// the main window: Sullam's own sign-in start sends the window to the organisation's identity provider,
+// which may show its pages there until it sends the person back (guard.mjs). Those pages get no bridge.
+function keepInside(wc, { welcome = false, signIn = false } = {}) {
+  const files = welcome ? [WELCOME_URL] : [];
+  let sso = null;
+  const decide = (e, url, kind) => {
+    const d = navDecision({ url, kind, origin: allowedOrigin, files, sso, signIn });
+    sso = d.sso;
+    if (d.action === 'allow') return;
+    e.preventDefault();
+    openOutside(url);
+  };
   wc.setWindowOpenHandler(({ url }) => {
     openOutside(url);
     return { action: 'deny' };
   });
-  wc.on('will-navigate', (e, url) => {
-    if (welcome && url.split(/[?#]/)[0] === WELCOME_URL) return;
-    if (allowedOrigin && new URL(url).origin === allowedOrigin) return;
-    e.preventDefault();
-    openOutside(url);
-  });
+  wc.on('will-navigate', (e, url) => decide(e, e.url ?? url, 'navigate'));
+  // A server's redirect never fires will-navigate. Frames inside a page are left to the page's CSP.
+  wc.on('will-redirect', (e, url, _inPlace, isMainFrame) => (e.isMainFrame ?? isMainFrame) && decide(e, e.url ?? url, 'redirect'));
+  wc.on('did-navigate', (_e, url) => (sso = afterNavigation({ url, origin: allowedOrigin, files, sso })));
   wc.on('will-attach-webview', (e) => e.preventDefault());
 }
 
@@ -474,8 +634,13 @@ function showWelcome(view = 'choose', extra = {}) {
   const q = new URLSearchParams({ view, platform: process.platform, ...extra });
   win?.loadFile(WELCOME, { search: q.toString() });
 }
-function showError(message) {
-  showWelcome('error', { message, log: path.join(logDir, 'server.log') });
+// The log the error screen's "Show log" opens: the server's, or the window's own for a page that kept crashing.
+let errorLog = 'server.log';
+function showError(message, log = 'server.log', messageAr = '') {
+  // An error before the first start finished ends that launch's timeline (desktop/logs.mjs).
+  timeline.write({ error: String(message).slice(0, 200) });
+  errorLog = log;
+  showWelcome('error', { message, ...(messageAr ? { message_ar: messageAr } : {}), log: path.join(logDir, log) });
 }
 
 async function openSullam() {
@@ -483,12 +648,23 @@ async function openSullam() {
   // First open: Sullam starts on this computer at once. An organisation's server is chosen later from
   // the Sullam menu, or from the link on the first-run screen (desktop:choose-server).
   if (!s.mode) s = saveSettings({ mode: 'local' });
+  timeline.note('mode', s.mode);
   if (s.mode === 'remote') {
     allowedOrigin = new URL(s.remoteUrl).origin;
     updateMenu();
     const to = pendingRoute;
     pendingRoute = null;
-    await win.loadURL(s.remoteUrl + (to ? `#${to}` : ''));
+    try {
+      await win.loadURL(s.remoteUrl + (to ? `#${to}` : ''));
+    } catch (e) {
+      // Unreachable (Chromium's error page, still at Sullam's address), or the server redirected the window to
+      // another address, which keepInside refuses (the load is aborted and the window stays where it was). A
+      // navigation the page itself made while loading also aborts this load; that one is fine.
+      if (win && (e.code !== 'ERR_ABORTED' || originOf(win.webContents.getURL()) !== allowedOrigin)) {
+        return showError(`Sullam at ${allowedOrigin} could not be opened (${e.code || e.message}). If your organisation's address has changed, choose it again from the Sullam menu.`);
+      }
+    }
+    timeline.mark('page');
     if (quickFill !== null) showQuick();
     return;
   }
@@ -501,11 +677,12 @@ async function openSullam() {
     allowedOrigin = server.origin;
     updateMenu();
     await win.loadURL(`${server.origin}/?launch=${server.token}${pendingRoute ? `#${pendingRoute}` : ''}`);
+    timeline.mark('page');
     pendingRoute = null;
     // A sullam://ask link that started the app, or came while Sullam was starting.
     if (quickFill !== null) showQuick();
   } catch (e) {
-    showError(e.message);
+    showError(e.message, 'server.log', e.messageAr);
   }
 }
 
@@ -680,7 +857,8 @@ const privacyState = () => ({ platform: process.platform, microphone: micStatus(
 
 // ---- permissions: only the Sullam origin, only what the app uses -------------------------
 function lockDownSession() {
-  const ok = new Set(['media', 'notifications', 'clipboard-sanitized-write', 'fullscreen']);
+  // screen-wake-lock: a call keeps the screen on while it lasts (web/voice/audio.ts).
+  const ok = new Set(['media', 'notifications', 'clipboard-sanitized-write', 'fullscreen', 'screen-wake-lock']);
   const fromSullam = (url) => {
     try {
       return !!allowedOrigin && new URL(url).origin === allowedOrigin;
@@ -725,10 +903,24 @@ function lockDownSession() {
 }
 
 // ---- bridge (see preload.cjs) ------------------------------------------------------------
-const fromWindow = (e) => win && e.sender === win.webContents;
-const fromQuick = (e) => quick && !quick.isDestroyed() && e.sender === quick.webContents;
-const fromWelcome = (e) => fromWindow(e) && e.sender.getURL().split(/[?#]/)[0] === WELCOME_URL;
+// A message counts only from the main frame of the expected window while it shows Sullam itself
+// (guard.mjs): not from a frame inside the page, and not from another site that ended up in the window.
+const fromWindow = (e) => !!win && trustedSender(e, win.webContents, { origin: allowedOrigin });
+const fromQuick = (e) => !!quick && !quick.isDestroyed() && trustedSender(e, quick.webContents, { origin: allowedOrigin });
+const fromWelcome = (e) => !!win && trustedSender(e, win.webContents, { files: [WELCOME_URL] });
 
+// The preload asks this before it exposes the bridge, so any other page in a window gets none.
+ipcMain.on('desktop:may-bridge', (e) => {
+  e.returnValue = fromWindow(e) || fromWelcome(e) || fromQuick(e);
+});
+
+// The page shows Sullam (preload.cjs says so once per load): the start's last step. The first one ends the
+// launch's timeline; later ones (a reload) are ignored there.
+ipcMain.on('desktop:content', (e) => {
+  if (!fromWindow(e) || !allowedOrigin || timeline.written) return;
+  timeline.mark('content');
+  timeline.write();
+});
 ipcMain.on('desktop:badge', (e, n) => {
   if (!fromWindow(e)) return;
   const count = Math.max(0, Math.min(999, Number(n) || 0));
@@ -859,13 +1051,17 @@ ipcMain.handle('desktop:start', async (e, choice) => {
     }
     const local = ['localhost', '127.0.0.1', '[::1]'].includes(u.hostname);
     if (u.protocol !== 'https:' && !(u.protocol === 'http:' && local)) return { error: 'Use an https:// address. Plain http is allowed only for this computer.' };
+    let moved = null;
     try {
       const r = await fetch(new URL('/api/health', u), { signal: AbortSignal.timeout(8000) });
       const j = await r.json();
       if (!j?.ok) throw new Error();
+      if (originOf(r.url) !== u.origin) moved = originOf(r.url);
     } catch {
       return { error: `No Sullam answered at ${u.origin}. Check the address or your network.` };
     }
+    // The window stays on the address chosen here and refuses redirects elsewhere, so ask for the final one.
+    if (moved) return { error: `${u.origin} sends Sullam on to ${moved}. Enter ${moved} instead.` };
     saveSettings({ mode: 'remote', remoteUrl: u.origin + u.pathname.replace(/\/+$/, '') + '/' });
     if (server && phoneEnabled()) await tailscale.disable(server.port); // nothing is left pointing at a stopped server
     await stopServer(); // the local copy is not needed while connected elsewhere
@@ -874,7 +1070,7 @@ ipcMain.handle('desktop:start', async (e, choice) => {
   return { ok: true };
 });
 ipcMain.on('desktop:retry', (e) => fromWelcome(e) && openSullam());
-ipcMain.on('desktop:show-log', (e) => fromWelcome(e) && shell.openPath(path.join(logDir, 'server.log')));
+ipcMain.on('desktop:show-log', (e) => fromWelcome(e) && shell.openPath(path.join(logDir, errorLog)));
 
 async function switchServer() {
   focusWindow();
@@ -1078,7 +1274,13 @@ app.on('second-instance', (_e, argv) => {
 });
 
 app.whenReady().then(() => {
-  fixPath();
+  timeline.mark('ready');
+  timeline.note('version', app.getVersion());
+  timeline.note('packaged', app.isPackaged);
+  // A start that never showed Sullam (a server that is not answering, a remote one that is down) still gets its line.
+  setTimeout(() => timeline.write({ unfinished: true }), 120_000).unref();
+  // Once things are quiet: crash reports older than 30 days go.
+  setTimeout(() => pruneOld(crashDir, 30, (name) => name.endsWith('.dmp')), 60_000).unref();
   app.setAboutPanelOptions({ applicationName: APP_NAME, applicationVersion: app.getVersion(), copyright: 'Installed in your own environment.' });
   if (QUIET) app.dock?.hide();
   else if (IS_MAC && app.dock) app.dock.setIcon(path.join(HERE, 'assets', 'icon.png'));
@@ -1093,6 +1295,11 @@ app.whenReady().then(() => {
   powerMonitor.on('resume', () => phoneEnabled() && void applyPhone());
   // A locked screen ends any use of an app on it (stage 14).
   powerMonitor.on('lock-screen', () => stopScreen('lock'));
+});
+
+// Electron's other processes (the GPU, the network, the server, its helpers) stopping unexpectedly, for the log.
+app.on('child-process-gone', (_e, d) => {
+  if (d.reason !== 'clean-exit' && !quitting) desktopLog(`${d.type}${d.name ? ` (${d.name})` : ''} stopped (${d.reason}, exit code ${d.exitCode})`);
 });
 
 // The server keeps running while the window is closed on macOS, like other Mac apps; quit stops it.

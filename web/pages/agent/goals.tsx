@@ -1,7 +1,7 @@
 // Standing goals: what the agent does on its own, on a clock or when something it watches changes. Each
 // goal says when it runs next and how its last run went; a goal can be switched off, run now, changed or
 // archived. New goals start from a blank form or from one of the starters.
-import { errorText } from '../../lib/errors.ts';
+import { ApiError, errorText } from '../../lib/errors.ts';
 import { useEffect, useMemo, useState } from 'react';
 import { api, useApi } from '../../lib/api.ts';
 import { useI18n } from '../../lib/i18n.tsx';
@@ -49,6 +49,8 @@ export interface Goal {
   watch: Watch | null;
   max_minutes: number;
   quiet: boolean;
+  /** What its watch finds is sorted first: only what matters starts work. */
+  sorted?: boolean;
   status: 'on' | 'off' | 'archived';
   whenText: Bi;
   next: string | null;
@@ -89,7 +91,30 @@ const HOURS = [1, 2, 3, 4, 6, 12];
  * What runs by itself. For one person (stage 8B) the goals and the workflows are one list, each row saying
  * which it is, and Workflows leaves the sidebar; a team keeps the two apart.
  */
-export function GoalList({ goals, templates, agents, onChange }: { goals: Goal[]; templates: Template[]; agents: AgentInfo[]; onChange: () => void }) {
+/** owner: listed in one agent's details, a new goal is that assistant's. */
+/**
+ * "Run now". A goal whose assistant is paused does not run as Sullam unless the person says so; run
+ * that way, it keeps the paused assistant's tools.
+ */
+async function runGoal(id: string, t: (en: string, ar: string) => string) {
+  try {
+    return await api(`resident/goals/${id}/run`, { body: {} });
+  } catch (e) {
+    const paused = e instanceof ApiError && e.status === 409 ? (e.data?.paused as { name: string } | undefined) : undefined;
+    if (!paused) throw e;
+    const ok = await confirmDialog({
+      title: t(`${paused.name} is paused`, `${paused.name} متوقف مؤقتًا`),
+      body: t(
+        `Run this goal as Sullam this once? It keeps ${paused.name}’s tools, but follows Sullam’s instructions, not ${paused.name}’s. To run it as ${paused.name}, turn ${paused.name} on again.`,
+        `تشغيل هذا الهدف باسم سُلّم هذه المرة؟ يبقى محصورًا في أدوات ${paused.name}، لكنه يتبع تعليمات سُلّم لا تعليمات ${paused.name}. لتشغيله باسم ${paused.name}، شغّل ${paused.name} مجددًا.`,
+      ),
+      confirm: t('Run as Sullam', 'تشغيل باسم سُلّم'),
+    });
+    if (ok) return api(`resident/goals/${id}/run`, { body: { asSullam: true } });
+  }
+}
+
+export function GoalList({ goals, templates, agents, onChange, owner }: { goals: Goal[]; templates: Template[]; agents: AgentInfo[]; onChange: () => void; owner?: string }) {
   const { t, tx } = useI18n();
   const { me } = useSession();
   const one = me?.workspace?.kind === 'personal';
@@ -124,7 +149,7 @@ export function GoalList({ goals, templates, agents, onChange }: { goals: Goal[]
           ))}
         </div>
       ) : (
-        <p className="ag2-lead">{t('Goals are what the agent does without being asked: a brief every morning, a look at new mail, news on a topic. Start from one of these:', 'الأهداف هي ما يفعله الوكيل دون أن يُطلب منه: موجز كل صباح، أو نظرة على البريد الجديد، أو أخبار عن موضوع. ابدأ بأحدها:')}</p>
+        <p className="ag2-lead">{t('Goals are what the assistant does without being asked: a brief every morning, a look at new mail, news on a topic. Start from one of these:', 'الأهداف هي ما يفعله المساعد دون أن يُطلب منه: موجز كل صباح، أو نظرة على البريد الجديد، أو أخبار عن موضوع. ابدأ بأحدها:')}</p>
       )}
       {live.length < 3 && (
         <div className="ag2-starters">
@@ -141,7 +166,7 @@ export function GoalList({ goals, templates, agents, onChange }: { goals: Goal[]
             ))}
         </div>
       )}
-      {editing && <GoalForm goal={editing.goal} template={editing.template} agents={agents} onClose={() => setEditing(null)} onSaved={onChange} />}
+      {editing && <GoalForm goal={editing.goal} template={editing.template} agents={agents} owner={owner} onClose={() => setEditing(null)} onSaved={onChange} />}
     </section>
   );
 }
@@ -213,7 +238,7 @@ function WorkflowRow({ r }: { r: Brief }) {
       <div className="ag2-goal-acts">
         <Link className="btn sm ghost" to={`/routines/${r.id}`}>
           {r.stats.waiting > 0 ? t('Waiting', 'بانتظار') : t('Open', 'فتح')}
-          <Icon name="chevron-right" size={14} className="flip-rtl" />
+          <Icon name="chevron-right" size={14} />
         </Link>
       </div>
     </div>
@@ -290,7 +315,7 @@ function GoalRow({ g, onEdit, onChange }: { g: Goal; onEdit: () => void; onChang
             {g.open.status === 'waiting' ? t('Needs you', 'يحتاجك') : g.open.status === 'queued' ? t('In line', 'في الانتظار') : t('Working', 'يعمل')}
           </Link>
         ) : (
-          <button className="btn sm" disabled={!!busy} onClick={() => act('run', () => api(`resident/goals/${g.id}/run`, { body: {} }))}>
+          <button className="btn sm" disabled={!!busy} onClick={() => act('run', () => runGoal(g.id, t))}>
             <Icon name="play" />
             {t('Run now', 'شغّل الآن')}
           </button>
@@ -327,16 +352,18 @@ export function statusText(s: Ticket['status'], t: (en: string, ar: string) => s
 }
 
 /** Add or change a goal. A starter fills it in; watching picks from what this person has shared or connected. */
-function GoalForm({ goal, template, agents, onClose, onSaved }: { goal?: Goal; template?: Template; agents: AgentInfo[]; onClose: () => void; onSaved: () => void }) {
+function GoalForm({ goal, template, agents, owner, onClose, onSaved }: { goal?: Goal; template?: Template; agents: AgentInfo[]; owner?: string; onClose: () => void; onSaved: () => void }) {
   const { t, tx } = useI18n();
   const nameOf = useAgentName();
-  const [agentId, setAgentId] = useState(goal?.agent_id ?? '');
+  const [agentId, setAgentId] = useState(goal?.agent_id ?? (owner && !agents.find((a) => a.id === owner)?.is_default ? owner : ''));
   const src = useApi<Sources>('resident/sources');
   const [title, setTitle] = useState(goal?.title ?? (template ? tx(template.title) : ''));
   const [brief, setBrief] = useState(goal?.brief ?? (template ? tx(template.brief) : ''));
   const [when, setWhen] = useState<When>(goal?.when ?? template?.when ?? { kind: 'weekdays', at: '07:30' });
   const [watch, setWatch] = useState<Watch | null>(goal?.watch ?? null);
   const [quiet, setQuiet] = useState(goal?.quiet ?? template?.quiet ?? false);
+  // New goals that watch something sort what they find; older ones keep working on every item until switched.
+  const [sorted, setSorted] = useState(goal?.sorted ?? true);
   const [minutes, setMinutes] = useState(goal?.max_minutes ?? 20);
   const [busy, setBusy] = useState(false);
   const want = template?.watch;
@@ -362,7 +389,7 @@ function GoalForm({ goal, template, agents, onClose, onSaved }: { goal?: Goal; t
   const save = async () => {
     setBusy(true);
     try {
-      const body = { title, brief, when, watch: when.kind === 'watch' ? watch : null, quiet, maxMinutes: minutes, ...(agents.length > 1 ? { agentId: agentId || null } : {}) };
+      const body = { title, brief, when, watch: when.kind === 'watch' ? watch : null, quiet, ...(when.kind === 'watch' ? { sorted } : {}), maxMinutes: minutes, ...(agents.length > 1 ? { agentId: agentId || null } : {}) };
       if (goal) await api(`resident/goals/${goal.id}`, { method: 'PATCH', body });
       else await api('resident/goals', { body });
       toast(goal ? t('Goal changed', 'تم تعديل الهدف') : t('Goal added', 'تمت إضافة الهدف'), { tone: 'ok' });
@@ -411,7 +438,7 @@ function GoalForm({ goal, template, agents, onClose, onSaved }: { goal?: Goal; t
           <textarea className="textarea" dir="auto" rows={4} value={brief} maxLength={4000} onChange={(e) => setBrief(e.target.value)} />
         </Field>
         {agents.length > 1 && (
-          <Field label={t('Agent', 'الوكيل')}>
+          <Field label={t('Assistant', 'المساعد')}>
             <select className="select" value={agentId || agents.find((a) => a.is_default)?.id || ''} onChange={(e) => setAgentId(agents.find((a) => a.id === e.target.value)?.is_default ? '' : e.target.value)}>
               {agents.map((a) => (
                 <option key={a.id} value={a.id}>
@@ -482,7 +509,16 @@ function GoalForm({ goal, template, agents, onClose, onSaved }: { goal?: Goal; t
             <span className="tiny muted">{t('Runs with nothing new end quietly, with no notice.', 'المرات التي لا جديد فيها تنتهي بهدوء دون تنبيه.')}</span>
           </span>
         </label>
-        <Field label={t('Time limit', 'المهلة')} hint={t('The agent is stopped if one run takes longer.', 'يُوقَف الوكيل إذا استغرق تشغيل واحد وقتًا أطول.')}>
+        {when.kind === 'watch' && (
+          <label className="ag2-check">
+            <Switch on={sorted} onChange={setSorted} label={t('Sort what it finds first', 'افرز ما يجده أولًا')} />
+            <span>
+              <b>{t('Sort what it finds first', 'افرز ما يجده أولًا')}</b>
+              <span className="tiny muted">{t('Only what needs you today starts work. What can wait goes in the morning brief; the rest is set aside and counted.', 'لا يبدأ العمل إلا على ما يحتاجك اليوم. ما يحتمل الانتظار يذهب إلى موجز الصباح، والباقي يُترك جانبًا ويُعدّ.')}</span>
+            </span>
+          </label>
+        )}
+        <Field label={t('Time limit', 'المهلة')} hint={t('The assistant is stopped if one run takes longer.', 'يُوقَف المساعد إذا استغرق تشغيل واحد وقتًا أطول.')}>
           <select className="select" value={minutes} onChange={(e) => setMinutes(Number(e.target.value))}>
             {[5, 10, 20, 30, 60, 120].map((m) => (
               <option key={m} value={m}>

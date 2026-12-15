@@ -104,6 +104,18 @@ const zipText = async (buf: Buffer, name: string) => (await JSZip.loadAsync(buf)
   {
     const { extractXlsx } = await import('../server/kb/formats.ts');
     const { makeXlsx } = await import('../server/create/xlsx.ts');
+    const register = [
+      ['المادة', 'Version', 'Reference', 'Price'],
+      ['4.1', '3.0', '0.50', '1250.50'],
+      ['4.10', '4.20', '2.10.1', '10.50'],
+      ['007', '2.0', '10.50', '=SUM(D2:D3)'],
+    ];
+    const saved = (await extractXlsx(await makeXlsx([{ rows: register }], { title: 'Register' })))[0].rows;
+    check('clause and version numbers keep their spelling while prices still add up',
+      saved.slice(1).map((r) => r.join('|')).join(',') === '4.1|3.0|0.50|1250.5,4.10|4.20|2.10.1|10.5,007|2.0|10.50|1261', saved);
+    const metrics = [['Metric', 'Value'], ['Release', '2.10.1'], ['Fee', '1250.50'], ['Tax', '10.50'], ['Total', '=SUM(B3:B4)']];
+    const values = (await extractXlsx(await makeXlsx([{ rows: metrics }], { title: 'Metrics' })))[0].rows;
+    check('a release in a mixed column leaves amounts numeric', values[4][1] === '1261', values);
     const rows: any[][] = [
       ['Item', 'Day 1', 'Day 2', 'Total', 'Note'],
       ['Hotel', 450, '450', '=SUM(B2:C2)', '=IF(D2>800,"over","ok")'],
@@ -124,6 +136,33 @@ const zipText = async (buf: Buffer, name: string) => (await JSZip.loadAsync(buf)
   const fromTable = await make({ name: 'list.xlsx', content: '## Staff\n| Name | Age |\n|---|---|\n| Sara | 31 |' });
   const wb2 = fromTable instanceof MakeError ? '' : await zipText(fromTable.buf, 'xl/workbook.xml');
   check('a Markdown table becomes a sheet named after its heading', /name="Staff"/.test(wb2), fromTable instanceof MakeError ? fromTable.message : wb2);
+
+  {
+    const { parseFile } = await import('../server/kb/ingest.ts');
+    const { extractXlsx } = await import('../server/kb/formats.ts');
+    const input = { title: 'Fixture data' };
+    const semi = '\uFEFFService;Fee;Note\r\n"Local; service";12;"says ""hi"", then\r\nleaves"\r\nOther;10;Plain';
+    const imported = await parseFile('regional.csv', Buffer.from(semi), input);
+    check('semicolon CSV imports the header, escaped quotes and a multiline cell',
+      JSON.stringify(imported.meta.columns) === JSON.stringify(['Service', 'Fee', 'Note'])
+      && JSON.stringify(imported.meta.rows[0]) === JSON.stringify(['Local; service', '12', 'says "hi", then\r\nleaves']),
+      imported.meta);
+    const cells = await parseFile('tab-export.csv', Buffer.from('Service\tFee\nLocal\t12'), input);
+    check('tab-separated CSV imports as two columns', JSON.stringify(cells.meta.columns) === JSON.stringify(['Service', 'Fee']), cells.meta);
+    const ordinary = await parseFile('plain.csv', Buffer.from('Service,Note\nLocal,"keep;this|whole"'), input);
+    check('quoted semicolons and pipes do not change a comma CSV', ordinary.meta.rows[0]?.[1] === 'keep;this|whole', ordinary.meta);
+    const explicit = await parseFile('explicit.tsv', Buffer.from('Service;Fee\tNote\nLocal;12\tPlain'), input);
+    check('explicit TSV still uses tabs', explicit.meta.columns[0] === 'Service;Fee' && explicit.meta.columns[1] === 'Note', explicit.meta);
+    const decimal = await parseFile('decimals.csv', Buffer.from('Service;Fee\nLocal;12,50\nOther;15,25'), input);
+    check('decimal commas stay inside cells in a semicolon CSV',
+      JSON.stringify(decimal.meta.rows) === JSON.stringify([['Local', '12,50'], ['Other', '15,25']]), decimal.meta);
+    const ambiguous = await parseFile('ambiguous.csv', Buffer.from('A,B;C\nx,y;z'), input);
+    check('tied delimiter evidence keeps the comma default', JSON.stringify(ambiguous.meta.columns) === JSON.stringify(['A', 'B;C']), ambiguous.meta);
+    const regionalBook = await make({ name: 'regional.xlsx', content: 'الاسم;المبلغ\nبند;100\nآخر;200' });
+    const regionalRows = regionalBook instanceof MakeError ? [] : (await extractXlsx(regionalBook.buf))[0].rows;
+    check('semicolon text makes real columns in an Excel workbook',
+      JSON.stringify(regionalRows) === JSON.stringify([['الاسم', 'المبلغ'], ['بند', '100'], ['آخر', '200']]), regionalRows);
+  }
 
   const csv = await make({ name: 'people.csv', sheets: [{ rows: [['Name', 'Note'], ['Sara', 'says "hi", then leaves'], ['سارة', 'x']] }] });
   const csvText = csv instanceof MakeError ? '' : csv.buf.toString('utf8');
@@ -153,6 +192,21 @@ const txt = (m: any) => (typeof m?.content === 'string' ? m.content : Array.isAr
 let callNo = 0;
 const call = (name: string, args: any) => ({ type: 'tool_call' as const, call: { id: `c${++callNo}`, name, arguments: args } });
 const asked: Record<string, string> = {};
+/** The tools offered on a model turn: those sent in full and those on the one-line list (round 15). */
+function offeredNames(req: any): string[] {
+  const sys = req.messages[0]?.role === 'system' ? String(typeof req.messages[0].content === 'string' ? req.messages[0].content : JSON.stringify(req.messages[0].content)) : '';
+  const at = sys.indexOf('- More tools');
+  const listed: string[] = [];
+  if (at >= 0)
+    for (const line of sys.slice(at).split('\n').slice(1)) {
+      if (!line.startsWith('  - ')) break;
+      const one = /^  - ([a-z][a-z0-9_]*)(\([^)]*\))?: /.exec(line);
+      if (one) listed.push(one[1]);
+      else for (const m of line.slice(line.indexOf(': ') + 2).matchAll(/(?:^|, )([a-z][a-z0-9_]*)/g)) listed.push(m[1]);
+    }
+  return [...(req.tools || []).map((t: any) => t.name), ...listed];
+}
+
 const toolLists: Record<string, string[]> = {};
 const results: Record<string, string[]> = {};
 const SCRIPTS: Record<string, any[]> = {};
@@ -176,7 +230,7 @@ registerAdapter({
     const turn = req.messages.slice(at + 1).filter((m: any) => m.role === 'assistant').length;
     if (turn === 0) {
       asked[tag] = txt(req.messages[at]);
-      toolLists[tag] = (req.tools || []).map((t: any) => t.name);
+      toolLists[tag] = offeredNames(req);
     } else results[tag] = req.messages.slice(at + 1).filter((m: any) => m.role === 'tool').map(txt);
     const out = TURNS[tag] ? (TURNS[tag][turn] ?? [{ type: 'text' as const, delta: 'Here it is.' }]) : turn === 0 ? SCRIPTS[tag] : [{ type: 'text' as const, delta: 'Here it is.' }];
     for (const ev of out) yield ev;

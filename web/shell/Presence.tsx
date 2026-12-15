@@ -488,7 +488,7 @@ function AccessTab({ p }: { p: PresenceData }) {
       {p.initiative.canChange && (
         <Link to="/settings/proactive" className="prs-more tiny" onClick={() => setPresence(false)}>
           {t('More in Settings → Proactivity', 'المزيد في الإعدادات ← المبادرة')}
-          <Icon name="arrow-right" size={12} className="flip-rtl" />
+          <Icon name="arrow-right" size={12} />
         </Link>
       )}
     </>
@@ -537,7 +537,7 @@ function MemoryTab({ p, go }: { p: PresenceData; go: (h: string | null) => void 
                     </span>
                     <span className="prs-change">
                       <s>{num(x.from)}</s>
-                      <Icon name="arrow-right" size={11} className="flip-rtl" />
+                      <Icon name="arrow-right" size={11} />
                       <b>{num(x.to)}</b>
                     </span>
                   </span>
@@ -579,7 +579,7 @@ function MemoryTab({ p, go }: { p: PresenceData; go: (h: string | null) => void 
       )}
       <button className="prs-more tiny" onClick={() => go('#/memory')}>
         {t('What Sullam remembers about you is under Memory', 'ما يتذكّره سُلّم عنك موجود في الذاكرة')}
-        <Icon name="arrow-right" size={12} className="flip-rtl" />
+        <Icon name="arrow-right" size={12} />
       </button>
     </>
   );

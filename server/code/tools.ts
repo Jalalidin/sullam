@@ -3,10 +3,12 @@
 // (sandbox.ts): its own folder for the task, no internet, nothing else on the computer readable, time and
 // memory limits. Files it writes come back as files in the conversation (like create_file).
 // It asks first; "Always allow" on the card stops the asking for this person.
+import { outsideHead } from '../agent/outside.ts';
 import fs from 'node:fs';
 import path from 'node:path';
 import crypto from 'node:crypto';
 import { registerTool, type ToolContext } from '../agent/tools.ts';
+import { cutText, tailText } from '../agent/text.ts';
 import { config } from '../config.ts';
 import { getSetting } from '../db.ts';
 import { record } from '../ledger.ts';
@@ -66,7 +68,7 @@ const slot = async () => {
   };
 };
 
-const clip = (s: string, n: number) => (s.length > n ? `${s.slice(0, Math.floor(n * 0.7))}\n… (${s.length - n} characters cut) …\n${s.slice(-Math.floor(n * 0.3))}` : s);
+const clip = (s: string, n: number) => (s.length > n ? `${cutText(s, Math.floor(n * 0.7))}\n… (${s.length - n} characters cut) …\n${tailText(s, Math.floor(n * 0.3))}` : s);
 const fail = (content: string, en: string, ar: string) => ({ content, isError: true, summary: en, data: { summary: { en, ar } } });
 const cleanName = (s: string) =>
   path
@@ -282,7 +284,7 @@ export function registerCodeTools() {
       const okAr = made.length ? `شغّل ${LANG_WORDS[lang][1]} في ${secs} ث · ${made.length === 1 ? made[0].name : `${made.length} ملفات`}` : `شغّل ${LANG_WORDS[lang][1]} في ${secs} ث`;
       const bad = !out.ok;
       return {
-        content: lines.join('\n\n'),
+        content: `${outsideHead('the code box')}\n${lines.join('\n\n')}`,
         isError: bad,
         summary: stop ? stop[0] : bad ? `Exit code ${out.exitCode}` : okEn,
         data: {

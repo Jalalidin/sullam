@@ -85,6 +85,8 @@ export interface LastRun {
   found: number;
   quiet: Quiet[];
   error?: string;
+  /** The run stopped at its limit: it read this many records of the list's whole number. */
+  cut?: { read: number; of: number };
 }
 
 export interface Evidence {
@@ -121,6 +123,7 @@ export interface CheckResult {
   found: Candidate[];
   quiet: Quiet[];
   looked: number;
+  cut?: { read: number; of: number };
 }
 
 export type Stage = 'noticed' | 'proposed' | 'drafted' | 'queued' | 'started' | 'closed' | 'done';
@@ -174,20 +177,19 @@ export interface FindingRow {
   resolved_by: string | null;
 }
 
-/** Admins tune the budget, quiet hours and briefing time. Mode and cap come from the installation (initiative.ts, config). */
+/** Admins tune the budget and briefing time. Quiet hours are each person's own (Settings → Reaching you,
+ *  server/resident/reach.ts). Mode and cap come from the installation (initiative.ts, config). */
 export interface Settings {
   enabled: boolean; // mode !== 'off'
   mode: Initiative;
   cap: 'suggest' | 'draft'; // the most Sullam may do on its own, whatever a check says
   capNote: Bi;
   budget: number; // pushes per person per day
-  quiet: { from: string; to: string }; // no pushes in this window (Asia/Dubai)
   briefing: string; // weekday morning digest time
 }
-export type TunableSettings = Pick<Settings, 'budget' | 'quiet' | 'briefing'>;
+export type TunableSettings = Pick<Settings, 'budget' | 'briefing'>;
 
 export const DEFAULT_SETTINGS: TunableSettings = {
   budget: 3,
-  quiet: { from: '20:00', to: '07:00' },
   briefing: '07:30',
 };

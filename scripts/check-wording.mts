@@ -68,6 +68,9 @@ const SHARED_MAX: Record<string, number> = {
   'web/pages/admin/Parameters.tsx': 2,
   'web/pages/admin/People.tsx': 1,
   'web/pages/admin/Proactivity.tsx': 14,
+  // The team's branch of "Hide details outside Sullam" (as Telegram's limit stands) and of the rule for chat apps:
+  // they name the classes whose words stay back, as a team calls them.
+  'web/pages/admin/Reach.tsx': 6,
   'web/pages/admin/Reading.tsx': 9,
   'web/pages/admin/Safety.tsx': 5,
   'web/pages/admin/SignInCards.tsx': 2,

@@ -1,6 +1,7 @@
 // Settings → Proactivity: what Sullam watches without being asked. How much initiative it takes (Off,
 // Suggest or Autonomous, inside the installation's ceiling), whether it learns, desk by desk; the
-// client's cap (fixed at installation), the daily push budget, quiet hours and briefing time; each watch
+// client's cap (fixed at installation), the daily push budget and briefing time (quiet hours are each
+// person's own, on Settings → Reaching you); each watch
 // with its mode, autonomy and thresholds, a dry run that says what it would raise and what it
 // would keep quiet; "Always do this" grants people gave; and thresholds Sullam suggests raising.
 import { errorText } from '../../lib/errors.ts';
@@ -26,7 +27,6 @@ interface Settings {
   cap: 'suggest' | 'draft';
   capNote: Bi2;
   budget: number;
-  quiet: { from: string; to: string };
   briefing: string;
 }
 interface InitiativeView {
@@ -50,7 +50,7 @@ interface CheckView {
   enabled: boolean;
   updated_at: string;
   updatedByName: Bi2 | null;
-  last: { at: string; looked: number; found: number; quiet: unknown[]; error?: string } | null;
+  last: { at: string; looked: number; found: number; quiet: unknown[]; error?: string; cut?: Cut } | null;
   open: number;
   waiting: number;
 }
@@ -74,6 +74,11 @@ interface Suggestion {
   because: Bi2;
   note: Bi2;
 }
+/** A round that stopped at its limit: it read this many records of the list's whole number (issue 394). */
+interface Cut {
+  read: number;
+  of: number;
+}
 interface DryRun {
   dry: boolean;
   ran: boolean;
@@ -81,6 +86,7 @@ interface DryRun {
   error: string | null;
   created: number;
   looked: number;
+  cut: Cut | null;
   found: { subject: string; title: Bi2; severity: string; recordId: string | null }[];
   quiet: { subject: string; recordId?: string; reason: Bi2 }[];
   check: CheckView;
@@ -119,6 +125,16 @@ const EVERY = (e: string, t: (en: string, ar: string) => string) => {
   if (m[2] === 'h') return n === 1 ? t('every hour', 'كل ساعة') : t(`every ${n} hours`, `كل ${n} ساعات`);
   return n === 1 ? t('every day', 'كل يوم') : t(`every ${n} days`, `كل ${n} أيام`);
 };
+/** A round cut short says so, with how many it read of how many (SULLAM_CHECK_MAX_RECORDS), so nobody takes a partial round for a whole one. */
+function CutPill({ cut }: { cut: Cut }) {
+  const { t, num } = useI18n();
+  return (
+    <span className="pro-pill attention">
+      <Icon name="triangle-alert" size={12} /> {t(`stopped at ${num(cut.read)} of ${num(cut.of)}`, `توقف عند ${num(cut.read)} من ${num(cut.of)}`)}
+    </span>
+  );
+}
+
 const numericParams = (p: Record<string, any>) => Object.entries(p).filter(([, v]) => typeof v === 'number') as [string, number][];
 
 export function Proactivity() {
@@ -508,7 +524,7 @@ function SettingsCard({ s, onSaved }: { s: Settings; onSaved: () => void }) {
       </div>
       {dirty && (
         <div className="card-foot">
-          <button className="btn primary" disabled={busy} onClick={() => save({ budget: form.budget, quiet: form.quiet, briefing: form.briefing })}>
+          <button className="btn primary" disabled={busy} onClick={() => save({ budget: form.budget, briefing: form.briefing })}>
             {busy ? <Spinner /> : <Icon name="check" />}
             {t('Save', 'حفظ')}
           </button>
@@ -596,6 +612,7 @@ function CheckRow({ c, cap, onChanged }: { c: CheckView; cap: Settings['cap']; o
                     {t('Last round', 'آخر جولة')} <RelTime at={c.last.at} />
                   </span>
                   <span>{t(`looked at ${num(c.last.looked)}`, `اطّلع على ${num(c.last.looked)}`)}</span>
+                  {c.last.cut && <CutPill cut={c.last.cut} />}
                   <span>{t(`raised ${num(c.last.found)}`, `أثار ${num(c.last.found)}`)}</span>
                   <span>{t(`kept ${num(c.last.quiet.length)} quiet`, `أبقى ${num(c.last.quiet.length)} دون تنبيه`)}</span>
                   {c.open > 0 && <span className="pro-pill">{t(`${num(c.open)} open`, `${num(c.open)} مفتوحة`)}</span>}
@@ -695,6 +712,7 @@ function CheckRow({ c, cap, onChanged }: { c: CheckView; cap: Settings['cap']; o
             <b className="grow">
               {t(`Dry run: looked at ${num(dry.looked)}, would raise ${num(dry.found.length)}, would keep ${num(dry.quiet.length)} quiet`, `تجربة: اطّلع على ${num(dry.looked)}، وسيثير ${num(dry.found.length)}، وسيُبقي ${num(dry.quiet.length)} دون تنبيه`)}
             </b>
+            {dry.cut && <CutPill cut={dry.cut} />}
             <span className="tiny muted">{t('Nothing was saved or sent.', 'لم يُحفظ أو يُرسل شيء.')}</span>
             <button className="btn icon sm ghost" onClick={() => setDry(null)} aria-label={t('Close', 'إغلاق')}>
               <Icon name="x" />
@@ -774,7 +792,7 @@ function TuningCard({ sg, onDone }: { sg: Suggestion; onDone: () => void }) {
           <div className="pro-tune-change">
             <span className="tiny muted">{label ? tx(label) : sg.param}</span>
             <span className="pro-tune-from">{sg.from}×</span>
-            <Icon name="arrow-right" size={14} className="flip-rtl" />
+            <Icon name="arrow-right" size={14} />
             <span className="pro-tune-to">{sg.to}×</span>
           </div>
         </div>

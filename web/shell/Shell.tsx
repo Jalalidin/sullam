@@ -10,7 +10,7 @@ import { useI18n } from '../lib/i18n.tsx';
 import { useSession } from '../lib/session.tsx';
 import { api, hub, useApi, useEvents, useLiveStatus, NETWORK_ERROR, UNAUTHORIZED_EVENT } from '../lib/api.ts';
 import { useSummary } from '../lib/summary.ts';
-import { cx, Icon, SheetHost, ToastHost, ConfirmHost, Empty, LoadError, Spinner, toast, Badge, Cls, RelTime, useLayer } from '../ui/index.tsx';
+import { cx, Icon, SheetHost, ToastHost, ConfirmHost, Empty, LoadError, Spinner, toast, toastError, Badge, Cls, RelTime, useLayer } from '../ui/index.tsx';
 import { CallLayer } from '../voice/CallLayer.tsx';
 import { CallButton } from '../voice/CallButton.tsx';
 import { useDock, closeDock, usePalette, setPalette, useSideOpen, setSideOpen, useSideCollapsed, toggleSide, setSideDrawer } from './panel.ts';
@@ -18,6 +18,7 @@ import { desktop } from '../lib/desktop.ts';
 import { useNarrow } from '../lib/viewport.ts';
 import { TabBar, TAB_PATHS } from './TabBar.tsx';
 import { ShortcutsHost, openShortcuts } from './Shortcuts.tsx';
+import { AiNotice } from './AiNotice.tsx';
 
 /** React.lazy that fetches again after a failure instead of remembering it. Call it while rendering. */
 function onDemand<P>(load: () => Promise<ComponentType<P>>): () => LazyExoticComponent<ComponentType<P>> {
@@ -125,10 +126,10 @@ export function Shell() {
   // Close the mobile drawer when the route changes.
   useEffect(() => setSideOpen(false), [route.path]);
 
-  // Emergency stop, branding and role or clearance changes reach every open tab at once. A first desk or
-  // a first installed app adds its link to the sidebar.
+  // Emergency stop, branding, a new AI-use notice and role or clearance changes reach every open tab at once. A
+  // first desk or a first installed app adds its link to the sidebar.
   useEvents(['global', `user:${me?.user?.id}`], (ev) => {
-    if (ev.type === 'emergency.changed' || ev.type === 'branding.changed' || ev.type === 'me.changed' || ev.type === 'modules.changed') reload();
+    if (ev.type === 'emergency.changed' || ev.type === 'branding.changed' || ev.type === 'notice.published' || ev.type === 'me.changed' || ev.type === 'modules.changed') reload();
     else if (ev.type === 'desk.changed' && !me?.workspace?.desks) reload();
   });
 
@@ -161,10 +162,14 @@ export function Shell() {
       if (me?.door === 'phone') void import('../lib/push.ts').then((m) => m.closeShown(ev.data?.id ?? null)).catch(() => {});
       return;
     }
-    if (ev.type !== 'notification' && ev.type !== 'notification.push') return;
     const n = ev.data || {};
     // The one rule (server/resident/reach.ts) said it reaches out now, or something that waited goes out now.
-    if (desktop && (ev.type === 'notification.push' || n.push === true)) desktop.notify({ id: n.id, title: n.title, body: n.body, href: typeof n.href === 'string' ? n.href.replace(/^#/, '') : undefined });
+    // The banner shows the words the server chose for it (resident/outside.ts): with "Hide details", or for
+    // Confidential work, only what kind of thing it is.
+    if (ev.type === 'notification.banner') {
+      if (desktop) desktop.notify({ id: n.id, title: n.title, body: n.body, href: typeof n.href === 'string' ? n.href.replace(/^#/, '') : undefined });
+      return;
+    }
     if (ev.type === 'notification' && (n.kind === 'reminder' || n.kind === 'brief') && document.hasFocus()) toast(`${n.title}: ${String(n.body || '').split('\n')[0]}`);
   });
   const hidden = drawer || sideCollapsed;
@@ -187,7 +192,7 @@ export function Shell() {
         {EMBED && <EmbedBar />}
         <div className="mobile-bar">
           <button className="btn icon ghost" onClick={() => setSideOpen(!sideOpen)} aria-label={t('Menu', 'القائمة')} aria-expanded={sideOpen}>
-            <Icon name="panel-left" className="flip-rtl" />
+            <Icon name="panel-left" />
           </button>
           <b className="grow ellipsis">{pageLabel}</b>
           <CallButton />
@@ -219,7 +224,7 @@ export function Shell() {
       {hidden && (
         <div className="side-reveal">
           <button onClick={toggleSide} title={t('Show sidebar (⌘\\)', 'إظهار الشريط الجانبي (⌘\\)')} aria-label={t('Show sidebar', 'إظهار الشريط الجانبي')}>
-            <Icon name="panel-left-open" className="flip-rtl" />
+            <Icon name="panel-left-open" />
           </button>
           <button onClick={() => navigate('/?focus=1')} title={t('New chat', 'محادثة جديدة')} aria-label={t('New chat', 'محادثة جديدة')}>
             <Icon name="square-pen" />
@@ -254,6 +259,7 @@ export function Shell() {
       <ConnectionBar phone={me?.door === 'phone'} />
       <ShortcutsHost />
       <SheetHost />
+      <AiNotice />
       <CallLayer />
       <ToastHost />
       <ConfirmHost />
@@ -439,6 +445,14 @@ function Notifications({ onClose }: { onClose: () => void }) {
     if (ev.type === 'notification.read') reload(true);
   });
   const items = data?.items || [];
+  const mark = async (n: any, outcome: 'useful' | 'not_useful') => {
+    try {
+      await api(`resident/outcome/${n.id}`, { body: { outcome } });
+      setData((d) => ({ items: (d?.items || []).map((x) => (x.id === n.id ? { ...x, data: { ...(x.data || {}), outcome } } : x)), unread: d?.unread || 0 }));
+    } catch (e) {
+      toastError(e);
+    }
+  };
   const open = async (n: any) => {
     if (!n.read_at) api('notifications/read', { body: { id: n.id } }).catch(() => {});
     onClose();
@@ -477,6 +491,21 @@ function Notifications({ onClose }: { onClose: () => void }) {
                 </div>
                 {n.body && <div className="small muted ntf-body">{n.body}</div>}
                 {n.attention && !n.read_at && <Badge tone="attention" className="mt-8">{t('Needs you', 'بانتظارك')}</Badge>}
+                {/* Something a watch found and Sullam told (round 19): was it worth it? Sullam learns in the open from this. */}
+                {!!n.data?.events && (
+                  <div className="ntf-outcome row gap-8 mt-8" onClick={(e) => e.stopPropagation()}>
+                    {n.data.outcome ? (
+                      <span className="tiny muted">{n.data.outcome === 'useful' ? t('You marked it useful', 'علّمته مفيدًا') : t('You marked it not useful', 'علّمته غير مفيد')}</span>
+                    ) : (
+                      (['useful', 'not_useful'] as const).map((o) => (
+                        <button key={o} type="button" className="btn sm ghost" onClick={() => void mark(n, o)}>
+                          <Icon name={o === 'useful' ? 'thumbs-up' : 'thumbs-down'} size={13} />
+                          {o === 'useful' ? t('Useful', 'مفيد') : t('Not useful', 'غير مفيد')}
+                        </button>
+                      ))
+                    )}
+                  </div>
+                )}
               </div>
             </div>
           ))}
@@ -484,7 +513,7 @@ function Notifications({ onClose }: { onClose: () => void }) {
         <Link to="/activity" className="ntf-all" onClick={onClose}>
           <Icon name="activity" size={14} />
           {t('See all activity', 'عرض كل النشاط')}
-          <Icon name="arrow-right" size={13} className="flip-rtl" />
+          <Icon name="arrow-right" size={13} />
         </Link>
       </div>
     </>

@@ -21,6 +21,9 @@ CREATE INDEX notifications_user ON notifications(user_id, read_at);
 // push_state: sent (it reached out), held (waiting for quiet hours to end), dropped (read or over the
 // day's number before it could go). refs_json: what each channel sent, so it can be changed later.
 registerMigration('137_reach_notices', 'ALTER TABLE notifications ADD COLUMN push_state TEXT; ALTER TABLE notifications ADD COLUMN refs_json TEXT;');
+// push_reason: why it went, waited or stayed in the bell (round 19): asked, needs, within, cap, quiet,
+// night, read, summary, gone. So "why didn't you tell me?" has an answer.
+registerMigration('271_reach_reason', 'ALTER TABLE notifications ADD COLUMN push_reason TEXT;');
 
 export interface NotifyInput {
   kind: string; // approval | question | job.done | job.failed | routine | lesson | rung | digest | info
@@ -47,7 +50,10 @@ export interface NoticeRow {
   created_at: string;
 }
 export type Reach = 'now' | 'hold' | 'silent';
-type Rule = (userId: string, n: NotifyInput, wants: boolean, at: Date) => Reach;
+/** The rule's answer, with its reason when it gives one. */
+export type Reached = Reach | { reach: Reach; reason: string };
+type Rule = (userId: string, n: NotifyInput, wants: boolean, at: Date) => Reached;
+const reachOf = (r: Reached): { reach: Reach; reason: string | null } => (typeof r === 'string' ? { reach: r, reason: null } : r);
 let rule: Rule | null = null;
 /** The rule that decides whether a notification reaches out now, later, or stays in the bell. */
 export const setReachRule = (r: Rule) => void (rule = r);
@@ -63,7 +69,7 @@ export function pushOut(row: NoticeRow) {
 /** Something that only reaches out and has no row in the bell (a summary of what waited). */
 export function pushOnly(userId: string, n: NotifyInput) {
   const at = new Date();
-  const reach = rule ? rule(userId, { ...n, push: true }, true, at) : 'now';
+  const { reach } = reachOf(rule ? rule(userId, { ...n, push: true }, true, at) : 'now');
   if (reach !== 'now') return false;
   pushOut({ id: uid('push_'), user_id: userId, kind: n.kind, title: n.title, body: n.body ?? null, href: n.href ?? null, attention: !!n.attention, data: n.data ?? null, created_at: at.toISOString() });
   return true;
@@ -83,14 +89,16 @@ export const refsOf = (id: string): Record<string, any> => {
 /** Resolves 'u_x', 'user:u_x', 'role:r', 'group:g' or 'all' to user ids. */
 export function resolveTargets(target: string | string[]): string[] {
   const list = Array.isArray(target) ? target : [target];
-  const users = all<any>('SELECT id, roles_json, groups_json FROM users').map(hydrate);
+  // Nobody removed or switched off is told anything: they cannot read it, and a role they kept is not a reason.
+  const users = all<any>("SELECT id, roles_json, groups_json FROM users WHERE source IS NOT 'removed' AND disabled_at IS NULL").map(hydrate);
+  const here = new Set(users.map((u) => u.id));
   const out = new Set<string>();
   for (const t of list) {
     if (!t) continue;
     if (t === 'all') users.forEach((u) => out.add(u.id));
     else if (t.startsWith('role:')) users.filter((u) => (u.roles || []).includes(t.slice(5))).forEach((u) => out.add(u.id));
     else if (t.startsWith('group:')) users.filter((u) => (u.groups || []).includes(t.slice(6))).forEach((u) => out.add(u.id));
-    else out.add(t.replace(/^user:/, ''));
+    else if (here.has(t.replace(/^user:/, ''))) out.add(t.replace(/^user:/, ''));
   }
   return [...out];
 }
@@ -103,10 +111,10 @@ export function notify(target: string | string[], n: NotifyInput) {
   const wants = n.push ?? !!n.attention;
   const created = ids.map((userId) => {
     const id = uid('ntf_');
-    const reach: Reach = !wants ? 'silent' : rule ? rule(userId, n, wants, when) : 'now';
+    const { reach, reason } = reachOf(!wants ? 'silent' : rule ? rule(userId, n, wants, when) : 'now');
     const state = reach === 'now' ? 'sent' : reach === 'hold' ? 'held' : wants ? 'dropped' : null;
     run(
-      'INSERT INTO notifications (id, user_id, kind, title, body, href, attention, data_json, created_at, push_state) VALUES (?,?,?,?,?,?,?,?,?,?)',
+      'INSERT INTO notifications (id, user_id, kind, title, body, href, attention, data_json, created_at, push_state, push_reason) VALUES (?,?,?,?,?,?,?,?,?,?,?)',
       id,
       userId,
       n.kind,
@@ -117,6 +125,7 @@ export function notify(target: string | string[], n: NotifyInput) {
       J(n.data ?? null),
       at,
       state,
+      wants ? reason : null,
     );
     const { asked: _asked, ...rest } = n;
     const row = { id, user_id: userId, ...rest, attention: !!n.attention, created_at: at, read_at: null, push: reach === 'now', held: reach === 'hold' };
@@ -144,8 +153,20 @@ export function settleNotices(kind: string, key: string, value: string) {
   for (const r of rows) publish(`user:${r.user_id}`, 'notification.read', { id: r.id });
 }
 
+/** Told when the person opens one notification (not "Mark all read"): review.ts counts it as opened. */
+type ReadHook = (userId: string, id: string) => void;
+const readHooks: ReadHook[] = [];
+export const onRead = (fn: ReadHook) => void readHooks.push(fn);
+
 export function markRead(userId: string, id?: string) {
   if (id) run('UPDATE notifications SET read_at = ? WHERE id = ? AND user_id = ?', now(), id, userId);
   else run('UPDATE notifications SET read_at = ? WHERE user_id = ? AND read_at IS NULL', now(), userId);
   publish(`user:${userId}`, 'notification.read', { id: id || null });
+  if (id)
+    for (const fn of readHooks)
+      try {
+        fn(userId, id);
+      } catch (e) {
+        console.warn('[notify] read', (e as Error).message);
+      }
 }

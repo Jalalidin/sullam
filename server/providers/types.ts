@@ -83,6 +83,13 @@ export interface ChatRequest {
   signal?: AbortSignal;
   /** Thinking level, already fitted to the model by the router (see effort.ts). Undefined when the model has none. */
   effort?: Effort;
+  /**
+   * Ask for a readable summary of the model's thinking as it goes, where the vendor sends one only when
+   * asked (Claude display "summarized", OpenAI reasoning.summary, Gemini includeThoughts). Asked by a caller
+   * that shows it (the harness's chat turn); the router keeps it only while the administrator's setting
+   * (models_policy.showThinking) is on. Off when left out, so background calls (titles, checks, OCR) do not ask.
+   */
+  thinkingSummary?: boolean;
   /** Stable id for this conversation. Vendors with automatic prompt caching use it to route repeats of the same prefix to the same cache. */
   cacheKey?: string;
   /** Mark the stable prefix (tools, instructions, earlier turns) as cacheable where the vendor needs explicit markers (Anthropic). */
@@ -115,9 +122,45 @@ export type StreamEvent =
   | { type: 'text'; delta: string }
   | { type: 'reasoning'; delta: string }
   | { type: 'tool_call'; call: ToolCall }
-  | { type: 'usage'; inputTokens?: number; outputTokens?: number; cachedInputTokens?: number; cacheWriteTokens?: number }
-  | { type: 'done'; stopReason: 'stop' | 'tool_calls' | 'length' | 'error' }
+  | {
+      type: 'usage';
+      inputTokens?: number;
+      outputTokens?: number;
+      cachedInputTokens?: number;
+      cacheWriteTokens?: number;
+      /** The model that answered, when the vendor says it was not the one asked (Claude's refusal fallback). */
+      model?: string;
+      /**
+       * Each billed attempt with its own model, when one request ran on more than one (a model declined
+       * and another answered). The figures above are the answering attempt's alone.
+       */
+      parts?: UsagePart[];
+    }
+  // 'refusal': the model declined to answer (Claude's refusal stop, OpenAI's refusal text).
+  | {
+      type: 'done';
+      stopReason: 'stop' | 'tool_calls' | 'length' | 'refusal' | 'error';
+      /** On a refusal: the vendor's reason for it, e.g. "cyber" (Claude's stop_details.category). Null when it gave none. */
+      refusalCategory?: string | null;
+      /** Another model answered after the one asked declined (Claude's server-side fallback): the last switch. */
+      fallback?: Fallback;
+    }
   | { type: 'error'; message: string };
+
+export interface UsagePart {
+  model: string;
+  inputTokens: number;
+  outputTokens: number;
+  cachedInputTokens: number;
+  cacheWriteTokens: number;
+}
+
+/** One switch of model inside a request: `from` declined (for `category`, null when the vendor gave none) and `to` carried on. */
+export interface Fallback {
+  from: string;
+  to: string;
+  category: string | null;
+}
 
 export interface ProviderAdapter {
   kind: ProviderKind;

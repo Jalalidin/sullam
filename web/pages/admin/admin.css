@@ -38,6 +38,10 @@
 .set-row > .set-place { flex: none; width: 190px; }
 /* A pair of buttons at the end of a row (Settings → Voice, Ways to call). */
 .set-row > .set-keys { flex: none; }
+.own-token-list { list-style: none; margin: 8px 0 0; padding: 0; display: flex; flex-direction: column; gap: 8px; }
+.own-token-list li { display: flex; align-items: center; gap: 10px; }
+.own-token-txt { flex: 1; min-width: 0; display: flex; flex-direction: column; gap: 1px; }
+.set-txt .own-token-txt b { font-weight: 550; overflow-wrap: anywhere; }
 .set-txt a { color: var(--accent-text); font-weight: 550; text-decoration: underline; text-underline-offset: 2px; }
 @media (max-width: 560px) {
   .set-row { flex-wrap: wrap; }
@@ -220,6 +224,8 @@
 .admin-table .admin-cell-main b { font-weight: 600; }
 .admin-table td.actions { text-align: end; white-space: nowrap; width: 1%; }
 .admin-table tr.off td { color: var(--ink-3); }
+/* A row's name is a plain button, so the row opens from the keyboard too (the row itself is only for the mouse). */
+.admin-person-open { display: flex; min-width: 0; padding: 0; border: 0; background: none; color: inherit; font: inherit; text-align: start; cursor: pointer; border-radius: var(--r-2xs); }
 @media (max-width: 720px) { .admin-hide-sm { display: none; } }
 .admin-show-xs { display: none; }
 @media (max-width: 560px) { .admin-hide-xs { display: none; } .admin-show-xs { display: block; } }
@@ -309,6 +315,11 @@
 .admin-server-tools { display: flex; flex-direction: column; gap: 0; margin-top: 10px; border: 1px solid var(--line); border-radius: var(--r-s); overflow: hidden; }
 .admin-server-tools > div { display: flex; gap: 10px; align-items: center; padding: 8px 12px; border-bottom: 1px solid var(--line); font-size: var(--fs-small); background: var(--surface); }
 .admin-server-tools > div:last-child { border-bottom: 0; }
+.admin-held { display: flex; flex-direction: column; gap: 10px; padding: 10px 12px; border: 1px solid var(--line); border-radius: var(--r-s); }
+.admin-held-tool { display: flex; flex-direction: column; gap: 4px; padding-top: 10px; border-top: 1px solid var(--line); }
+.admin-held-tool .row { display: flex; gap: 8px; align-items: center; }
+.admin-held-diff del { display: block; color: var(--ink-3); white-space: pre-wrap; }
+.admin-held-diff ins { display: block; color: var(--ink); text-decoration: none; white-space: pre-wrap; }
 .admin-hdr-row { display: grid; grid-template-columns: minmax(0, 1fr) minmax(0, 1.4fr) auto; gap: 8px; }
 
 /* Token reveal */
@@ -337,7 +348,6 @@
 .btn-chatgpt { display: inline-flex; align-items: center; justify-content: center; gap: 8px; height: 40px; width: 100%; padding: 0 16px; border: 0; border-radius: var(--r-pill); background: var(--ink); color: var(--paper); font: inherit; font-size: var(--fs-body); font-weight: 600; cursor: pointer; transition: transform 0.12s var(--ease, ease), opacity 0.12s; }
 .btn-chatgpt:hover { opacity: 0.88; }
 .btn-chatgpt:active { transform: scale(0.99); }
-.btn-chatgpt:focus-visible { outline: none; box-shadow: var(--focus-ring); }
 .subs-link { align-self: center; display: inline-flex; align-items: center; gap: 3px; padding: 2px 4px; border: 0; background: none; color: var(--ink-3); font: inherit; cursor: pointer; }
 .subs-link:hover { color: var(--ink); text-decoration: underline; text-underline-offset: 2px; }
 .subs-account { display: flex; align-items: center; gap: 10px; padding: 9px 10px; border-radius: var(--r); border: 1px solid var(--line); background: var(--surface-2); }
@@ -613,6 +623,10 @@
 .sys-found { max-height: 250px; overflow-y: auto; }
 .sys-found-head { display: grid; grid-template-columns: 1fr 1fr; gap: 12px; }
 @media (max-width: 720px) { .sys-found-head { grid-template-columns: 1fr; } }
+/* Connecting again: the address it has now beside the new one */
+.sys-move { display: grid; grid-template-columns: 1fr 1fr; gap: 8px 16px; margin-top: 8px; }
+.sys-move > div { display: flex; flex-direction: column; align-items: flex-start; gap: 2px; min-width: 0; }
+@media (max-width: 720px) { .sys-move { grid-template-columns: 1fr; } }
 
 /* Settings → Tools and access */
 .ladder { list-style: none; margin: 0; padding: 0; display: flex; flex-direction: column; }
@@ -719,3 +733,35 @@ button.admin-chip { font-family: inherit; cursor: pointer; }
 .backup-ico { flex: none; width: 30px; height: 30px; display: grid; place-items: center; border-radius: var(--r-s); background: var(--paper-2); color: var(--ink-2); }
 .backup-foot { border-top: 1px solid var(--line); overflow-wrap: anywhere; }
 .backup-restarting { align-items: center; text-align: center; padding: 8px 0; }
+
+/* Settings → AI notice: room to read the notice while writing it. */
+.admin-notice-input { min-block-size: 220px; }
+/* Settings → General → Bring your chats (ChatImport.tsx): how sensitive, then the file; one line per import. */
+.set-row > .chat-import-acts { flex: none; display: flex; align-items: center; gap: 8px; }
+.chat-import-cls { gap: 4px; padding-inline: 8px; }
+.chat-import-cls .cls { font-size: var(--fs-micro); }
+.set-row > .chat-import-ico { flex: none; color: var(--ink-3); }
+.set-row > .cls { flex: none; }
+@media (max-width: 560px) {
+  .set-row:has(> .chat-import-acts) { flex-wrap: wrap; }
+  .set-row:has(> .chat-import-acts) > .set-txt { flex-basis: 100%; }
+  /* An import's remove button, and Apply beside Keep as is on an offered rule: under the words, not beside them. */
+  .set-row:has(> .chat-import-ico, > .btn + .btn) { flex-wrap: wrap; }
+  .set-row:has(> .chat-import-ico, > .btn + .btn) > .set-txt { flex-basis: calc(100% - 40px); }
+}
+
+/* Settings → Incidents: the facts beside their names, the checklist's stages, the notice template, the timeline. */
+.admin-incident-facts { display: grid; grid-template-columns: max-content minmax(0, 1fr); gap: 6px 16px; margin: 0; font-size: var(--fs-small); }
+.admin-incident-facts dt { color: var(--ink-3); }
+.admin-incident-facts dd { margin: 0; overflow-wrap: anywhere; }
+@media (max-width: 560px) { .admin-incident-facts { grid-template-columns: 1fr; } .admin-incident-facts dd { margin-block-end: 6px; } }
+.admin-incident-list { margin: 0; padding-inline-start: 18px; display: flex; flex-direction: column; gap: 4px; }
+.admin-incident-stage { border: 0; margin: 0; padding: 0; display: flex; flex-direction: column; gap: 10px; }
+.admin-incident-stage legend { padding: 0; margin-block-end: 8px; }
+.admin-incident-stage .badge { margin-inline-start: 8px; }
+.admin-incident-template { margin: 0; padding: 12px 14px; max-block-size: 420px; overflow: auto; white-space: pre-wrap; overflow-wrap: anywhere; font-family: var(--mono); font-size: var(--fs-small); background: var(--surface-2); border: 1px solid var(--line); border-radius: var(--r-xs); }
+.admin-incident-counts { display: flex; flex-wrap: wrap; gap: 8px 20px; }
+.admin-incident-counts b { font-size: 1.25em; font-variant-numeric: tabular-nums; }
+.admin-incident-timeline { margin: 0; padding: 0; list-style: none; display: flex; flex-direction: column; }
+.admin-incident-timeline li { display: flex; flex-direction: column; gap: 2px; padding: 8px 0; border-block-end: 1px solid var(--line); overflow-wrap: anywhere; }
+.admin-incident-timeline li:last-child { border-block-end: 0; }

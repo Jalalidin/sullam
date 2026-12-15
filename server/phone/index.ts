@@ -8,13 +8,13 @@ import crypto from 'node:crypto';
 import { Hono, type Context } from 'hono';
 import { deleteCookie, getCookie, setCookie } from 'hono/cookie';
 import type { Feature } from '../feature.ts';
-import { createSession, getUserById, requireUser, type AppEnv } from '../auth.ts';
+import { clientOf, createSession, getActiveUser, getUserById, requireUser, type AppEnv } from '../auth.ts';
 import { all, get, getSetting, now, registerMigration, run, uid } from '../db.ts';
 import { publish } from '../events.ts';
 import { record } from '../ledger.ts';
 import { notify } from '../notify.ts';
 import { can } from '../policy.ts';
-import { blockedFor, clearTries, failed } from '../signin.ts';
+import { clearTries, clearTriesFrom, reserveTry } from '../signin.ts';
 import { mePayload } from '../me.ts';
 import { dropDeviceSubs } from '../push/store.ts';
 import { launchTokenSet, localOnly, onPhone, phoneHostName, phoneOrigin, sameToken, setPhoneHost } from './door.ts';
@@ -36,7 +36,11 @@ const YEAR_S = 365 * 24 * 3600;
 const IDLE_DAYS = 90; // a phone that has not opened Sullam for this long pairs again
 const PAIR_MINUTES = 10;
 const PAIR_TRIES = 5;
-const TRIES_KEY = 'phone:pair';
+// Wrong tries are counted apart for pairing codes (per client) and for device credentials (per device and per
+// client), so one never holds up the other, and a phone that holds the right credential is never held up.
+const PAIR_KEY = 'phone:pair:';
+const DEVICE_KEY = 'phone:device:';
+const FROM_KEY = 'phone:session-from:';
 const KINDS = ['browser', 'homescreen', 'native'] as const;
 
 const sha256 = (s: string) => crypto.createHash('sha256').update(s).digest('hex');
@@ -69,6 +73,22 @@ function revoke(d: Device, by: { id: string; name: string }, why: string) {
   publish(`user:${d.user_id}`, 'phone.changed');
 }
 
+/**
+ * Every phone one person paired, when their access ends (server/admin/access.ts): the device credentials stop
+ * working and their notifications stop. The caller ends the sessions and writes the record.
+ */
+export function revokePhonesOf(userId: string): number {
+  const rows = all<Device>('SELECT * FROM phone_devices WHERE user_id = ? AND revoked_at IS NULL', userId);
+  for (const d of rows) {
+    run('UPDATE phone_devices SET revoked_at = ? WHERE id = ?', now(), d.id);
+    run('DELETE FROM sessions WHERE device_id = ?', d.id);
+    dropDeviceSubs(d.id);
+  }
+  if (pairing?.userId === userId) pairing = null;
+  if (rows.length) publish(`user:${userId}`, 'phone.changed');
+  return rows.length;
+}
+
 const router = new Hono<AppEnv>();
 
 // ---- on the Mac --------------------------------------------------------------------------------
@@ -94,7 +114,7 @@ router.post('/pair-code', localOnly, requireUser, (c) => {
   if (stopped()) return c.json({ error: 'The emergency stop is on. Release it before pairing a phone.' }, 409);
   pairing = { code: newCode(), until: Date.now() + PAIR_MINUTES * 60_000, userId: u.id, wrong: 0 };
   // A fresh code is the owner's own act on the Mac, so earlier wrong tries no longer hold it up.
-  clearTries(TRIES_KEY);
+  clearTriesFrom(PAIR_KEY);
   publish(`user:${u.id}`, 'phone.changed');
   return c.json({ code: pairing.code, until: new Date(pairing.until).toISOString() });
 });
@@ -147,16 +167,16 @@ const REFUSED = { error: 'That code is not right, or it has run out. Make a new 
 /** The phone sends the code from the Mac's screen, once, and becomes a paired device. */
 router.post('/pair', async (c) => {
   if (!onPhone(c)) return c.json({ error: 'Open this on your phone.' }, 400);
-  const wait = blockedFor(TRIES_KEY);
-  if (wait) return c.json({ error: `Too many wrong codes. Wait ${Math.ceil(wait / 60_000)} minute${wait > 60_000 ? 's' : ''}, then make a new code on your Mac.`, retryInS: Math.ceil(wait / 1000) }, 429);
   if (stopped()) return c.json({ error: 'The emergency stop is on. Pairing is paused until it is released on your Mac.' }, 409);
+  const slot = reserveTry([{ key: PAIR_KEY + clientOf(c) }]);
+  if (slot.wait) return c.json({ error: `Too many wrong codes. Wait ${Math.ceil(slot.wait / 60_000)} minute${slot.wait > 60_000 ? 's' : ''}, then make a new code on your Mac.`, retryInS: Math.ceil(slot.wait / 1000) }, 429);
   const b = await body(c);
   const code = str(b.code, 12).replace(/\D/g, '');
   const p = livePairing();
   // One answer for a wrong code, an expired one and none at all, after the same comparison.
   const ok = sameHex(sha256(code), sha256(p?.code ?? '\0none'));
+  slot.done(!!p && ok);
   if (!p || !ok) {
-    failed(TRIES_KEY);
     if (p && ++p.wrong >= PAIR_TRIES) {
       pairing = null;
       record({ actor: 'system', actorType: 'system', action: 'phone.pair.failed', subject: 'phone', summary: `A pairing code was cancelled after ${PAIR_TRIES} wrong tries.` });
@@ -165,8 +185,8 @@ router.post('/pair', async (c) => {
     return c.json(REFUSED, 403);
   }
   pairing = null; // single use
-  clearTries(TRIES_KEY);
-  const user = getUserById(p.userId);
+  clearTriesFrom(PAIR_KEY);
+  const user = getActiveUser(p.userId);
   if (!user) return c.json(REFUSED, 403);
   const id = uid('ph_');
   const secret = crypto.randomBytes(32).toString('base64url');
@@ -192,13 +212,17 @@ router.post('/session', (c) => {
   const raw = getCookie(c, DEVICE_COOKIE) || '';
   const dot = raw.indexOf('.');
   if (dot < 1) return c.json({ error: 'Pair this phone with your Mac first.', pair: true }, 401);
-  const wait = blockedFor(TRIES_KEY);
-  if (wait) return c.json({ error: 'Too many tries. Wait a few minutes.', retryInS: Math.ceil(wait / 1000) }, 429);
-  const d = get<Device>('SELECT * FROM phone_devices WHERE id = ?', raw.slice(0, dot));
+  const id = raw.slice(0, Math.min(dot, 64));
+  const d = get<Device>('SELECT * FROM phone_devices WHERE id = ?', id);
   if (!d || !sameHex(sha256(raw.slice(dot + 1)), d.secret_hash)) {
-    failed(TRIES_KEY);
+    // Only a wrong credential is counted, under the device it names and the client it came from.
+    const slot = reserveTry([{ key: DEVICE_KEY + id }, { key: FROM_KEY + clientOf(c), max: 20, forgive: false }]);
+    if (slot.wait) return c.json({ error: 'Too many tries. Wait a few minutes.', retryInS: Math.ceil(slot.wait / 1000) }, 429);
+    if (slot.done(false).includes(DEVICE_KEY + id) && d)
+      record({ actor: 'system', actorType: 'system', action: 'phone.refused', subject: d.id, summary: `Wrong credentials for “${d.name}” were tried five times. The phone itself still signs in; the wrong ones wait.` });
     return refuse();
   }
+  clearTries(DEVICE_KEY + id);
   if (d.revoked_at) return refuse();
   if (Date.parse(d.last_seen || d.created_at) < Date.now() - IDLE_DAYS * 24 * 3600_000) {
     run('UPDATE phone_devices SET revoked_at = ? WHERE id = ?', now(), d.id);
@@ -212,7 +236,7 @@ router.post('/session', (c) => {
     record({ actor: 'system', actorType: 'system', action: 'phone.refused', subject: d.id, summary: `“${d.name}” was refused: it arrived from another Tailscale account.` });
     return refuse();
   }
-  const user = getUserById(d.user_id);
+  const user = getActiveUser(d.user_id);
   if (!user) return refuse();
   run('DELETE FROM sessions WHERE device_id = ? AND expires_at < ?', d.id, now());
   run('UPDATE phone_devices SET last_seen = ? WHERE id = ?', now(), d.id);

@@ -1,9 +1,10 @@
 // Home is a new chat: Sullam's greeting, one composer and a few suggestions. What is running and what
 // is waiting for a person live on the Activity page; one quiet line here says when there is something.
+// In the desktop app's Chat tab, Home is only the new chat: none of the work, and no suggestion that starts some.
 import { useEffect, useState } from 'react';
 import { api, useApi } from '../../lib/api.ts';
 import { useI18n } from '../../lib/i18n.tsx';
-import { Link, navigate, type Route } from '../../lib/router.tsx';
+import { Link, navigate, sendAsked, type Route } from '../../lib/router.tsx';
 import { useExamples, useSession } from '../../lib/session.tsx';
 import { useSummary, refreshSummary } from '../../lib/summary.ts';
 import { pushState, turnOn, type PushState } from '../../lib/push.ts';
@@ -11,12 +12,13 @@ import { useNarrow } from '../../lib/viewport.ts';
 import { HomePhone, hadGlance } from './HomePhone.tsx';
 import { GetStartedMine } from './GetStarted.tsx';
 import { openJob } from '../../shell/panel.ts';
-import { cx, Icon, Spinner, toast, toastError } from '../../ui/index.tsx';
-import { Composer, PICK_FILES_EVENT } from '../../agent/Composer.tsx';
+import { cx, Icon, Seg, Spinner, toast, toastError } from '../../ui/index.tsx';
+import { Composer, PICK_FILES_EVENT, type ThreadMode } from '../../agent/Composer.tsx';
 import { TALK_EVENT } from '../../voice/call.ts';
 import { talk as startTalk } from '../../voice/start.ts';
 import { Orb } from '../../shell/Presence.tsx';
 import { stillChecking } from '../../shell/ConnectModel.tsx';
+import { chatOnlyBody, useWorkMode } from '../../shell/workMode.ts';
 import type { SkillView } from '../../agent/composer-menus.tsx';
 
 type Bi = { en?: string; ar?: string };
@@ -48,6 +50,7 @@ export function HomePage({ route }: { route: Route }) {
   // so the page does not jump when the glance arrives.
   const narrow = useNarrow();
   const [glance, setGlance] = useState(hadGlance);
+  const chat = useWorkMode() === 'chat';
   const examples = useExamples();
   const summary = useSummary();
   const desks = useApi<{ desks: DeskBrief[] }>('desks');
@@ -60,11 +63,14 @@ export function HomePage({ route }: { route: Route }) {
   const needCount = summary.counts.needsYou || 0;
   const runCount = summary.counts.running || 0;
   const myDesks = (desks.data?.desks || []).filter((d) => d.member);
-  const starters: (Starter & { desk?: DeskBrief })[] = myDesks.flatMap((d) => d.starters.map((s) => ({ ...s, desk: d })));
+  const starters: (Starter & { desk?: DeskBrief })[] = myDesks.flatMap((d) => d.starters.filter((s) => !chat || (!s.run && !s.href)).map((s) => ({ ...s, desk: d })));
   const prompt = route.query.get('prompt');
-  const autoSend = route.query.get('send') === '1';
+  // Sent at once only when a click inside Sullam asked for it; from the address alone it waits in the box.
+  const autoSend = sendAsked(prompt);
   // Counts up when a model is connected from this page, so the box below starts again with it chosen.
   const [modelRound, setModelRound] = useState(0);
+  // Chat or Work for the conversation started here: Chat unless the link asks for Work (round 18).
+  const [mode, setMode] = useState<ThreadMode>(() => (route.query.get('mode') === 'work' ? 'work' : 'chat'));
 
   // With a keyboard, the cursor is in the box as soon as Home opens. A touch screen waits for a tap,
   // so the on-screen keyboard does not cover the page.
@@ -73,12 +79,14 @@ export function HomePage({ route }: { route: Route }) {
     if (typing || route.query.get('focus') === '1') focusNewChat();
   }, [route, typing]);
 
-  // The menu-bar icon and the quick-ask box open Home with ?talk=1: the message box starts the call.
+  // The menu-bar icon and the quick-ask box open Home with ?talk=1. An address can come from anywhere, so
+  // it does not start a call by itself: Sullam asks, and the call starts from that press.
   const talk = route.query.get('talk') === '1';
   useEffect(() => {
     if (!talk) return;
     navigate('/', { replace: true });
-    window.dispatchEvent(new Event(TALK_EVENT));
+    toast(t('Start a call with Sullam?', 'هل تبدأ مكالمة مع سُلّم؟'), { action: { label: t('Start the call', 'ابدأ المكالمة'), onClick: () => window.dispatchEvent(new Event(TALK_EVENT)) } });
+    // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [talk]);
 
   const runStarter = async (s: Starter & { desk?: DeskBrief }) => {
@@ -101,7 +109,9 @@ export function HomePage({ route }: { route: Route }) {
     }
     const text = tx(s.prompt || s.text);
     try {
-      const r = await api<{ threadId: string }>('chat', { body: { prompt: text, deskId: s.desk?.id || null } });
+      // A desk's starter is the desk's work; any other starts in the mode chosen above the box. From the
+      // desktop app's Chat tab it is answered only (chatOnlyBody), and the conversation it starts is a Chat one.
+      const r = await api<{ threadId: string }>('chat', { body: { prompt: text, deskId: s.desk?.id || null, ...(s.desk ? {} : { mode: chat ? 'chat' : mode }), ...chatOnlyBody() } });
       navigate(`/chat/${r.threadId}`);
     } catch (e) {
       toastError(e);
@@ -119,36 +129,51 @@ export function HomePage({ route }: { route: Route }) {
     .slice(0, Math.max(0, room - pills.length));
 
   return (
-    <div className={cx('page home', glance && 'has-glance')}>
+    <div className={cx('page home', glance && !chat && 'has-glance')}>
       <section className={cx('home-hero', modelRound > 0 && 'settled')}>
         <h1 className="home-hello">
-          <Orb state={runCount ? 'working' : needCount ? 'waiting' : 'watching'} size={44} className="home-orb" />
+          <Orb state={chat ? 'watching' : runCount ? 'working' : needCount ? 'waiting' : 'watching'} size={44} className="home-orb" />
           <span>
             {hello}
             {t(',', '،')} <em>{first}</em>
           </span>
         </h1>
-        {needCount > 0 ? (
+        {chat ? null : needCount > 0 ? (
           <Link to="/activity?tab=needs" className="home-status attn">
             <span className="dot accent" />
             {t(`${num(needCount)} ${needCount === 1 ? 'thing needs' : 'things need'} you`, `${num(needCount)} ${needCount === 1 ? 'أمر ينتظرك' : 'أمور تنتظرك'}`)}
-            <Icon name="arrow-right" size={13} className="flip-rtl" />
+            <Icon name="arrow-right" size={13} />
           </Link>
         ) : runCount > 0 ? (
           <Link to="/activity" className="home-status">
             <span className="dot live" />
             {t(`Working on ${num(runCount)} ${runCount === 1 ? 'task' : 'tasks'}`, `يعمل على ${num(runCount)} ${runCount === 1 ? 'مهمة' : 'مهام'}`)}
-            <Icon name="arrow-right" size={13} className="flip-rtl" />
+            <Icon name="arrow-right" size={13} />
           </Link>
         ) : null}
+        {/* Chat or Work (round 18): Chat answers and does small things; Work uses files, apps and commands.
+            Not in the desktop app's Chat tab, where every message is answered only: the tab is the choice there. */}
+        {!chat && (
+          <Seg
+            className="home-mode"
+            options={[
+              { id: 'chat', label: t('Chat', 'دردشة'), icon: 'message-circle' },
+              { id: 'work', label: t('Work', 'عمل'), icon: 'list-checks' },
+            ]}
+            value={mode}
+            onChange={setMode}
+          />
+        )}
         <Composer
           key={`${prompt || 'home'}:${modelRound}`}
+          mode={chat ? 'chat' : mode}
+          placeholder={!chat && mode === 'work' ? t('What should Sullam do? It can use your files, apps and commands, and asks before changing anything.', 'ماذا تريد من سُلّم أن يفعل؟ يمكنه استخدام ملفاتك وتطبيقاتك والأوامر، ويستأذنك قبل أي تغيير.') : undefined}
           autoFocus={!!prompt}
           initial={prompt || undefined}
           initialSkill={route.query.get('skill')}
           autoSend={autoSend}
           onSent={(r) => {
-            // Drop ?send=1 from history so going back does not send the prompt again.
+            // Drop the prompt from history so going back does not fill the box again.
             if (prompt) navigate('/', { replace: true });
             navigate(`/chat/${r.threadId}`);
           }}
@@ -174,7 +199,7 @@ export function HomePage({ route }: { route: Route }) {
         <GetStartedMine />
         <PushAsk />
       </section>
-      <HomePhone wide={!narrow} onContent={setGlance} />
+      {!chat && <HomePhone wide={!narrow} onContent={setGlance} />}
     </div>
   );
 }
@@ -318,7 +343,7 @@ function ModelSetup({ onConnected }: { onConnected: () => void }) {
           )}
           <Link to={settings} className="home-connect-more">
             {t('Other ways', 'طرق أخرى')}
-            <Icon name="arrow-right" size={13} className="flip-rtl" />
+            <Icon name="arrow-right" size={13} />
           </Link>
         </div>
       </div>
@@ -329,7 +354,7 @@ function ModelSetup({ onConnected }: { onConnected: () => void }) {
       <span>{t('No model is connected yet, so answers are passages from your documents.', 'لم يُربط نموذج بعد، لذلك تأتي الإجابات مقاطع من مستنداتك.')}</span>
       <Link to={can('admin') ? '/settings/models' : '/settings/me'}>
         {t('Connect a model', 'اربط نموذجًا')}
-        <Icon name="arrow-right" size={13} className="flip-rtl" />
+        <Icon name="arrow-right" size={13} />
       </Link>
     </p>
   );

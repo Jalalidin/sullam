@@ -1,12 +1,16 @@
 // Tables for conversations and agent work. A thread holds messages; each request in a thread
 // runs as a job with a visible step log, approvals and questions. Everything here is plain
 // SQLite so an auditor can read it without the app.
-import { reduceToOutline } from './transcript.ts';
-import { registerMigration, all, get, run, uid, now, J, hydrate } from '../db.ts';
+import { reduceToOutline, trimJobSteps } from './transcript.ts';
+import { registerMigration, all, get, run, tx, uid, now, J, hydrate } from '../db.ts';
+import { classRank, DATA_CLASSES, type DataClass } from '../config.ts';
+import { highestClass } from './clearance.ts';
 import type { Citation } from './tools.ts';
 import { stripToolMarkup } from '../providers/clean.ts';
+import { plainTitle } from '../invisible.ts';
 import type { Draft, DraftEdits } from '../drafts.ts';
 import { settleNotices } from '../notify.ts';
+import { publish } from '../events.ts';
 
 registerMigration(
   '080_agent',
@@ -99,6 +103,36 @@ ALTER TABLE jobs ADD COLUMN parent_call TEXT;
 CREATE INDEX jobs_parent ON jobs(parent_job_id);`,
 );
 
+// Where a job's title or request contains a piece of text, as LIKE '%text%' would find it, without reading every
+// job (issue 24: a record page looked for the work that mentions it with a scan of the whole jobs table). Trigrams
+// make a quoted phrase match any run of characters, case aside. The index keeps no text of its own (contentless),
+// and its row numbers are its own (job_text_rows), so a backup made with VACUUM INTO, which may renumber the jobs
+// table, still lines up. Triggers keep it in step however a job is written, trimmed or deleted. A row leaves it
+// with the 'delete' command and the values it was indexed with, and secure-delete is on, so a deleted or trimmed
+// request leaves nothing of itself in the index's pages (a plain delete would leave its trigrams until a merge).
+registerMigration(
+  '332_job_text_index',
+  `
+CREATE TABLE IF NOT EXISTS job_text_rows (n INTEGER PRIMARY KEY, job_id TEXT NOT NULL UNIQUE);
+CREATE VIRTUAL TABLE IF NOT EXISTS job_text USING fts5(title, prompt, content='', tokenize='trigram');
+INSERT INTO job_text (job_text, rank) VALUES ('secure-delete', 1);
+INSERT OR IGNORE INTO job_text_rows (job_id) SELECT id FROM jobs ORDER BY created_at;
+INSERT INTO job_text (rowid, title, prompt) SELECT r.n, j.title, j.prompt FROM job_text_rows r JOIN jobs j ON j.id = r.job_id;
+CREATE TRIGGER IF NOT EXISTS job_text_add AFTER INSERT ON jobs BEGIN
+  INSERT OR IGNORE INTO job_text_rows (job_id) VALUES (new.id);
+  INSERT INTO job_text (rowid, title, prompt) VALUES ((SELECT n FROM job_text_rows WHERE job_id = new.id), new.title, new.prompt);
+END;
+CREATE TRIGGER IF NOT EXISTS job_text_change AFTER UPDATE OF title, prompt ON jobs BEGIN
+  INSERT INTO job_text (job_text, rowid, title, prompt) VALUES ('delete', (SELECT n FROM job_text_rows WHERE job_id = old.id), old.title, old.prompt);
+  INSERT INTO job_text (rowid, title, prompt) VALUES ((SELECT n FROM job_text_rows WHERE job_id = new.id), new.title, new.prompt);
+END;
+CREATE TRIGGER IF NOT EXISTS job_text_drop AFTER DELETE ON jobs BEGIN
+  INSERT INTO job_text (job_text, rowid, title, prompt) VALUES ('delete', (SELECT n FROM job_text_rows WHERE job_id = old.id), old.title, old.prompt);
+  DELETE FROM job_text_rows WHERE job_id = old.id;
+END;
+`,
+);
+
 // Full-text index over what was said, so an earlier conversation can be found by its content.
 // Its own table (not tied to row numbers): results are joined back to messages and threads.
 registerMigration(
@@ -112,6 +146,27 @@ END;
 `,
 );
 
+// The search over what was said keeps whose each message is (issue 647), so a search matches among the person's
+// own messages and ranks only those: before, it matched everyone's and picked the person's out afterwards, which cost
+// 100 ms for a common word at a year's use. The owner is a token of its own (o + the id in hex, ownerToken), so no
+// word said can be mistaken for it. Rebuilt once from what is there.
+registerMigration(
+  '333_message_search_owner',
+  `
+DROP TRIGGER IF EXISTS messages_fts_add;
+DROP TABLE IF EXISTS messages_fts;
+CREATE VIRTUAL TABLE messages_fts USING fts5(content, message_id UNINDEXED, thread_id UNINDEXED, owner, tokenize='unicode61 remove_diacritics 2');
+INSERT INTO messages_fts (content, message_id, thread_id, owner) SELECT m.content, m.id, m.thread_id, 'o' || lower(hex(t.user_id)) FROM messages m JOIN threads t ON t.id = m.thread_id WHERE m.content IS NOT NULL AND m.content != '';
+CREATE TRIGGER messages_fts_add AFTER INSERT ON messages WHEN new.content IS NOT NULL AND new.content != '' BEGIN
+  INSERT INTO messages_fts (content, message_id, thread_id, owner) VALUES (new.content, new.id, new.thread_id, (SELECT 'o' || lower(hex(user_id)) FROM threads WHERE id = new.thread_id));
+END;
+`,
+);
+// Work that waits on a person's approval, found by who must approve it (workScopeSql, issue 71).
+registerMigration('334_approval_assignee', 'CREATE INDEX IF NOT EXISTS approvals_assignee ON approvals(assignee, job_id);');
+/** How the search over what was said names a message's owner: as SQL's 'o' || lower(hex(user_id)) does. */
+export const ownerToken = (userId: string) => 'o' + Buffer.from(userId, 'utf8').toString('hex');
+
 // A conversation can sit in one of its owner's projects (server/projects). Branches and side chats take their parent's.
 registerMigration('100_thread_project', 'ALTER TABLE threads ADD COLUMN project_id TEXT; CREATE INDEX threads_project ON threads(project_id, updated_at);');
 
@@ -120,7 +175,39 @@ registerMigration('100_thread_project', 'ALTER TABLE threads ADD COLUMN project_
 // seen_at: when the person last had the conversation open, so the list can mark answers they have not read.
 registerMigration('141_thread_seen', 'ALTER TABLE threads ADD COLUMN seen_at TEXT; UPDATE threads SET seen_at = updated_at;');
 registerMigration('138_lapses', 'ALTER TABLE approvals ADD COLUMN lapses_at TEXT; ALTER TABLE questions ADD COLUMN lapses_at TEXT;');
+// reason_ar: set when the reason is the tool's own (ToolDef.asks with both languages), so a personal
+// workspace's card shows it instead of its plain general line (stage 16).
+registerMigration('151_approval_reason_ar', 'ALTER TABLE approvals ADD COLUMN reason_ar TEXT;');
+// The card says everything (round 19): why now, what was read before it, what was found in what goes out,
+// and whether the step can be undone.
+registerMigration('274_approval_packet', 'ALTER TABLE approvals ADD COLUMN why_json TEXT; ALTER TABLE approvals ADD COLUMN undo TEXT;');
+// The class of what a card asks about: the work's class when it was asked, raised to the class of the record a
+// letter was written from. Cards from before carry the class their work has now.
+registerMigration(
+  '324_approval_class',
+  `ALTER TABLE approvals ADD COLUMN data_class TEXT;
+   UPDATE approvals SET data_class = COALESCE((SELECT data_class FROM jobs WHERE jobs.id = approvals.job_id), 'internal');`,
+);
+// mode: how Sullam works in the conversation (round 18). chat: answers, looking things up and small things in
+// the person's calendar, reminders and notes; work: everything Sullam may do. Conversations from before stay work.
+registerMigration('152_thread_mode', "ALTER TABLE threads ADD COLUMN mode TEXT DEFAULT 'work';");
 registerMigration('136_thread_titles', 'ALTER TABLE threads ADD COLUMN title_auto INTEGER DEFAULT 0; ALTER TABLE threads ADD COLUMN version_of TEXT; CREATE INDEX threads_version ON threads(version_of);');
+// Conversations brought in from another assistant's export (server/agent/chat-import.ts). import_id: the
+// import that wrote it, so the whole import can be removed; import_key: where it came from and its id there,
+// so the same file brought in again adds nothing twice; imported_from: chatgpt, claude or sullam, also on a
+// branch or side chat made from it (their text came from there too); data_class: the class the person gave
+// the import, read with its work's classes (threadDataClasses), so whatever reads it is raised to it.
+registerMigration(
+  '240_chat_imports',
+  `CREATE TABLE chat_imports (id TEXT PRIMARY KEY, user_id TEXT NOT NULL, source TEXT NOT NULL, data_class TEXT NOT NULL, conversations INTEGER NOT NULL DEFAULT 0, messages INTEGER NOT NULL DEFAULT 0, skipped INTEGER NOT NULL DEFAULT 0, created_at TEXT NOT NULL);
+CREATE INDEX chat_imports_user ON chat_imports(user_id, created_at);
+ALTER TABLE threads ADD COLUMN import_id TEXT;
+ALTER TABLE threads ADD COLUMN import_key TEXT;
+ALTER TABLE threads ADD COLUMN imported_from TEXT;
+ALTER TABLE threads ADD COLUMN data_class TEXT;
+CREATE INDEX threads_import ON threads(import_id);
+CREATE INDEX threads_import_key ON threads(user_id, import_key);`,
+);
 
 export type JobStatus = 'queued' | 'running' | 'waiting' | 'done' | 'failed' | 'stopped';
 export type StepKind = 'plan' | 'tool' | 'model' | 'class' | 'approval' | 'question' | 'answer' | 'note' | 'error';
@@ -141,11 +228,35 @@ export interface ThreadRow {
   title_auto: number;
   /** Set on a copy kept from before an edit: the conversation it is an earlier version of. */
   version_of: string | null;
+  /** Brought in from another assistant (server/agent/chat-import.ts): the import that wrote it, and its id there. */
+  import_id?: string | null;
+  import_key?: string | null;
+  /** chatgpt, claude or sullam: where its text was written. Branches and side chats of it carry it too. */
+  imported_from?: ImportSource | null;
+  /** The class its imported text was given; read with its work's classes by threadDataClasses. */
+  data_class?: string | null;
+  /** Chat or Work (round 18); see ThreadMode. */
+  mode: ThreadMode;
   created_at: string;
   updated_at: string;
 }
 /** agent: one piece of work the resident agent did on its own (server/resident), in a conversation of its own. */
-export type ThreadKind = 'chat' | 'branch' | 'side' | 'task' | 'meeting' | 'agent';
+/** agent_chat: one of the person's agents' own conversation (server/resident/agent-chat.ts), listed under Agents. */
+export type ThreadKind = 'chat' | 'branch' | 'side' | 'task' | 'meeting' | 'agent' | 'agent_chat';
+/** Where an imported conversation was written: another assistant's export, or Sullam's own (GET /me/export/chats). */
+export type ImportSource = 'chatgpt' | 'claude' | 'sullam';
+export const IMPORT_SOURCES: ImportSource[] = ['chatgpt', 'claude', 'sullam'];
+const IMPORT_NAMES: Record<ImportSource, string> = { chatgpt: 'ChatGPT', claude: 'Claude', sullam: 'Sullam' };
+/** The assistant an imported message, or an imported conversation's source, was written with, by name. */
+export const importedFrom = (m: { meta?: { imported?: string } | null } | string | null | undefined) =>
+  IMPORT_NAMES[(typeof m === 'string' ? m : m?.meta?.imported) as ImportSource] || 'another assistant';
+/** Who said an imported message, as the model is shown it: never "Sullam", never the person asking now. */
+export const importedSpeaker = (m: { role: string; meta?: { imported?: string } | null }) => (m.role === 'user' ? 'Person (imported, earlier, elsewhere)' : `${importedFrom(m)} (imported, background)`);
+/** chat: answers, looking things up and small things in the person's own apps; work: everything Sullam may do (round 18). */
+export type ThreadMode = 'chat' | 'work';
+export const isThreadMode = (m: unknown): m is ThreadMode => m === 'chat' || m === 'work';
+/** Kinds whose mode the person chooses. A task, the agent's work and an assistant's own conversation are always work; a side chat is always chat. */
+export const modeChoosable = (kind: ThreadKind) => kind === 'chat' || kind === 'branch';
 export type ThreadListRow = ThreadRow & { last_status: string | null; last_job: string | null; /** Answers that came after the person last had it open. */ unread: number };
 
 export interface MessageRow {
@@ -158,7 +269,7 @@ export interface MessageRow {
   citations: (Citation & { n: number })[] | null;
   model: { alias: string; model: string; kind: string } | null;
   attachments: any[] | null; // briefs of what the person attached (attachments/service.ts)
-  meta: { skills?: { id: string; slug: string; name: { en: string; ar: string }; icon: string }[]; effort?: string; /** Said out loud in a call. */ voice?: boolean; /** The work stopped at its step limit: the person can ask to continue. */ limit?: boolean; /** Thumbs up or down from the person, with what they said was wrong. */ rating?: { v: 'up' | 'down'; note?: string; at: string }; /** This message replaced an earlier one: the copy that keeps the conversation as it was. */ edited?: { earlier: string }; /** Sent while Sullam was working, and added to that work at its next step. */ steer?: boolean; /** Questions the person might ask next (stage 7C); empty when none came. */ next?: string[]; /** What shaped the answer (stage 7D). */ used?: Shaped } | null;
+  meta: { skills?: { id: string; slug: string; name: { en: string; ar: string }; icon: string }[]; effort?: string; /** Said out loud in a call. */ voice?: boolean; /** Heard in a meeting (the microphone, or the call's sound): not the person's own words. */ heard?: 'mic' | 'call'; /** The work stopped at its step limit: the person can ask to continue. */ limit?: boolean; /** Thumbs up or down from the person, with what they said was wrong. */ rating?: { v: 'up' | 'down'; note?: string; at: string }; /** This message replaced an earlier one: the copy that keeps the conversation as it was. */ edited?: { earlier: string }; /** Sent while Sullam was working, and added to that work at its next step. */ steer?: boolean; /** Questions the person might ask next (stage 7C); empty when none came. */ next?: string[]; /** What shaped the answer (stage 7D). */ used?: Shaped; /** A user-side message the person did not write: who sent it (a routine, one of their agents, another program, a desk task, or Sullam carrying on alone). Memory never learns from it as the person's words. */ from?: 'routine' | 'agent' | 'api' | 'mcp' | 'a2a' | 'desk' | 'sullam'; /** Brought in from another assistant's export: text written elsewhere, never a request to Sullam. Memory does not learn from it. */ imported?: ImportSource } | null;
   created_at: string;
 }
 
@@ -290,6 +401,8 @@ export interface ApprovalRow {
   preview: string;
   risk: string;
   reason: string;
+  /** The tool's own reason in Arabic: present only when reason is the tool's own words (stage 16). */
+  reason_ar?: string | null;
   /** taken: the person did the step themselves instead (stage 9A). */
   status: 'pending' | 'approved' | 'rejected' | 'expired' | 'taken';
   assignee: string;
@@ -305,6 +418,27 @@ export interface ApprovalRow {
   edited?: DraftEdits | null;
   /** Asked by work nobody was watching: unanswered by then, it counts as "not done". */
   lapses_at?: string | null;
+  /** Why this is asked now, and what the work read before it (round 19). */
+  why?: ApprovalWhy | null;
+  /** Whether the step can be put back: yes, partly or no; null when nobody knows. */
+  undo?: Undo | null;
+  /** The class of what this card asks about (migration 324_approval_class). */
+  data_class?: string | null;
+}
+
+export type Undo = 'yes' | 'partly' | 'no';
+/** The packet a card shows under its first line (round 19). */
+export interface ApprovalWhy {
+  /** What started the work: the person's request, a goal and what its watch found, a schedule. */
+  now?: { en: string; ar: string } | null;
+  /** The found items the work is on, a few lines. */
+  items?: string[];
+  /** Outside sources this conversation read before the step (web pages, messages, connected apps). */
+  read?: string[];
+  /** What was found in what would go out (server/agent/outbound.ts). */
+  found?: { en: string; ar: string } | null;
+  /** The person's own off-limits line this step touches, verbatim. */
+  offLimits?: string | null;
 }
 
 export interface QuestionRow {
@@ -314,7 +448,8 @@ export interface QuestionRow {
   question: string;
   why: string | null;
   options: { id: string; label: string; recommended?: boolean }[];
-  status: 'pending' | 'answered' | 'expired';
+  /** assumed: at "Act and report" Sullam went on with the recommended answer; the person can still answer. */
+  status: 'pending' | 'answered' | 'expired' | 'assumed';
   answer: string | null;
   answered_by: string | null;
   answered_at: string | null;
@@ -323,17 +458,26 @@ export interface QuestionRow {
 }
 
 // ---- threads -----------------------------------------------------------------------------
-export function createThread(userId: string, title: string, deskId?: string | null, extra: { kind?: ThreadKind; parentId?: string | null; branchSeq?: number | null; projectId?: string | null; titleAuto?: boolean; versionOf?: string | null } = {}): ThreadRow {
-  const t = { id: uid('th_'), user_id: userId, title, desk_id: deskId ?? null, created_at: now(), updated_at: now() };
+export function createThread(userId: string, title: string, deskId?: string | null, extra: { kind?: ThreadKind; parentId?: string | null; branchSeq?: number | null; projectId?: string | null; titleAuto?: boolean; versionOf?: string | null; mode?: ThreadMode } = {}): ThreadRow {
+  // A title holds no character nobody sees, whoever wrote it: a person, a model or an imported chat.
+  const t = { id: uid('th_'), user_id: userId, title: plainTitle(title), desk_id: deskId ?? null, created_at: now(), updated_at: now() };
   // A branch or side chat stays in the project of the conversation it came from.
-  const projectId = extra.projectId !== undefined ? extra.projectId : extra.parentId ? (getThread(extra.parentId)?.project_id ?? null) : null;
+  const parent = extra.parentId ? getThread(extra.parentId) : undefined;
+  const projectId = extra.projectId !== undefined ? extra.projectId : (parent?.project_id ?? null);
+  // A branch, side chat or kept copy of an imported conversation holds or reads its text: it keeps the
+  // import's class and where it came from (not the import itself, so removing the import leaves it).
+  const from = extra.parentId ? parent : extra.versionOf ? getThread(extra.versionOf) : undefined;
+  // A side chat only talks; a task and an assistant's own conversation always work; a branch, or a copy kept
+  // before an edit, keeps its parent's mode.
+  const kind = extra.kind || 'chat';
+  const mode: ThreadMode = kind === 'side' ? 'chat' : kind === 'task' || kind === 'agent' || kind === 'agent_chat' ? 'work' : extra.mode || parent?.mode || 'work';
   run(
-    'INSERT INTO threads (id, user_id, title, desk_id, kind, parent_id, branch_seq, project_id, title_auto, version_of, archived, created_at, updated_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)',
+    'INSERT INTO threads (id, user_id, title, desk_id, kind, parent_id, branch_seq, project_id, title_auto, version_of, archived, imported_from, data_class, mode, created_at, updated_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)',
     t.id,
     t.user_id,
     t.title,
     t.desk_id,
-    extra.kind || 'chat',
+    kind,
     extra.parentId ?? null,
     extra.branchSeq ?? null,
     projectId,
@@ -341,9 +485,14 @@ export function createThread(userId: string, title: string, deskId?: string | nu
     extra.versionOf ?? null,
     // An earlier version is kept out of the list from the start.
     extra.versionOf ? 1 : 0,
+    from?.imported_from ?? null,
+    from?.data_class ?? null,
+    mode,
     t.created_at,
     t.updated_at,
   );
+  // Lists showing the person's conversations put it in (a branch, a meeting, a new chat), wherever it was made.
+  rowChanged(t.id);
   return getThread(t.id)!;
 }
 export const getThread = (id: string) => get<ThreadRow>('SELECT * FROM threads WHERE id = ?', id);
@@ -355,7 +504,37 @@ const THREAD_LIST = `SELECT t.*, (SELECT status FROM jobs j WHERE j.thread_id = 
 export function markSeen(id: string) {
   const had = get<{ n: number }>("SELECT COUNT(*) AS n FROM messages m JOIN threads t ON t.id = m.thread_id WHERE t.id = ? AND m.role = 'assistant' AND m.created_at > COALESCE(t.seen_at, '')", id)?.n ?? 0;
   run('UPDATE threads SET seen_at = ? WHERE id = ?', now(), id);
+  if (had > 0) rowChanged(id);
   return had > 0;
+}
+
+/** A conversation's line in the person's lists (the sidebar, Tasks): what the list shows, and what decides whether it is listed. */
+export function threadRow(id: string) {
+  const t = get<ThreadListRow>(`${THREAD_LIST} WHERE t.id = ?`, id);
+  if (!t) return null;
+  return { id: t.id, title: t.title, kind: t.kind, pinned: t.pinned, archived: t.archived, project_id: t.project_id, parent_id: t.parent_id, desk_id: t.desk_id, updated_at: t.updated_at, last_status: t.last_status, unread: t.unread, imported_from: t.imported_from ?? null };
+}
+export type ThreadRowView = NonNullable<ReturnType<typeof threadRow>>;
+
+/**
+ * A conversation's line changed (a message, a title, a pin, a job that started or ended): the person's
+ * pages patch that one line (thread.row) instead of loading their lists again. Said once per step, however
+ * many changes the step made.
+ */
+const rowsDue = new Set<string>();
+export function rowChanged(id: string) {
+  if (rowsDue.has(id)) return;
+  rowsDue.add(id);
+  setImmediate(() => {
+    rowsDue.delete(id);
+    try {
+      const owner = getThread(id)?.user_id;
+      const row = owner ? threadRow(id) : null;
+      if (owner && row) publish(`user:${owner}`, 'thread.row', row);
+    } catch {
+      /* the database closed first (shutting down) */
+    }
+  });
 }
 /** A person's conversations of the given kinds, pinned first, then newest. The history lists chats and branches. */
 export function listThreads(userId: string, limit = 50, kinds: ThreadKind[] = ['chat', 'branch', 'meeting'], outsideProjects = false) {
@@ -367,14 +546,25 @@ export function listThreads(userId: string, limit = 50, kinds: ThreadKind[] = ['
 export function listSideThreads(parentId: string) {
   return all<ThreadListRow>(`${THREAD_LIST} WHERE t.parent_id = ? AND t.kind = 'side' AND t.archived = 0 ORDER BY t.updated_at DESC LIMIT 30`, parentId);
 }
+/** Switches a conversation between Chat and Work. Its next piece of work uses the new mode. */
+export function setThreadMode(id: string, mode: ThreadMode) {
+  run('UPDATE threads SET mode = ? WHERE id = ?', mode, id);
+}
 export function touchThread(id: string, patch: Partial<Pick<ThreadRow, 'title' | 'pinned' | 'archived' | 'kind'>> = {}) {
   const t = getThread(id);
   if (!t) return;
+  // A new title is kept without characters nobody sees; one that is nothing else leaves the old title.
+  if (patch.title !== undefined) patch = { ...patch, title: plainTitle(patch.title) || t.title };
   run('UPDATE threads SET title = ?, title_auto = ?, pinned = ?, archived = ?, kind = ?, updated_at = ? WHERE id = ?', patch.title ?? t.title, patch.title ? 0 : (t.title_auto ?? 0), patch.pinned ?? t.pinned, patch.archived ?? t.archived, patch.kind ?? t.kind, now(), id);
+  rowChanged(id);
 }
 /** A title Sullam wrote from the first exchange. The conversation keeps its place in the list. */
 export function setWrittenTitle(id: string, title: string) {
-  return Number(run('UPDATE threads SET title = ?, title_auto = 0 WHERE id = ? AND title_auto = 1', title, id).changes) > 0;
+  title = plainTitle(title);
+  if (!title) return false;
+  const changed = Number(run('UPDATE threads SET title = ?, title_auto = 0 WHERE id = ? AND title_auto = 1', title, id).changes) > 0;
+  if (changed) rowChanged(id);
+  return changed;
 }
 /** The first title was already a good one (a few words): nothing to write. */
 export const keepTitle = (id: string) => run('UPDATE threads SET title_auto = 0 WHERE id = ?', id);
@@ -408,14 +598,14 @@ export function cutMessages(threadId: string, fromSeq: number) {
  * Deletes a conversation for good, with its side chats and the copies kept from before edits.
  * keepWork (a team installation): the record of the work done stays for the ledger and Activity; only
  * what was said goes. Otherwise the work goes too, except work a branch still shows.
+ * Its notifications go with it, and so do the marks of what its work (and its helpers') read from
+ * outside and the addresses it saw: kept while a branch made from it still reads them, and kept without
+ * the conversation's id for work that stays.
  * Returns what was removed, for the ledger. Files attached here are returned for the caller to remove.
+ * skipFts and skipNotices: deleteThreads does these for many conversations at once instead.
  */
-export function deleteThread(id: string, keepWork: boolean) {
-  // Its side chats and kept copies, and theirs in turn (a kept copy that was itself edited has copies of its own).
-  const ids = [id];
-  for (let i = 0; i < ids.length && ids.length < 500; i++) {
-    for (const r of all<{ id: string }>("SELECT id FROM threads WHERE (parent_id = ? AND kind = 'side') OR version_of = ?", ids[i], ids[i])) if (!ids.includes(r.id)) ids.push(r.id);
-  }
+export function deleteThread(id: string, keepWork: boolean, opts: { skipFts?: boolean; skipNotices?: boolean } = {}) {
+  const ids = threadTree(id);
   const marks = ids.map(() => '?').join(',');
   const messages = get<{ n: number }>(`SELECT COUNT(*) AS n FROM messages WHERE thread_id = ?`, id)?.n ?? 0;
   // A branch made from this conversation keeps its copied answers, the work behind them and the files.
@@ -427,25 +617,112 @@ export function deleteThread(id: string, keepWork: boolean) {
       ...all<{ id: string }>(`SELECT DISTINCT m.job_id AS id FROM messages m JOIN jobs j ON j.id = m.job_id WHERE m.thread_id IN (${marks}) AND j.thread_id IS NULL`, ...ids).map((j) => j.id),
     ]),
   ];
-  run(`DELETE FROM messages_fts WHERE thread_id IN (${marks})`, ...ids);
+  // The conversation it hangs off, whose leftovers may be waiting for its last branch to go (below).
+  const above = all<{ id: string }>(`SELECT DISTINCT parent_id AS id FROM threads WHERE id IN (${marks}) AND parent_id IS NOT NULL`, ...ids)
+    .map((r) => r.id)
+    .filter((x) => !ids.includes(x));
+  // Of these, the ones a branch made from them still reads through its parent (server/agent/outside.ts,
+  // addresses.ts): their outside-text marks and addresses wait for the last such branch to go. A branch
+  // never reads a side chat's or a kept copy's, so the rest go now.
+  const read = ids.filter((x) => !!get(`SELECT 1 FROM threads WHERE parent_id = ? AND id NOT IN (${marks}) LIMIT 1`, x, ...ids));
+  const gone = ids.filter((x) => !read.includes(x));
+  const goneMarks = gone.map(() => '?').join(',');
+  // The search index does not index the conversation column, so this reads all of it, for every conversation deleted.
+  if (!opts.skipFts) run(`DELETE FROM messages_fts WHERE thread_id IN (${marks})`, ...ids);
   run(`DELETE FROM messages WHERE thread_id IN (${marks})`, ...ids);
   run(`DELETE FROM thread_summaries WHERE thread_id IN (${marks})`, ...ids);
+  // The bell's notices that open this conversation quote it (a question, the start of an answer).
+  if (!opts.skipNotices) run(`DELETE FROM notifications WHERE href IN (${marks})`, ...ids.map((x) => `#/chat/${x}`));
+  /** The helpers a piece of work asked, and theirs in turn (as deep as markOutside counts them). */
+  const helpersOf = (j: string) => {
+    const out: string[] = [];
+    let level = [j];
+    for (let depth = 0; depth < 3 && level.length; depth++) {
+      level = all<{ id: string }>(`SELECT id FROM jobs WHERE parent_job_id IN (${level.map(() => '?').join(',')})`, ...level)
+        .map((r) => r.id)
+        .filter((x) => x !== j && !out.includes(x));
+      out.push(...level);
+    }
+    return out;
+  };
+  const removed: string[] = [];
+  const touched: string[] = [];
   let work = 0;
   for (const j of jobs) {
     // Work that another conversation still shows (a branch's copied answer) stays, and so does every record on a team installation.
     if (keepWork || get('SELECT 1 FROM messages WHERE job_id = ? LIMIT 1', j)) {
       run(`UPDATE jobs SET thread_id = NULL WHERE id = ? AND thread_id IN (${marks})`, j, ...ids);
-      // The record of the work stays; what the model was shown of the conversation does not.
+      // The record of the work stays; what the model was shown of the conversation does not, nor what its steps
+      // were given or gave back (as when old work is trimmed).
       if (get("SELECT 1 FROM jobs WHERE id = ? AND events_kept = 'full'", j)) reduceToOutline(j);
+      trimJobSteps(j);
+      // Its outside-text marks and addresses stay with the work (they still answer for it), without the
+      // conversation's id. Under a conversation a branch still reads, the id stays until the branch goes.
+      if (gone.length) for (const t of ['outside_marks', 'known_addresses']) run(`UPDATE ${t} SET thread_id = NULL WHERE job_id = ? AND thread_id IN (${goneMarks})`, j, ...gone);
+      touched.push(j);
       continue;
     }
-    for (const t of ['job_citations', 'questions', 'approvals', 'job_steps', 'job_state', 'job_events']) run(`DELETE FROM ${t} WHERE job_id = ?`, j);
-    run('DELETE FROM jobs WHERE id = ?', j);
+    // The helpers it asked go with it: their own marks, addresses and the task they were given.
+    for (const k of [j, ...helpersOf(j)]) {
+      if (removed.includes(k)) continue;
+      for (const t of ['job_citations', 'questions', 'approvals', 'action_reviews', 'job_steps', 'job_state', 'job_events']) run(`DELETE FROM ${t} WHERE job_id = ?`, k);
+      run('DELETE FROM jobs WHERE id = ?', k);
+      removed.push(k);
+    }
     work++;
+  }
+  // Notices about the work quote it (the start of an answer). The record of kept work is in Activity, not the bell.
+  const noticed = [...removed, ...touched];
+  if (noticed.length) run(`DELETE FROM notifications WHERE json_extract(data_json, '$.jobId') IN (${noticed.map(() => '?').join(',')})`, ...noticed);
+  // A question the work could not answer from the Library (server/kb/gaps.ts) quotes its search: it goes with the
+  // conversation, from the list people who look after the Library read.
+  if (noticed.length) run(`DELETE FROM kb_gaps WHERE job_id IN (${noticed.map(() => '?').join(',')})`, ...noticed);
+  // Where the work read outside text, and the addresses it saw: all of it, except rows under a conversation
+  // a branch still reads (a helper's rows have no conversation, so no branch reads them).
+  for (const t of ['outside_marks', 'known_addresses']) {
+    if (gone.length) run(`DELETE FROM ${t} WHERE thread_id IN (${goneMarks})`, ...gone);
+    if (removed.length) {
+      const keep = read.length ? ` AND (thread_id IS NULL OR thread_id NOT IN (${read.map(() => '?').join(',')}))` : '';
+      run(`DELETE FROM ${t} WHERE job_id IN (${removed.map(() => '?').join(',')})${keep}`, ...removed, ...read);
+    }
   }
   run(`DELETE FROM thread_queue WHERE thread_id IN (${marks})`, ...ids);
   run(`DELETE FROM threads WHERE id IN (${marks})`, ...ids);
+  // A conversation deleted earlier kept them for its branches; once no conversation is left that reads them,
+  // they go. Work that is still kept (a team installation) keeps its own, without the conversation's id.
+  for (const up of above)
+    if (!get('SELECT 1 FROM threads WHERE id = ? OR parent_id = ? LIMIT 1', up, up))
+      for (const t of ['outside_marks', 'known_addresses']) {
+        run(`UPDATE ${t} SET thread_id = NULL WHERE thread_id = ? AND job_id IN (SELECT id FROM jobs)`, up);
+        run(`DELETE FROM ${t} WHERE thread_id = ?`, up);
+      }
   return { threads: ids, messages, work, keepFiles: branched };
+}
+/**
+ * A conversation with its side chats and kept copies, and theirs in turn (a kept copy that was itself edited
+ * has copies of its own): what deleteThread takes with it. It stops collecting at 500.
+ */
+export function threadTree(id: string) {
+  const ids = [id];
+  for (let i = 0; i < ids.length && ids.length < 500; i++) {
+    for (const r of all<{ id: string }>("SELECT id FROM threads WHERE (parent_id = ? AND kind = 'side') OR version_of = ?", ids[i], ids[i])) if (!ids.includes(r.id)) ids.push(r.id);
+  }
+  return ids;
+}
+/**
+ * Deletes many conversations, each as deleteThread does, for the caller to run in one transaction (an
+ * import removed, server/agent/chat-import.ts). The bell's notices that open them go in one statement for
+ * all of them, and so does their place in the search index, unless skipFts: the caller already took it out.
+ */
+export function deleteThreads(ids: string[], keepWork: boolean, opts: { skipFts?: boolean } = {}) {
+  const gone = ids.map((id) => deleteThread(id, keepWork, { skipFts: true, skipNotices: true }));
+  const every = gone.flatMap((g) => g.threads);
+  if (every.length) {
+    const marks = every.map(() => '?').join(',');
+    if (!opts.skipFts) run(`DELETE FROM messages_fts WHERE thread_id IN (${marks})`, ...every);
+    run(`DELETE FROM notifications WHERE href IN (${marks})`, ...every.map((x) => `#/chat/${x}`));
+  }
+  return gone;
 }
 /** Whether a conversation, one of its side chats or one of its kept copies still has work going. */
 export function threadBusy(id: string) {
@@ -523,6 +800,21 @@ export function addMessage(m: { threadId: string; role: 'user' | 'assistant'; co
   return getMessage(id)!;
 }
 export const getMessage = (id: string) => hydrate<MessageRow>(get('SELECT * FROM messages WHERE id = ?', id));
+/** A message whose text came later (an agent's run, posted while it worked). `at` moves it to "new" in the list. */
+export function setMessageText(id: string, content: string, meta: MessageRow['meta'], at?: string) {
+  const m = getMessage(id);
+  if (!m) return undefined;
+  run('UPDATE messages SET content = ?, meta_json = ?, created_at = ? WHERE id = ?', content, meta ? J(meta) : null, at ?? m.created_at, id);
+  run('DELETE FROM messages_fts WHERE message_id = ?', id);
+  if (content) run("INSERT INTO messages_fts (content, message_id, thread_id, owner) VALUES (?, ?, ?, (SELECT 'o' || lower(hex(user_id)) FROM threads WHERE id = ?))", content, id, m.thread_id, m.thread_id);
+  touchThread(m.thread_id);
+  return getMessage(id);
+}
+/** One message taken out of a conversation (an agent's check that found nothing). */
+export function removeMessage(id: string) {
+  run('DELETE FROM messages_fts WHERE message_id = ?', id);
+  return Number(run('DELETE FROM messages WHERE id = ?', id).changes) > 0;
+}
 export const listMessages = (threadId: string) => all('SELECT * FROM messages WHERE thread_id = ? ORDER BY seq', threadId).map((r) => hydrate<MessageRow>(r));
 /** The newest messages of a conversation, oldest first, without loading a long conversation whole. */
 export const recentMessages = (threadId: string, limit: number) =>
@@ -567,8 +859,59 @@ export function setThreadSummary(threadId: string, uptoSeq: number, summary: str
     now(),
   );
 }
-/** The most sensitive information any request in this conversation touched. */
-export const threadDataClasses = (threadId: string) => all<{ data_class: string }>('SELECT DISTINCT data_class FROM jobs WHERE thread_id = ?', threadId).map((r) => r.data_class);
+/**
+ * Saves the summary a fold wrote, but only while what it read is still there: the conversation, the
+ * summary it started from, and the last message it folded. An edit removes messages and new ones take
+ * their numbers, so the message's id is compared, not its number. Otherwise nothing is saved (the fold
+ * is tried again after the next answer) and false is returned.
+ */
+export function saveFold(threadId: string, fromSeq: number, last: { id: string; seq: number }, summary: string, covered: number) {
+  return tx(() => {
+    if (!get('SELECT 1 FROM threads WHERE id = ?', threadId)) return false;
+    if ((getThreadSummary(threadId)?.upto_seq ?? 0) !== fromSeq) return false;
+    if (get<{ id: string }>('SELECT id FROM messages WHERE thread_id = ? AND seq = ?', threadId, last.seq)?.id !== last.id) return false;
+    setThreadSummary(threadId, last.seq, summary, covered);
+    return true;
+  });
+}
+/**
+ * The most sensitive information any request in this conversation touched, and the class its imported
+ * text was given (a conversation brought in from another assistant has no work of its own to say it).
+ */
+export const threadDataClasses = (threadId: string): string[] => [...classesOf(threadId, 0)];
+/**
+ * Every class a conversation holds: its own work's, the class it was given (an import, or a report posted
+ * into it: raiseThreadClass), the work behind answers it copied (a branch keeps its parent's answers), and,
+ * for a conversation that reads another as background (a side chat), that conversation's too.
+ */
+function classesOf(threadId: string, depth: number): Set<string> {
+  const out = new Set(
+    all<{ data_class: string }>(
+      `SELECT DISTINCT data_class FROM jobs WHERE thread_id = ?
+       UNION SELECT data_class FROM threads WHERE id = ? AND data_class IS NOT NULL
+       UNION SELECT DISTINCT j.data_class FROM messages m JOIN jobs j ON j.id = m.job_id WHERE m.thread_id = ?`,
+      threadId,
+      threadId,
+      threadId,
+    ).map((r) => r.data_class),
+  );
+  const t = depth < 4 ? get<{ parent_id: string | null; branch_seq: number | null }>('SELECT parent_id, branch_seq FROM threads WHERE id = ?', threadId) : undefined;
+  if (t?.parent_id && t.branch_seq == null) for (const c of classesOf(t.parent_id, depth + 1)) out.add(c);
+  return out;
+}
+/**
+ * A conversation's class: the highest its work reached (never below Internal, as a piece of work starts).
+ * Everything made from the conversation inherits it: the next message, a file, a note, a hand-over.
+ */
+export function threadClass(threadId: string | null | undefined): DataClass {
+  return threadId ? highestClass(threadDataClasses(threadId)) : 'internal';
+}
+/** Keeps a conversation at no lower than `c`: something of that class was put into it (a report, a meeting's class). */
+export function raiseThreadClass(threadId: string, c: DataClass | string | null | undefined) {
+  if (!c || !DATA_CLASSES.includes(c as DataClass)) return;
+  const now0 = get<{ data_class: string | null }>('SELECT data_class FROM threads WHERE id = ?', threadId);
+  if (now0 && (!now0.data_class || classRank(c) > classRank(now0.data_class))) run('UPDATE threads SET data_class = ? WHERE id = ?', c, threadId);
+}
 
 // ---- finding earlier conversations by what was said -----------------------------------------
 export interface ChatHit {
@@ -576,8 +919,12 @@ export interface ChatHit {
   title: string;
   kind: ThreadKind;
   updated_at: string;
-  /** The passages that matched, best first. */
-  snippets: { role: 'user' | 'assistant'; text: string; at: string }[];
+  /** Brought in from another assistant's export: where it was written. */
+  imported_from: ImportSource | null;
+  /** The person archived it (found only when the search asks for archived conversations too). */
+  archived: boolean;
+  /** The passages that matched, best first; imported: the message was brought in from that assistant's export. */
+  snippets: { role: 'user' | 'assistant'; text: string; at: string; imported: ImportSource | null }[];
 }
 /** Words of a search, each quoted so punctuation in them is not read as search syntax. */
 function ftsTerms(q: string) {
@@ -585,23 +932,27 @@ function ftsTerms(q: string) {
 }
 /**
  * A person's conversations whose messages match the words: all of the words first, any of them when
- * that finds nothing. Side chats and archived conversations are left out. `prefix` lets the last word
+ * that finds nothing. Side chats are left out, and archived conversations unless `archived` asks for them. `prefix` lets the last word
  * be the start of a word, for search-as-you-type.
  */
-export function searchMessages(userId: string, query: string, opts: { limit?: number; exceptThread?: string | null; prefix?: boolean } = {}): ChatHit[] {
+export function searchMessages(userId: string, query: string, opts: { limit?: number; exceptThread?: string | null; prefix?: boolean; archived?: boolean | 'only' } = {}): ChatHit[] {
+  // archived (#779): true finds what the person archived as well, but not the copies kept from before an edit, which
+  // repeat the conversation they came from; 'only' finds archived ones alone, those copies included (the archive
+  // panel lists them). Left out, as Sullam's own recall of past chats asks, archived conversations are not found.
+  const which = opts.archived === 'only' ? 't.archived = 1' : opts.archived ? '(t.archived = 0 OR t.version_of IS NULL)' : 't.archived = 0';
   const terms = ftsTerms(query);
   if (!terms.length) return [];
   if (opts.prefix) terms[terms.length - 1] += '*';
   const find = (match: string) => {
     try {
       return all<any>(
-        `SELECT messages_fts.thread_id AS thread_id, m.role AS role, m.created_at AS at, t.title AS title, t.kind AS kind, t.updated_at AS updated_at,
+        `SELECT messages_fts.thread_id AS thread_id, m.role AS role, m.created_at AS at, t.title AS title, t.kind AS kind, t.updated_at AS updated_at, t.imported_from AS imported_from, t.archived AS archived, json_extract(m.meta_json, '$.imported') AS imported,
                 snippet(messages_fts, 0, '', '', ' … ', 28) AS snip
          FROM messages_fts
          JOIN messages m ON m.id = messages_fts.message_id
          JOIN threads t ON t.id = messages_fts.thread_id
-         WHERE messages_fts MATCH ? AND t.user_id = ? AND t.archived = 0 AND t.kind != 'side' AND t.id != ?
-         ORDER BY bm25(messages_fts) LIMIT 80`,
+         WHERE messages_fts MATCH ? AND t.user_id = ? AND ${which} AND t.kind != 'side' AND t.id != ?
+         ORDER BY bm25(messages_fts, 1, 0, 0, 0) LIMIT 80`,
         match,
         userId,
         opts.exceptThread || '',
@@ -610,17 +961,19 @@ export function searchMessages(userId: string, query: string, opts: { limit?: nu
       return []; // a query the index cannot read finds nothing
     }
   };
-  let rows = find(terms.join(' '));
-  if (!rows.length && terms.length > 1) rows = find(terms.join(' OR '));
+  // Matched among the person's own messages only, so only those are ranked; t.user_id below still decides.
+  const own = `owner : "${ownerToken(userId)}" AND `;
+  let rows = find(`${own}(${terms.join(' ')})`);
+  if (!rows.length && terms.length > 1) rows = find(`${own}(${terms.join(' OR ')})`);
   const byThread = new Map<string, ChatHit>();
   for (const r of rows) {
     let hit = byThread.get(r.thread_id);
     if (!hit) {
       if (byThread.size >= (opts.limit ?? 6)) continue;
-      hit = { thread_id: r.thread_id, title: r.title, kind: r.kind, updated_at: r.updated_at, snippets: [] };
+      hit = { thread_id: r.thread_id, title: r.title, kind: r.kind, updated_at: r.updated_at, imported_from: r.imported_from ?? null, archived: !!r.archived, snippets: [] };
       byThread.set(r.thread_id, hit);
     }
-    if (hit.snippets.length < 2) hit.snippets.push({ role: r.role, text: String(r.snip || '').replace(/\s+/g, ' ').trim(), at: r.at });
+    if (hit.snippets.length < 2) hit.snippets.push({ role: r.role, text: String(r.snip || '').replace(/\s+/g, ' ').trim(), at: r.at, imported: r.imported ?? null });
   }
   return [...byThread.values()];
 }
@@ -641,6 +994,21 @@ export function getJobState<T = any>(jobId: string): T | null {
 export const dropJobState = (jobId: string) => run('DELETE FROM job_state WHERE job_id = ?', jobId);
 
 // ---- jobs --------------------------------------------------------------------------------
+/**
+ * The jobs whose title or request contains any of these pieces of text (case aside), newest first, from the trigram
+ * index rather than a scan (issue 24). Pieces shorter than three characters cannot be looked up this way and are
+ * skipped. Who may open each job is the caller's to decide.
+ */
+export function jobsMentioning(pieces: string[], limit: number): string[] {
+  const phrases = [...new Set(pieces.map((p) => p.trim()).filter((p) => [...p].length >= 3))].map((p) => `"${p.replace(/"/g, '""')}"`);
+  if (!phrases.length) return [];
+  return all<{ id: string }>(
+    'SELECT j.id FROM job_text t JOIN job_text_rows r ON r.n = t.rowid JOIN jobs j ON j.id = r.job_id WHERE job_text MATCH ? ORDER BY j.created_at DESC LIMIT ?',
+    phrases.join(' OR '),
+    limit,
+  ).map((r) => r.id);
+}
+
 export function insertJob(j: Partial<JobRow> & { user_id: string; title: string; prompt: string; origin: string; rung: string }): JobRow {
   const id = j.id || uid('job_');
   run(
@@ -770,6 +1138,36 @@ export function stepCounts(jobIds: string[], skipModel = false): Map<string, num
   }
   return out;
 }
+/**
+ * What a turn left running that the person may want to stop without opening its steps: a mission it started
+ * from the chat. Read from the finished steps, by job. (A helper Sullam made is said in its reply, with a link.)
+ */
+export interface JobOutcome {
+  kind: 'mission';
+  id: string;
+  name: string;
+}
+export function jobOutcomes(jobIds: string[]): Map<string, JobOutcome[]> {
+  const out = new Map<string, JobOutcome[]>();
+  for (let i = 0; i < jobIds.length; i += 400) {
+    const part = jobIds.slice(i, i + 400);
+    const rows = all<{ job_id: string; tool: string; result_json: string | null }>(
+      `SELECT job_id, tool, result_json FROM job_steps WHERE job_id IN (${part.map(() => '?').join(',')}) AND status = 'done' AND tool = 'start_mission' ORDER BY seq`,
+      ...part,
+    );
+    for (const r of rows) {
+      let d: any;
+      try {
+        d = JSON.parse(r.result_json || '{}')?.data;
+      } catch {
+        continue;
+      }
+      const o: JobOutcome | null = typeof d?.missionId === 'string' ? { kind: 'mission', id: d.missionId, name: String(d.title || '') } : null;
+      if (o) out.set(r.job_id, [...(out.get(r.job_id) || []), o]);
+    }
+  }
+  return out;
+}
 /** Notes stored before tool markup was filtered can still hold it; a note that was nothing else is left out. */
 export const listSteps = (jobId: string) =>
   all('SELECT * FROM job_steps WHERE job_id = ? ORDER BY seq', jobId)
@@ -797,8 +1195,8 @@ export const listCitations = (jobId: string): (Citation & { n: number })[] =>
 export function insertApproval(a: Omit<ApprovalRow, 'id' | 'status' | 'decided_by' | 'decided_at' | 'note' | 'apply_similar' | 'created_at' | 'edited'>): ApprovalRow {
   const id = uid('ap_');
   run(
-    `INSERT INTO approvals (id, job_id, step_id, tool, args_json, preview, risk, reason, status, assignee, desk_id, created_at, draft_json)
-     VALUES (?, ?, ?, ?, ?, ?, ?, ?, 'pending', ?, ?, ?, ?)`,
+    `INSERT INTO approvals (id, job_id, step_id, tool, args_json, preview, risk, reason, reason_ar, status, assignee, desk_id, created_at, draft_json, why_json, undo, data_class)
+     VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, 'pending', ?, ?, ?, ?, ?, ?, ?)`,
     id,
     a.job_id,
     a.step_id,
@@ -807,10 +1205,14 @@ export function insertApproval(a: Omit<ApprovalRow, 'id' | 'status' | 'decided_b
     a.preview,
     a.risk,
     a.reason,
+    a.reason_ar ?? null,
     a.assignee,
     a.desk_id,
     now(),
     J(a.draft ?? null),
+    a.why ? J(a.why) : null,
+    a.undo ?? null,
+    a.data_class ?? 'internal',
   );
   return getApproval(id)!;
 }
@@ -833,7 +1235,7 @@ export function insertQuestion(q: { jobId: string; stepId: string; question: str
   return getQuestion(id)!;
 }
 export const getQuestion = (id: string) => hydrate<QuestionRow>(get('SELECT * FROM questions WHERE id = ?', id));
-export function answerQuestionRow(id: string, status: 'answered' | 'expired', answer: string | null, by: string | null) {
+export function answerQuestionRow(id: string, status: 'answered' | 'expired' | 'assumed', answer: string | null, by: string | null) {
   run('UPDATE questions SET status = ?, answer = ?, answered_by = ?, answered_at = ? WHERE id = ?', status, answer, by, now(), id);
   settleNotices('question', 'questionId', id);
   return getQuestion(id)!;
@@ -865,5 +1267,5 @@ export function expireInterrupted(keep: string[] = []) {
 }
 
 export function clearAgentTables() {
-  for (const t of ['job_citations', 'questions', 'approvals', 'job_steps', 'job_state', 'job_events', 'jobs', 'messages_fts', 'thread_summaries', 'thread_queue', 'messages', 'threads']) run(`DELETE FROM ${t}`);
+  for (const t of ['job_citations', 'questions', 'approvals', 'action_reviews', 'job_steps', 'job_state', 'job_events', 'jobs', 'messages_fts', 'thread_summaries', 'thread_queue', 'messages', 'threads', 'chat_imports']) run(`DELETE FROM ${t}`);
 }

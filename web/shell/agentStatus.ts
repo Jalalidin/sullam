@@ -17,6 +17,8 @@ export interface AgentStatus {
   watching: number;
   next: { goalId: string; title: string; at: string } | null;
   current: string | null;
+  /** Today's limit for Sullam's own work is reached (Settings → Usage). */
+  ownPaused?: boolean;
 }
 
 export const agentEvent = (type: string) => type === 'agent.changed' || type === 'emergency.changed' || type.startsWith('job.') || type === 'notification';

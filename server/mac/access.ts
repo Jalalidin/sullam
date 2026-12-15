@@ -84,5 +84,7 @@ export function blockedText(e: unknown, kind: MacKind): string {
   if (code === 'timeout') return `${app} on the Mac did not answer in time. If macOS is asking something on the Mac's screen, it needs an answer there.`;
   if (code === 'app_not_running') return `${app} is not open on the Mac.`;
   if (code === 'unavailable') return `${app} on this Mac can be used only in the Sullam app on a Mac.`;
+  // The app did answer, only with more than can be used: its own message says so and what to ask for instead.
+  if (code === 'too_large') return (e as Error).message;
   return `${app} on this Mac did not answer: ${(e as Error)?.message || 'unknown error'}`;
 }

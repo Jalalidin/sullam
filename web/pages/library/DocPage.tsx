@@ -9,6 +9,7 @@ import { useI18n } from '../../lib/i18n.tsx';
 import { Link, navigate, setQuery, type Route } from '../../lib/router.tsx';
 import { useSession } from '../../lib/session.tsx';
 import type { DataClass } from '../../lib/types.ts';
+import { scrollBehavior } from '../../lib/viewport.ts';
 import { Avatar, Badge, Cls, Empty, Icon, Loading, Markdown, RelTime, cx } from '../../ui/index.tsx';
 import { openUpload } from './Upload.tsx';
 import {
@@ -75,19 +76,25 @@ export interface DocDetail extends DocSummary {
     columns?: string[];
     rows?: string[][];
     totalRows?: number;
-    sheets?: { name: string; columns: string[]; rows: string[][]; totalRows?: number }[];
+    sheets?: { name: string; columns: string[]; rows: string[][]; totalRows?: number; rowsRead?: number }[];
+    /** Sheets the workbook hides, by name: not read (issue 222). */
+    hiddenSheets?: string[];
+    /** Formula cells, and how many have no value saved in the file. */
+    formulas?: { cells: number; notWorkedOut?: number };
     cues?: Cue[];
     notes?: string[];
     duration?: number;
     speakers?: string[];
     pages?: number;
     slides?: number;
+    /** What the file hides from its reader: Word's hidden passages, Excel's hidden rows and columns, hidden slides. */
+    hidden?: { text?: number; rows?: number; columns?: number; slides?: number };
     mail?: { subject?: string | null; from?: string | null; to?: string | null; cc?: string | null; date?: string | null; attachments?: string[] };
     pageTitle?: string | null;
     /** Where an imported document was read from (Library "From a link", or a chat attachment). */
     source?: { url?: string; finalUrl?: string; fetchedAt?: string; contentType?: string; attachment?: boolean };
     /** Text recognition: scanned PDF pages, or the text in an image. */
-    ocr?: { engine?: string | null; via?: 'builtin' | 'model' | null; note?: string | null; pages?: number[]; confidence?: number | null; lowConfidence?: number[]; notRead?: number[]; failed?: { page: number; reason: string }[]; off?: boolean };
+    ocr?: { engine?: string | null; via?: 'builtin' | 'model' | null; note?: string | null; pages?: number[]; confidence?: number | null; lowConfidence?: number[]; notRead?: number[]; failed?: { page: number; reason: string }[] | string; off?: boolean; stamped?: number[]; unsure?: { page?: number; text: string; line: string }[]; unsureCount?: number };
     /** Speech to text for a recording. */
     speech?: { engine: string; via: 'builtin' | 'model'; language?: string | null; note?: string | null; truncated?: boolean };
   };
@@ -181,8 +188,7 @@ export function DocPage({ id, route }: { id: string; route: Route }) {
   useEffect(() => {
     if (!data) return;
     const el = chunk ? document.getElementById(chunk) : null;
-    const behavior = matchMedia('(prefers-reduced-motion: reduce)').matches ? 'auto' : 'smooth';
-    if (el) requestAnimationFrame(() => el.scrollIntoView({ block: 'center', behavior }));
+    if (el) requestAnimationFrame(() => el.scrollIntoView({ block: 'center', behavior: scrollBehavior() }));
     else document.getElementById('main')?.scrollTo({ top: 0 });
   }, [data?.document.id, chunk]);
 
@@ -196,7 +202,7 @@ export function DocPage({ id, route }: { id: string; route: Route }) {
             action={
               <div className="row wrap" style={{ justifyContent: 'center' }}>
                 <Link to="/library" className="btn primary sm">
-                  <Icon name="arrow-left" className="flip-rtl" />
+                  <Icon name="arrow-left" />
                   {t('Back to the library', 'العودة إلى المكتبة')}
                 </Link>
                 {/* Retrying cannot help when the answer was "not found or not yours" (our own 404). */}
@@ -258,7 +264,7 @@ function DocView({ data, chunk, canUpload, meta }: { data: DocResponse; chunk: s
     <div className="page lib-docpage">
       <nav className="lib-crumbs small" aria-label={t('Breadcrumb', 'مسار التنقل')}>
         <Link to="/library">{t('Library', 'المكتبة')}</Link>
-        <Icon name="chevron-right" size={13} className="flip-rtl" />
+        <Icon name="chevron-right" size={13} />
         <Link to={`/library?c=${encodeURIComponent(d.collection)}`}>{collectionName(d.collection)}</Link>
       </nav>
 
@@ -301,7 +307,7 @@ function DocView({ data, chunk, canUpload, meta }: { data: DocResponse; chunk: s
             </a>
           )}
           <a className="btn sm" href={d.fileUrl} target="_blank" rel="noreferrer">
-            <Icon name="external-link" className="flip-rtl" />
+            <Icon name="external-link" />
             {d.meta.source?.finalUrl ? t('Saved copy', 'النسخة المحفوظة') : t('Open original', 'فتح الملف الأصلي')}
           </a>
           {canUpload && d.kind !== 'image' && d.status !== 'superseded' && (
@@ -328,7 +334,7 @@ function DocView({ data, chunk, canUpload, meta }: { data: DocResponse; chunk: s
           {data.supersededBy && (
             <Link to={`/library/doc/${data.supersededBy.id}`} className="btn sm primary">
               {t(`Open ${versionLabel(data.supersededBy.version) || 'the current version'}`, `فتح ${versionLabel(data.supersededBy.version) || 'الإصدار الساري'}`)}
-              <Icon name="arrow-right" className="flip-rtl" />
+              <Icon name="arrow-right" />
             </Link>
           )}
         </div>
@@ -665,7 +671,7 @@ function DataTable({ data, chunk }: { data: DocResponse; chunk: string | null })
       {many && (
         <nav className="lib-sheets" aria-label={t('Sheets', 'الأوراق')}>
           {sheets.map((s, i) => (
-            <a key={i} href={`#sheet-${i + 1}`} className="lib-sheet-tab" onClick={(e) => (e.preventDefault(), document.getElementById(`sheet-${i + 1}`)?.scrollIntoView({ behavior: 'smooth', block: 'start' }))}>
+            <a key={i} href={`#sheet-${i + 1}`} className="lib-sheet-tab" onClick={(e) => (e.preventDefault(), document.getElementById(`sheet-${i + 1}`)?.scrollIntoView({ behavior: scrollBehavior(), block: 'start' }))}>
               <Icon name="sheet" size={13} />
               <span dir="auto">{s.name}</span>
             </a>
@@ -818,6 +824,19 @@ export function MachineRead({ d }: { d: DocDetail }) {
       </div>
     );
   if (!o) return null;
+  // A picture whose text recognition failed: say so, rather than show the picture as read.
+  if (typeof o.failed === 'string')
+    return (
+      <div className="card lib-banner attention">
+        <Icon name="scan-line" size={18} />
+        <div className="grow">
+          <b>{t('The text in this picture could not be read', 'تعذرت قراءة النص في هذه الصورة')}</b>
+          <p className="small">{t('Searching the Library will not find words from it. Try again later, or ask an administrator to check Settings → Reading files.', 'لن يجد البحث في المكتبة كلمات منها. حاول لاحقًا، أو اطلب من المسؤول مراجعة الإعدادات ← قراءة الملفات.')}</p>
+          <p className="tiny muted" dir="ltr">{o.failed}</p>
+        </div>
+      </div>
+    );
+  const failedPages = Array.isArray(o.failed) ? o.failed : [];
   if (o.off || !o.engine)
     return o.notRead?.length ? (
       <div className="card lib-banner attention">
@@ -841,12 +860,32 @@ export function MachineRead({ d }: { d: DocDetail }) {
             : t(`Text in the picture read by ${engineName(o.engine, false)}`, `قرأ النص في الصورة آليًا: ${engineName(o.engine, true)}`)}
         </b>
         <p className="small">{t('Check names, numbers and dates against the original before quoting.', 'طابق الأسماء والأرقام والتواريخ مع الأصل قبل الاقتباس.')}</p>
-        {(low.length > 0 || !!o.notRead?.length || !!o.failed?.length) && (
+        {(low.length > 0 || !!o.notRead?.length || !!failedPages.length) && (
           <p className="tiny">
             {low.length > 0 && t(`Hard to read: page ${list(low)}. `, `صعبة القراءة: الصفحة ${list(low)}. `)}
             {!!o.notRead?.length && t(`Not read (over the page limit): ${list(o.notRead)}. `, `لم تُقرأ (تجاوزت حد الصفحات): ${list(o.notRead)}. `)}
-            {!!o.failed?.length && t(`Could not be read: ${list(o.failed.map((f) => f.page))}.`, `تعذرت قراءتها: ${list(o.failed.map((f) => f.page))}.`)}
+            {!!failedPages.length && t(`Could not be read: ${list(failedPages.map((f) => f.page))}.`, `تعذرت قراءتها: ${list(failedPages.map((f) => f.page))}.`)}
           </p>
+        )}
+        {!!o.unsure?.length && (
+          <div className="lib-unsure">
+            <p className="small">
+              <b>{t(`Figures that may be misread (${num(o.unsureCount || o.unsure.length)})`, `أرقام قد تكون قُرئت خطأً (${num(o.unsureCount || o.unsure.length)})`)}</b>
+              {' '}
+              {t('The scan was hard to read here, so check each against the original before quoting it. Answers that use one say it is unsure.', 'تعذّرت قراءتها بثقة من المسح الضوئي، فطابق كلًّا منها مع الأصل قبل الاقتباس. والإجابات التي تستخدم أحدها تذكر أنه غير مؤكد.')}
+            </p>
+            <ul>
+              {o.unsure.map((u, i) => (
+                <li key={i} className="tiny">
+                  {pdf && u.page ? <span className="muted">{t(`p. ${u.page}`, `ص ${num(u.page)}`)} · </span> : null}
+                  {/* The line as read, with this figure marked; other doubtful figures on the line are shown plain. */}
+                  <bdi dir="auto">
+                    {u.line.split(/\[unsure: ([^\]]*)\]/).map((part, j) => (j % 2 === 0 ? part : part === u.text ? <mark key={j}>{part}</mark> : part))}
+                  </bdi>
+                </li>
+              ))}
+            </ul>
+          </div>
         )}
         {o.note && <p className="tiny muted">{o.note}</p>}
       </div>
@@ -923,7 +962,7 @@ function WhoCanSee({ access }: { access: Access }) {
         {access.blocked.length > 0 && (
           <div className="lib-people blocked">
             <button type="button" className="lib-disclose caps" onClick={() => setShowBlocked((v) => !v)} aria-expanded={showBlocked}>
-              <Icon name="chevron-right" size={13} className={cx('flip-rtl', showBlocked && 'open')} />
+              <Icon name={showBlocked ? 'chevron-down' : 'chevron-right'} size={13} />
               {t(`Cannot open it · ${access.blocked.length}`, `لا يمكنهم فتحه · ${num(access.blocked.length)}`)}
             </button>
             {showBlocked &&
@@ -1013,6 +1052,41 @@ function Details({ data, collectionName }: { data: DocResponse; collectionName: 
   if (d.kind === 'pdf' && d.meta.pages) rows.push([t('Pages', 'الصفحات'), num(d.meta.pages)]);
   if (d.kind === 'pptx' && d.meta.slides) rows.push([t('Slides', 'الشرائح'), num(d.meta.slides)]);
   if (d.kind === 'xlsx' && d.meta.sheets?.length) rows.push([t('Sheets', 'الأوراق'), <span dir="auto">{d.meta.sheets.map((s) => s.name).join(' · ')}</span>]);
+  // What a workbook left out (issue 222): rows past the reading limit, hidden sheets, formulas the file holds no value for.
+  for (const s of d.meta.sheets || [])
+    if (s.rowsRead != null && s.totalRows)
+      rows.push([
+        d.meta.sheets!.length > 1 ? t(`Rows read in ${s.name}`, `الصفوف المقروءة في ${s.name}`) : t('Rows read', 'الصفوف المقروءة'),
+        <span className="lib-hidden">
+          {t(`The first ${num(s.rowsRead)} of ${num(s.totalRows)}`, `أول ${num(s.rowsRead)} من ${num(s.totalRows)}`)}
+          <span className="tiny muted"> · {t('the rest was not read, and answers say so', 'لم يُقرأ الباقي، وتذكر الإجابات ذلك')}</span>
+        </span>,
+      ]);
+  if (d.meta.hiddenSheets?.length)
+    rows.push([
+      t('Hidden sheets', 'أوراق مخفية'),
+      <span className="lib-hidden">
+        <span dir="auto">{d.meta.hiddenSheets.join(' · ')}</span>
+        <span className="tiny muted"> · {t('not read', 'لم تُقرأ')}</span>
+      </span>,
+    ]);
+  if (d.meta.formulas?.notWorkedOut)
+    rows.push([
+      t('Formulas', 'الصيغ'),
+      <span className="lib-hidden">
+        {t(`${num(d.meta.formulas.notWorkedOut)} with no value saved in the file`, `${num(d.meta.formulas.notWorkedOut)} بلا قيمة محفوظة في الملف`)}
+        <span className="tiny muted"> · {t('shown as the formula; open and save the file in Excel to work them out', 'تظهر بصيغتها؛ افتح الملف واحفظه في Excel لتُحسب')}</span>
+      </span>,
+    ]);
+  const hid = d.meta.hidden;
+  if (hid && (hid.text || hid.rows || hid.columns || hid.slides))
+    rows.push([
+      t('Hidden in the file', 'مخفي في الملف'),
+      <span className="lib-hidden">
+        {[hid.text && count(hid.text, 'passage'), hid.rows && count(hid.rows, 'row'), hid.columns && count(hid.columns, 'column'), hid.slides && count(hid.slides, 'slide')].filter(Boolean).join(' · ')}
+        <span className="tiny muted"> · {t('read, and labelled hidden', 'مقروء، وموسوم بأنه مخفي')}</span>
+      </span>,
+    ]);
   const mail = d.meta.mail;
   if (d.kind === 'eml' && mail) {
     if (mail.from) rows.push([t('From', 'من'), <span className="lib-break" dir="auto">{mail.from}</span>]);

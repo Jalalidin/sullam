@@ -2,7 +2,7 @@
 // sensitive data they may see). Changes are ledgered and the person is told.
 import { errorText } from '../../lib/errors.ts';
 import { useMemo, useState } from 'react';
-import { api, useApi } from '../../lib/api.ts';
+import { api, ApiError, useApi } from '../../lib/api.ts';
 import { useI18n } from '../../lib/i18n.tsx';
 import { useSession } from '../../lib/session.tsx';
 import type { DataClass } from '../../lib/types.ts';
@@ -33,6 +33,8 @@ interface Person {
   sessions: number;
   tokens: number;
   personal: number;
+  /** Switched off (issue 414): kept with roles and history, and nothing lets them in. */
+  disabled?: { at: string; by: string | null; by_ar?: string | null } | null;
 }
 interface UsersView {
   users: Person[];
@@ -109,8 +111,15 @@ export function People() {
                         <Avatar name={u.name} id={u.id} size="sm" />
                         <div className="min-w0">
                           <div className="row gap-4">
-                            <b className="ellipsis">{personName(lang, u)}</b>
+                            <button type="button" className="admin-person-open" onClick={(e) => (e.stopPropagation(), edit(u))}>
+                              <b className="ellipsis">{personName(lang, u)}</b>
+                            </button>
                             {u.id === d.me && <Badge tone="outline">{t('You', 'أنت')}</Badge>}
+                            {u.disabled && (
+                              <Badge tone="danger" icon="power-off">
+                                {t('Switched off', 'موقوف')}
+                              </Badge>
+                            )}
                           </div>
                           <div className="tiny muted ellipsis">{(lang === 'ar' ? u.title_ar || u.title : u.title) || u.email}</div>
                           <div className="admin-show-xs admin-mt2">
@@ -148,7 +157,7 @@ export function People() {
                     </td>
                     <td className="admin-hide-sm small muted">{u.last_seen ? <RelTime at={u.last_seen} /> : '—'}</td>
                     <td className="actions admin-hide-xs">
-                      <button className="btn sm ghost" onClick={(e) => (e.stopPropagation(), edit(u))}>
+                      <button className="btn sm ghost" onClick={(e) => (e.stopPropagation(), edit(u))} aria-label={t('Edit', 'تعديل')}>
                         <Icon name="pencil" />
                         <span className="admin-hide-sm">{t('Edit', 'تعديل')}</span>
                       </button>
@@ -221,6 +230,9 @@ function PersonForm({ person, view, onSaved }: { person: Person; view: UsersView
   const [temp, setTemp] = useState('');
   const [resetting, setResetting] = useState(false);
   const local = person.source === 'local';
+  const sso = person.source === 'oidc' || person.linked;
+  const service = person.roles.includes('service');
+  const [busy, setBusy] = useState(false);
   const resetPassword = async () => {
     setResetting(true);
     setErr('');
@@ -238,7 +250,12 @@ function PersonForm({ person, view, onSaved }: { person: Person; view: UsersView
   const remove = async () => {
     const ok = await confirmDialog({
       title: t(`Remove ${person.name}?`, `إزالة ${personName(lang, person)}؟`),
-      body: t('They can no longer sign in. Their past work stays in the ledger under their name. This cannot be undone.', 'لن يتمكن من الدخول بعد الآن. ويبقى عمله السابق في السجل باسمه. لا يمكن التراجع عن ذلك.'),
+      body: sso
+        ? t(
+            'They can no longer sign in, and single sign-on refuses them here. Their past work keeps their name. This cannot be undone: to keep them for a while, switch them off instead. Remove them in your identity provider too.',
+            'لن يتمكن من الدخول بعد الآن، ويرفضه الدخول الموحّد هنا. ويبقى عمله السابق باسمه. لا يمكن التراجع عن ذلك: للإبقاء عليه مدةً أوقفوا حسابه بدلًا من إزالته. وأزيلوه من مزوّد الهوية أيضًا.',
+          )
+        : t('They can no longer sign in. Their past work stays in the ledger under their name. This cannot be undone.', 'لن يتمكن من الدخول بعد الآن. ويبقى عمله السابق في السجل باسمه. لا يمكن التراجع عن ذلك.'),
       confirm: t('Remove', 'إزالة'),
       danger: true,
     });
@@ -250,6 +267,45 @@ function PersonForm({ person, view, onSaved }: { person: Person; view: UsersView
       closeSheet();
     } catch (e) {
       toastError(e);
+    }
+  };
+
+  // Switched off: everything that lets them in stops at once, and it can be undone (issue 414).
+  const switchOff = async () => {
+    const ok = await confirmDialog({
+      title: t(`Switch ${person.name} off?`, `إيقاف حساب ${personName(lang, person)}؟`),
+      body:
+        t(
+          'They are signed out everywhere and cannot sign in again: not by password, single sign-on, phone or API token. Their workflows and goals pause. Their roles, work and history stay, and you can switch them on again.',
+          'يُسجَّل خروجه من كل مكان ولا يستطيع الدخول من جديد، لا بكلمة المرور ولا بالدخول الموحّد ولا بالهاتف ولا برمز وصول. وتتوقف مسارات عمله وأهدافه مؤقتًا. وتبقى أدواره وعمله وسجله، ويمكنكم إعادة تشغيل حسابه.',
+        ) + (sso ? ' ' + t('Block them in your identity provider too.', 'وأوقفوه في مزوّد الهوية أيضًا.') : ''),
+      confirm: t('Switch off', 'إيقاف'),
+      danger: true,
+    });
+    if (!ok) return;
+    setBusy(true);
+    try {
+      const r = await api<{ ended: string }>(`admin/users/${person.id}/disable`, { body: {} });
+      toast(t(`${person.name} is switched off.${r.ended ? ` Ended: ${r.ended}.` : ''}`, `أُوقف حساب ${personName(lang, person)}.`), { tone: 'ok' });
+      onSaved();
+      closeSheet();
+    } catch (e) {
+      setErr(errorText(e));
+    } finally {
+      setBusy(false);
+    }
+  };
+  const switchOn = async () => {
+    setBusy(true);
+    try {
+      await api(`admin/users/${person.id}/enable`, { body: {} });
+      toast(t(`${person.name} can sign in again. Workflows and goals that were paused stay paused until they turn them back on.`, `يستطيع ${personName(lang, person)} الدخول من جديد. وتبقى مسارات العمل والأهداف المتوقفة متوقفةً حتى يعيد تشغيلها.`), { tone: 'ok' });
+      onSaved();
+      closeSheet();
+    } catch (e) {
+      setErr(errorText(e));
+    } finally {
+      setBusy(false);
     }
   };
 
@@ -288,6 +344,22 @@ function PersonForm({ person, view, onSaved }: { person: Person; view: UsersView
           )}
         </div>
       </div>
+
+      {person.disabled && (
+        <div className="admin-test bad" role="status">
+          <Icon name="power-off" />
+          <span className="grow">
+            {person.disabled.by
+              ? t(`Switched off by ${person.disabled.by}`, `أُوقف هذا الحساب على يد ${person.disabled.by_ar || person.disabled.by}`)
+              : t('Switched off at the server', 'أُوقف هذا الحساب من الخادم')}{' '}
+            <RelTime at={person.disabled.at} />. {t('They cannot sign in, and no token, phone or workflow of theirs acts.', 'لا يمكن الدخول به، ولا يعمل أي رمز أو هاتف أو مسار عمل لصاحبه.')}
+          </span>
+          <button className="btn sm" onClick={switchOn} disabled={busy}>
+            {busy ? <Spinner /> : <Icon name="power" />}
+            {t('Switch on', 'إعادة التشغيل')}
+          </button>
+        </div>
+      )}
 
       <div className="field">
         <span className="label">{t('Roles', 'الأدوار')}</span>
@@ -355,10 +427,16 @@ function PersonForm({ person, view, onSaved }: { person: Person; view: UsersView
         </div>
       )}
       <div className="row wrap">
-        {local && !self && (
+        {(local || person.source === 'oidc') && !self && !service && (
           <button className="btn ghost danger" onClick={remove}>
             <Icon name="trash-2" />
             {t('Remove', 'إزالة')}
+          </button>
+        )}
+        {!self && !service && !person.disabled && (
+          <button className="btn ghost danger" onClick={switchOff} disabled={busy}>
+            <Icon name="power-off" />
+            {t('Switch off', 'إيقاف')}
           </button>
         )}
         <button className="btn danger" onClick={signOut} disabled={!person.sessions}>
@@ -397,7 +475,32 @@ function AddPerson({ view, onSaved }: { view: UsersView; onSaved: () => void }) 
     setSaving(true);
     setErr('');
     try {
-      await api('admin/users', { body: { name: name.trim(), email: email.trim(), title: title.trim(), roles, clearance, password, locale: lang } });
+      const body = { name: name.trim(), email: email.trim(), title: title.trim(), roles, clearance, password, locale: lang };
+      try {
+        await api('admin/users', { body });
+      } catch (e) {
+        // Someone here already has this name: say who, and add another only when the administrator says so.
+        const same = e instanceof ApiError && e.status === 409 ? (e.data as any)?.sameName : null;
+        if (!Array.isArray(same)) throw e;
+        const ok = await confirmDialog({
+          title: t(`Someone here is already called ${name.trim()}`, `يوجد هنا من اسمه ${name.trim()}`),
+          body: (
+            <div className="col gap-8">
+              <p>{t('Add a new person with this name only if they are someone else. Lists and the activity record will show the two names alike.', 'أضيفوا شخصًا جديدًا بهذا الاسم فقط إن كان شخصًا آخر. ستظهر القوائم وسجل النشاط الاسمين متشابهين.')}</p>
+              <ul className="tiny">
+                {same.map((p: any, i: number) => (
+                  <li key={i}>
+                    <bdi>{lang === 'ar' && p.name_ar ? p.name_ar : p.name}</bdi> · <bdi dir="ltr">{p.email || t('no email', 'بلا بريد')}</bdi>
+                  </li>
+                ))}
+              </ul>
+            </div>
+          ),
+          confirm: t('Add as a different person', 'إضافته شخصًا آخر'),
+        });
+        if (!ok) return;
+        await api('admin/users', { body: { ...body, sameNameOk: true } });
+      }
       toast(t(`${name.trim()} was added. Give them the temporary password; they choose their own at first sign-in.`, `أُضيف ${name.trim()}. سلّموه كلمة المرور المؤقتة، وسيختار كلمته عند أول دخول.`), { tone: 'ok' });
       onSaved();
       closeSheet();

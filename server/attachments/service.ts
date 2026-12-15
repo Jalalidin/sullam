@@ -4,8 +4,8 @@
 import fs from 'node:fs';
 import path from 'node:path';
 import crypto from 'node:crypto';
-import { config, classRank, type DataClass } from '../config.ts';
-import { can, type User } from '../policy.ts';
+import { config, classRank, DATA_CLASSES, type DataClass } from '../config.ts';
+import type { User } from '../policy.ts';
 import { record } from '../ledger.ts';
 import { imageSize, MIME, noTextReason, parseFile } from '../kb/ingest.ts';
 import { docById, docTitle, MD_KINDS, resolveDoc, userMaySee } from '../kb/store.ts';
@@ -15,6 +15,10 @@ import { isLocalHost } from '../integrations/egress.ts';
 import type { Citation } from '../agent/tools.ts';
 import { fetchLink, extFor, LinkError } from './fetchLink.ts';
 import * as A from './store.ts';
+import { getJob, getThread, threadClass } from '../agent/store.ts';
+import { asClass, className, highestClass, ownCleared } from '../agent/clearance.ts';
+import { registerMigration } from '../db.ts';
+import { noteThreadViewed, threadAccess } from '../agent/threadAccess.ts';
 
 export const MAX_FILE = 25 * 1024 * 1024;
 export const MAX_PASTE = 200_000;
@@ -39,9 +43,19 @@ const filesDir = () => path.join(config.dataDir, 'files', 'attachments');
 /** Where the bytes are: the stored copy, or the Library's original for a Library document. */
 export function fileOf(a: A.AttachmentRow) {
   if (a.path) return a.path;
+  // A file read from the person's own folders keeps no copy (round 15): the original, while it is unchanged.
+  const local = originalOf(a);
+  if (local) return local;
   const d = a.library_doc ? docById(a.library_doc) : undefined;
   if (!d?.path) return null;
   return d.source === 'pack' ? path.join(config.packDir, 'library', d.path) : d.path;
+}
+/** The original of a file read from the person's folders, when it is still there and unchanged since it was read. */
+export function originalOf(a: A.AttachmentRow): string | null {
+  const m = a.meta || {};
+  if (a.kind !== 'file' || typeof m.localPath !== 'string') return null;
+  const st = fs.statSync(m.localPath, { throwIfNoEntry: false });
+  return st?.isFile() && st.size === a.size && st.mtimeMs === m.localMtime ? m.localPath : null;
 }
 const sha = (b: Buffer) => crypto.createHash('sha256').update(b).digest('hex');
 const sizeText = (n: number) => (n >= 1024 * 1024 ? `${(n / 1024 / 1024).toFixed(1)} MB` : `${Math.max(1, Math.round(n / 1024))} KB`);
@@ -50,6 +64,50 @@ const sizeText = (n: number) => (n >= 1024 * 1024 ? `${(n / 1024 / 1024).toFixed
 function defaultClass(u: User): DataClass {
   return classRank(u.clearance) < classRank('internal') ? u.clearance : 'internal';
 }
+
+/**
+ * A file Sullam made is as sensitive as what the work that made it had read by then: the work's class and
+ * the class of the conversation it was asked in, never below the person's default. Labels on what was read
+ * follow what is made from it, so every later rule (who may open it, which model may read it, the Library)
+ * treats it as what it is.
+ */
+function madeClass(u: User, jobId: string | null): DataClass {
+  const job = jobId ? getJob(jobId) : undefined;
+  if (!job) return defaultClass(u);
+  const c = highestClass([job.data_class, threadClass(job.thread_id)]);
+  return classRank(c) > classRank(defaultClass(u)) ? c : defaultClass(u);
+}
+
+// Files made before this rule took the person's default: each now takes the class its work reached, when that
+// is higher. Registered here, after the stores of work and attachments, so both tables exist.
+export const MADE_CLASS_BACKFILL = `
+UPDATE attachments SET
+  classification = (SELECT j.data_class FROM jobs j WHERE j.id = json_extract(attachments.meta_json, '$.madeBy')),
+  meta_json = json_set(COALESCE(meta_json, '{}'), '$.inherited', (SELECT j.data_class FROM jobs j WHERE j.id = json_extract(attachments.meta_json, '$.madeBy')))
+WHERE json_extract(meta_json, '$.made') = 1 AND EXISTS (
+  SELECT 1 FROM jobs j WHERE j.id = json_extract(attachments.meta_json, '$.madeBy')
+    AND (CASE j.data_class WHEN 'secret' THEN 3 WHEN 'confidential' THEN 2 WHEN 'internal' THEN 1 ELSE 0 END)
+      > (CASE attachments.classification WHEN 'secret' THEN 3 WHEN 'confidential' THEN 2 WHEN 'internal' THEN 1 ELSE 0 END)
+);
+`;
+registerMigration('310_made_file_class', MADE_CLASS_BACKFILL);
+
+// A Library copy filed from a made file before that rule kept the class the file had then, usually Internal, and was
+// often filed for everyone. Each such copy now takes its file's class when that is higher, so it is read only by
+// those cleared for it. Copies of the person's own files (not made by Sullam) are not touched. Runs once, on the
+// upgrade that brings the rule, when every copy there was filed before it.
+export const LIBRARY_COPY_BACKFILL = `
+UPDATE kb_documents SET
+  classification = (SELECT a.classification FROM attachments a WHERE a.id = json_extract(kb_documents.meta_json, '$.source.attachment')),
+  updated_at = strftime('%Y-%m-%dT%H:%M:%fZ', 'now')
+WHERE json_extract(meta_json, '$.source.attachment') IS NOT NULL AND EXISTS (
+  SELECT 1 FROM attachments a WHERE a.id = json_extract(kb_documents.meta_json, '$.source.attachment')
+    AND json_extract(a.meta_json, '$.made') = 1
+    AND (CASE a.classification WHEN 'secret' THEN 3 WHEN 'confidential' THEN 2 WHEN 'internal' THEN 1 ELSE 0 END)
+      > (CASE kb_documents.classification WHEN 'secret' THEN 3 WHEN 'confidential' THEN 2 WHEN 'internal' THEN 1 ELSE 0 END)
+);
+`;
+registerMigration('327_library_copy_class', LIBRARY_COPY_BACKFILL);
 
 function cleanName(name: string) {
   const base = path.basename(String(name || '').replace(/\\/g, '/')).replace(/[\u0000-\u001f\u007f]/g, '').trim();
@@ -66,8 +124,8 @@ function storeFile(u: User, name: string, ext: string, buf: Buffer) {
 /** Meta worth keeping: counts and names, not the table rows the Library keeps for its own view. */
 function slimMeta(meta: Record<string, any>) {
   const out: Record<string, any> = {};
-  for (const k of ['pages', 'slides', 'cues', 'duration', 'speakers', 'pageTitle', 'description', 'pageLang', 'mail', 'width', 'height', 'columns', 'totalRows', 'ocr', 'speech', 'media']) if (meta[k] != null) out[k] = meta[k];
-  if (Array.isArray(meta.sheets)) out.sheets = meta.sheets.map((s: any) => ({ name: s.name, columns: s.columns, totalRows: s.totalRows }));
+  for (const k of ['pages', 'slides', 'cues', 'duration', 'speakers', 'pageTitle', 'description', 'pageLang', 'mail', 'width', 'height', 'columns', 'totalRows', 'ocr', 'speech', 'media', 'truncated', 'hiddenSheets', 'formulas']) if (meta[k] != null) out[k] = meta[k];
+  if (Array.isArray(meta.sheets)) out.sheets = meta.sheets.map((s: any) => ({ name: s.name, columns: s.columns, totalRows: s.totalRows, ...(s.rowsRead != null ? { rowsRead: s.rowsRead } : {}) }));
   return out;
 }
 
@@ -75,10 +133,10 @@ function slimMeta(meta: Record<string, any>) {
  * Parses a stored file into parts. An image's parts are only the text recognition found in it: a
  * model that can see looks at the image itself, and one that cannot reads that text instead.
  */
-async function readParts(file: string, buf: Buffer, u: User) {
+async function readParts(file: string, buf: Buffer, u: User, cls: DataClass = defaultClass(u)) {
   let parsed;
   // Scans and recordings are read only by engines approved for the attachment's data class.
-  const ctx = { title: '', classification: defaultClass(u), createdBy: u.id };
+  const ctx = { title: '', classification: cls, createdBy: u.id };
   try {
     // Part labels ("Slide 3", "Columns") follow the file's language, not the reader's. OCR and
     // transcripts are cached by content, so the second pass does not read the file again.
@@ -97,7 +155,7 @@ async function readParts(file: string, buf: Buffer, u: User) {
   let parts: A.Part[] = parsed.chunks
     .filter((c) => c.searchable !== false && c.text.trim())
     .map((c) => ({ label: c.label, heading: c.heading ?? null, section: c.section ?? null, page: c.page ?? null, text: c.text }));
-  if (!parts.length) throw new AttachError(noTextReason(parsed.kind));
+  if (!parts.length) throw new AttachError(noTextReason(parsed.kind, parsed.meta.ocr));
   const meta: Record<string, any> = slimMeta(parsed.meta);
   let used = 0;
   const kept: A.Part[] = [];
@@ -127,8 +185,31 @@ function remember(u: User, a: A.AttachmentRow, how: string, byAgent: boolean | s
   });
 }
 
-/** local: Sullam read the file from a folder the person shared (kept in meta.localPath). */
-export async function addFile(u: User, f: { name: string; type?: string; buf: Buffer }, local?: { path: string; shown: string; mtime: number }) {
+/**
+ * The class a file is read at: the class the person gave it (Internal unless they chose), and never below the
+ * conversation it is attached in, so a scan or a recording goes only to recognition engines allowed that class.
+ */
+export function readClass(u: User, chosen: DataClass, threadId?: string | null): DataClass {
+  const t = threadId ? getThread(threadId) : undefined;
+  return t && t.user_id === u.id ? highestClass([chosen, threadClass(t.id)], chosen) : chosen;
+}
+
+/** The class a person gives a file as they attach it: one of the classes, never above their clearance. */
+export function chosenClass(u: User, v: unknown): DataClass {
+  if (v == null || v === '') return defaultClass(u);
+  if (!DATA_CLASSES.includes(v as DataClass)) throw new AttachError(`classification must be one of ${DATA_CLASSES.join(', ')}`, 400);
+  if (classRank(v as DataClass) > classRank(u.clearance)) throw new AttachError(`You cannot mark something above your own clearance (${u.clearance}).`, 403);
+  return v as DataClass;
+}
+
+/**
+ * local: Sullam read the file from a folder the person shared (kept in meta.localPath).
+ * opts.classification: the class the person gave it as they attached it; opts.readAt: the class to read it at
+ * (readClass), when that is higher.
+ */
+export async function addFile(u: User, f: { name: string; type?: string; buf: Buffer }, local?: { path: string; shown: string; mtime: number }, opts: { classification?: DataClass; readAt?: DataClass } = {}) {
+  const cls = opts.classification ?? defaultClass(u);
+  const readAt = opts.readAt && classRank(opts.readAt) > classRank(cls) ? opts.readAt : cls;
   const name = cleanName(f.name);
   if (f.buf.length > MAX_FILE) throw new AttachError(`Files must be ${MAX_FILE / 1024 / 1024} MB or smaller.`, 413);
   if (!f.buf.length) throw new AttachError('This file is empty.', 400);
@@ -136,11 +217,15 @@ export async function addFile(u: User, f: { name: string; type?: string; buf: Bu
   const stored = storeFile(u, name, ext, f.buf);
   let r;
   try {
-    r = await readParts(stored, f.buf, u);
+    r = await readParts(stored, f.buf, u, readAt);
   } catch (e) {
     fs.rmSync(stored, { force: true });
     throw e;
   }
+  r.meta.readAt = readAt;
+  // A file from the person's own folders is not kept twice (round 15): its text stays with the
+  // conversation and the file itself opens from where it is (fileOf), while it is unchanged.
+  if (local) fs.rmSync(stored, { force: true });
   const title = r.meta.pageTitle || r.meta.mail?.subject || null;
   const a = A.insertAttachment({
     user_id: u.id,
@@ -150,26 +235,26 @@ export async function addFile(u: User, f: { name: string; type?: string; buf: Bu
     mime: MIME[ext] || f.type || 'text/plain',
     size: f.buf.length,
     sha256: sha(f.buf),
-    path: stored,
+    path: local ? null : stored,
     url: null,
     final_url: null,
     title,
     doc_kind: r.docKind,
     chunks: r.parts,
     meta: local ? { ...r.meta, localPath: local.path, localShown: local.shown, localMtime: local.mtime } : r.meta,
-    classification: defaultClass(u),
+    classification: cls,
     library_doc: null,
   });
   remember(u, a, local ? `${local.shown} (${sizeText(a.size)})` : `"${name}" (${sizeText(a.size)})`, local ? 'folder.file_read' : false);
   return a;
 }
 
-export async function addLink(u: User, raw: string, opts: { byAgent?: boolean; signal?: AbortSignal } = {}) {
+export async function addLink(u: User, raw: string, opts: { byAgent?: boolean; signal?: AbortSignal; hop?: (next: URL, from: URL) => void } = {}) {
   const url = String(raw || '').trim();
   if (!url) throw new AttachError('Paste a web address first.', 400);
   let got;
   try {
-    got = await fetchLink(url, opts.signal);
+    got = await fetchLink(url, opts.signal, { hop: opts.hop });
   } catch (e) {
     if (e instanceof LinkError) throw new AttachError(e.message, e.status);
     throw e;
@@ -260,7 +345,8 @@ export function addLibrary(u: User, docId: string) {
     title: docTitle(d),
     doc_kind: d.kind,
     chunks: null,
-    meta: { ...slimMeta(d.meta || {}), passages: d.meta?.passages, version: d.version, collection: d.collection },
+    // source: where a Library document filed from a link or a chat came from, so it still counts as outside text here.
+    meta: { ...slimMeta(d.meta || {}), passages: d.meta?.passages, version: d.version, collection: d.collection, ...(d.meta?.source ? { source: d.meta.source } : {}) },
     classification: d.classification,
     library_doc: d.id,
   });
@@ -270,13 +356,21 @@ export function addLibrary(u: User, docId: string) {
 
 // ---- access ------------------------------------------------------------------------------------
 
-/** The owner always; an administrator only once it is part of a conversation (to review that conversation). */
-export function attachmentFor(u: User, id: string) {
+/**
+ * The owner always; an administrator only once it is part of a conversation they may read (threadAccess: their
+ * clearance covers the conversation and the file, and not a conversation brought in from another assistant's
+ * export), and the reading is written to the activity record as a reading of that conversation.
+ */
+export function attachmentFor(u: User, id: string, opts: { read?: boolean } = {}) {
   const a = A.getAttachment(id);
   if (!a) return undefined;
-  if (a.user_id === u.id) return a;
-  if (a.thread_id && can(u, 'admin')) return a;
-  return undefined;
+  // The person's own file, while their clearance as it is now covers its class (a file a Secret answer made).
+  if (a.user_id === u.id) return ownCleared(u, a.classification) ? a : undefined;
+  const t = a.thread_id ? getThread(a.thread_id) : undefined;
+  if (!t || threadAccess(u, t) !== 'view' || classRank(a.classification || 'internal') > classRank(u.clearance)) return undefined;
+  // Changing or removing it is the owner's alone (those routes say so); only a reading is written down.
+  if (opts.read !== false) noteThreadViewed(u, t);
+  return a;
 }
 
 /** Checks the attachments named on a new message: the person's own, ready, and not sent in another conversation. */
@@ -301,13 +395,84 @@ export function linkToMessage(rows: A.AttachmentRow[], threadId: string, message
   for (const a of rows) A.linkAttachment(a.id, threadId, messageId);
 }
 
-export function setAttachmentClass(u: User, a: A.AttachmentRow, c: DataClass) {
+/**
+ * The person marks their attachment as more or less sensitive, before it is sent. A file Sullam made may be
+ * raised freely; marking it below the class of the work it came from is a decision of its own: it needs a
+ * reason, and the activity record keeps it as a lowering.
+ */
+export async function setAttachmentClass(u: User, a: A.AttachmentRow, c: DataClass, reason?: unknown) {
+  const ar = u.locale === 'ar';
   if (a.kind === 'library') throw new AttachError('A Library document keeps its own classification.', 400);
   if (classRank(c) > classRank(u.clearance)) throw new AttachError(`You cannot mark something above your own clearance (${u.clearance}).`, 403);
   if (a.message_id) throw new AttachError('This was already sent; its classification can no longer change.', 409);
+  const from = inheritedClass(a);
+  const lowering = !!from && classRank(c) < classRank(from);
+  const why = typeof reason === 'string' ? reason.trim().slice(0, 500) : '';
+  if (lowering && why.length < 4)
+    throw new AttachError(
+      ar
+        ? `صُنع هذا الملف من عمل مصنّف ${CLASS_AR_NAME[from!] || from}. اذكر سبب تصنيفه أدنى من ذلك.`
+        : `This file was made from work that was ${className(from)}. Say why it may be marked lower.`,
+      400,
+    );
+  // A scan or a recording read by engines for a lower class is read again by engines allowed the new one; when
+  // none may, what was read before is not kept: the file goes without its text.
+  if (recognised(a) && classRank(c) > classRank(readAtOf(a))) await readAgain(u, a, c);
   const row = A.setClassification(a.id, c);
-  record({ actor: u.id, actorType: 'user', action: 'attachment.classified', subject: a.id, summary: `${u.name} marked "${a.name}" as ${c}`, data: { from: a.classification, to: c } });
+  if (lowering)
+    record({ actor: u.id, actorType: 'user', action: 'attachment.lowered', subject: a.id, summary: `${u.name} lowered "${a.name}" from ${className(from)} to ${className(c)}: ${why}`, data: { from: a.classification, to: c, madeAs: from, reason: why } });
+  else record({ actor: u.id, actorType: 'user', action: 'attachment.classified', subject: a.id, summary: `${u.name} marked "${a.name}" as ${c}`, data: { from: a.classification, to: c } });
   return row;
+}
+const CLASS_AR_NAME: Record<string, string> = { public: 'عام', internal: 'داخلي', confidential: 'سري', secret: 'سري للغاية' };
+
+/** Whether what was read from it came from a recognition engine (text in a scan, speech in a recording). */
+const recognised = (a: A.AttachmentRow) => !!(a.meta?.ocr || a.meta?.speech);
+/** The class it was read at: kept since files were read at their class, else the class it was attached as. */
+const readAtOf = (a: A.AttachmentRow): DataClass => asClass(a.meta?.readAt || a.classification || 'internal');
+
+async function readAgain(u: User, a: A.AttachmentRow, c: DataClass) {
+  const file = fileOf(a);
+  const buf = file && fs.existsSync(file) ? fs.readFileSync(file) : null;
+  let r: Awaited<ReturnType<typeof readParts>> | null = null;
+  if (buf)
+    try {
+      r = await readParts(file!, buf, u, c);
+    } catch {
+      r = null;
+    }
+  const keep = { ...(a.meta || {}) };
+  delete keep.ocr;
+  delete keep.speech;
+  if (r) A.setParts(a.id, r.docKind, r.parts, { ...keep, ...r.meta, readAt: c });
+  else A.setParts(a.id, a.doc_kind || 'text', [], { ...keep, readAt: c, unread: true });
+}
+
+/** The class a file Sullam made took from its work, when it is above Internal; null for anything else. */
+export function inheritedClass(a: Pick<A.AttachmentRow, 'meta'>): DataClass | null {
+  const c = a.meta?.made && a.meta.inherited ? asClass(a.meta.inherited) : null;
+  return c && classRank(c) > classRank('internal') ? c : null;
+}
+
+/**
+ * Copies of files read from the person's folders before 0.9.3, while the original is still there and
+ * unchanged: removed, so the original is what opens (round 15). The text Sullam read stays. Returns how
+ * many copies and bytes it removed. Never touches the original, a copy whose original changed or is gone,
+ * or anything outside Sullam's own folder of attachment files.
+ */
+export function sweepReadCopies(): { removed: number; bytes: number } {
+  const own = path.resolve(filesDir()) + path.sep;
+  let removed = 0;
+  let bytes = 0;
+  for (const a of A.localReadCopies()) {
+    if (!a.path || !path.resolve(a.path).startsWith(own) || !originalOf(a)) continue;
+    const st = fs.statSync(a.path, { throwIfNoEntry: false });
+    fs.rmSync(a.path, { force: true });
+    A.clearPath(a.id);
+    removed++;
+    bytes += st?.size || 0;
+  }
+  return { removed, bytes };
 }
 
 export function removeAttachment(u: User, a: A.AttachmentRow) {
@@ -341,10 +506,11 @@ export async function addMade(u: User, f: { name: string; buf: Buffer; text: str
   const name = cleanName(f.name);
   if (f.buf.length > MAX_FILE) throw new AttachError(`Files must be ${MAX_FILE / 1024 / 1024} MB or smaller.`, 413);
   const ext = path.extname(name).toLowerCase();
+  const cls = madeClass(u, jobId);
   const stored = storeFile(u, name, ext, f.buf);
   let r: { docKind: string; parts: A.Part[]; meta: Record<string, any> };
   try {
-    r = await readParts(stored, f.buf, u);
+    r = await readParts(stored, f.buf, u, cls);
   } catch {
     const text = f.text.slice(0, MAX_CHARS);
     r = { docKind: ext.slice(1) || 'txt', parts: text.trim() ? [{ label: 'Text', heading: null, section: null, page: null, text }] : [], meta: { passages: text.trim() ? 1 : 0, chars: text.length } };
@@ -363,8 +529,8 @@ export async function addMade(u: User, f: { name: string; buf: Buffer; text: str
     title: null,
     doc_kind: r.docKind,
     chunks: r.parts,
-    meta: { ...r.meta, made: true, madeBy: jobId },
-    classification: defaultClass(u),
+    meta: { ...r.meta, made: true, madeBy: jobId, inherited: cls },
+    classification: cls,
     library_doc: null,
   });
   record({ actor: 'sullam', actorType: 'agent', action: 'file.made', subject: a.id, summary: `Sullam made "${name}" (${sizeText(a.size)}) for ${u.name}`, data: { name, size: a.size, sha256: a.sha256, jobId } });
@@ -399,6 +565,8 @@ export function attachmentBrief(a: A.AttachmentRow) {
     local: m.localShown || null,
     /** Sullam made it in the conversation (create_file). */
     made: !!m.made,
+    /** The class it took from the work that made it, when above Internal: marking it lower asks why. */
+    inherited: inheritedClass(a),
     /** Where it was saved in a shared folder, when it was ("Documents/Reports/plan.docx"). */
     saved: m.savedShown || null,
     classification: a.classification,
@@ -416,8 +584,11 @@ export function attachmentBrief(a: A.AttachmentRow) {
       duration: m.duration ?? null,
       machineRead: m.ocr?.engine || m.speech?.engine || null,
       truncated: !!m.truncated || !!m.speech?.truncated,
+      /** Rows read, when a sheet was longer than the reading limit: "the first 20,000 of 26,001 rows". */
+      rowsRead: m.sheets?.some((s: any) => s.rowsRead != null) ? m.sheets.reduce((n: number, s: any) => n + (s.rowsRead ?? s.totalRows ?? 0), 0) : null,
+      unread: unreadOf(m),
     },
-    previewUrl: a.path ? `/api/attachments/${a.id}/file` : a.library_doc ? `/api/library/file/${a.library_doc}` : null,
+    previewUrl: a.path || originalOf(a) ? `/api/attachments/${a.id}/file` : a.library_doc ? `/api/library/file/${a.library_doc}` : null,
     href: a.library_doc ? `#/library/doc/${a.library_doc}` : null,
     createdAt: a.created_at,
   };
@@ -494,6 +665,75 @@ export function citationFor(a: A.AttachmentRow, p: ReadPart): Citation {
   };
 }
 
+/** Page numbers the way a reader writes them: "7", "4, 5 and 9", "31–40". */
+export function pageList(ps: number[]) {
+  const s = [...new Set(ps)].sort((a, b) => a - b);
+  const out: string[] = [];
+  for (let i = 0; i < s.length; ) {
+    let j = i;
+    while (j + 1 < s.length && s[j + 1] === s[j] + 1) j++;
+    if (j - i >= 2) out.push(`${s[i]}–${s[j]}`);
+    else for (let n = i; n <= j; n++) out.push(String(s[n]));
+    i = j + 1;
+  }
+  return out.length > 1 ? `${out.slice(0, -1).join(', ')} and ${out[out.length - 1]}` : out.join('');
+}
+
+/**
+ * What text recognition did not manage, in the words the model reads with the attachment: pages over the
+ * page limit, pages that failed, pages that were hard to read, scans left unread because recognition is
+ * off, and a picture whose text could not be read. Empty when everything was read.
+ */
+export function ocrFacts(m: Record<string, any>): string {
+  const o = m?.ocr;
+  if (!o) return '';
+  if (typeof o.failed === 'string') return 'the text in this picture could not be read';
+  const pages = (ps: number[]) => `${ps.length === 1 ? 'page' : 'pages'} ${pageList(ps)}`;
+  const was = (ps: number[]) => (ps.length === 1 ? 'was' : 'were');
+  const bits: string[] = [];
+  const notRead: number[] = Array.isArray(o.notRead) ? o.notRead : [];
+  if (notRead.length) bits.push(o.off ? `${pages(notRead)} ${notRead.length === 1 ? 'is a scan and was' : 'are scans and were'} not read (text recognition is switched off)` : `${pages(notRead)} ${was(notRead)} not read (over the page limit)`);
+  const failed: number[] = Array.isArray(o.failed) ? o.failed.map((f: any) => f.page) : [];
+  if (failed.length) bits.push(`${pages(failed)} could not be read`);
+  const low: number[] = Array.isArray(o.lowConfidence) ? o.lowConfidence : [];
+  if (low.length) bits.push(`${pages(low)} ${was(low)} hard to read`);
+  const unsure = Number(o.unsureCount) || 0;
+  if (unsure) bits.push(`${unsure === 1 ? '1 figure' : `${unsure} figures`} in it may be misread and ${unsure === 1 ? 'is' : 'are'} marked [unsure: …]: say so when you use one`);
+  return bits.join('; ');
+}
+
+/** The same facts as ocrFacts, for the attachment chip to word in the reader's language. Null when everything was read. */
+function unreadOf(m: Record<string, any>): { notRead: number[]; failed: number[]; hard: number[]; off: boolean; picture: boolean } | null {
+  const o = m?.ocr;
+  if (!o) return null;
+  const picture = typeof o.failed === 'string';
+  const out = {
+    notRead: Array.isArray(o.notRead) ? (o.notRead as number[]) : [],
+    failed: Array.isArray(o.failed) ? o.failed.map((f: any) => Number(f.page)) : [],
+    hard: Array.isArray(o.lowConfidence) ? (o.lowConfidence as number[]) : [],
+    off: !!o.off,
+    picture,
+  };
+  return picture || out.notRead.length || out.failed.length || out.hard.length ? out : null;
+}
+
+/**
+ * What was not read from a workbook, in the words the model reads with it (issue 222): rows past the reading limit,
+ * hidden sheets, and formulas the file holds no value for. So no answer passes a sample off as the whole sheet, and
+ * a missing total is said to be missing rather than guessed. Empty when the workbook was read whole.
+ */
+export function sheetFacts(m: Record<string, any>): string {
+  const bits: string[] = [];
+  const sheets: any[] = Array.isArray(m?.sheets) ? m.sheets : [];
+  for (const s of sheets.filter((x) => x.rowsRead != null))
+    bits.push(`only the first ${s.rowsRead} of ${s.totalRows} rows${sheets.length > 1 ? ` of sheet "${s.name}"` : ''} were read, so an answer about all its rows must say it covers only those`);
+  const hidden: string[] = Array.isArray(m?.hiddenSheets) ? m.hiddenSheets : [];
+  if (hidden.length) bits.push(`${hidden.length === 1 ? 'a hidden sheet was' : 'hidden sheets were'} not read (${hidden.join(', ')})`);
+  const unworked = Number(m?.formulas?.notWorkedOut) || 0;
+  if (unworked) bits.push(`${unworked === 1 ? '1 formula has' : `${unworked} formulas have`} no value saved in the file (marked "not worked out"): say a figure is missing when an answer needs one`);
+  return bits.join('; ');
+}
+
 const KIND_WORD: Record<string, string> = { pdf: 'PDF', docx: 'Word document', odt: 'OpenDocument text', rtf: 'rich text', html: 'web page', eml: 'email', json: 'JSON', pptx: 'slide deck', csv: 'table', xlsx: 'spreadsheet', vtt: 'transcript', md: 'text', txt: 'text', image: 'image', audio: 'recording', video: 'video recording' };
 
 function describe(a: A.AttachmentRow) {
@@ -504,10 +744,15 @@ function describe(a: A.AttachmentRow) {
   if (m.sheets?.length > 1) bits.push(`${m.sheets.length} sheets`);
   const rows = m.sheets ? m.sheets.reduce((n: number, s: any) => n + (s.totalRows || 0), 0) : m.totalRows;
   if (rows) bits.push(`${rows} rows`);
+  const sheets = sheetFacts(m);
+  if (sheets) bits.push(sheets);
   if (m.width) bits.push(`${m.width}×${m.height}`);
   if (m.duration) bits.push(`${Math.floor(m.duration / 60)}:${String(Math.round(m.duration % 60)).padStart(2, '0')} long`);
   // Tell the model which text a machine read, so it treats names and numbers in it with care.
   if (m.ocr?.engine) bits.push(`text read by ${m.ocr.engine}${m.ocr.confidence != null ? `, ${m.ocr.confidence}% sure` : ''}`);
+  // And which pages it did not read, so "not in the document" is never said of a page nobody read.
+  const unread = ocrFacts(m);
+  if (unread) bits.push(unread);
   if (m.speech?.engine) bits.push(`transcribed by ${m.speech.engine}${m.speech.truncated ? ', only the first part' : ''}`);
   if (a.final_url) bits.push(`from ${a.final_url}`);
   if (a.library_doc) bits.push('from the Library');

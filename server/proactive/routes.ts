@@ -1,7 +1,7 @@
 // REST for proactive Sullam: /api/proactive. Everyone gets their briefing and answers cards;
 // admins tune the checks, the push budget and quiet hours, and revoke "always do this" grants.
 import { Hono, type Context } from 'hono';
-import { requirePerm, requireUser, type AppEnv } from '../auth.ts';
+import { freshBody, requirePerm, requireUser, type AppEnv } from '../auth.ts';
 import { record as ledger } from '../ledger.ts';
 import { RUNGS, type Rung } from '../policy.ts';
 import { personName } from '../modules/registry.ts';
@@ -105,7 +105,7 @@ proactiveRouter.patch(
   '/settings',
   admin,
   h(async (c) => {
-    const b = await body(c);
+    const b = await freshBody(c);
     const user = c.get('user');
     if (b.cap !== undefined && b.cap !== getSettings().cap) throw new ProactiveError(409, 'The cap is set when Sullam is installed, not here.');
     const st = getInitiative();
@@ -143,13 +143,7 @@ proactiveRouter.patch(
       patch.budget = n;
       said.push(`set the push budget to ${n} a day`);
     }
-    if (b.quiet !== undefined) {
-      const from = String(b.quiet?.from || '');
-      const to = String(b.quiet?.to || '');
-      if (!HHMM.test(from) || !HHMM.test(to)) bad('Quiet hours are two times like 20:00 and 07:00.');
-      patch.quiet = { from, to };
-      said.push(`set quiet hours to ${from}–${to}`);
-    }
+    // Quiet hours are each person's own now (Settings → Reaching you); a desk setting would do nothing.
     if (b.briefing !== undefined) {
       const t = String(b.briefing);
       if (!HHMM.test(t)) bad('The briefing time looks like 07:30.');
@@ -211,6 +205,7 @@ proactiveRouter.post(
       error: r.error || null,
       created: r.created || 0,
       looked: res?.looked || 0,
+      cut: res?.cut || null,
       found: (res?.found || []).map((x) => ({ subject: x.subject, title: x.title, severity: x.severity, recordId: x.recordId || null })),
       quiet: (res?.quiet || []).slice(0, 60),
       check: checkView(P(c, 'id')),
@@ -221,10 +216,10 @@ proactiveRouter.patch(
   '/checks/:id',
   admin,
   h(async (c) => {
+    const b = await freshBody(c);
     const user = c.get('user');
     const cur = getCheck(P(c, 'id'));
     if (!cur) throw new ProactiveError(404, 'No such check.');
-    const b = await body(c);
     const def = { ...cur.def, params: { ...cur.def.params } };
     const said: string[] = [];
     if (b.mode !== undefined) {

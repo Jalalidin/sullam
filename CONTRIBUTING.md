@@ -5,7 +5,7 @@ anything large, open an issue first so we can agree on the approach before you w
 
 ## Setting up
 
-You need Node.js 22.5 or later (24 recommended).
+You need Node.js 22.5 or later (24 recommended; `.nvmrc` names it, for `nvm use` and tools like it).
 
 ```bash
 git clone https://github.com/Jalalidin/sullam.git
@@ -13,6 +13,10 @@ cd sullam
 npm install
 npm run dev          # API with auto-reload, plus the Vite dev server
 ```
+
+No dependency runs code when it is installed: each one that has an install script is denied by name in
+`allowScripts` in `package.json`, which npm 11 reads. A new dependency with a script fails CI until you approve
+or deny it there (`npm install-scripts ls`, then `npm install-scripts approve` or `deny`) and say why in the pull request.
 
 `SULLAM_PACK_DIR=packs/demo-municipal npm run dev` starts with the fictional sample data, and the
 built-in offline model answers without an API key. [docs/INSTALL.md](docs/INSTALL.md) lists every
@@ -59,6 +63,9 @@ explains what each one covers.
   organisation's own pack stays on the computer it was built on.
 - `scripts/check-private.mts` fails if any word from a local, git-ignored `.private-terms.txt`
   appears in the repository. Add the names you must never publish to that file.
+- `scripts/no-keys-check.mts`, part of `npm run test:core` and of CI, reads every tracked file for
+  strings shaped like a provider key, an access token or a private key, and fails on one. A check
+  that needs such a value uses a stand-in that is not key-shaped.
 
 ## License
 

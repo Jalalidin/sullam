@@ -1,9 +1,10 @@
 // Settings → Tools and access, the web part.
 //   GET  /api/web       how web search works here: on or off, the engines in the order they are tried
-//   PUT  /api/web       change it (administrators): on or off, the fastest first or models first, the search key
+//   PUT  /api/web       change it (administrators): on or off, the fastest first or models first, the search key,
+//                       and whether search words come only from what people type
 //   POST /api/web/test  run one small search and say which engine answered
 import { Hono } from 'hono';
-import { requireUser, type AppEnv } from '../auth.ts';
+import { freshBody, requireUser, type AppEnv } from '../auth.ts';
 import { seal } from '../config.ts';
 import { record } from '../ledger.ts';
 import { can } from '../policy.ts';
@@ -21,7 +22,7 @@ webRouter.get('/', (c) => {
 webRouter.put('/', async (c) => {
   const u = c.get('user');
   if (!can(u, 'admin')) return c.json({ error: 'Only an administrator can change web search.' }, 403);
-  const b = (await c.req.json().catch(() => ({}))) as any;
+  const b = (await freshBody(c)) as any;
   const cur = webSettings();
   const next: WebSettings = { ...cur };
   const changed: string[] = [];
@@ -32,6 +33,10 @@ webRouter.put('/', async (c) => {
   if ((b.engine === 'auto' || b.engine === 'key' || b.engine === 'model') && b.engine !== cur.engine) {
     next.engine = b.engine === 'key' ? 'auto' : b.engine;
     if (next.engine !== cur.engine) changed.push(next.engine === 'model' ? 'put models that can search first' : 'put the fastest search first (the key)');
+  }
+  if (typeof b.typedOnly === 'boolean' && b.typedOnly !== !!cur.typedOnly) {
+    next.typedOnly = b.typedOnly;
+    changed.push(b.typedOnly ? 'took search words only from what people type' : 'let Sullam write its own search words again');
   }
   if (b.key === null && cur.key) {
     next.key = null;
@@ -56,13 +61,13 @@ webRouter.put('/', async (c) => {
   }
   if (!changed.length) return c.json({ ...webStatus(u), canEdit: true });
   saveWebSettings(next);
-  record({ actor: u.id, actorType: 'user', action: 'web.settings', subject: 'web_search', summary: `${u.name} ${changed.join(', ')}.`, data: { enabled: next.enabled, engine: next.engine, provider: next.key?.provider || null } });
+  record({ actor: u.id, actorType: 'user', action: 'web.settings', subject: 'web_search', summary: `${u.name} ${changed.join(', ')}.`, data: { enabled: next.enabled, engine: next.engine, provider: next.key?.provider || null, typedOnly: !!next.typedOnly } });
   return c.json({ ...webStatus(u), canEdit: true });
 });
 
 webRouter.post('/test', async (c) => {
   const u = c.get('user');
-  const b = (await c.req.json().catch(() => ({}))) as any;
+  const b = (await freshBody(c)) as any;
   const query = String(b.query || 'weather forecast today').slice(0, 200);
   const t0 = Date.now();
   try {

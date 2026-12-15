@@ -48,7 +48,6 @@
 .brief-head { display: grid; grid-template-columns: auto minmax(0, 1fr) auto; align-items: center; gap: 16px; }
 .brief-orb { padding: 0; border: 0; background: none; border-radius: 50%; cursor: pointer; display: grid; transition: transform 160ms var(--ease); }
 .brief-orb:hover { transform: scale(1.04); }
-.brief-orb:focus-visible { outline: none; box-shadow: var(--focus); }
 .brief-title-col { min-width: 0; display: flex; flex-direction: column; gap: 3px; }
 .brief-kicker { color: var(--ink-3); }
 .brief-h { font-family: var(--display); font-weight: 600; font-size: var(--fs-display); line-height: 1.05; letter-spacing: var(--display-track); margin: 0; }

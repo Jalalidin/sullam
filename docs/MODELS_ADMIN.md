@@ -11,7 +11,16 @@ What this area owns, how to call it, and how to add a model provider. Code: `ser
 - Seeded: `conn_demo` "Sullam Demo (offline)" (demo, on-box, up to secret) and `al_auto` "Auto"
   (default). With `bootstrapModels` on, connections and aliases also come from
   `ANTHROPIC_API_KEY`, `OPENAI_API_KEY`, `XAI_API_KEY`, `GEMINI_API_KEY` (global cloud, up to
-  internal). Nothing calls the network at boot.
+  internal) on first start. The two that carry a voice call, `XAI_API_KEY` and `GEMINI_API_KEY`, are
+  also connected on a later start that first sees them, once each (the names taken are kept in the
+  `models.envKeys` setting, so a removed connection is not brought back; `scripts/env-keys-check.mts`).
+  The desktop app on macOS and Linux reads those two from the login shell as well. While the default
+  for chat is still `al_auto` and no admin has chosen a default (the record holds no alias saved as
+  default by a person, and no connection a person added with its Default switch on), the first of
+  these connected with its key still set becomes the default, on any start: Internal work goes to it,
+  and its fallback `al_auto` takes Confidential and Secret (while the env connection keeps its
+  Internal limit). An admin's choice of default is never changed. Removing the default connection
+  hands the default back to `al_auto`. Nothing calls the network at boot.
 - `route({ aliasId?, purpose, dataClass, userId? })` picks the alias, refuses anything above the
   connection's max class, and lets `userId` use that person's own account (capped at internal).
   `chatStream` / `complete` / `ask` / `RouteError` are unchanged.
@@ -38,11 +47,23 @@ What this area owns, how to call it, and how to add a model provider. Code: `ser
   alias, and so on). `transcribe` ("Speech to text") has no fallback, because chat models cannot
   listen; Admin → Reading files uses it when the speech engine is "a model". The OpenAI-style
   adapters (OpenAI, and compatible servers such as vLLM and Speaches) and Azure call `/audio/transcriptions` with `response_format: verbose_json` to get timings.
+- **Seeing a model think.** Claude, OpenAI (Responses) and Gemini send the model's thinking only when
+  the request asks for a summary of it. The harness's chat turn sets `thinkingSummary`; the router keeps it
+  only while `models_policy.showThinking` is on (the default; Settings → Models → While a model works), and
+  other calls (`complete()`: titles, checks, OCR) never ask. When it is kept, the adapters ask:
+  Claude `thinking: {type: 'adaptive', display: 'summarized'}` on every model that thinks, OpenAI
+  `reasoning.summary: 'auto'` beside the level, Gemini 2.5 and later `thinkingConfig.includeThoughts`.
+  A connection that refuses it is asked again without it, and its later requests for that model leave it
+  out (until the server restarts). The summary streams to the line under the
+  question (`message.thinking`) and never into the answer. Gemini bills all the thought tokens a model
+  produces whether or not the summary is returned, so asking for it adds no charge
+  ([thinking](https://ai.google.dev/gemini-api/docs/thinking)).
 - **Where personal accounts may point** (`personalUrlProblem` in `server/integrations/egress.ts`):
   https only, and a public address after DNS lookup. Private, loopback and link-local addresses
   are for IT connections. Cloud metadata addresses (169.254.x, `metadata.google.internal`,
   100.100.100.200, `fd00:ec2::254`) are refused for everyone unless listed in
-  `SULLAM_EGRESS_ALLOW`. `SULLAM_PERSONAL_HOSTS` lists exceptions for personal accounts.
+  `SULLAM_EGRESS_ALLOW` (`egressAllow` in the config file). `SULLAM_PERSONAL_HOSTS` (`personalHosts`)
+  lists exceptions for personal accounts.
 - Secrets are sealed with `config.seal()`; the browser only ever gets `keyHint` (`sk-…1234`).
 
 ## Personal sign-in (desktop app)
@@ -86,7 +107,7 @@ Code: `server/accounts/*`, `server/config.ts` (`thisComputerAgents`), screens
 | `GET /api/models/available` | signed in | `{aliases[{id,name,name_ar,purpose,maxClass,residency,kind,personal,isDefault}], picker, personal}` |
 | `GET /api/models/catalog` | signed in | provider kinds, presets, fields, purposes |
 | `GET /api/models/admin`, `GET /api/models/routing` | `models` | connections + aliases; class → model preview |
-| `PUT /api/models/policy` | `models` | `{userPicker, personalKeys, planSignIn}` (setting `models_policy`) |
+| `PUT /api/models/policy` | `models` | `{userPicker, personalKeys, planSignIn, showThinking}` (setting `models_policy`) |
 | `POST/PATCH/DELETE /api/models/connections[/:id]` | `models` | add (optionally with a first `alias`), edit, remove |
 | `POST /api/models/connections/:id/test`, `GET .../:id/models` | owner or `models` | tiny prompt with latency; list models |
 | `POST /api/models/draft/test`, `POST /api/models/draft/models` | signed in | same, before saving |
@@ -167,7 +188,7 @@ Watches live in the pack (`watch/<desk>.yaml`, see `PACK_FORMAT.md`).
 | `agentLoop.maxTurns` | `SULLAM_MAX_TURNS` | `20` | Model turns one job may take before it must answer with what it has (2 to 40) |
 | `agentLoop.waitDays` | `SULLAM_WAIT_DAYS` | `14` | A job waiting for a person's answer is stopped after this many days, and the person is told. `0` = never |
 | `agentLoop.eventLog` | `SULLAM_EVENT_LOG` | `true` | What the model is shown is kept as an append-only log and read back after a restart. Off: the whole view is saved after every step instead, and nothing is kept after the job ends |
-| `agentLoop.keepTranscripts` | `SULLAM_KEEP_TRANSCRIPTS` | `internal` | After a job ends: `all` keeps the full log, `internal` keeps it for work up to Internal and an outline for Confidential and above, `none` keeps nothing. Every full log becomes an outline after 30 days, with the step details. The owner reads it in `GET /api/jobs/:id/transcript`; an admin or auditor needs clearance for the job's class, and the reading is in the ledger |
+| `agentLoop.keepTranscripts` | `SULLAM_KEEP_TRANSCRIPTS` | `internal` | After a job ends: `all` keeps the full log, `internal` keeps it for work up to Internal and an outline for Confidential and above, `none` keeps nothing; any other value stops the start. Every full log becomes an outline after 30 days, with the step details. The owner reads it in `GET /api/jobs/:id/transcript`; an admin or auditor needs clearance for the job's class, and the reading is in the ledger |
 | `agentLoop.compactAt` | `SULLAM_COMPACT_AT` | `0.5` | Share of the model's window at which long work makes room (old results shortened, then the earlier steps summarised); `0` turns it off |
 | `agentLoop.flushBeforeCompact` | `SULLAM_FLUSH_BEFORE_COMPACT` | `true` | An agent's own work gets one turn to save notes (journal, memory, through the usual gates) before its earlier steps are summarised |
 | `agentLoop.loopGuard` | `SULLAM_LOOP_GUARD` | `true` | A step asked for three times running (or two steps in turn) is not run again; an action already done in the job is not done twice. The resident watchdog stays behind it |
@@ -206,6 +227,12 @@ of a US dollar): what was read from the vendor's cache and what was written to i
 The page shows the estimate for today and the last seven days in dollars, with dirhams at the fixed rate
 of 3.6725. A plan's requests say "part of your plan"; a model on this computer "no charge per request";
 requests to a model whose price is not known are counted apart and named.
+
+Each person can also set a monthly spending limit in US dollars (none to start with; 10, 25, 50 or 100
+on the page). It counts this calendar month's estimated cost of priced requests only, so plans and
+models on this computer never reach it. Crossing 80% tells the person once; reaching it tells them once
+more, and until the 1st (or until they raise it) new chats and Sullam's own work wait, as at the daily
+limit for everything. Work already running finishes.
 
 ## Claude on the clouds, and its thinking
 

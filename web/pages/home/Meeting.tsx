@@ -8,13 +8,16 @@ import { api, useApi, useEvents } from '../../lib/api.ts';
 import { useI18n } from '../../lib/i18n.tsx';
 import { Link, navigate, setPageName } from '../../lib/router.tsx';
 import { useSession } from '../../lib/session.tsx';
-import { cx, Icon, Loading, Spinner, Badge, Seg, Empty, Elapsed, Dropdown, toast, confirmDialog, toastError } from '../../ui/index.tsx';
+import { cx, Icon, Loading, Spinner, Badge, Seg, Empty, Elapsed, Dropdown, Cls, toast, confirmDialog, toastError } from '../../ui/index.tsx';
+import type { DataClass } from '../../lib/types.ts';
 import { ChatPage } from './Chat.tsx';
 import { Listener } from '../../voice/listen.ts';
 import { MicError, openMic, shareComputerSound, canShareComputerSound, type Mic } from '../../voice/capture.ts';
 import { micHelp } from '../../voice/mic-help.ts';
 import { openReadingSettings, unavailable } from '../../agent/dictation.tsx';
-import { clock, spokenRequest } from './meeting-words.ts';
+import { askFromLine, clock, type Heard } from './meeting-words.ts';
+import { chatOnlyBody } from '../../shell/workMode.ts';
+import { setSideOpen } from '../../shell/panel.ts';
 
 interface Line {
   id: string;
@@ -23,6 +26,7 @@ interface Line {
   lang: string | null;
   asked: boolean;
   edited: boolean;
+  heard?: Heard | null;
 }
 interface ActionItem {
   id: string;
@@ -38,6 +42,7 @@ interface Meeting {
   startedAt: string;
   endedAt: string | null;
   computerSound: boolean;
+  dataClass: DataClass;
   summary: string;
   decisions: string[];
   actions: ActionItem[];
@@ -48,6 +53,12 @@ interface Meeting {
   lines?: Line[];
   lineCount?: number;
 }
+
+// A meeting is at least Internal, and never above the person's own clearance.
+const MEETING_CLASSES: DataClass[] = ['internal', 'confidential', 'secret'];
+const CLASS_WORD: Record<string, [string, string]> = { internal: ['Internal', 'داخلي'], confidential: ['Confidential', 'سري'], secret: ['Secret', 'سري للغاية'] };
+const classWord = (c: string, t: T) => t(...(CLASS_WORD[c] || [c, c]));
+const mayChoose = (clearance: string | undefined) => MEETING_CLASSES.filter((c) => MEETING_CLASSES.indexOf(c) <= Math.max(0, MEETING_CLASSES.indexOf((clearance || 'internal') as DataClass)));
 
 // The computer's sound shared on the start screen goes with the person to the meeting page.
 let handoff: { id: string; sound: MediaStream | null } | null = null;
@@ -62,7 +73,11 @@ function StartMeeting() {
   const [title, setTitle] = useState('');
   const [told, setTold] = useState(false);
   const [sound, setSound] = useState(false);
+  const [cls, setCls] = useState<DataClass>('internal');
   const [busy, setBusy] = useState(false);
+  const me = useSession().me;
+  // One person's own assistant shows no classification scheme here; the meeting page can still raise it.
+  const classes = me?.workspace?.kind === 'personal' ? [] : mayChoose(me?.user?.clearance);
   const speech = useApi<{ ok: boolean; reason?: string }>('dictate');
   const voice = useApi<{ name?: string }>('voice');
   const recent = useApi<{ meetings: Meeting[] }>('meetings');
@@ -88,7 +103,7 @@ function StartMeeting() {
       }
     }
     try {
-      const r = await api<{ meeting: Meeting }>('meetings', { body: { title: title.trim(), consent: true, computerSound: !!shared } });
+      const r = await api<{ meeting: Meeting }>('meetings', { body: { title: title.trim(), consent: true, computerSound: !!shared, dataClass: cls } });
       handoff = { id: r.meeting.id, sound: shared };
       navigate(`/meeting/${r.meeting.id}`);
     } catch (e) {
@@ -121,6 +136,17 @@ function StartMeeting() {
           <span>{t('Name', 'الاسم')}</span>
           <input className="input" value={title} onChange={(e) => setTitle(e.target.value)} placeholder={t('Weekly planning (optional)', 'تخطيط الأسبوع (اختياري)')} maxLength={120} autoFocus />
         </label>
+        {classes.length > 1 && (
+          <div className="mt-field">
+            <span id="mt-class-label">{t('Class', 'التصنيف')}</span>
+            <div role="group" aria-labelledby="mt-class-label">
+              <Seg value={cls} onChange={setCls} options={classes.map((c) => ({ id: c, label: classWord(c, t) }))} />
+            </div>
+            <span className="muted small">
+              {t('Only models allowed to see this class hear it, write its notes and answer in it. It can be raised later, not lowered.', 'لا يسمعه ولا يكتب ملاحظاته ولا يجيب فيه إلا نموذج مسموح له بهذا التصنيف. يمكن رفعه لاحقًا لا خفضه.')}
+            </span>
+          </div>
+        )}
         {noSpeech && (
           <div className="mt-note" role="status">
             <Icon name="info" size={16} />
@@ -162,6 +188,7 @@ function StartMeeting() {
               <span className="grow ellipsis" dir="auto">
                 {m.title}
               </span>
+              <Cls c={m.dataClass} />
               {m.status === 'live' && <Badge tone="ok">{t('Open', 'جارٍ')}</Badge>}
               <span className="muted small">{dateTime(m.startedAt)}</span>
             </Link>
@@ -177,8 +204,9 @@ type Hearing = 'off' | 'starting' | 'on';
 
 function MeetingRoom({ id }: { id: string }) {
   const { t, duration } = useI18n();
-  const personal = useSession().me?.workspace?.kind === 'personal';
-  const { data, error, loading, reload, setData } = useApi<{ meeting: Meeting }>(`meetings/${id}`);
+  const me = useSession().me;
+  const personal = me?.workspace?.kind === 'personal';
+  const { data, error, status, loading, reload, setData } = useApi<{ meeting: Meeting }>(`meetings/${id}`);
   const voice = useApi<{ name?: string }>('voice');
   const m = data?.meeting;
   const lines = m?.lines || [];
@@ -189,7 +217,10 @@ function MeetingRoom({ id }: { id: string }) {
   const [tab, setTab] = useState<'meeting' | 'ask'>('meeting');
   const [title, setTitle] = useState<string | null>(null);
   const keepTitle = useRef(false);
-  const run = useRef<{ mic: Mic | null; listener: Listener; stopped: boolean; failedAt: number } | null>(null);
+  const run = useRef<{ mic: Mic | null; listener: Listener; stopped: boolean; failedAt: number; sound: boolean } | null>(null);
+  // Requests heard through this computer's sound: anyone on the call may have said them, so each waits for a tap.
+  const [waiting, setWaiting] = useState<{ id: string; request: string }[]>([]);
+  const drop = (lineId: string) => setWaiting((w) => w.filter((x) => x.id !== lineId));
   const startedAt = useRef(0);
   startedAt.current = m ? Date.parse(m.startedAt) : 0;
   const name = useRef('Sullam');
@@ -217,9 +248,10 @@ function MeetingRoom({ id }: { id: string }) {
     else if (ev.type === 'meeting.line') upsert(ev.data);
   });
 
-  const ask = async (prompt: string) => {
+  /** Asks in the meeting's conversation; `heard` when the request was spoken there rather than tapped or typed. */
+  const ask = async (prompt: string, heard?: 'mic' | 'call') => {
     try {
-      await api('chat', { body: { threadId: id, prompt } });
+      await api('chat', { body: { threadId: id, prompt, heard, ...chatOnlyBody() } });
       setTab('ask');
     } catch (e) {
       toastError(e);
@@ -227,11 +259,14 @@ function MeetingRoom({ id }: { id: string }) {
   };
 
   const addLine = async (text: string, lang: string | null, spoken: boolean) => {
-    const request = spoken ? spokenRequest(text, name.current) : null;
+    // The microphone hears the room; with this computer's sound shared it hears the call too, mixed in.
+    const heard: Heard = !spoken ? 'typed' : run.current?.sound ? 'call' : 'mic';
+    const asked = askFromLine(text, name.current, heard);
     try {
-      const r = await api<{ line: Line }>(`meetings/${id}/lines`, { body: { text, lang, at: startedAt.current ? Date.now() - startedAt.current : undefined, asked: !!request } });
+      const r = await api<{ line: Line }>(`meetings/${id}/lines`, { body: { text, lang, at: startedAt.current ? Date.now() - startedAt.current : undefined, asked: !!asked, heard } });
       upsert(r.line);
-      if (request) void ask(request);
+      if (asked?.tap) setWaiting((w) => [...w, { id: r.line.id, request: asked.request }]);
+      else if (asked) void ask(asked.request, 'mic');
     } catch (e) {
       toastError(e);
     }
@@ -253,7 +288,7 @@ function MeetingRoom({ id }: { id: string }) {
   const startHearing = async (sound: MediaStream | null) => {
     if (run.current) return;
     setHear('starting');
-    const r = { mic: null as Mic | null, stopped: false, failedAt: 0, listener: null as unknown as Listener };
+    const r = { mic: null as Mic | null, stopped: false, failedAt: 0, listener: null as unknown as Listener, sound: !!sound };
     run.current = r;
     const quit = (message: string, settings: boolean | { label: string; onClick: () => void } | null = false) => {
       sound?.getTracks().forEach((tr) => tr.stop());
@@ -261,9 +296,18 @@ function MeetingRoom({ id }: { id: string }) {
       toast(message, { tone: 'danger', action: settings === true ? { label: t('Open settings', 'فتح الإعدادات'), onClick: openReadingSettings } : settings || undefined });
     };
     // The speech model loads before the first words, so nothing said at the start is lost.
-    const ready = await api<{ ok: boolean; reason?: string; error?: string }>('dictate/ready', { method: 'POST' }).catch((e) => ({ ok: false, reason: 'failed', error: errorText(e) }));
+    // The speech is as sensitive as the meeting: only a speech model approved for its class hears it.
+    const ready = await api<{ ok: boolean; reason?: string; error?: string }>(`dictate/ready?thread=${encodeURIComponent(id)}`, { method: 'POST' }).catch((e) => ({ ok: false, reason: 'failed', error: errorText(e) }));
     if (r.stopped) return sound?.getTracks().forEach((tr) => tr.stop());
     if (!ready.ok) {
+      if (ready.reason === 'none' && m && m.dataClass !== 'internal')
+        return quit(
+          t(
+            `No speech model allowed to hear ${classWord(m.dataClass, t)} meetings is set up. Type lines into the transcript, or ask an administrator to add one that runs on this computer.`,
+            `لا يوجد نموذج كلام مسموح له بسماع اجتماعات «${classWord(m.dataClass, t)}». اكتب الأسطر في النص، أو اطلب من المسؤول إضافة نموذج يعمل على هذا الجهاز.`,
+          ),
+          true,
+        );
       const [msg, settings] = unavailable(ready.reason, t);
       return quit(ready.reason === 'failed' && ready.error ? ready.error : msg, settings);
     }
@@ -282,7 +326,7 @@ function MeetingRoom({ id }: { id: string }) {
         r.failedAt = Date.now();
         toast(message, { tone: 'danger' });
       },
-    });
+    }, () => id);
     try {
       r.mic = await openMic((s) => r.listener.feed(s), { extra: sound });
       if (r.stopped) return r.mic.stop();
@@ -359,6 +403,25 @@ function MeetingRoom({ id }: { id: string }) {
     }
   };
 
+  // The class goes up only: every later question, what is heard and the notes follow it.
+  const raise = async (c: DataClass) => {
+    const ok = await confirmDialog({
+      title: t(`Make this meeting ${classWord(c, t)}?`, `جعل هذا الاجتماع «${classWord(c, t)}»؟`),
+      body: t(
+        'From now on only models allowed to see it hear the meeting, write its notes and answer in it. It cannot be lowered again.',
+        'من الآن لا يسمع الاجتماع ولا يكتب ملاحظاته ولا يجيب فيه إلا نموذج مسموح له بهذا التصنيف، ولا يمكن خفضه بعد ذلك.',
+      ),
+      confirm: t('Raise it', 'ارفعه'),
+    });
+    if (!ok) return;
+    try {
+      const r = await api<{ meeting: Meeting }>(`meetings/${id}`, { method: 'PATCH', body: { dataClass: c } });
+      patch(r.meeting);
+    } catch (e) {
+      toastError(e);
+    }
+  };
+
   const writeNotes = async () => {
     if (m?.notesEdited && (m.summary || m.decisions.length || m.actions.length)) {
       const ok = await confirmDialog({
@@ -404,7 +467,10 @@ function MeetingRoom({ id }: { id: string }) {
   if (!m) {
     return (
       <div className="page narrow">
-        <Empty icon="users" title={t('Meeting not found', 'الاجتماع غير موجود')} action={<Link to="/meeting/new" className="btn">{t('Start a meeting', 'بدء اجتماع')}</Link>}>
+        <Empty
+          icon={status === 403 ? 'lock' : 'users'}
+          title={status === 403 ? t('This meeting is above your clearance', 'هذا الاجتماع فوق مستوى اطلاعك') : t('Meeting not found', 'الاجتماع غير موجود')}
+          action={<Link to="/meeting/new" className="btn">{t('Start a meeting', 'بدء اجتماع')}</Link>}>
           {error}
         </Empty>
       </div>
@@ -430,6 +496,10 @@ function MeetingRoom({ id }: { id: string }) {
   return (
     <div className="mt">
       <header className="mt-head">
+        {/* On a narrow screen this is the only bar at the top, so it opens the menu (styles/phone.css). */}
+        <button type="button" className="btn icon ghost topbar-menu" onClick={() => setSideOpen(true)} aria-label={t('Menu', 'القائمة')}>
+          <Icon name="panel-left" />
+        </button>
         <span className={cx('mt-state', live && hear === 'on' && 'on')} aria-hidden>
           <Icon name={live ? (hear === 'on' ? 'mic' : 'mic-off') : 'users'} size={16} />
           {live && hear === 'on' && <span className="mt-level" style={{ transform: `scale(${1 + Math.min(1, level * 4) * 0.6})` }} />}
@@ -451,20 +521,28 @@ function MeetingRoom({ id }: { id: string }) {
             keepTitle.current = false;
           }}
         />
-        <span className="mt-when muted small" role="status">
-          {live ? (
-            hear === 'on' ? (
-              <>
-                {t('Listening', 'يستمع')} · <Elapsed from={m.startedAt} />
-              </>
-            ) : hear === 'starting' ? (
-              t('Getting ready…', 'جارٍ التجهيز…')
+        <ClassMenu c={m.dataClass} quiet={personal && m.dataClass === 'internal'} up={mayChoose(me?.user?.clearance).filter((x) => MEETING_CLASSES.indexOf(x) > MEETING_CLASSES.indexOf(m.dataClass))} onRaise={(c) => void raise(c)} />
+        {/* The live region holds the state word only; the clock beside it would be read out every second. */}
+        <span className="mt-when muted small">
+          <span role="status">
+            {live ? (
+              hear === 'on' ? (
+                t('Listening', 'يستمع')
+              ) : hear === 'starting' ? (
+                t('Getting ready…', 'جارٍ التجهيز…')
+              ) : (
+                t('Not listening', 'لا يستمع')
+              )
             ) : (
-              t('Not listening', 'لا يستمع')
-            )
-          ) : (
+              <>
+                {t('Ended', 'انتهى')} · {duration(Date.parse(m.endedAt || m.startedAt) - Date.parse(m.startedAt))}
+              </>
+            )}
+          </span>
+          {live && hear === 'on' && (
             <>
-              {t('Ended', 'انتهى')} · {duration(Date.parse(m.endedAt || m.startedAt) - Date.parse(m.startedAt))}
+              {' · '}
+              <Elapsed from={m.startedAt} />
             </>
           )}
         </span>
@@ -546,7 +624,7 @@ function MeetingRoom({ id }: { id: string }) {
                 {m.wrapError && m.wrap !== 'writing' && (
                   <div className="mt-note">
                     <Icon name="info" size={16} />
-                    <span className="grow">{wrapErrorText(m.wrapError, t)}</span>
+                    <span className="grow">{wrapErrorText(m.wrapError, t, m.dataClass)}</span>
                     {lines.length > 0 && (
                       <button className="btn sm" onClick={() => void writeNotes()}>
                         {t('Try again', 'حاول مجددًا')}
@@ -600,6 +678,25 @@ function MeetingRoom({ id }: { id: string }) {
                   </li>
                 )}
               </ol>
+              {waiting.map((w) => (
+                <div key={w.id} className="mt-wait" role="group" aria-label={t('A request heard from the call', 'طلب سُمع من المكالمة')}>
+                  <Icon name="headphones" className="mt-wait-icon" />
+                  <div className="mt-wait-text">
+                    <b dir="auto">{w.request}</b>
+                    <small className="muted">
+                      {t('Heard through this computer’s sound, so anyone on the call may have said it. It runs only if you say so.', 'سُمع عبر صوت هذا الجهاز، فقد يكون قائله أي شخص في المكالمة. لا يُنفَّذ إلا إذا وافقت.')}
+                    </small>
+                  </div>
+                  <div className="mt-wait-do">
+                    <button className="btn sm primary" onClick={() => (drop(w.id), void ask(w.request, 'call'))}>
+                      {t('Run it', 'نفّذه')}
+                    </button>
+                    <button className="btn sm" onClick={() => drop(w.id)}>
+                      {t('Ignore', 'تجاهل')}
+                    </button>
+                  </div>
+                </div>
+              ))}
               {live && <AddLine onAdd={(text) => void addLine(text, null, false)} />}
             </section>
           </div>
@@ -624,7 +721,42 @@ function MeetingRoom({ id }: { id: string }) {
 // ---- pieces -------------------------------------------------------------------------------------
 type T = (en: string, ar: string) => string;
 
-function wrapErrorText(msg: string, t: T) {
+/** The meeting's class; a menu to raise it when the person may. */
+function ClassMenu({ c, up, quiet, onRaise }: { c: DataClass; up: DataClass[]; quiet?: boolean; onRaise: (c: DataClass) => void }) {
+  const { t } = useI18n();
+  if (!up.length)
+    return (
+      <span className="mt-class">
+        <Cls c={c} />
+      </span>
+    );
+  return (
+    <span className="mt-class">
+      <Dropdown
+      trigger={(open, toggle) =>
+        quiet ? (
+          <button className={cx('btn icon sm ghost', open && 'on')} onClick={toggle} aria-expanded={open} aria-label={t('Limit which models may hear this meeting', 'حدّد النماذج التي يجوز لها سماع هذا الاجتماع')} title={t('Limit which models may hear this meeting', 'حدّد النماذج التي يجوز لها سماع هذا الاجتماع')}>
+            <Icon name="shield" />
+          </button>
+        ) : (
+          <button className={cx('btn sm ghost', open && 'on')} onClick={toggle} aria-expanded={open} aria-label={t(`Class: ${classWord(c, t)}. Raise it`, `التصنيف: ${classWord(c, t)}. ارفعه`)}>
+            <Cls c={c} always />
+            <Icon name="chevron-down" size={14} />
+          </button>
+        )
+      }
+      items={up.map((x) => ({ label: t(`Raise to ${classWord(x, t)}`, `رفع إلى «${classWord(x, t)}»`), icon: <Icon name="lock" />, onClick: () => onRaise(x) }))}
+      />
+    </span>
+  );
+}
+
+function wrapErrorText(msg: string, t: T, c: DataClass) {
+  if (msg.startsWith('No model is approved for'))
+    return t(
+      `No model allowed to see ${classWord(c, t)} meetings is set up, so the transcript was not sent. Write the notes yourself, or ask an administrator to connect a model that runs on this computer or in the country.`,
+      `لا يوجد نموذج مسموح له باجتماعات «${classWord(c, t)}»، لذلك لم يُرسَل النص. اكتب الملاحظات بنفسك، أو اطلب من المسؤول ربط نموذج يعمل على هذا الجهاز أو داخل الدولة.`,
+    );
   if (msg.startsWith('Nothing was heard')) return t('Nothing was heard, so there are no notes to write.', 'لم يُسمع شيء، لذلك لا توجد ملاحظات.');
   if (msg.startsWith('Writing the notes stopped')) return t('Writing the notes stopped when Sullam closed. Try again.', 'توقفت كتابة الملاحظات عند إغلاق سُلّم. حاول مجددًا.');
   if (msg.startsWith('The model did not return notes')) return t('The model did not return notes. Try again, or write them yourself.', 'لم يُرجع النموذج ملاحظات. حاول مجددًا أو اكتبها بنفسك.');
@@ -807,6 +939,12 @@ function LineItem({ l, onSave }: { l: Line; onSave: (text: string) => void }) {
       <span className="mt-at">{clock(l.at)}</span>
       {edit === null ? (
         <button className="mt-text" dir="auto" onClick={() => setEdit(l.text)} title={t('Correct this line', 'صحّح هذا السطر')}>
+          {l.heard === 'call' && (
+            <span className="mt-call" title={t('Heard through this computer’s sound: anyone on the call', 'سُمع عبر صوت هذا الجهاز: أي شخص في المكالمة')}>
+              <Icon name="headphones" size={13} />
+              <span className="sr-only">{t('From the call:', 'من المكالمة:')}</span>
+            </span>
+          )}
           {l.asked && (
             <Badge tone="info" icon="sparkles" className="mt-asked">
               {t('Asked', 'سؤال')}

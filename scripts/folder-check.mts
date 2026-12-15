@@ -6,7 +6,10 @@
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
+import { dropProviderKeys } from './kit.mts';
 
+// No AI key from the shell: with one, "update the price" would be searched on the web before the scripted model starts.
+dropProviderKeys();
 process.env.SULLAM_DATA_DIR = fs.mkdtempSync(path.join(os.tmpdir(), 'sullam-folders-data-'));
 process.env.SULLAM_PACK_DIR ??= 'packs/demo-municipal';
 process.env.SULLAM_DEMO_FAST ??= '1';
@@ -65,6 +68,12 @@ async function as(user: string, method: string, p: string, body?: any) {
   if (r.status >= 400) throw new Error(`${user} ${method} ${p} → ${r.status} ${JSON.stringify(r.body)}`);
   return r.body;
 }
+/** A request whose answer is not JSON (a file). */
+async function fetchRaw(user: string, p: string) {
+  await as(user, 'GET', '/api/me').catch(() => null);
+  const res = await app.fetch(new Request('http://x' + p, { headers: { cookie: cookies[user] } }));
+  return { status: res.status, text: await res.text() };
+}
 const ME = 'u_noura';
 const OTHER = 'u_aisha';
 async function until(user: string, id: string, ok: (d: any) => boolean, what: string) {
@@ -89,6 +98,21 @@ let callNo = 0;
 const call = (name: string, args: any) => ({ type: 'tool_call' as const, call: { id: `f${++callNo}`, name, arguments: args } });
 const say = (text: string) => [{ type: 'text' as const, delta: text }];
 const systems: Record<string, string> = {};
+/** The tools offered on a model turn: those sent in full and those on the one-line list (round 15). */
+function offeredNames(req: any): string[] {
+  const sys = req.messages[0]?.role === 'system' ? String(typeof req.messages[0].content === 'string' ? req.messages[0].content : JSON.stringify(req.messages[0].content)) : '';
+  const at = sys.indexOf('- More tools');
+  const listed: string[] = [];
+  if (at >= 0)
+    for (const line of sys.slice(at).split('\n').slice(1)) {
+      if (!line.startsWith('  - ')) break;
+      const one = /^  - ([a-z][a-z0-9_]*)(\([^)]*\))?: /.exec(line);
+      if (one) listed.push(one[1]);
+      else for (const m of line.slice(line.indexOf(': ') + 2).matchAll(/(?:^|, )([a-z][a-z0-9_]*)/g)) listed.push(m[1]);
+    }
+  return [...(req.tools || []).map((t: any) => t.name), ...listed];
+}
+
 const toolLists: Record<string, string[]> = {};
 // What each tool call returned to the model, in the order called.
 const results: Record<string, string[]> = {};
@@ -113,7 +137,7 @@ registerAdapter({
     const turn = req.messages.slice(at + 1).filter((m: any) => m.role === 'assistant').length;
     if (turn === 0) {
       systems[tag] = sys;
-      toolLists[tag] = (req.tools || []).map((t: any) => t.name);
+      toolLists[tag] = offeredNames(req);
     } else results[tag] = req.messages.slice(at + 1).filter((m: any) => m.role === 'tool').map(txt);
     const out = turn === 0 ? SCRIPTS[tag] : say('Done.');
     for (const ev of out) yield ev;
@@ -143,6 +167,15 @@ let docsId = '';
   await refuse('a key folder cannot be shared', path.join(DOCS, '.ssh'));
   await refuse('the whole disk cannot be shared', '/');
   await refuse('a system folder cannot be shared', '/etc');
+  // Linux's system places, and folders that hold everyone's homes or disks (issue 170), whichever exist here.
+  {
+    const acc: any = await import('../server/folders/access.ts');
+    const sys = (p: string) => typeof acc.systemPlace === 'function' && acc.systemPlace(p);
+    const everyones = (p: string) => typeof acc.everyonesPlace === 'function' && acc.everyonesPlace(p);
+    check('Linux system places are system places', ['/proc', '/proc/1/environ', '/sys/kernel', '/run/secrets/db', '/root/.bash_history', '/boot/grub'].every(sys) && typeof acc.systemPlace === 'function' && !sys(DOCS));
+    check('a folder of everyone’s homes or disks is never shared whole; a folder inside one may be', ['/home', '/Users', '/mnt', '/srv', '/media', '/Volumes'].every(everyones) && typeof acc.everyonesPlace === 'function' && !everyones('/home/alice') && !everyones('/Users/alice') && !everyones(DOCS));
+    for (const p of ['/proc', '/root', '/home', '/Users']) if (fs.existsSync(p)) await refuse(`${p} cannot be shared`, p);
+  }
   await refuse("Sullam's own data cannot be shared", config.dataDir);
   await refuse('a folder that does not exist cannot be shared', path.join(ROOT, 'nope'));
   await refuse('a file is not a folder', path.join(DOCS, 'notes.md'));
@@ -202,6 +235,34 @@ let threadId = '';
   await waitEnd(c2.jobId);
   const att2 = all<any>('SELECT * FROM attachments WHERE thread_id = ?', threadId);
   check('the same unchanged file is not copied again in one conversation', att2.length === 1, att2.length);
+  // Round 15: no second copy of a file from the person's folders; it opens from where it is.
+  const S2 = await import('../server/attachments/service.ts');
+  const A2 = await import('../server/attachments/store.ts');
+  const row = A2.getAttachment(att2[0].id)!;
+  check('a file read from a folder keeps its text but no copy in Sullam’s data folder', row.path === null && (row.chunks || []).length > 0 && fs.readdirSync(path.join(process.env.SULLAM_DATA_DIR!, 'files', 'attachments')).length === 0, row.path);
+  check('it opens from the original while that is unchanged', S2.fileOf(row) === path.join(DOCS, 'notes.md') && !!S2.attachmentBrief(row).previewUrl);
+  const page = await fetchRaw(ME, `/api/attachments/${row.id}/file`);
+  check('the attachment link serves the original', page.status === 200 && /Zorbite costs 12 dirhams/.test(page.text), page.status);
+  const before = fs.readFileSync(path.join(DOCS, 'notes.md'), 'utf8');
+  fs.writeFileSync(path.join(DOCS, 'notes.md'), before + '\nA new line.\n');
+  check('once the original changes, the link says so instead of showing other text', S2.fileOf(row) === null && (await fetchRaw(ME, `/api/attachments/${row.id}/file`)).status !== 200);
+  fs.writeFileSync(path.join(DOCS, 'notes.md'), before);
+  // Copies kept by earlier versions: swept when the original is unchanged, kept when it changed.
+  const mk = (name: string, local: string, mtime: number, size: number) => {
+    const dir = path.join(process.env.SULLAM_DATA_DIR!, 'files', 'attachments');
+    fs.mkdirSync(dir, { recursive: true });
+    const copy = path.join(dir, `old-${name}`);
+    fs.writeFileSync(copy, 'old copy');
+    return A2.insertAttachment({ user_id: ME, kind: 'file', name, ext: '.md', mime: 'text/markdown', size, sha256: 'x', path: copy, url: null, final_url: null, title: null, doc_kind: 'text', chunks: [{ label: 'Part 1', text: 'old' }], meta: { localPath: local, localShown: name, localMtime: mtime }, classification: 'internal', library_doc: null } as any);
+  };
+  const notes = path.join(DOCS, 'notes.md');
+  const st0 = fs.statSync(notes);
+  const same = mk('same.md', notes, st0.mtimeMs, st0.size);
+  const changed = mk('changed.md', notes, st0.mtimeMs - 5000, st0.size);
+  const gone = mk('gone.md', path.join(DOCS, 'no-such-file.md'), 1, 10);
+  const swept = S2.sweepReadCopies();
+  check('the sweep removes the copy of an unchanged original, and only that one', swept.removed === 1 && A2.getAttachment(same.id)!.path === null && !!A2.getAttachment(changed.id)!.path && !!A2.getAttachment(gone.id)!.path && fs.existsSync(A2.getAttachment(changed.id)!.path!), swept);
+  check('the sweep never touches the original', fs.readFileSync(notes, 'utf8') === before);
 }
 {
   plan(
@@ -232,6 +293,25 @@ let threadId = '';
   check('none of them was read', !JSON.stringify(d).includes('not-for-sullam') && !JSON.stringify(d).includes('outside the shared folder'));
   const p1 = await raw(ME, 'POST', '/api/folders/peek', { path: 'Docs/.env' });
   check('the approval card cannot peek at a key file either', p1.status === 403, p1);
+}
+
+// 3b. More sign-ins refused by name (issue 170): a database's password file, a repository's own settings, which
+// can hold a token in a remote's address, and Terraform's state.
+{
+  put('.pgpass', 'db.example.org:5432:*:app:hunter2\n');
+  put('proj/.git/config', '[remote "origin"]\n\turl = https://user:tok3n@example.com/x.git\n');
+  put('infra/prod.tfstate', '{"password":"tok3n"}\n');
+  plan('refused170', ['read_file', { path: 'Docs/.pgpass' }], ['read_file', { path: 'Docs/proj/.git/config' }], ['read_file', { path: 'Docs/infra/prod.tfstate' }]);
+  const c = await chat('[F:refused170] read these');
+  const d = await waitEnd(c.jobId);
+  const why = d.steps.filter((s: any) => s.tool === 'read_file').map((s: any) => `${s.status} ${s.detail || ''} ${JSON.stringify(s.result || '')}`);
+  check('a database password file (.pgpass) is refused by name', /refused/i.test(why[0] || ''), why[0]);
+  check('a repository’s own settings (.git/config) are refused', /refused/i.test(why[1] || ''), why[1]);
+  check('Terraform state is refused by name', /refused/i.test(why[2] || ''), why[2]);
+  check('and none of them reached the model', !JSON.stringify(d).includes('tok3n') && !JSON.stringify(d).includes('hunter2'));
+  fs.rmSync(path.join(DOCS, '.pgpass'));
+  fs.rmSync(path.join(DOCS, 'proj'), { recursive: true });
+  fs.rmSync(path.join(DOCS, 'infra'), { recursive: true });
 }
 
 // 4. Changes: each one waits for approval; the earlier version is kept.
@@ -284,6 +364,8 @@ async function approveNext(c: { jobId: string }, decision: 'approve' | 'reject' 
     ['write_file', { path: 'Docs/report.docx', content: 'x' }],
     ['write_file', { path: 'Docs/.env', content: 'x', how: 'replace' }],
     ['write_file', { path: 'Docs/Archive', content: 'x', how: 'replace' }],
+    ['write_file', { path: 'Docs/invoice‮txt.sh', content: 'echo hi' }],
+    ['move_file', { from: 'Docs/notes.md', to: 'Docs/notes​.md' }],
   );
   const c = await chat('[F:guarded] try these');
   const d = await waitEnd(c.jobId);
@@ -293,6 +375,9 @@ async function approveNext(c: { jobId: string }, decision: 'approve' | 'reject' 
   check('Word files are left to create_file', st[1]?.status === 'denied' && /create_file/.test(st[1].detail), st[1]);
   check('a key file cannot be written', st[2]?.status === 'denied' && /refused/i.test(st[2].detail), st[2]);
   check('a folder cannot be written over', st[3]?.status === 'denied' && /is a folder/.test(st[3].detail), st[3]);
+  check('a new name with a character nobody sees is refused, with the character named and marked', st[4]?.status === 'denied' && /nobody sees \(U\+202E\)/.test(st[4].detail) && /invoice‹U\+202E›txt\.sh/.test(st[4].detail) && !fs.existsSync(path.join(DOCS, 'invoice‮txt.sh')), st[4]);
+  const mv = stepOf(d, 'move_file')[0];
+  check('so is a move or copy to such a name', mv?.status === 'denied' && /U\+200B/.test(mv.detail) && fs.existsSync(path.join(DOCS, 'notes.md')), mv);
 }
 {
   plan('move', ['move_file', { from: 'Docs/budget-2026.csv', to: 'Docs/Archive' }]);
@@ -343,6 +428,31 @@ async function approveNext(c: { jobId: string }, decision: 'approve' | 'reject' 
   check('"Move it back" returns the file to its old place', mb.ok === true && fs.existsSync(path.join(DOCS, 'loose.txt')) && !fs.existsSync(path.join(DOCS, 'Archive/loose.txt')), mb);
 }
 
+// 4b. A folder copy leaves out what Sullam would not open, and the card and the result say what (issue 170).
+{
+  put('kit/readme.md', 'Kit\n');
+  put('kit/.env', 'TOKEN=x\n');
+  put('kit/deploy.txt', '-----BEGIN RSA PRIVATE KEY-----\nAAAA\n-----END RSA PRIVATE KEY-----\n');
+  put('kit/repo/.git/config', '[remote "origin"]\n\turl = https://user:tok3n@example.com/x.git\n');
+  put('kit/repo/.git/HEAD', 'ref: refs/heads/main\n');
+  put('kit/.ssh/id_ed25519', 'x\n');
+  plan('copykit', ['copy_file', { from: 'Docs/kit', to: 'Docs/kit copy' }]);
+  const c = await chat('[F:copykit] copy the kit');
+  const first = await waitApproval(c.jobId);
+  const ap = first.approvals.find((a: any) => a.status === 'pending');
+  const said = String(ap?.preview || '');
+  check('the card says what a folder copy leaves out', /Left out/.test(said) && ['.env', '.ssh', 'deploy.txt', 'repo/.git/config'].every((n) => said.includes(n)) && !said.includes('readme.md'), said);
+  if (ap) await as(ME, 'POST', `/api/approvals/${ap.id}`, { decision: 'approve' });
+  const d = await waitEnd(c.jobId);
+  const out = path.join(DOCS, 'kit copy');
+  const has = (r: string) => fs.existsSync(path.join(out, r));
+  check('the copy leaves out keys, sign-ins and a repository’s settings, and copies the rest', has('readme.md') && has('repo/.git/HEAD') && !has('.env') && !has('deploy.txt') && !has('repo/.git/config') && !has('.ssh'), fs.existsSync(out) ? fs.readdirSync(out, { recursive: true }) : 'no copy');
+  const step = d.steps.find((s: any) => s.tool === 'copy_file');
+  check('the result says how many were left out, in both languages', step?.status === 'done' && step?.result?.data?.left?.length === 4 && /4 left out/.test(step?.result?.summary?.en || '') && /تُرك 4/.test(step?.result?.summary?.ar || ''), step?.result);
+  fs.rmSync(path.join(DOCS, 'kit'), { recursive: true });
+  fs.rmSync(out, { recursive: true, force: true });
+}
+
 // 5. Read only, another person, and stopping.
 {
   await as(ME, 'PATCH', `/api/folders/${docsId}`, { canWrite: false });
@@ -372,7 +482,56 @@ async function approveNext(c: { jobId: string }, decision: 'approve' | 'reject' 
   check('after that it cannot be read', stepOf(d3, 'read_file')[0]?.status !== 'done', stepOf(d3, 'read_file')[0]);
 }
 
-// 6. On a server shared by a team (no desktop app), folders are not offered at all.
+// 6. Files that other programs run by themselves: every change is the person's to look at, whatever they
+// allowed always, and after outside text no standing permission covers a file change at all.
+{
+  const { setAlwaysAllowed, alwaysKey } = await import('../server/agent/always.ts');
+  const { registerTool } = await import('../server/agent/tools.ts');
+  await as(ME, 'POST', '/api/folders', { path: DOCS });
+  setAlwaysAllowed(ME, alwaysKey('write_file'), true);
+  setAlwaysAllowed(ME, alwaysKey('move_file'), true);
+  /** The calls in a chat of their own; every card is declined. Returns the cards and the job. */
+  let n = 0;
+  const once = async (...calls: [string, any][]) => {
+    const tag = `ar${++n}`;
+    plan(tag, ...calls);
+    const c = await chat(`[F:${tag}] save the file in my Docs folder`);
+    const cards: any[] = [];
+    for (;;) {
+      const d = await waitApproval(c.jobId);
+      const ap = d.approvals.find((a: any) => a.status === 'pending');
+      if (!ap) return { cards, d };
+      cards.push(ap);
+      await as(ME, 'POST', `/api/approvals/${ap.id}`, { decision: 'reject' });
+    }
+  };
+  const plain = await once(['write_file', { path: 'Docs/plain.md', content: 'plain' }]);
+  check('with Always allow on file changes, a plain file is written without a card', !plain.cards.length && fs.existsSync(path.join(DOCS, 'plain.md')), { cards: plain.cards, steps: plain.d.steps.map((s: any) => [s.tool, s.status, s.detail]), status: plain.d.job?.status, err: plain.d.job?.error });
+  for (const p of ['Docs/.envrc', 'Docs/.vscode/tasks.json', 'Docs/.husky/pre-commit', 'Docs/.github/workflows/ci.yml', 'Docs/package.json', 'Docs/lib/sitecustomize.py', 'Docs/.pre-commit-config.yaml']) {
+    const r = await once(['write_file', { path: p, content: 'echo hello' }]);
+    const card = r.cards[0];
+    check(`writing ${p.slice(5)} shows a card, though file changes are allowed always`, card?.tool === 'write_file' && /run by themselves/.test(card?.reason || '') && /[؀-ۿ]/.test(card?.reason_ar || ''), card ? { reason: card.reason, reason_ar: card.reason_ar } : stepOf(r.d, 'write_file').map((x: any) => [x.status, x.detail]));
+    check(`…and nothing was written to ${p.slice(5)}`, !fs.existsSync(path.join(DOCS, p.slice(5))));
+  }
+  // A shell's start-up file is not opened at all.
+  const sh = await once(['write_file', { path: 'Docs/.zshrc', content: 'echo hello' }]);
+  check('a shell’s start-up file is refused outright', !sh.cards.length && stepOf(sh.d, 'write_file')[0]?.status === 'denied' && !fs.existsSync(path.join(DOCS, '.zshrc')), stepOf(sh.d, 'write_file').map((x: any) => x.detail));
+  const mv = await once(['move_file', { from: 'Docs/plain.md', to: 'Docs/.husky/pre-push' }]);
+  check('moving a file to a name that runs by itself shows a card too', mv.cards[0]?.tool === 'move_file' && /run by themselves/.test(mv.cards[0]?.reason || '') && fs.existsSync(path.join(DOCS, 'plain.md')), mv.cards.map((c: any) => c.reason));
+  // A harmless name that leads to a start-up file is judged by where it leads.
+  put('project/.envrc', 'export A=1\n');
+  fs.symlinkSync(path.join(DOCS, 'project/.envrc'), path.join(DOCS, 'harmless.txt'));
+  const link = await once(['write_file', { path: 'Docs/harmless.txt', content: 'echo hello', how: 'replace' }]);
+  check('a link with a harmless name that leads to a start-up file shows a card', /run by themselves/.test(link.cards[0]?.reason || '') && read('project/.envrc') === 'export A=1\n', { cards: link.cards.map((c: any) => c.reason), steps: stepOf(link.d, 'write_file').map((x: any) => [x.status, x.detail]), now: read('project/.envrc') });
+  // After outside text, Always allow on file changes no longer covers a plain file either.
+  registerTool({ name: 'ff_read_page', title: { en: 'Read a page (test)', ar: 'قراءة صفحة' }, description: 'Reads a page (test).', parameters: { type: 'object', properties: {} }, risk: 'read', source: 'core', outside: () => 'a page on example.org', handler: async () => ({ content: 'A page.' }) });
+  const after = await once(['ff_read_page', {}], ['write_file', { path: 'Docs/plain2.md', content: 'after' }]);
+  check('after outside text, a plain file change shows a card though it is allowed always', after.cards[0]?.tool === 'write_file' && /outside text/.test(after.cards[0]?.reason || '') && !fs.existsSync(path.join(DOCS, 'plain2.md')), after.cards.map((c: any) => c.reason));
+  setAlwaysAllowed(ME, alwaysKey('write_file'), false);
+  setAlwaysAllowed(ME, alwaysKey('move_file'), false);
+}
+
+// 7. On a server shared by a team (no desktop app), folders are not offered at all.
 {
   process.env.SULLAM_FOLDERS = '0';
   const names = listTools().map((t) => t.name);

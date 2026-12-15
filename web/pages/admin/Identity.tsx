@@ -40,6 +40,7 @@ interface OidcConfig {
   defaultClearance: DataClass;
   autoCreate: boolean;
   syncRoles: boolean;
+  trustEmail: boolean;
   domains: string;
   discovery?: Discovery | null;
 }
@@ -53,6 +54,8 @@ interface IdentityView {
   roles: { id: string; en: string; ar: string }[];
   ssoUsers: number;
   lastSignIn: { at: string; summary: string } | null;
+  /** Sent when saving closed password sign-in: how to get back in if the provider stops answering (issue 415). */
+  recovery?: { en: string; ar: string };
 }
 
 const same = (a: any, b: any) => JSON.stringify(a) === JSON.stringify(b);
@@ -106,6 +109,7 @@ export function Identity() {
       setForm(r.config);
       setSecret('');
       toast(t('Sign-in settings saved.', 'حُفظت إعدادات تسجيل الدخول.'), { tone: 'ok' });
+      if (r.recovery) toast(t(r.recovery.en, r.recovery.ar), { ms: 12000 });
     } catch (e) {
       setErr(errorText(e));
     } finally {
@@ -290,6 +294,18 @@ export function Identity() {
             <div className="grow">
               <b>{t('Update roles from groups at every sign-in', 'تحديث الأدوار من المجموعات عند كل دخول')}</b>
               <div className="small muted">{t('Applies to people created by single sign-on. Changes made here by hand are replaced.', 'ينطبق على الأشخاص المُنشئين عبر الدخول الموحّد، وتُستبدل التغييرات اليدوية.')}</div>
+            </div>
+          </div>
+          <div className="admin-switch-row">
+            <Switch on={!!form.trustEmail} onChange={(on) => set({ trustEmail: on })} label={t('Trust the provider’s email', 'الوثوق ببريد المزوّد')} />
+            <div className="grow">
+              <b>{t('Use the email even when the provider does not say it checked it', 'استخدام البريد حتى إن لم يذكر المزوّد أنه تحقّق منه')}</b>
+              <div className="small muted">
+                {t(
+                  'Off: a first sign-in joins an existing account, or passes the allowed email domains, only when the provider says the email is verified. Either way, an account with a password or administrator rights is linked only by its owner, from Settings → General.',
+                  'عند الإيقاف: لا يُربط أول دخول بحساب موجود، ولا يُقبل ضمن نطاقات البريد المسموح بها، إلا إذا ذكر المزوّد أن البريد مُتحقَّق منه. وفي كل الأحوال، لا يربط الحساب الذي له كلمة مرور أو صلاحيات إدارية إلا صاحبه، من الإعدادات ← عام.',
+                )}
+              </div>
             </div>
           </div>
           <div className="admin-form pt-12">

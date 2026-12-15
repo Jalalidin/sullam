@@ -1,11 +1,13 @@
 // The only bridge between the Sullam page and the desktop app. It exposes a few named actions,
-// never ipcRenderer itself; main.mjs checks that each message comes from this window.
+// never ipcRenderer itself; main.mjs checks that each message comes from the main frame of this
+// window while it shows Sullam. Before anything is exposed, main is asked whether this page is one of
+// Sullam's own: another site in the window (an identity provider's sign-in page) gets no bridge at all.
 const { contextBridge, ipcRenderer } = require('electron');
 
 const arg = (name) => (process.argv.find((a) => a.startsWith(`--${name}=`)) || '').split('=').slice(1).join('=');
 const onWelcome = location.protocol === 'file:';
 
-contextBridge.exposeInMainWorld('sullamDesktop', {
+if (ipcRenderer.sendSync('desktop:may-bridge') === true) contextBridge.exposeInMainWorld('sullamDesktop', {
   platform: process.platform,
   mode: onWelcome ? 'welcome' : location.hostname === '127.0.0.1' ? 'local' : 'remote',
   version: arg('sullam-version'),
@@ -73,3 +75,24 @@ contextBridge.exposeInMainWorld('sullamDesktop', {
   retry: () => ipcRenderer.send('desktop:retry'),
   showLog: () => ipcRenderer.send('desktop:show-log'),
 });
+
+// The start's last step (desktop/logs.mjs): the main window's page shows Sullam (its sign-in, setup or home; the
+// same test as scripts/trial/measure-startup.mjs). Said once per page load, at the next frame after it appears.
+if (!onWelcome && arg('sullam-window') !== 'quick') {
+  const SHOWN = '.app, .signin-card';
+  const shown = () => {
+    if (!document.querySelector(SHOWN)) return false;
+    requestAnimationFrame(() => ipcRenderer.send('desktop:content'));
+    return true;
+  };
+  window.addEventListener(
+    'DOMContentLoaded',
+    () => {
+      if (shown()) return;
+      const watch = new MutationObserver(() => shown() && watch.disconnect());
+      watch.observe(document.body || document.documentElement, { childList: true, subtree: true });
+      setTimeout(() => watch.disconnect(), 120_000);
+    },
+    { once: true },
+  );
+}

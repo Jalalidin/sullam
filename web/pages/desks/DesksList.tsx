@@ -65,7 +65,7 @@ export function DesksList() {
                 <b>{t(`${d.forMe === 1 ? 'draft waits' : 'drafts wait'} for your decision`, 'مسودات بانتظار قرارك')}</b>
                 <span className="small muted">{tx(d.name)}</span>
               </span>
-              <Icon name="arrow-right" className="flip-rtl" />
+              <Icon name="arrow-right" />
             </Link>
           ))}
         </div>
@@ -187,7 +187,7 @@ function DeskCard({ d, meId }: { d: DeskBrief; meId?: string }) {
       <div className="desks-card-foot">
         <Link to={`/desk/${d.id}`} className="btn sm ghost">
           {t('Open desk', 'فتح المكتب')}
-          <Icon name="arrow-right" className="flip-rtl" />
+          <Icon name="arrow-right" />
         </Link>
       </div>
     </article>

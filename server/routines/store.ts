@@ -50,6 +50,12 @@ function toRoutine(r: any): RoutineDef {
 export function listRoutineRows(): RoutineDef[] {
   return all('SELECT * FROM routines ORDER BY created_at').map(toRoutine);
 }
+/** Live workflows that start when a record of this list is created (what an import's preview names). */
+export function createdWorkflows(module: string, entity: string): Pick<RoutineDef, 'id' | 'name'>[] {
+  return listRoutineRows()
+    .filter((d) => d.status === 'live' && d.trigger.type === 'event' && d.trigger.module === module && d.trigger.entity === entity && (d.trigger.on || 'created') === 'created')
+    .map((d) => ({ id: d.id, name: d.name }));
+}
 export function getRoutine(id: string): RoutineDef | undefined {
   const r = get('SELECT * FROM routines WHERE id = ?', id);
   return r ? toRoutine(r) : undefined;
@@ -239,14 +245,31 @@ export function saveRun(r: RunRow) {
   );
 }
 
+/**
+ * Takes a waiting run so that this caller alone carries it on: it moves to running only if it still waits at
+ * the same step. A copy read earlier, or a second timer, then cannot run its steps again. True when taken.
+ */
+export function claimWaitingRun(id: string, cursor: number): boolean {
+  return Number(run("UPDATE routine_runs SET status = 'running' WHERE id = ? AND status = 'waiting' AND cursor = ?", id, cursor).changes) === 1;
+}
+
+/**
+ * Takes a sign-off's passed deadline so that it is escalated once: only if the run still waits at the same step
+ * with the same deadline (a person's answer clears or moves it). The run keeps waiting. True when taken.
+ */
+export function claimEscalation(id: string, cursor: number, resumeAt: string | null): boolean {
+  return Number(run("UPDATE routine_runs SET resume_at = NULL WHERE id = ? AND status = 'waiting' AND cursor = ? AND resume_at IS ?", id, cursor, resumeAt).changes) === 1;
+}
+
 export function listRuns(routineId: string, limit = 30): RunRow[] {
   return all('SELECT * FROM routine_runs WHERE routine_id = ? ORDER BY started_at DESC LIMIT ?', routineId, limit).map(toRun);
 }
 export function runsForRecord(recordId: string, limit = 20): RunRow[] {
   return all("SELECT * FROM routine_runs WHERE record_id = ? AND mode = 'live' AND NOT (status = 'skipped' AND error IS NULL) ORDER BY started_at DESC LIMIT ?", recordId, limit).map(toRun);
 }
+/** Runs whose wait or deadline has passed, the longest overdue first. */
 export function dueRuns(): RunRow[] {
-  return all("SELECT * FROM routine_runs WHERE status = 'waiting' AND resume_at <= ?", now()).map(toRun);
+  return all("SELECT * FROM routine_runs WHERE status = 'waiting' AND resume_at <= ? ORDER BY resume_at", now()).map(toRun);
 }
 export function waitingRuns(routineId: string): RunRow[] {
   return all("SELECT * FROM routine_runs WHERE routine_id = ? AND status = 'waiting' ORDER BY resume_at", routineId).map(toRun);

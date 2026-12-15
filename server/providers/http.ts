@@ -1,7 +1,8 @@
 // Shared plumbing for provider adapters: egress-checked fetch, Server-Sent Events parsing, an idle
 // timeout that works with the caller's AbortSignal, plain-language errors, and a stream guard
 // that guarantees exactly one terminal event ('done' or 'error').
-import { assertEgress, EgressError } from '../integrations/egress.ts';
+import { assertEgress, EgressError, egressFetch } from '../integrations/egress.ts';
+import { wellFormedJson } from '../agent/text.ts';
 import type { ChatMessage, ContentPart, StreamEvent } from './types.ts';
 
 export class ProviderHttpError extends Error {
@@ -125,8 +126,29 @@ export async function httpError(res: Response, label: string): Promise<ProviderH
   return new ProviderHttpError(`${label}: ${hint} (HTTP ${res.status})${vm ? `. ${vm}` : '.'}`, res.status, body.slice(0, 2000));
 }
 
+// A user name and password written into an address ("https://me:secret@host/v1"). fetch refuses such an
+// address and repeats it, password included, in its error, so none may be kept, shown or written down.
+const URL_USERINFO = /\b([a-z][a-z0-9+.-]*:\/\/)[^\s/?#@"'<>]+@/gi;
+
+/** True when the address carries a user name or password. */
+export function hasUserinfo(url: string): boolean {
+  try {
+    const u = new URL(url);
+    return !!(u.username || u.password);
+  } catch {
+    return /^[a-z][a-z0-9+.-]*:\/\/[^/?#]*@/i.test(url);
+  }
+}
+
+/** Any text with the user name and password taken out of each address in it. */
+export const scrubUserinfo = (text: string) => text.replace(URL_USERINFO, '$1');
+
 /** Turns any failure into one plain sentence for the step log and the admin "Test" button. */
 export function describeError(e: unknown, label: string, ctl?: Pick<CallCtl, 'idle' | 'user'>): string {
+  return scrubUserinfo(describe(e, label, ctl));
+}
+
+function describe(e: unknown, label: string, ctl?: Pick<CallCtl, 'idle' | 'user'>): string {
   const err = e as any;
   if (err instanceof StoppedError || ctl?.user?.aborted) return 'Stopped before the model finished.';
   if (ctl?.idle()) return `${label} stopped responding (no data for ${Math.round(IDLE_MS / 1000)} s).`;
@@ -152,6 +174,33 @@ export interface RequestInit2 {
   signal?: AbortSignal;
   label: string;
   timeoutMs?: number;
+  /** openStream adds each setting it dropped because the vendor refused it, so the caller can stop sending it. */
+  dropped?: string[];
+}
+
+/**
+ * The settings a model may refuse, each dropped on its own when the refusal names it. A name with a dot
+ * is a field inside another ('reasoning.summary'): it comes before its parent, so a refused summary is
+ * dropped and the thinking level stays. openStream drops at most three per request, so on a strict gateway a
+ * refused summary uses one of them; the adapter remembers it (init.dropped) and does not send it again.
+ */
+export const DROPPABLE = ['temperature', 'reasoning.summary', 'reasoning', 'reasoning_effort', 'stream_options', 'include', 'max_completion_tokens', 'store', 'prompt_cache_key'];
+
+/** Whether the body has the field `key` names ('a' or 'a.b'). */
+function hasField(body: Record<string, any>, key: string): boolean {
+  const [top, sub] = key.split('.');
+  if (!(top in body)) return false;
+  return !sub || (!!body[top] && typeof body[top] === 'object' && sub in body[top]);
+}
+
+/** Takes that field out, without changing the object the caller built. */
+function dropField(body: Record<string, any>, key: string) {
+  const [top, sub] = key.split('.');
+  if (!sub) delete body[top];
+  else {
+    const { [sub]: _drop, ...rest } = body[top];
+    body[top] = rest;
+  }
 }
 
 /** Opens a streaming POST. Retries once per parameter the model refuses (temperature, reasoning ...). */
@@ -161,32 +210,37 @@ export async function openStream(
 ): Promise<{ res: Response; ctl: CallCtl }> {
   assertEgress(url);
   const body = { ...init.body };
-  const droppable = init.droppable ?? ['temperature', 'reasoning', 'reasoning_effort', 'stream_options', 'include', 'max_completion_tokens', 'store', 'prompt_cache_key'];
+  const droppable = init.droppable ?? DROPPABLE;
   for (let attempt = 0; ; attempt++) {
     const ctl = startCall(init.signal);
     let res: Response;
     try {
-      res = await fetch(url, {
+      res = await egressFetch(url, {
         method: 'POST',
         headers: { 'content-type': 'application/json', accept: 'text/event-stream', ...(init.headers || {}) },
-        body: JSON.stringify(body),
+        // Half an emoji left by a cut somewhere upstream would make the vendor refuse the whole request,
+        // and every later one in the job, so each string is made whole before it is written.
+        body: JSON.stringify(body, wellFormedJson),
         signal: ctl.signal,
       });
     } catch (e) {
       ctl.end();
+      // A refusal by the outbound rule (where the name points, a redirect) keeps its own words.
+      if (e instanceof EgressError) throw e;
       throw new FriendlyError(describeError(e, init.label, ctl));
     }
     if (res.ok) return { res, ctl };
     ctl.end();
     const err = await httpError(res, init.label);
     const refused = attempt < 3 && (res.status === 400 || res.status === 422);
-    const bad = refused ? droppable.find((k) => k in body && err.body.includes(k)) : undefined;
+    const bad = refused ? droppable.find((k) => hasField(body, k) && err.body.includes(k)) : undefined;
     if (!bad) {
       if (refused && init.onReject?.(body, err.body)) continue;
       throw err;
     }
     if (bad === 'max_completion_tokens') body.max_tokens = body.max_completion_tokens;
-    delete body[bad];
+    init.dropped?.push(bad);
+    dropField(body, bad);
   }
 }
 
@@ -196,13 +250,14 @@ export async function fetchJson<T = any>(url: string, init: RequestInit2): Promi
   const signal = init.signal ? AbortSignal.any([init.signal, AbortSignal.timeout(init.timeoutMs ?? 30_000)]) : AbortSignal.timeout(init.timeoutMs ?? 30_000);
   let res: Response;
   try {
-    res = await fetch(url, {
+    res = await egressFetch(url, {
       method: init.method || (init.body !== undefined ? 'POST' : 'GET'),
       headers: { accept: 'application/json', ...(init.body !== undefined ? { 'content-type': 'application/json' } : {}), ...(init.headers || {}) },
-      body: init.body !== undefined ? (typeof init.body === 'string' ? init.body : JSON.stringify(init.body)) : undefined,
+      body: init.body !== undefined ? (typeof init.body === 'string' ? init.body : JSON.stringify(init.body, wellFormedJson)) : undefined,
       signal,
     });
   } catch (e) {
+    if (e instanceof EgressError) throw e;
     throw new FriendlyError(describeError(e, init.label));
   }
   if (!res.ok) throw await httpError(res, init.label);
@@ -274,14 +329,14 @@ export async function* readSSE(res: Response, ctl: CallCtl, label: string): Asyn
 export async function* guardStream(label: string, signal: AbortSignal | undefined, gen: () => AsyncGenerator<StreamEvent>): AsyncGenerator<StreamEvent> {
   try {
     for await (const ev of gen()) {
-      yield ev;
+      yield ev.type === 'error' ? { ...ev, message: scrubUserinfo(ev.message) } : ev;
       if (ev.type === 'done' || ev.type === 'error') return;
       if (signal?.aborted) throw new StoppedError();
     }
   } catch (e) {
     let message: string;
     if (e instanceof StoppedError || signal?.aborted) message = 'Stopped before the model finished.';
-    else if (e instanceof FriendlyError || e instanceof ProviderHttpError || e instanceof EgressError) message = e.message;
+    else if (e instanceof FriendlyError || e instanceof ProviderHttpError || e instanceof EgressError) message = scrubUserinfo(e.message);
     else message = describeError(e, label);
     yield { type: 'error', message };
     return;

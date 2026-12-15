@@ -6,6 +6,8 @@ import { api } from '../../lib/api.ts';
 import { useI18n } from '../../lib/i18n.tsx';
 import { navigate, setQuery, type Route } from '../../lib/router.tsx';
 import { Badge, Cls, Dropdown, Empty, ErrorNote, Icon, PageHead, Spinner, confirmDialog, cx, toast, toastError } from '../../ui/index.tsx';
+import { ClassPick } from '../../ui/class-pick.tsx';
+import type { DataClass } from '../../lib/types.ts';
 import { TypeChip } from './fields.tsx';
 import { SOURCE_TEXT, badgeTone, bySection, toneFor, useModules, type Manifest, type ModuleSummary } from './shared.tsx';
 
@@ -148,7 +150,7 @@ function AppCard({ m, canInstall, onChanged }: { m: ModuleSummary; canInstall: b
           m.access ? (
             <span className="apps-open">
               {t('Open', 'فتح')}
-              <Icon name="arrow-right" size={14} className="flip-rtl" />
+              <Icon name="arrow-right" size={14} />
             </span>
           ) : (
             <Badge icon="lock">{t('No access', 'لا صلاحية')}</Badge>
@@ -222,6 +224,8 @@ function ModelLine({ model }: { model: Draft['model'] }) {
 function Builder({ canInstall, onInstalled }: { canInstall: boolean; onInstalled: () => void }) {
   const { t, tx, lang } = useI18n();
   const [text, setText] = useState('');
+  // How sensitive the description is: only a model allowed that class drafts it.
+  const [cls, setCls] = useState<DataClass>('internal');
   const [busy, setBusy] = useState(false);
   const [stage, setStage] = useState(0);
   const [draft, setDraft] = useState<Draft | null>(null);
@@ -242,7 +246,7 @@ function Builder({ canInstall, onInstalled }: { canInstall: boolean; onInstalled
     setError(undefined);
     setDraft(null);
     try {
-      const [d] = await Promise.all([api<Draft>('modules/draft', { body: { prompt: input } }), new Promise((r) => setTimeout(r, 1300))]);
+      const [d] = await Promise.all([api<Draft>('modules/draft', { body: { prompt: input, dataClass: cls } }), new Promise((r) => setTimeout(r, 1300))]);
       setDraft(d);
       setName({ en: d.manifest.name.en, ar: d.manifest.name.ar || '' });
     } catch (e) {
@@ -299,10 +303,13 @@ function Builder({ canInstall, onInstalled }: { canInstall: boolean; onInstalled
           }}
           aria-label={t('Describe the app you need', 'صِف التطبيق الذي تحتاجه')}
         />
-        <button className="btn primary" disabled={busy || text.trim().length < 4}>
-          {busy ? <Spinner /> : <Icon name="wand-sparkles" />}
-          {t('Draft the app', 'صياغة التطبيق')}
-        </button>
+        <div className="apps-builder-acts">
+          <ClassPick value={cls} onChange={setCls} disabled={busy} />
+          <button className="btn primary" disabled={busy || text.trim().length < 4}>
+            {busy ? <Spinner /> : <Icon name="wand-sparkles" />}
+            {t('Draft the app', 'صياغة التطبيق')}
+          </button>
+        </div>
       </form>
       {!draft && !busy && (
         <div className="apps-examples">
@@ -317,7 +324,7 @@ function Builder({ canInstall, onInstalled }: { canInstall: boolean; onInstalled
                 run(v);
               }}
             >
-              <Icon name="corner-down-right" size={13} className="flip-rtl" />
+              <Icon name="corner-down-right" size={13} />
               {t(x.en, x.ar)}
             </button>
           ))}
@@ -378,7 +385,7 @@ function Builder({ canInstall, onInstalled }: { canInstall: boolean; onInstalled
                     <div className="apps-flow" aria-label={t('States', 'الحالات')}>
                       {sf.options.map((o, i) => (
                         <span key={o.id} className="row" style={{ gap: 4 }}>
-                          {i > 0 && <Icon name="chevron-right" size={12} className="flip-rtl muted" />}
+                          {i > 0 && <Icon name="chevron-right" size={12} className="muted" />}
                           <Badge tone={badgeTone(toneFor(sf, o.id))}>{tx(o)}</Badge>
                         </span>
                       ))}

@@ -9,7 +9,9 @@ import { api, useApi, useEvents } from '../../lib/api.ts';
 import { useI18n } from '../../lib/i18n.tsx';
 import { navigate } from '../../lib/router.tsx';
 import { useSession } from '../../lib/session.tsx';
-import { Badge, Empty, ErrorNote, Field, Icon, Modal, PageHead, RelTime, Seg, Spinner, Switch, confirmDialog, cx, tabArrows, toast, toastError } from '../../ui/index.tsx';
+import { Badge, Cls, Empty, ErrorNote, Field, Icon, Modal, PageHead, RelTime, Seg, Spinner, Switch, confirmDialog, cx, tabArrows, toast, toastError } from '../../ui/index.tsx';
+import { ClassPick } from '../../ui/class-pick.tsx';
+import type { DataClass } from '../../lib/types.ts';
 
 type Kind = 'preference' | 'fact' | 'instruction' | 'insight' | 'note';
 type Scope = 'personal' | 'shared';
@@ -31,6 +33,10 @@ interface Note {
   status?: 'active' | 'pending' | 'retired';
   /** What this note replaced, when a fact changed. */
   replaces?: string | null;
+  /** The sensitive kinds it is about, kept because the person turned them on (issue 72). */
+  special?: SpecialKind[];
+  /** Read only in work at this class or above: the class of the work it came from, or the one the person gave it. */
+  dataClass?: DataClass;
 }
 interface Src {
   threadId: string;
@@ -45,13 +51,16 @@ interface Change {
   reason: string;
   source?: Src;
   before?: string[];
+  /** Waits for the person to tick it: pinned (a pinned note or an instruction), unproven (a retire without their words). */
+  hold?: 'pinned' | 'unproven';
 }
 interface Review {
   id: string;
   status: 'running' | 'review' | 'nothing' | 'applied' | 'discarded' | 'undone' | 'failed';
   trigger: 'manual' | 'nightly';
   instructions: string | null;
-  read: { threads: number; messages: number; notes: number } | null;
+  /** above: conversations and notes left out because no model allowed for this person may read their class. */
+  read: { threads: number; messages: number; notes: number; above?: number } | null;
   changes: Change[];
   applied: number[] | null;
   summary: string | null;
@@ -60,8 +69,19 @@ interface Review {
   ended_at: string | null;
 }
 type ReviewMode = 'review' | 'auto' | 'off';
+/** Kinds memory keeps only when the person turns them on (server/memory/special.ts). */
+type SpecialKind = 'health' | 'belief' | 'ethnicity' | 'politics' | 'sexuality' | 'biometric';
+const SPECIAL: Record<SpecialKind, { en: string; ar: string }> = {
+  health: { en: 'Health', ar: 'الحالة الصحية' },
+  belief: { en: 'Religion or belief', ar: 'الدين أو المعتقد' },
+  ethnicity: { en: 'Ethnic origin', ar: 'الأصل العرقي' },
+  politics: { en: 'Political views or union membership', ar: 'الآراء السياسية أو العضوية النقابية' },
+  sexuality: { en: 'Sexual orientation or sex life', ar: 'التوجه الجنسي أو الحياة الجنسية' },
+  biometric: { en: 'Biometric or genetic data', ar: 'البيانات الحيوية أو الوراثية' },
+};
+const SPECIAL_KINDS = Object.keys(SPECIAL) as SpecialKind[];
 interface Resp {
-  prefs: { enabled: boolean; dream: ReviewMode };
+  prefs: { enabled: boolean; dream: ReviewMode; special?: SpecialKind[] };
   brief: string;
   notes: Note[];
   agents?: { id: string; name: string; isDefault: boolean }[];
@@ -121,6 +141,15 @@ function MemoryPage() {
       () => api('memory/prefs', { method: 'PUT', body: { enabled } }),
       enabled ? t('Memory is on.', 'الذاكرة مفعّلة.') : t('Memory is paused. Nothing is read or added until you switch it back on.', 'الذاكرة متوقفة مؤقتًا. لا يُقرأ منها ولا يُضاف إليها حتى تعيد تفعيلها.'),
     );
+
+  const setSpecial = (k: SpecialKind, on: boolean) => {
+    const was = d?.prefs.special || [];
+    const special = on ? [...was, k] : was.filter((x) => x !== k);
+    return call(
+      () => api('memory/prefs', { method: 'PUT', body: { special } }),
+      on ? t('Notes about this are kept from now on, and marked.', 'تُحفظ الملاحظات عن ذلك من الآن، وتُعلَّم.') : t('Nothing new about this is kept. Notes already kept stay until you forget them.', 'لن يُحفظ شيء جديد عن ذلك، وتبقى الملاحظات المحفوظة حتى تحذفها.'),
+    );
+  };
 
   const counts = useMemo(() => {
     const c: Record<string, number> = { all: d?.notes.length || 0 };
@@ -202,7 +231,7 @@ function MemoryPage() {
                     <span className="mem-count">{num(notes.length)}</span>
                     <span className="grow" />
                     <Badge tone="outline" icon="bot">
-                      {t('Read by this agent only', 'يقرؤها هذا الوكيل وحده')}
+                      {t('Read by this assistant only', 'يقرؤها هذا المساعد وحده')}
                     </Badge>
                   </div>
                   <ul className="mem-notes">
@@ -277,10 +306,29 @@ function MemoryPage() {
                   <Icon name="shield-check" size={16} />
                   <span>
                     <b>{t('Yours to control', 'تحت تصرّفك')}</b>
-                    {t('Passwords, keys and card numbers are refused. Forgetting a note removes it for good.', 'تُرفض كلمات المرور والمفاتيح وأرقام البطاقات. حذف الملاحظة يزيلها نهائيًا.')}
+                    {t('Passwords, keys, card and ID numbers are refused, and health and other sensitive details wait until you turn them on. Forgetting a note removes it for good.', 'تُرفض كلمات المرور والمفاتيح وأرقام البطاقات والهويات، ولا تُحفظ المعلومات الصحية وغيرها من المعلومات الحساسة إلا إذا فعّلتها. حذف الملاحظة يزيلها نهائيًا.')}
                   </span>
                 </li>
               </ul>
+            </section>
+
+            <section className="mem-card">
+              <h3>{t('Sensitive details', 'المعلومات الحساسة')}</h3>
+              <p className="small muted mem-lead">{t('Memory keeps nothing about these unless you turn them on. A note kept this way is marked.', 'لا تحفظ الذاكرة شيئًا عن هذه إلا إذا فعّلتها، وتُعلَّم كل ملاحظة تُحفظ بهذه الطريقة.')}</p>
+              <ul className="mem-special-list">
+                {SPECIAL_KINDS.map((k) => {
+                  const on = !!d.prefs.special?.includes(k);
+                  return (
+                    <li key={k}>
+                      <label className={cx('mem-special-row', on && 'on')}>
+                        <Switch on={on} onChange={(v) => setSpecial(k, v)} label={t(SPECIAL[k].en, SPECIAL[k].ar)} disabled={!d.prefs.enabled} />
+                        <span>{t(SPECIAL[k].en, SPECIAL[k].ar)}</span>
+                      </label>
+                    </li>
+                  );
+                })}
+              </ul>
+              <p className="tiny muted mem-mode">{t('ID and passport numbers, visa or immigration status and criminal records are never kept.', 'لا تُحفظ أبدًا أرقام الهوية أو جواز السفر، ولا التأشيرة أو وضع الإقامة، ولا السوابق الجنائية.')}</p>
             </section>
 
             <section className="mem-card">
@@ -383,12 +431,13 @@ function Brief({ text, limit, scope, readOnly, onSaved }: { text: string; limit:
 function AddNote({ scope, limit, empty, onAdded }: { scope: Scope; limit: number; empty?: boolean; onAdded: () => void }) {
   const { t } = useI18n();
   const [v, setV] = useState('');
+  const [cls, setCls] = useState<DataClass>('internal');
   const [busy, setBusy] = useState(false);
   const add = async () => {
     if (v.trim().length < 3 || busy) return;
     setBusy(true);
     try {
-      await api('memory/notes', { body: { text: v, scope } });
+      await api('memory/notes', { body: { text: v, scope, dataClass: cls } });
       setV('');
       onAdded();
     } catch (e) {
@@ -420,6 +469,7 @@ function AddNote({ scope, limit, empty, onAdded }: { scope: Scope; limit: number
           placeholder={scope === 'shared' ? t('Add a note everyone’s conversations should know…', 'أضف ملاحظة تعرفها محادثات الجميع…') : t('Add something Sullam should remember…', 'أضف شيئًا يتذكّره سُلّم…')}
           aria-label={t('New note', 'ملاحظة جديدة')}
         />
+        <ClassPick value={cls} onChange={setCls} disabled={busy} hint={t('Only work at this class or above reads the note.', 'لا يقرأ الملاحظة إلا عمل بهذا التصنيف أو أعلى.')} />
         <button className="btn sm" type="submit" disabled={busy || v.trim().length < 3}>
           {busy ? <Spinner /> : t('Add', 'إضافة')}
         </button>
@@ -497,6 +547,11 @@ function NoteRow({ note, index, limit, canEdit, onChanged }: { note: Note; index
         )}
         <div className="mem-meta">
           <span>{t(k.en, k.ar)}</span>
+          {canEdit ? (
+            <ClassPick value={note.dataClass || 'internal'} onChange={(c) => c !== (note.dataClass || 'internal') && patch({ dataClass: c })} disabled={busy} hint={t('Only work at this class or above reads the note.', 'لا يقرأ الملاحظة إلا عمل بهذا التصنيف أو أعلى.')} />
+          ) : (
+            <Cls c={note.dataClass} />
+          )}
           <i />
           {note.source === 'person' ? (
             <span>{t('Added by you', 'أضفتها أنت')}</span>
@@ -510,6 +565,15 @@ function NoteRow({ note, index, limit, canEdit, onChanged }: { note: Note; index
           )}
           <i />
           <RelTime at={note.updated_at} />
+          {!!note.special?.length && (
+            <>
+              <i />
+              <span className="mem-special" title={t('Kept because you turned this kind of detail on under Sensitive details.', 'حُفظت لأنك فعّلت هذا النوع من المعلومات تحت «المعلومات الحساسة».')}>
+                <Icon name="lock" size={12} />
+                {note.special.map((k) => t(SPECIAL[k].en, SPECIAL[k].ar)).join(t(', ', '، '))}
+              </span>
+            </>
+          )}
           {note.replaces && (
             <button
               className="mem-src"
@@ -586,6 +650,7 @@ function ToReview({ notes, onChanged }: { notes: Note[]; onChanged: () => void }
               </p>
               <div className="mem-meta">
                 <span>{n.proposedBy === 'after-work' ? t('Sullam learned this from your work', 'تعلّمها سُلّم من عملك') : n.proposedBy && n.agent === null && n.proposedBy !== 'Sullam' ? t(`${n.proposedBy} proposes this`, `يقترحها ${n.proposedBy}`) : t('Written after outside content was read', 'كُتبت بعد قراءة محتوى خارجي')}</span>
+                <Cls c={n.dataClass} />
                 {n.thread && (
                   <>
                     <i />
@@ -622,7 +687,8 @@ function ToReview({ notes, onChanged }: { notes: Note[]; onChanged: () => void }
 /** A review in progress, or one waiting for the person: each proposed change can be left out. */
 function ReviewCard({ review, phase, onDone }: { review: Review; phase: string | null; onDone: () => void }) {
   const { t, num } = useI18n();
-  const [off, setOff] = useState<Set<number>>(new Set());
+  // A change held for the person starts unticked: it is applied only if they tick it.
+  const [off, setOff] = useState<Set<number>>(() => new Set(review.changes.flatMap((c, i) => (c.hold ? [i] : []))));
   const [busy, setBusy] = useState<'apply' | 'discard' | null>(null);
   const running = review.status === 'running';
   const step = Math.max(0, PHASES.indexOf((phase || 'reading') as (typeof PHASES)[number]));
@@ -662,7 +728,14 @@ function ReviewCard({ review, phase, onDone }: { review: Review; phase: string |
                 ? t(
                     `Sullam re-read ${num(review.read.threads)} ${review.read.threads === 1 ? 'conversation' : 'conversations'} and ${num(review.read.notes)} ${review.read.notes === 1 ? 'note' : 'notes'}. It suggests ${num(review.changes.length)} ${review.changes.length === 1 ? 'change' : 'changes'}.`,
                     `أعاد سُلّم قراءة ${num(review.read.threads)} محادثة و${num(review.read.notes)} ملاحظة، ويقترح ${num(review.changes.length)} تغيير.`,
-                  )
+                  ) +
+                  (review.read.above
+                    ? ' ' +
+                      t(
+                        `${num(review.read.above)} kept at a higher class ${review.read.above === 1 ? 'was' : 'were'} left out: no model you may use is allowed that class.`,
+                        `استُبعد ${num(review.read.above)} من المحفوظ بتصنيف أعلى: لا يُسمح بهذا التصنيف لأي نموذج متاح لك.`,
+                      )
+                    : '')
                 : review.summary}
           </p>
         </div>
@@ -708,8 +781,19 @@ function ReviewCard({ review, phase, onDone }: { review: Review; phase: string |
                     ))}
                     {c.text && (
                       <p className="mem-after" dir="auto">
-                        {c.op !== 'add' && <Icon name="arrow-right" size={14} className="flip-rtl" />}
+                        {c.op !== 'add' && <Icon name="arrow-right" size={14} />}
                         <span>{c.text}</span>
+                      </p>
+                    )}
+                    {c.op === 'merge' && !c.source && <p className="tiny muted">{t('Made only from the words of these notes.', 'مكتوبة بكلمات هذه الملاحظات وحدها.')}</p>}
+                    {c.hold && (
+                      <p className="mem-hold small" dir="auto">
+                        <Icon name="hand" size={13} />
+                        <span>
+                          {c.hold === 'pinned'
+                            ? t('You pinned this note, or it is an instruction: the review only suggests the change. Tick it to make it.', 'ثبّتَّ هذه الملاحظة أو هي تعليمة: المراجعة تقترح التغيير فقط. حدّده لإجرائه.')
+                            : t('Nothing you said shows this note is no longer true. Tick it only if you agree.', 'لا شيء مما قلته يُظهر أن هذه الملاحظة لم تعد صحيحة. حدّده فقط إن كنت توافق.')}
+                        </span>
                       </p>
                     )}
                     {c.source && (

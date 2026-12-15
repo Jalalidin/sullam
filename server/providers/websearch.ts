@@ -3,6 +3,8 @@
 // instruction and answer in the same small JSON shape, which this file reads back. Where the provider
 // also lists the pages it really found, results are checked against that list, so a link the model
 // made up never reaches the person.
+import { cutText } from '../agent/text.ts';
+
 export interface WebHit {
   title: string;
   url: string;
@@ -39,7 +41,7 @@ export function searchPrompt(query: string, o: WebSearchOpts): string {
   return [`Search the web for: ${query}`, o.site ? `Only pages on ${o.site}.` : '', o.recency ? `Only pages from the past ${o.recency}.` : '', `List up to ${o.count} results.`].filter(Boolean).join('\n');
 }
 
-const clip = (s: string, n: number) => (s.length > n ? s.slice(0, n - 1).trimEnd() + '…' : s);
+const clip = (s: string, n: number) => (s.length > n ? cutText(s, n - 1).trimEnd() + '…' : s);
 const str = (v: unknown) => (typeof v === 'string' ? v.replace(/\s+/g, ' ').trim() : '');
 
 /** One way of writing an address, so the same page found twice counts once. */

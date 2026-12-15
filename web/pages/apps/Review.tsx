@@ -325,7 +325,7 @@ function ReviewFlow({ entry, parentId, onDone }: { entry: ReviewEntry; parentId:
       {rd && (
         <div className="imp-foot">
           <button className="btn ghost" onClick={() => (setRd(null), setError(null))} disabled={!!busy}>
-            <Icon name="arrow-left" className="flip-rtl" />
+            <Icon name="arrow-left" />
             {t('Choose other documents', 'اختر مستندات أخرى')}
           </button>
           <span className="grow tiny muted">

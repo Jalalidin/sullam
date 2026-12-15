@@ -1,25 +1,36 @@
 // HTTP API for conversations, jobs, approvals and questions.
-import { outsideInThread, outsideSources } from './outside.ts';
+import { outsideSources } from './outside.ts';
+import { mayGrant } from './decisions.ts';
 import { plainError } from '../errors.ts';
 import { Hono } from 'hono';
 import { requireUser, getUserById, type AppEnv } from '../auth.ts';
 import { can, principals, RUNG_LABEL, type Rung } from '../policy.ts';
 import { listLedger, record, verifyChain } from '../ledger.ts';
-import { alwaysAllowed, isAlwaysAllowed, ladderView, LADDER, orgRules, rungOf, setAlwaysAllowed, setLadder, setOrgRules, type LadderId, type OrgRule, MAC_ACTING } from './always.ts';
+import { alwaysAllowed, isAlwaysAllowed, ladderView, LADDER, orgNever, orgRules, orgRulesRev, rungOf, setAlwaysAllowed, setLadder, setOrgRules, setOrgRulesIf, switchedOff, type LadderId, type OrgRule, grantTool, storedGrant } from './always.ts';
 import { listGrants } from '../folders/store.ts';
 import { startJob } from './api.ts';
-import { answerQuestion, BusyError, canViewJob, decideApproval, jobBrief, jobSettled, stopJob, isLive, mayDecide, noteTap, partialText, partialThought, placeOf, queueFor, sendQueuedNow, suggestNext, withdrawQueued } from './harness.ts';
+import { aboveClearance, listedTitle, mayReadThread, noteThreadViewed, ownLocked, threadAccess } from './threadAccess.ts';
+import { cardFor, isAssignee, waitingOnly } from './decisions.ts';
+import { BusyError, canViewJob, decideApproval, jobAccess, jobBrief, jobSettled, noteJobViewed, stopJob, isLive, mayDecide, noteTap, partialText, partialThought, partialTurn, placeOf, queueFor, sendQueuedNow, suggestNext, withdrawQueued } from './harness.ts';
 import { activitySummary, myApprovals } from './attention.ts';
 import * as S from './store.ts';
 import { listEvents, viewOf } from './transcript.ts';
 import { classRank, type DataClass } from '../config.ts';
 import { macActOn } from '../mac/level.ts';
-import { onPhone } from '../phone/door.ts';
+import { actOffered, levelView, setActLevel, type ActLevel } from './level.ts';
+import { getReview, overrule, resumeReviews, reviewPaused, reviewsOf, reviewsOfJob } from './reviewer.ts';
+import { capabilitiesFor, maySwitch, switchOn } from './ready.ts';
+import { missionLive } from './missions.ts';
+import { answerAndTell, tellWork } from './tell.ts';
+import { MAC_ONLY_ERROR, MAC_ONLY_TOOLS, onPhone } from '../phone/door.ts';
 import { getTool, listTools } from './tools.ts';
+import { NEVER, similarCovers } from './rules.ts';
+import { OFF_LIMITS_LINE, OFF_LIMITS_MAX, offLimitsOf, setOffLimits } from './outbound.ts';
+import { chatMandate } from './toolrun.ts';
 import { skillsFor } from '../skills/store.ts';
 import { get } from '../db.ts';
 import { getAttachment, threadAttachments } from '../attachments/store.ts';
-import { attachmentBrief } from '../attachments/service.ts';
+import { attachmentBrief, inheritedClass } from '../attachments/service.ts';
 import { applySkills } from '../skills/index.ts';
 import type { Effort } from './api.ts';
 import { fitEffort, isEffort } from '../providers/effort.ts';
@@ -31,6 +42,9 @@ import { publish } from '../events.ts';
 import { isPersonal } from '../workspace.ts';
 import { removeThreadFiles } from '../attachments/service.ts';
 
+/** Tools that use the screen: their steps are approved at the Mac only. */
+const SCREEN_TOOLS = new Set(['screen_read', 'screen_act']);
+
 
 
 
@@ -40,20 +54,20 @@ import { removeThreadFiles } from '../attachments/service.ts';
  */
 /** The place an approval's action touches, when "Always allow" there can be offered (not for sending outside). */
 /** No standing grant is offered from a conversation that read outside text (stage 13). */
-const readOutsideText = (a: { job_id?: string; tool?: string }) => {
-  if (!a.tool || !MAC_ACTING.has(a.tool)) return false;
-  const j = a.job_id ? S.getJob(a.job_id) : null;
-  return !!j && outsideInThread(j.thread_id, j.id);
+const readOutsideText = (a: { job_id?: string; tool?: string }, kind: 'tool' | 'place' = 'tool') => {
+  const j = a.tool && a.job_id ? S.getJob(a.job_id) : null;
+  return !!j && !mayGrant(j, a.tool!, kind);
 };
 function offerPlace(u: any, a: { status: string; assignee: string; tool: string; args: any; job_id?: string }) {
-  if (a.status !== 'pending' || a.assignee !== `user:${u.id}` || rungOf(a.tool) === 'send_outside' || readOutsideText(a)) return null;
+  if (a.status !== 'pending' || a.assignee !== `user:${u.id}` || rungOf(a.tool) === 'send_outside' || readOutsideText(a, 'place')) return null;
   const p = placeOf(a.tool, a.args, u);
   return p && !isAlwaysAllowed(u.id, a.tool, p) ? p.label : null;
 }
 
 function offerAlways(userId: string, a: { status: string; assignee: string; tool: string; job_id?: string }) {
-  if (a.status !== 'pending' || a.assignee !== `user:${userId}` || !getTool(a.tool)?.remember || isAlwaysAllowed(userId, a.tool) || readOutsideText(a)) return false;
+  // Sending outside always asks (always.ts), so a standing yes for it would keep nothing: it is not offered.
   const row = rungOf(a.tool);
+  if (a.status !== 'pending' || a.assignee !== `user:${userId}` || row === 'send_outside' || !getTool(a.tool)?.remember || isAlwaysAllowed(userId, a.tool) || readOutsideText(a)) return false;
   const kind = row === 'change_files' ? ['write_file', 'move_file', 'save_file'] : [a.tool];
   return S.countApproved(userId, kind) >= 3;
 }
@@ -65,7 +79,7 @@ for (const p of ['/threads', '/chat', '/jobs', '/approvals', '/questions', '/act
   router.use(`${p}/*`, requireUser);
 }
 
-const err = (c: any, r: { error: string; status: number }) => c.json({ error: r.error }, r.status);
+const err = (c: any, r: { error: string; status: number; ar?: string }) => c.json({ error: r.error, ...(r.ar ? { ar: r.ar } : {}) }, r.status);
 
 // ---- threads -----------------------------------------------------------------------------------------
 router.get('/threads', (c) => {
@@ -75,14 +89,16 @@ router.get('/threads', (c) => {
   if (c.req.query('kind') === 'task') {
     return c.json({
       threads: S.listThreads(u.id, limit, ['task']).map((t) => {
+        if (ownLocked(u, t.id)) return { ...t, title: listedTitle(u, t), plan: null, locked: true };
         const plan = t.last_job ? S.getJob(t.last_job)?.plan?.steps : null;
         return { ...t, plan: plan?.length ? { done: plan.filter((p) => p.status === 'done').length, total: plan.length } : null };
       }),
     });
   }
   // What was archived, to find it again: restore it or delete it for good.
-  if (c.req.query('archived')) return c.json({ threads: S.listArchived(u.id, Math.min(300, limit)).map((t) => ({ id: t.id, title: t.title, kind: t.kind, updated_at: t.updated_at, messages: t.messages, version: !!t.version_of })) });
-  return c.json({ threads: S.listThreads(u.id, limit, undefined, c.req.query('projects') === 'none') });
+  if (c.req.query('archived')) return c.json({ threads: S.listArchived(u.id, Math.min(300, limit)).map((t) => ({ id: t.id, title: listedTitle(u, t), kind: t.kind, updated_at: t.updated_at, messages: t.messages, version: !!t.version_of })) });
+  // A conversation that holds more than the person's clearance now covers is listed by its class alone.
+  return c.json({ threads: S.listThreads(u.id, limit, undefined, c.req.query('projects') === 'none').map((t) => (ownLocked(u, t.id) ? { ...t, title: listedTitle(u, t), locked: true } : t)) });
 });
 
 const threadBrief = (t: S.ThreadRow | undefined) => (t ? { id: t.id, title: t.title, kind: t.kind } : null);
@@ -96,14 +112,46 @@ router.get('/threads/search', (c) => {
   const u = c.get('user');
   const q = (c.req.query('q') || '').trim().slice(0, 200);
   if (q.length < 2) return c.json({ hits: [] });
-  const hits = S.searchMessages(u.id, q, { limit: 30, prefix: true });
-  return c.json({ hits: hits.map((h) => ({ id: h.thread_id, title: h.title, kind: h.kind, updated_at: h.updated_at, snippet: h.snippets[0]?.text || '' })) });
+  // Archived conversations are found too, marked so, the person's own only (#779); ?archived=only for the archive panel.
+  const archived = c.req.query('archived') === 'only' ? 'only' : true;
+  const hits = S.searchMessages(u.id, q, { limit: 30, prefix: true, archived }).filter((h) => !ownLocked(u, h.thread_id));
+  return c.json({ hits: hits.map((h) => ({ id: h.thread_id, title: h.title, kind: h.kind, updated_at: h.updated_at, imported_from: h.imported_from, archived: h.archived, snippet: h.snippets[0]?.text || '' })) });
+});
+
+/**
+ * A conversation, for reading. Its owner always; an administrator only when their clearance covers what it holds
+ * (threadAccess), and that reading is written to the activity record. What a person brought in from another
+ * assistant is theirs alone. Otherwise the answer to send.
+ */
+function readThread(c: any, id: string | undefined): { t: S.ThreadRow; res?: undefined } | { t?: undefined; res: Response } {
+  const u = c.get('user');
+  const t = id ? S.getThread(id) : undefined;
+  const access = t ? threadAccess(u, t) : null;
+  if (!t || !access) return { res: c.json({ error: 'Conversation not found' }, 404) };
+  if (access === 'class') return { res: c.json({ error: aboveClearance(u) }, 403) };
+  if (access === 'view') noteThreadViewed(u, t);
+  return { t };
+}
+
+// The page copies, saves or prints a conversation itself, from what it has read (issue 399): it says so here first,
+// and one line goes in the activity record naming who, how and the conversation's class, never its title or text.
+const EXPORTS = { copy: 'copied a conversation', file: 'saved a conversation as a file', print: 'printed a conversation' } as const;
+router.post('/threads/:id/exported', async (c) => {
+  const u = c.get('user');
+  const r = readThread(c, c.req.param('id'));
+  if (r.res) return r.res;
+  const b = await c.req.json().catch(() => ({}));
+  const how = typeof b?.how === 'string' && Object.hasOwn(EXPORTS, b.how) ? (b.how as keyof typeof EXPORTS) : null;
+  if (!how) return c.json({ error: 'Say how the conversation was kept: copy, file or print.', error_ar: 'حدّد كيف حُفظت المحادثة: نسخ أو ملف أو طباعة.' }, 400);
+  record({ actor: u.id, actorType: 'user', action: 'chat.exported', subject: r.t.id, summary: `${u.name} ${EXPORTS[how]}`, data: { how, dataClass: r.t.data_class ?? null, own: r.t.user_id === u.id } });
+  return c.json({ ok: true });
 });
 
 router.get('/threads/:id', (c) => {
   const u = c.get('user');
-  const t = S.getThread(c.req.param('id'));
-  if (!t || (t.user_id !== u.id && !can(u, 'admin'))) return c.json({ error: 'Conversation not found' }, 404);
+  const r = readThread(c, c.req.param('id'));
+  if (r.res) return r.res;
+  const t = r.t;
   // Opened by its owner: what it holds now counts as read in the list.
   if (t.user_id === u.id && c.req.query('peek') !== '1' && S.markSeen(t.id)) publish(`user:${u.id}`, 'thread.seen', { id: t.id });
   // A long conversation comes a page at a time (stage 7A): the latest PAGE messages, or everything from
@@ -116,10 +164,15 @@ router.get('/threads/:id', (c) => {
   // What shaped an answer names the person's notes and chats: only they see it (an administrator does not).
   const owner = t.user_id === u.id;
   const shownRows = owner ? rows : rows.map((m) => (m.meta?.used ? { ...m, meta: { ...m.meta, used: undefined } } : m));
-  // A file Sullam made is kept with the answer as it was then; where it was saved later is read fresh.
+  // A file Sullam made is kept with the answer as it was then; where it was saved later, and its class (the
+  // person may have marked it more or less sensitive since), are read fresh.
+  const fresh = (a: any) => {
+    const now = getAttachment(a.id);
+    return { ...a, saved: now?.meta?.savedShown || null, classification: now?.classification ?? a.classification, inherited: now ? inheritedClass(now) : (a.inherited ?? null) };
+  };
   const messages = shownRows.map((m) =>
     m.role === 'assistant' && m.attachments?.some((a: any) => a?.made)
-      ? { ...m, attachments: m.attachments.map((a: any) => (a?.made ? { ...a, saved: getAttachment(a.id)?.meta?.savedShown || null } : a)) }
+      ? { ...m, attachments: m.attachments.map((a: any) => (a?.made ? fresh(a) : a)) }
       : // An edited message links to the copy kept from before the edit, for as long as that copy exists.
         m.meta?.edited && !S.getThread(m.meta.edited.earlier)
         ? { ...m, meta: { ...m.meta, edited: { earlier: null } } }
@@ -134,29 +187,38 @@ router.get('/threads/:id', (c) => {
   const listed = new Set(recent.map((j) => j.id));
   const older = [...shown].filter((jid) => !listed.has(jid)).map((jid) => S.getJob(jid)).filter((j): j is S.JobRow => !!j && j.thread_id === t.id);
   const own = [...older, ...recent];
-  // A branch keeps the work behind the answers it copied, so "Worked for 12s" and Proof still open.
+  // A branch keeps the work behind the answers it copied, so "Worked for 12s" and Proof still open. An
+  // agent's own conversation shows the runs it did elsewhere the same way, live while they work.
   const have = new Set(own.map((j) => j.id));
+  const runs = t.kind === 'agent_chat';
   const copied =
-    t.branch_seq != null
-      ? [...new Set(messages.filter((m) => m.job_id && !have.has(m.job_id)).map((m) => m.job_id!))].map((id) => S.getJob(id)).filter((j): j is S.JobRow => !!j && j.user_id === t.user_id && !ACTIVE.includes(j.status))
+    t.branch_seq != null || runs
+      ? [...new Set(messages.filter((m) => m.job_id && !have.has(m.job_id)).map((m) => m.job_id!))].map((id) => S.getJob(id)).filter((j): j is S.JobRow => !!j && j.user_id === t.user_id && (runs || !ACTIVE.includes(j.status)))
       : [];
   const jobs = [...copied, ...own];
   const jobIds = jobs.map((j) => j.id);
   const marks = jobIds.map(() => '?').join(',') || "''";
   const parent = t.parent_id ? S.getThread(t.parent_id) : undefined;
   const counts = S.stepCounts(jobIds, true);
+  // What a finished turn left running (a mission), shown under its answer so the person can stop it without
+  // opening the steps. Only the owner gets these, with whether it still runs.
+  const outcomes = t.user_id === u.id ? S.jobOutcomes(jobs.filter((j) => !ACTIVE.includes(j.status)).map((j) => j.id)) : new Map<string, S.JobOutcome[]>();
+  const outcomesOf = (id: string) => {
+    const o = outcomes.get(id);
+    return o?.length ? { outcomes: o.map((x) => ({ ...x, live: missionLive(x.id) })) } : {};
+  };
   return c.json({
     thread: t,
-    parent: parent && (parent.user_id === u.id || can(u, 'admin')) ? threadBrief(parent) : null,
-    sides: S.listSideThreads(t.id).map((x) => ({ id: x.id, title: x.title, updated_at: x.updated_at, last_status: x.last_status })),
+    parent: parent && mayReadThread(u, parent) ? threadBrief(parent) : null,
+    sides: sidesFor(u, t),
     messages,
     from: rows[0]?.seq ?? null,
     more,
     // The request that opened the conversation, when it is not on this page ("Make it a workflow").
     firstAsk: more ? S.firstUserMessage(t.id)?.content ?? null : null,
-    jobs: jobs.map((j) => ({ ...jobBrief(j), steps: counts.get(j.id) || 0, live: isLive(j.id), ...(isLive(j.id) ? { partial: partialText(j.id), thought: partialThought(j.id) } : {}) })),
+    jobs: jobs.map((j) => ({ ...jobBrief(j), steps: counts.get(j.id) || 0, live: isLive(j.id), ...outcomesOf(j.id), ...(isLive(j.id) ? { partial: partialText(j.id), partialTurn: partialTurn(j.id), thought: partialThought(j.id) } : {}) })),
     approvals: S.listApprovals(`job_id IN (${marks})`, ...jobIds).map((a) => approvalView(u, a)),
-    questions: S.listQuestions(`job_id IN (${marks})`, ...jobIds).map((q) => ({ ...q, canAnswer: q.status === 'pending' && (t.user_id === u.id || can(u, 'admin')) })),
+    questions: S.listQuestions(`job_id IN (${marks})`, ...jobIds).map((q) => ({ ...q, canAnswer: q.status === 'pending' && (t.user_id === u.id || can(u, 'admin')), canChange: q.status === 'assumed' && (t.user_id === u.id || can(u, 'admin')) })),
     // Messages sent while Sullam was working, waiting for its next step or its answer.
     queue: t.user_id === u.id ? queueFor(t.id) : [],
     // What this conversation read from outside (a page, a message, a connector), for the badge in its header.
@@ -181,6 +243,12 @@ router.patch('/threads/:id', async (c) => {
   const t = S.getThread(c.req.param('id'));
   if (!t || t.user_id !== u.id) return c.json({ error: 'Conversation not found' }, 404);
   const b = await c.req.json().catch(() => ({}));
+  // Chat or Work (round 18): only a chat or a branch is switched; a task always works and a side chat only talks.
+  if (b.mode !== undefined) {
+    if (!S.isThreadMode(b.mode)) return c.json({ error: 'The mode is chat or work.' }, 400);
+    if (!S.modeChoosable(t.kind)) return c.json({ error: u.locale === 'ar' ? 'لا يمكن تغيير وضع هذه المحادثة.' : 'This conversation’s mode cannot be changed.' }, 400);
+    if (b.mode !== t.mode) S.setThreadMode(t.id, b.mode);
+  }
   S.touchThread(t.id, {
     title: b.title ? String(b.title).slice(0, 120) : undefined,
     pinned: b.pinned === undefined ? undefined : b.pinned ? 1 : 0,
@@ -202,7 +270,7 @@ router.delete('/threads/:id', (c) => {
   const t = S.getThread(c.req.param('id'));
   if (!t || t.user_id !== u.id) return c.json({ error: 'Conversation not found' }, 404);
   const ar = u.locale === 'ar';
-  if (t.kind === 'meeting' || t.kind === 'agent') return c.json({ error: ar ? 'لا يمكن حذف هذا النوع من المحادثات من هنا.' : 'This kind of conversation cannot be deleted from here.' }, 400);
+  if (t.kind === 'meeting' || t.kind === 'agent' || t.kind === 'agent_chat') return c.json({ error: ar ? 'لا يمكن حذف هذا النوع من المحادثات من هنا.' : 'This kind of conversation cannot be deleted from here.' }, 400);
   if (S.threadBusy(t.id)) return c.json({ error: ar ? 'ما زال Sullam يعمل في هذه المحادثة. أوقفه أولًا ثم احذفها.' : 'Sullam is still working in this conversation. Stop it first, then delete.' }, 409);
   const keepWork = !isPersonal();
   const gone = S.deleteThread(t.id, keepWork);
@@ -234,7 +302,9 @@ router.post('/messages/:id/rate', async (c) => {
 // written once. A tool counts when this workspace has it and the person has something for it to work on.
 router.get('/capabilities', (c) => {
   const u = c.get('user');
-  const usable = listTools((t) => (!t.available || t.available()) && (!t.usable || t.usable(u)));
+  const present = listTools((t) => (!t.available || t.available()) && (!t.usable || t.usable(u)));
+  // What the organisation says "never" to is off, and the row says so (#791).
+  const usable = present.filter((t) => !orgNever(t.name));
   const has = (n: string) => usable.some((t) => t.name === n);
   let model: { name: string; plan: boolean } | null = null;
   try {
@@ -265,6 +335,7 @@ router.get('/capabilities', (c) => {
       memory: has('remember'),
       reminders: has('set_reminder'),
     },
+    orgOff: switchedOff({ web: 'web_search', browser: 'browser_open', folders: 'list_folder', code: 'run_code', files: 'create_file', library: 'search_knowledge', memory: 'remember', reminders: 'set_reminder' }, (n) => present.some((t) => t.name === n)),
     connectors: servers,
     agents: outside,
     skills: skillsFor(u).filter((k) => k.enabled).map((k) => k.name).slice(0, 12),
@@ -283,6 +354,7 @@ router.post('/messages/:id/next', async (c) => {
   const m = S.getMessage(c.req.param('id'));
   const t = m ? S.getThread(m.thread_id) : undefined;
   if (!m || !t || t.user_id !== u.id || m.role !== 'assistant') return c.json({ error: 'Answer not found' }, 404);
+  if (!mayReadThread(u, t)) return c.json({ error: aboveClearance(u) }, 403);
   if (Array.isArray(m.meta?.next)) return c.json({ next: m.meta!.next });
   // Only the newest answer, and only in a chat of the person's own: not old answers, tasks or agents' work.
   const newest = S.recentMessages(t.id, 1)[0];
@@ -295,6 +367,7 @@ router.post('/threads/:id/branch', async (c) => {
   const u = c.get('user');
   const t = S.getThread(c.req.param('id'));
   if (!t || t.user_id !== u.id) return c.json({ error: 'Conversation not found' }, 404);
+  if (!mayReadThread(u, t)) return c.json({ error: aboveClearance(u) }, 403);
   const b = await c.req.json().catch(() => ({}));
   const all = S.listMessages(t.id);
   const at = b.messageId ? all.find((m) => m.id === String(b.messageId)) : all[all.length - 1];
@@ -309,17 +382,23 @@ router.post('/threads/:id/branch', async (c) => {
 
 // The side chats opened about a conversation, newest first.
 router.get('/threads/:id/sides', (c) => {
-  const u = c.get('user');
-  const t = S.getThread(c.req.param('id'));
-  if (!t || (t.user_id !== u.id && !can(u, 'admin'))) return c.json({ error: 'Conversation not found' }, 404);
-  return c.json({ sides: S.listSideThreads(t.id).map((x) => ({ id: x.id, title: x.title, updated_at: x.updated_at, last_status: x.last_status })) });
+  const r = readThread(c, c.req.param('id'));
+  if (r.res) return r.res;
+  const t = r.t;
+  return c.json({ sides: sidesFor(c.get('user'), t) });
 });
+// A side chat can reach a higher class than the conversation it was asked beside: someone else reading the
+// conversation is shown only the side chats they may read too (threadAccess).
+const sidesFor = (u: any, t: S.ThreadRow) =>
+  S.listSideThreads(t.id)
+    .filter((x) => x.user_id === u.id || mayReadThread(u, x))
+    .map((x) => ({ id: x.id, title: listedTitle(u, x), updated_at: x.updated_at, last_status: x.last_status }));
 
 // What a conversation has gathered: what the person attached (its parent's files too) and the sources its answers used.
 router.get('/threads/:id/files', (c) => {
-  const u = c.get('user');
-  const t = S.getThread(c.req.param('id'));
-  if (!t || (t.user_id !== u.id && !can(u, 'admin'))) return c.json({ error: 'Conversation not found' }, 404);
+  const r = readThread(c, c.req.param('id'));
+  if (r.res) return r.res;
+  const t = r.t;
   const attachments = threadAttachments(t.id)
     .filter((a) => a.user_id === t.user_id && !!a.message_id)
     .map(attachmentBrief)
@@ -377,8 +456,23 @@ router.post('/chat', async (c) => {
   // A new chat started on a project's page belongs to that project; only its owner may start one there.
   const project = b.projectId && !b.threadId ? openProject(u.id, String(b.projectId)) : null;
   if (b.projectId && !b.threadId && !project) return c.json({ error: 'Project not found' }, 404);
+  // Sent from the desktop app's Chat tab: answers only, from what Sullam already holds (toolrun.ts chatMandate).
+  const chatOnly = b.chatOnly === true;
   // Typed in the Sullam window on this Mac (not through the phone door): screen control may start (stage 14).
-  const atMac = macActOn() && !onPhone(c);
+  const atMac = macActOn() && !onPhone(c) && !chatOnly;
+  // Heard in a meeting (web/pages/home/Meeting.tsx), not typed: whoever said it, it is not the person's own words.
+  const heard = b.heard === 'mic' || b.heard === 'call' ? (b.heard as 'mic' | 'call') : undefined;
+  const asked = b.rung || sk.skills.length || isEffort(b.effort) || b.voice || b.web || atMac || heard ? { ...(b.rung ? { rung: b.rung as Rung } : {}), ...(isEffort(b.effort) ? { effort: b.effort as Effort } : {}), ...(sk.skills.length ? { skills: sk.skills } : {}), ...(b.voice ? { spoken: true } : {}), ...(b.web === true ? { web: true } : {}), ...(atMac ? { atMac: true } : {}), ...(heard ? { heard } : {}) } : undefined;
+  // Chat or Work (round 18). A new conversation starts in the mode sent (Work when none is); "Continue in
+  // Work" switches an existing one and carries on in the same request.
+  const mode = S.isThreadMode(b.mode) ? b.mode : undefined;
+  if (mode && b.threadId) {
+    const t = S.getThread(String(b.threadId));
+    if (t && t.user_id === u.id && S.modeChoosable(t.kind) && t.mode !== mode) {
+      S.setThreadMode(t.id, mode);
+      publish(`user:${u.id}`, 'thread.changed', { id: t.id });
+    }
+  }
   try {
     const started = await startJob({
       projectId: project?.id ?? null,
@@ -388,11 +482,12 @@ router.post('/chat', async (c) => {
       userId: u.id,
       threadId: b.threadId || null,
       sideOf: b.sideOf ? String(b.sideOf) : null,
-      task: !!b.task,
+      task: !!b.task && !chatOnly,
+      mode: b.threadId ? undefined : mode,
       deskId: b.deskId || null,
       aliasId: b.aliasId || null,
       origin: 'chat',
-      mandate: b.rung || sk.skills.length || isEffort(b.effort) || b.voice || b.web || atMac ? { ...(b.rung ? { rung: b.rung as Rung } : {}), ...(isEffort(b.effort) ? { effort: b.effort as Effort } : {}), ...(sk.skills.length ? { skills: sk.skills } : {}), ...(b.voice ? { spoken: true } : {}), ...(b.web === true ? { web: true } : {}), ...(atMac ? { atMac: true } : {}) } : undefined,
+      mandate: chatOnly ? { ...asked, ...chatMandate() } : asked,
       display,
       secondOpinion: second,
       continueOf: b.continueOf ? String(b.continueOf) : null,
@@ -421,7 +516,8 @@ router.post('/chat/warm', async (c) => {
 
 // ---- jobs --------------------------------------------------------------------------------------------
 /** An approval as the web shows it: whether this person may decide it, and the names around it. */
-export const approvalView = (u: any, a: S.ApprovalRow) => ({ ...a, canDecide: a.status === 'pending' && mayDecide(u, a), canTakeOver: a.status === 'pending' && S.getJob(a.job_id)?.user_id === u.id && !!getTool(a.tool || '')?.takeOver?.can(a.job_id), remember: offerAlways(u.id, a), place: offerPlace(u, a), assigneeName: assigneeName(a.assignee), decidedByName: a.decided_by ? getUserById(a.decided_by)?.name : null });
+export const approvalView = (u: any, card: S.ApprovalRow) => approvalShown(u, cardFor(u, card));
+const approvalShown = (u: any, a: S.ApprovalRow) => ({ ...a, similar: similarCovers(getTool(a.tool || '')), toolTitle: getTool(a.tool || '')?.title || null, personDoes: getTool(a.tool || '')?.personDoes?.(a.args) || null, canDecide: a.status === 'pending' && mayDecide(u, a), canTakeOver: a.status === 'pending' && S.getJob(a.job_id)?.user_id === u.id && !!getTool(a.tool || '')?.takeOver?.can(a.job_id), remember: offerAlways(u.id, a), place: offerPlace(u, a), assigneeName: assigneeName(a.assignee), decidedByName: a.decided_by ? getUserById(a.decided_by)?.name : null });
 
 function assigneeName(p: string) {
   if (p.startsWith('user:')) return getUserById(p.slice(5))?.name || p;
@@ -454,15 +550,28 @@ function jobDetail(u: any, j: S.JobRow) {
     helpers: S.listHelpers(j.id).map((h) => ({ id: h.id, title: h.title, status: h.status, data_class: h.data_class, call: h.parent_call, error: h.error, started_at: h.started_at, ended_at: h.ended_at })),
     citations: S.listCitations(j.id),
     approvals: S.listApprovals('job_id = ?', j.id).map((a) => approvalView(u, a)),
-    questions: S.listQuestions('job_id = ?', j.id).map((q) => ({ ...q, canAnswer: q.status === 'pending' && (j.user_id === u.id || can(u, 'admin')) })),
+    questions: S.listQuestions('job_id = ?', j.id).map((q) => ({ ...q, canAnswer: q.status === 'pending' && (j.user_id === u.id || can(u, 'admin')), canChange: q.status === 'assumed' && (j.user_id === u.id || can(u, 'admin')) })),
   };
 }
 
-router.get('/jobs/:id', (c) => {
+/**
+ * A piece of work, for reading. Its owner always; anyone else only with a reason to see it and clearance for
+ * what it read (jobAccess), and that reading is written to the activity record. Otherwise the answer to send.
+ */
+function readJob(c: any, id: string | undefined): { job: S.JobRow; res?: undefined } | { job?: undefined; res: Response } {
   const u = c.get('user');
-  const j = S.getJob(c.req.param('id'));
-  if (!j || !canViewJob(u, j)) return c.json({ error: 'Job not found' }, 404);
-  return c.json(jobDetail(u, j));
+  const j = id ? S.getJob(id) : undefined;
+  const access = j ? jobAccess(u, j) : null;
+  if (!j || !access) return { res: c.json({ error: 'Job not found' }, 404) };
+  if (access === 'class') return { res: c.json({ error: u.locale === 'ar' ? 'مستوى اطلاعك لا يغطي ما قرأه هذا العمل.' : 'Your clearance does not cover what this work read.' }, 403) };
+  if (access === 'view') noteJobViewed(u, j);
+  return { job: j };
+}
+
+router.get('/jobs/:id', (c) => {
+  const r = readJob(c, c.req.param('id'));
+  if (r.res) return r.res;
+  return c.json(jobDetail(c.get('user'), r.job));
 });
 
 // The person's device timed the wait from the tap on Send to the first words; kept with the job for Proof.
@@ -484,10 +593,12 @@ router.post('/jobs/:id/stop', (c) => {
 // administrator or auditor only with clearance for the job's data class, and the viewing is recorded.
 router.get('/jobs/:id/transcript', (c) => {
   const u = c.get('user');
-  const j = S.getJob(c.req.param('id'));
-  if (!j || !canViewJob(u, j)) return c.json({ error: 'Job not found' }, 404);
+  const r = readJob(c, c.req.param('id'));
+  if (r.res) return r.res;
+  const j = r.job;
   if (j.user_id !== u.id) {
-    if (!(can(u, 'admin') || can(u, 'ledger.read')) || classRank((j.data_class as DataClass) || 'internal') > classRank(u.clearance)) return c.json({ error: 'Your clearance does not cover what this work read.' }, 403);
+    // The desk's people and an approver see the work and its proof, not what the model was shown.
+    if (!(can(u, 'admin') || can(u, 'ledger.read'))) return c.json({ error: u.locale === 'ar' ? 'يقرأ ما عُرض على النموذج صاحب العمل، أو مسؤول أو مدقق.' : 'What the model was shown is read by the owner of the work, an administrator or an auditor.' }, 403);
     record({ actor: u.id, actorType: 'user', action: 'transcript.viewed', subject: j.id, jobId: j.id, summary: `${u.name} read what the model was shown in "${j.title}"` });
   }
   const events = listEvents(j.id);
@@ -495,11 +606,14 @@ router.get('/jobs/:id/transcript', (c) => {
 });
 
 router.get('/jobs/:id/proof', (c) => {
-  const u = c.get('user');
-  const j = S.getJob(c.req.param('id'));
-  if (!j || !canViewJob(u, j)) return c.json({ error: 'Job not found' }, 404);
+  const r = readJob(c, c.req.param('id'));
+  if (r.res) return r.res;
+  const j = r.job;
   const md = proofMarkdown(j);
   if (c.req.query('format') === 'md') {
+    // Saved as a file: written in the activity record (issue 399), by the work's kind and class, never its title.
+    const u = c.get('user');
+    record({ actor: u.id, actorType: 'user', action: 'proof.downloaded', subject: j.id, jobId: j.id, summary: `${u.name} downloaded the proof of a piece of work`, data: { origin: j.origin, dataClass: j.data_class ?? null, own: j.user_id === u.id } });
     c.header('Content-Type', 'text/markdown; charset=utf-8');
     c.header('Content-Disposition', `attachment; filename="proof-${j.id}.md"`);
     return c.body(md);
@@ -580,13 +694,24 @@ export function proofMarkdown(j: S.JobRow) {
 router.get('/approvals', (c) => {
   const u = c.get('user');
   const status = c.req.query('status') || 'pending';
-  const rows = c.req.query('mine') === '1' || !can(u, 'admin') ? (status === 'pending' ? myApprovals(u) : S.listApprovals('status = ?', status).filter((a) => principals(u).includes(a.assignee))) : S.listApprovals('status = ?', status);
-  return c.json({ approvals: rows.map((a) => ({ ...a, canDecide: a.status === 'pending' && mayDecide(u, a), remember: offerAlways(u.id, a), place: offerPlace(u, a), assigneeName: assigneeName(a.assignee), job: (() => { const j = S.getJob(a.job_id); return j ? jobBrief(j) : null; })() })) });
+  const mine = (a: S.ApprovalRow) => principals(u).includes(a.assignee);
+  // An administrator sees everyone's; of other people's work, only steps of work their clearance covers.
+  const others = (a: S.ApprovalRow) => {
+    const j = S.getJob(a.job_id);
+    return !!j && canViewJob(u, j);
+  };
+  const rows = c.req.query('mine') === '1' || !can(u, 'admin') ? (status === 'pending' ? myApprovals(u) : S.listApprovals('status = ?', status).filter(mine)) : S.listApprovals('status = ?', status).filter((a) => mine(a) || others(a));
+  return c.json({ approvals: rows.map((r) => (isAssignee(u, r) ? cardFor(u, r) : waitingOnly(r))).map((a) => ({ ...a, similar: similarCovers(getTool(a.tool || '')), toolTitle: getTool(a.tool || '')?.title || null, personDoes: getTool(a.tool || '')?.personDoes?.(a.args) || null, canDecide: a.status === 'pending' && mayDecide(u, a), remember: offerAlways(u.id, a), place: offerPlace(u, a), assigneeName: assigneeName(a.assignee), job: (() => { const j = S.getJob(a.job_id); return j && !('below' in a) ? jobBrief(j) : null; })() })) });
 });
 
 router.post('/approvals/:id', async (c) => {
   const b = await c.req.json().catch(() => ({}));
   if (b.decision !== 'approve' && b.decision !== 'reject' && b.decision !== 'takeover') return c.json({ error: 'decision must be approve, reject or takeover' }, 400);
+  // Switching something on widens what Sullam may do: that card is answered at the computer it runs on (server/agent/ready.ts).
+  if (b.decision === 'approve' && onPhone(c) && MAC_ONLY_TOOLS.has(S.getApproval(c.req.param('id'))?.tool || '')) return c.json(MAC_ONLY_ERROR, 403);
+  // Sullam uses the screen only while the person is at the Mac (stage 16): its steps are approved there.
+  // Declining works anywhere.
+  if (b.decision !== 'reject' && onPhone(c) && SCREEN_TOOLS.has(S.getApproval(c.req.param('id'))?.tool || '')) return c.json({ ...MAC_ONLY_ERROR, error: 'Approve this at your Mac: Sullam uses the screen only while you are there. You can decline it here.' }, 403);
   const r = decideApproval(c.get('user'), c.req.param('id'), b.decision, b.note ? String(b.note).slice(0, 500) : undefined, !!b.applySimilar, b.edits, b.always === 'place' ? 'place' : !!b.always);
   return 'error' in r ? err(c, r as any) : c.json(r);
 });
@@ -597,8 +722,10 @@ router.post('/questions/:id/answer', async (c) => {
   const opt = q?.options.find((o) => o.id === b.optionId);
   const answer = String(opt?.label || b.answer || '').trim();
   if (!answer) return c.json({ error: 'Pick an option or type an answer.' }, 400);
-  const r = answerQuestion(c.get('user'), c.req.param('id'), answer.slice(0, 1000), !!b.applySimilar);
-  return 'error' in r ? err(c, r as any) : c.json(r);
+  // A late answer (Sullam went on with its own) reaches the work too (tell.ts).
+  const r = await answerAndTell(c.get('user'), c.req.param('id'), answer.slice(0, 1000), !!b.applySimilar);
+  if ('error' in r) return err(c, r as any);
+  return c.json(r);
 });
 
 router.get('/activity/summary', (c) => c.json(activitySummary(c.get('user'))));
@@ -628,17 +755,93 @@ const alwaysView = (userId: string) => ({
     .map((name) => {
       const [base, rest] = name.split('#');
       const m = rest?.match(/^(site|folder):(.+)$/);
-      const t = base.startsWith('@') ? null : getTool(base);
+      const t = base.startsWith('@') ? null : grantTool(base);
       const title = base.startsWith('@') ? ROW_TITLE[base.slice(1)] || { en: base, ar: base } : t?.title || { en: base, ar: base };
-      return { name, title, source: t?.source || null, available: base.startsWith('@') || !!t, ...(m ? { place: placeLabel(userId, m[1], m[2]) } : {}) };
+      // A connector's tool is stored under its server's identity and shown under the name it has now.
+      return { name: t && t.grant === base ? name.replace(base, t.name) : name, title, source: t?.source || null, available: base.startsWith('@') || !!t, ...(m ? { place: placeLabel(userId, m[1], m[2]) } : {}) };
     }),
 });
 router.get('/always', (c) => c.json(alwaysView(c.get('user').id)));
 
+// How far Sullam goes in this person's own chats and tasks (server/agent/level.ts): Draft, or Act and report.
+// Raised only at the computer Sullam runs on (server/phone/door.ts); lowered from anywhere.
+const levelFor = (userId: string) => ({ ...levelView(userId), paused: reviewPaused(userId) });
+router.get('/act/level', (c) => c.json(levelFor(c.get('user').id)));
+router.put('/act/level', async (c) => {
+  const u = c.get('user');
+  const b = (await c.req.json().catch(() => ({}))) as any;
+  if (b?.level !== 'draft' && b?.level !== 'act') return c.json({ error: 'Choose draft or act.' }, 400);
+  if (b.level === 'act' && !actOffered()) return c.json({ error: u.locale === 'ar' ? 'هذا المستوى غير متاح في مساحة العمل هذه.' : 'This level is not offered in this workspace.' }, 400);
+  setActLevel(u.id, b.level as ActLevel);
+  // Choosing "Act and report" again, at the computer, starts the second check afresh after it switched itself off.
+  if (b.level === 'act') resumeReviews(u.id);
+  record({ actor: u.id, actorType: 'user', action: 'act.level', subject: u.id, summary: `${u.name} set how far Sullam goes in their own work: ${b.level === 'act' ? RUNG_LABEL.act.en : RUNG_LABEL.draft.en}`, data: { level: b.level } });
+  return c.json(levelFor(u.id));
+});
+
+// What Sullam never does itself, at any level (rules.ts NEVER): Settings shows the same list the code enforces.
+router.get('/act/never', (c) => c.json({ never: NEVER.map(({ id, en, ar }) => ({ id, en, ar })) }));
+// Off limits, in the person's own words (outbound.ts): read anywhere, changed at the computer Sullam runs on.
+router.get('/act/offlimits', (c) => c.json({ lines: offLimitsOf(c.get('user').id), max: OFF_LIMITS_MAX, maxLine: OFF_LIMITS_LINE }));
+router.put('/act/offlimits', async (c) => {
+  const u = c.get('user');
+  const b = (await c.req.json().catch(() => ({}))) as any;
+  let lines: string[];
+  try {
+    lines = setOffLimits(u.id, b?.lines);
+  } catch (e) {
+    return c.json({ error: (e as Error).message }, 400);
+  }
+  record({ actor: u.id, actorType: 'user', action: 'act.offlimits', subject: u.id, summary: `${u.name} set what is off limits for Sullam (${lines.length} line${lines.length === 1 ? '' : 's'})`, data: { count: lines.length } });
+  return c.json({ lines, max: OFF_LIMITS_MAX, maxLine: OFF_LIMITS_LINE });
+});
+
+// The ready check (server/agent/ready.ts): what this installation has that a switch turns on, and its state
+// for this person. Switching one on happens at the computer Sullam runs on (server/phone/door.ts).
+const readyView = (u: Parameters<typeof capabilitiesFor>[0]) => ({ capabilities: capabilitiesFor(u), canSwitch: maySwitch(u) });
+router.get('/ready', (c) => c.json(readyView(c.get('user'))));
+router.post('/ready/:id', async (c) => {
+  const u = c.get('user');
+  const r = await switchOn(u, c.req.param('id'));
+  return r.ok ? c.json({ ok: true, ...readyView(u) }) : c.json({ error: r.text, ...readyView(u) }, 409);
+});
+
+// What the second check decided (server/agent/reviewer.ts): for one piece of work, or this person's latest.
+router.get('/reviews', (c) => {
+  const u = c.get('user');
+  const jobId = c.req.query('job');
+  if (!jobId) return c.json({ reviews: reviewsOf(u.id, Number(c.req.query('limit')) || 100) });
+  const r = readJob(c, jobId);
+  if (r.res) return r.res;
+  return c.json({ reviews: reviewsOfJob(jobId) });
+});
+// "Do it anyway": the person allows one step the second check refused. At the computer only (server/phone/door.ts).
+// It counts once, for that same step, and Sullam is told in the conversation so the step is tried again.
+router.post('/reviews/:id/overrule', async (c) => {
+  const u = c.get('user');
+  const before = getReview(c.req.param('id'));
+  if (!before || before.user_id !== u.id) return c.json({ error: 'Not found' }, 404);
+  const r = overrule(before.id, u);
+  if (!r) return c.json({ error: u.locale === 'ar' ? 'هذه الخطوة لم تُرفض، أو سُمح بها من قبل.' : 'This step was not refused, or was already allowed.' }, 409);
+  // Told in fixed words that name the tool only: nothing the step carried is repeated as the person's own words.
+  const job = S.getJob(r.job_id);
+  const tool = getTool(r.tool);
+  let told = false;
+  let jobId: string | null = null;
+  if (job?.thread_id && S.getThread(job.thread_id)) {
+    const ar = u.locale === 'ar';
+    const name = (ar && tool?.title.ar) || tool?.title.en || r.tool;
+    const prompt = ar ? `أسمح بالخطوة التي رفضها الفحص الثاني (${name}). نفّذها الآن كما حاولتها تمامًا، ثم أكمل.` : `I allow the step the second check refused (${name}). Do it now exactly as you tried it, then carry on.`;
+    // When nothing could be told, the person can still say so themselves; the step is allowed either way.
+    ({ told, jobId } = await tellWork(u, job.id, job.thread_id, job.title, prompt, true));
+  }
+  return c.json({ review: r, told, jobId });
+});
+
 // The organisation's rules (an administrator): a kind of action never done, or always asked about,
 // optionally on one site, for everyone. They come before anyone's own "Always allow".
 const ORG_TOOLS = ['@change_files', '@run_code', '@web', '@connectors', '@send_outside', '@browser_act'];
-router.get('/tools/policy', (c) => c.json({ rules: orgRules(), canEdit: can(c.get('user'), 'admin') }));
+router.get('/tools/policy', (c) => c.json({ rules: orgRules(), canEdit: can(c.get('user'), 'admin'), rev: orgRulesRev() }));
 router.put('/tools/policy', async (c) => {
   const u = c.get('user');
   if (!can(u, 'admin')) return c.json({ error: 'Only an administrator can set the rules for everyone.' }, 403);
@@ -651,11 +854,15 @@ router.put('/tools/policy', async (c) => {
     if (r?.effect !== 'deny' && r?.effect !== 'ask') return c.json({ error: 'Each rule is "deny" (never) or "ask" (always ask).' }, 400);
     const site = r?.site ? String(r.site).trim().toLowerCase().replace(/^https?:\/\//, '').replace(/^www\./, '').replace(/\/.*$/, '') : '';
     if (site && !/^[a-z0-9.-]+\.[a-z]{2,}$/.test(site)) return c.json({ error: `"${r.site}" is not a site name like example.com.` }, 400);
-    rules.push({ tool, effect: r.effect, ...(site ? { site } : {}), ...(r?.note ? { note: String(r.note).slice(0, 200) } : {}) });
+    rules.push({ tool: getTool(tool)?.grant || tool, effect: r.effect, ...(site ? { site } : {}), ...(r?.note ? { note: String(r.note).slice(0, 200) } : {}) });
   }
-  setOrgRules(rules);
+  // The page sends the whole list back with the revision it was shown: a change someone made meanwhile is not overwritten.
+  if (typeof b.rev === 'string') {
+    if (!setOrgRulesIf(rules, b.rev))
+      return c.json({ error: u.locale === 'ar' ? 'غيّر شخص آخر القواعد أثناء تعديلك. تعرض القائمة الآن تغييره؛ أعد تغييرك.' : 'Someone else changed the rules while you were editing. The list now shows their change; make yours again.', rules: orgRules(), canEdit: true, rev: orgRulesRev() }, 409);
+  } else setOrgRules(rules);
   record({ actor: u.id, actorType: 'user', action: 'tools.policy', subject: 'tools', summary: `${u.name} set ${rules.length} rule${rules.length === 1 ? '' : 's'} for everyone: ${rules.map((r) => `${r.effect === 'deny' ? 'never' : 'always ask'} ${r.tool.replace(/^@/, '').replace(/_/g, ' ')}${r.site ? ` on ${r.site}` : ''}`).join('; ') || 'none'}`, data: { rules } });
-  return c.json({ rules, canEdit: true });
+  return c.json({ rules, canEdit: true, rev: orgRulesRev() });
 });
 // The ladder in Settings → Permissions: each row is "Ask every time" or "Always allow"; the person sets it
 // for their own work. Reading shared folders and sending anything outside are fixed.
@@ -677,9 +884,10 @@ router.post('/always', async (c) => {
   const u = c.get('user');
   const b = (await c.req.json().catch(() => ({}))) as any;
   if (typeof b?.tool !== 'string' || b.on !== false) return c.json({ error: 'Send { tool, on: false } to be asked again before that tool.' }, 400);
-  if (alwaysAllowed(u.id).includes(b.tool)) {
-    setAlwaysAllowed(u.id, b.tool, false);
-    const title = getTool(b.tool)?.title.en || b.tool;
+  const stored = storedGrant(u.id, b.tool);
+  if (stored) {
+    setAlwaysAllowed(u.id, stored, false);
+    const title = grantTool(stored.split('#')[0])?.title.en || b.tool;
     record({ actor: u.id, actorType: 'user', action: 'tool.always', subject: b.tool, summary: `${u.name} asked Sullam to ask every time before ${title}`, data: { tool: b.tool, on: false } });
   }
   return c.json(alwaysView(u.id));

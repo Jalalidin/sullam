@@ -55,7 +55,7 @@ export function registerDeskTools() {
       'The draft goes to the desk review queue for a person; nothing is sent. Returns the decision line, then "---", then the letter.',
     parameters: { type: 'object', properties: { ref: { type: 'string', description: 'Application reference, e.g. TL-2026-0411' } }, required: ['ref'] },
     // Drafting into the review queue changes nothing outside Sullam, so it works from Suggest up.
-    risk: 'read',
+    risk: 'own',
     source: 'desk',
     moduleId: 'licensing',
     available: () => !!renewalTask(),
@@ -146,6 +146,8 @@ export function registerDeskTools() {
         to: to ? String(to) : null,
         subject,
         subject_ar: subjectAr,
+        // The letter is about the record: its card is marked at least the record's class.
+        dataClass: rec?.classification || null,
         body: rv.letter_en || rv.letter_ar || '',
         body_ar: rv.letter_en ? rv.letter_ar || null : null,
         editable: rv.letter_en && rv.letter_ar ? ['body', 'body_ar'] : ['body'],
@@ -157,7 +159,10 @@ export function registerDeskTools() {
       // Send what the person approved. Their edits go through the desk's edit path, so it learns from them.
       const ap = ctx.approved;
       const mapped = ap && !rv.letter_en ? { letter_ar: ap.draft.body } : ap ? { letter_en: ap.draft.body, ...(rv.letter_ar ? { letter_ar: ap.draft.body_ar ?? rv.letter_ar } : {}) } : null;
-      const done = ap?.edited && mapped ? editReview(ctx.user, rv.id, mapped, { jobId: ctx.jobId ?? null, via: 'chat' }).review : applyDecision(ctx.user, rv, 'accepted', { en: rv.letter_en || '', ar: rv.letter_ar || '' }, { jobId: ctx.jobId ?? null, via: 'chat' });
+      // Who approved this very letter on its card, if anyone did. The second check or "similar actions" lets it go
+      // without a person seeing it, so an AI label (server/labels.ts) then names no reviewer.
+      const reviewedBy = ctx.personApproved ? ctx.approvedBy || null : null;
+      const done = ap?.edited && mapped ? editReview(ctx.user, rv.id, mapped, { jobId: ctx.jobId ?? null, via: 'chat', reviewedBy }).review : applyDecision(ctx.user, rv, 'accepted', { en: rv.letter_en || '', ar: rv.letter_ar || '' }, { jobId: ctx.jobId ?? null, via: 'chat', reviewedBy });
       const ar = arabicFor(ctx);
       const content = ar
         ? `وُضع خطاب ${done.ref} في صندوق الصادر. لا يوجد اتصال بريد صادر في هذا التثبيت، لذا ينتظر الخطاب في صندوق الصادر لدى ${St.getDesk(rv.desk_id)?.name.ar}. [عرض صندوق الصادر](#/desk/${rv.desk_id}/deploy)`

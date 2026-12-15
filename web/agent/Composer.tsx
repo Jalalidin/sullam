@@ -5,16 +5,18 @@
 // "/" adds a skill, "@" mentions a record, document, desk or person. The "+" menu stays short: pasting
 // a link or long text and typing "@" or "/" work without it. Unsent text is kept per conversation.
 import { errorText } from '../lib/errors.ts';
+import { newHeld, outboxOf, saveOutbox, type Held } from '../lib/outbox.ts';
 import { useEffect, useImperativeHandle, useRef, useState, type ClipboardEvent, type KeyboardEvent, type Ref, type SyntheticEvent } from 'react';
 import { contextNote } from '../lib/embed.ts';
 import { api, ApiError, hub, useApi, useEvents } from '../lib/api.ts';
 import { useI18n } from '../lib/i18n.tsx';
-import { navigate } from '../lib/router.tsx';
+import { navigate, sendDone } from '../lib/router.tsx';
 import { useSession } from '../lib/session.tsx';
 import { desktop, inQuick } from '../lib/desktop.ts';
+import { useWorkMode } from '../shell/workMode.ts';
 import { refreshSummary } from '../lib/summary.ts';
 import { ACCEPT, LIMITS } from '../lib/files.ts';
-import type { AttachmentBrief, SearchHit } from '../lib/types.ts';
+import type { AttachmentBrief, DataClass, SearchHit } from '../lib/types.ts';
 import { setJustSent, started, tapped } from '../lib/speed.ts';
 import { cx, Icon, Spinner, toast, toastError } from '../ui/index.tsx';
 import { toWavFile } from '../voice/wav.ts';
@@ -27,6 +29,8 @@ import { CallBar } from '../voice/CallBar.tsx';
 import { captureScreen, filterSkills, MentionMenu, ModelPicker, PlusMenu, RecordingBar, SkillMenu, TaskDialog, triggerAt, useMentionHits, useVoiceNote, type AliasOpt, type Effort, type SkillView } from './composer-menus.tsx';
 
 export type Mode = 'ask' | 'work';
+/** How Sullam works in a conversation (round 18): Chat answers and does small things; Work has everything. */
+export type ThreadMode = 'chat' | 'work';
 const KEY = 'sullam.composer';
 const MAX_SKILLS = 3;
 
@@ -112,6 +116,10 @@ export interface SendOpts {
   attachments?: string[];
   /** A message kept while the Mac could not be reached, tried again: if it fails again it is kept again. */
   retry?: boolean;
+  /** With retry: the kept message itself, so a second failure puts it back where it was. */
+  heldOf?: Held;
+  /** Switches the conversation to this mode with the message ("Continue in Work", round 18). */
+  mode?: ThreadMode;
 }
 export interface ComposerHandle {
   /** Sends `prompt` as a new turn with the mode and model chosen in the box. What is typed there stays.
@@ -128,8 +136,8 @@ export const PICK_FILES_EVENT = 'sullam:pick-files';
 /** A message sent while Sullam was working, waiting on the server (server/agent/queue.ts). */
 export interface QueueItem {
   id: string;
-  /** steer: joins the work at its next step; after: starts when the work ends; now: stopping the work to send it. */
-  mode: 'steer' | 'after' | 'now';
+  /** steer: joins the work at its next step; after: starts when the work ends; now: stopping the work to send it; held: the work stopped or failed first, so it waits for the person. */
+  mode: 'steer' | 'after' | 'now' | 'held';
   text: string;
   files: number;
   created_at: string;
@@ -155,6 +163,7 @@ export function Composer({
   talk,
   queue,
   waitsOnYou,
+  mode: newMode,
 }: {
   threadId?: string;
   /** A first message sent from here starts a side chat about this conversation. */
@@ -184,24 +193,44 @@ export function Composer({
   queue?: QueueItem[];
   /** The work in this conversation is waiting for the person's answer (an approval or a question). */
   waitsOnYou?: boolean;
+  /** The mode a conversation started here begins in (round 18); Chat unless chosen. */
+  mode?: ThreadMode;
 }) {
   const { t, tx, lang } = useI18n();
   const [prefs, setPrefs] = useState<Prefs>(load);
+  // Chat (desktop app only, shell/workMode.ts): Sullam answers and changes nothing.
+  const chatOnly = useWorkMode() === 'chat';
   const draftKey = threadId || (sideOf ? `side:${sideOf}` : task ? 'task' : projectId ? `project:${projectId}` : 'new');
   const [text, setText] = useState(() => initial || loadDraft(draftKey));
   const [sending, setSending] = useState(false);
+  // Read by the retry of held messages, whose timer outlives a render.
+  const sendingRef = useRef(false);
+  sendingRef.current = sending;
+  // A held message just went through: the next held one goes at once.
+  const sentHeld = useRef(false);
+  const heldTrying = useRef<string | null>(null);
+  const [heldKick, setHeldKick] = useState(0);
   const [stopping, setStopping] = useState(false);
   const ref = useRef<HTMLTextAreaElement>(null);
-  const tray = useTray();
+  const tray = useTray(() => threadId || null);
   const [dialog, setDialog] = useState<'link' | 'library' | 'task' | null>(null);
   // "Work on it in the background": the next new conversation from this box becomes a task, listed
   // under Tasks, that Sullam carries on by itself and reports back from. Only a new conversation can.
   const [bg, setBg] = useState(false);
   // "Search the web": the next message is searched before the model starts. Off again once it is sent.
   const [web, setWeb] = useState(false);
-  // A message sent when the Mac could not be reached waits here and goes as soon as it can. One sent
-  // while Sullam works goes at once and waits on the server (`queue`).
-  const [held, setHeld] = useState<{ text: string; why: 'offline' } | null>(null);
+  // Messages sent when the Mac could not be reached wait here, in order, and go as soon as it answers;
+  // they are kept on this device too, so closing the app does not lose them (round 15, lib/outbox.ts).
+  // One sent while Sullam works goes at once and waits on the server (`queue`).
+  const [held, setHeldList] = useState<Held[]>(() => outboxOf(draftKey));
+  const setHeld = (fn: (now: Held[]) => Held[]) =>
+    setHeldList((now) => {
+      const next = fn(now);
+      saveOutbox(draftKey, next);
+      return next;
+    });
+  // Another conversation in the same box: its own held messages.
+  useEffect(() => setHeldList(outboxOf(draftKey)), [draftKey]);
   const canBg = !threadId && !sideOf && !task;
   const [linkHint, setLinkHint] = useState<string | null>(null);
   const [drag, setDrag] = useState(false);
@@ -227,11 +256,15 @@ export function Composer({
   // `stream`: Grok types it as it is said; `ok`: the speech model on this computer can.
   const speech = useApi<{ ok: boolean; reason?: string; convert?: boolean; stream?: { engine: string } | null }>('dictate');
   const convert = !!speech.data?.convert;
-  /** Attaches files; where the server has no converter, recordings become plain sound first. */
-  const attach = async (files: File[]) => {
-    if (!convert) return tray.addFiles(files);
-    tray.addFiles(await Promise.all(files.map((f) => (/^audio\//.test(f.type) || /\.(m4a|mp3|ogg|oga|opus|webm|aac|flac|weba)$/i.test(f.name) ? toWavFile(f, LIMITS.fileMb) : f))));
+  /** Attaches files; where the server has no converter, recordings become plain sound first. `cls`: marked sensitive first. */
+  const attach = async (files: File[], cls?: DataClass) => {
+    if (!convert) return tray.addFiles(files, cls);
+    tray.addFiles(await Promise.all(files.map((f) => (/^audio\//.test(f.type) || /\.(m4a|mp3|ogg|oga|opus|webm|aac|flac|weba)$/i.test(f.name) ? toWavFile(f, LIMITS.fileMb) : f))), cls);
   };
+  // A file marked sensitive before it is chosen is read only by engines allowed its class (classes within the
+  // person's clearance, above Internal).
+  const nextClass = useRef<DataClass | undefined>(undefined);
+  const sensitive = (['confidential', 'secret'] as DataClass[]).filter((c) => SENSITIVE_RANK[c] <= (SENSITIVE_RANK[(me?.user?.clearance || 'internal') as DataClass] ?? 1));
   const voice = useVoiceNote((f) => void attach([f]));
   const dict = useDictation({
     el: () => ref.current,
@@ -423,12 +456,15 @@ export function Composer({
           prompt: threadId ? prompt : prompt + contextNote(),
           threadId: threadId || null,
           sideOf: (!threadId && sideOf) || undefined,
-          task: (!threadId && (task || (canBg && bg))) || undefined,
+          task: (!threadId && (task || (canBg && bg && !chatOnly))) || undefined,
+          // Chat or Work: a new conversation starts in the mode chosen; "Continue in Work" switches with its message.
+          // From the desktop app's Chat tab (chatOnly) a new conversation is a Chat one and none is switched to Work.
+          mode: chatOnly ? (threadId ? undefined : 'chat') : threadId ? opts?.mode : newMode || 'chat',
           projectId: (!threadId && projectId) || undefined,
           deskId: deskId || null,
           aliasId: opts?.secondOpinion?.aliasId || (useAlias && !useAlias.isDefault ? useAlias.id : null),
           secondOpinion: (threadId && opts?.secondOpinion && true) || undefined,
-          rung: prefs.mode === 'ask' ? 'watch' : undefined,
+          ...(chatOnly ? { rung: 'watch', chatOnly: true } : {}),
           web: web || undefined,
           // The thinking level belongs to the model in the box; another model starts at its own default.
           effort: (!opts?.secondOpinion && useEffort) || undefined,
@@ -438,6 +474,13 @@ export function Composer({
           editOf: (threadId && opts?.editOf) || undefined,
         },
       });
+      // A held message leaves the list only once the Mac has it; the next one then goes at once.
+      if (opts?.heldOf) {
+        const id = opts.heldOf.id;
+        setHeld((now) => now.filter((x) => x.id !== id));
+        sentHeld.current = true;
+        setHeldKick((k) => k + 1);
+      }
       if (!r.queued) started(r.jobId);
       if (!threadId) setJustSent(r.threadId, prompt);
       if (!own && prompt === text.trim()) {
@@ -460,11 +503,23 @@ export function Composer({
       return true;
     } catch (e) {
       onSending?.(null);
-      // The Mac could not be reached: the words are kept and sent as soon as it answers again.
-      if (e instanceof ApiError && e.status === 0 && prompt && !ready.length && !skillIds.length && (own || opts?.retry)) {
-        if (own) setText('');
-        setHeld({ text: prompt, why: 'offline' });
+      // The Mac could not be reached: the words are kept and sent as soon as it answers again, in the
+      // order they were written. A held message tried again simply stays where it is.
+      if (e instanceof ApiError && e.status === 0 && prompt && !ready.length && !skillIds.length && (own || opts?.heldOf)) {
+        if (own) {
+          setText('');
+          // Not the box's saved draft as well, or reopening the app would offer it twice.
+          draft.current.text = '';
+          flushDraft();
+          setHeld((now) => [...now, newHeld(prompt)]);
+        }
         return false;
+      }
+      // Refused for another reason: a held message leaves the list and its words come back to the box.
+      if (opts?.heldOf) {
+        const id = opts.heldOf.id;
+        setHeld((now) => now.filter((x) => x.id !== id));
+        setText((now) => (now.trim() ? `${now}\n${prompt}` : prompt));
       }
       if (own) setText((now) => (now.trim() ? now : prompt));
       toastError(e);
@@ -473,11 +528,19 @@ export function Composer({
       setSending(false);
     }
   };
-  // A waiting message: taken back into the box, or sent now (the work in hand stops first).
+  const sendRef = useRef(send);
+  sendRef.current = send;
+  // A waiting message: taken back into the box with its files, skills and Web switch, or sent now (the work in hand stops first).
   const takeBack = async (q: QueueItem) => {
     try {
-      const r = await api<{ text: string }>(`threads/${threadId}/queue/${q.id}`, { method: 'DELETE' });
+      const r = await api<{ text: string; attachments?: AttachmentBrief[]; skills?: string[]; web?: boolean }>(`threads/${threadId}/queue/${q.id}`, { method: 'DELETE' });
       setText((now) => (now.trim() ? `${now}\n${r.text}` : r.text));
+      if (r.attachments?.length) tray.addReady(r.attachments);
+      for (const id of r.skills || []) {
+        const s = skillList.data?.skills.find((x) => x.id === id);
+        if (s) addSkill(s);
+      }
+      if (r.web) setWeb(true);
       ref.current?.focus();
     } catch (e) {
       toastError(e);
@@ -493,16 +556,26 @@ export function Composer({
   // Kept while the Mac could not be reached: tried again when the network or the live line comes back,
   // and every few seconds meanwhile.
   useEffect(() => {
-    if (held?.why !== 'offline') return;
-    const h = held;
+    if (!held.length) {
+      sentHeld.current = false;
+      return;
+    }
+    const h = held[0];
     let gone = false;
+    // Always the newest send (an older one may still think a message is going), one try at a time.
     const again = () => {
-      if (gone) return;
-      gone = true;
-      setHeld(null);
-      void send(h.text, undefined, { retry: true });
+      if (gone || sendingRef.current || heldTrying.current === h.id) return;
+      heldTrying.current = h.id;
+      void sendRef.current(h.text, undefined, { retry: true, heldOf: h }).finally(() => {
+        if (heldTrying.current === h.id) heldTrying.current = null;
+      });
     };
     const timer = window.setInterval(again, 15_000);
+    // The one before it just went through: the Mac is there, so the next goes at once, in order.
+    if (sentHeld.current) {
+      sentHeld.current = false;
+      window.setTimeout(again, 300);
+    }
     window.addEventListener('online', again);
     const off = hub.onReady(again);
     return () => {
@@ -512,7 +585,7 @@ export function Composer({
       off();
     };
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [held]);
+  }, [held[0]?.id, heldKick]);
 
   useImperativeHandle(control, () => ({
     resend: (prompt, skillIds, opts) => send(prompt, skillIds, opts),
@@ -548,11 +621,12 @@ export function Composer({
     return () => clearTimeout(timer);
   }, [stopping, externalBusy]);
 
-  // ?prompt=…&send=1 from starters and other pages.
+  // A request a click inside Sullam asked to send (askNow in lib/router.tsx), never one from the address alone.
   const sentOnce = useRef(false);
   useEffect(() => {
     if (autoSend && initial && !sentOnce.current && desks.data && models.data) {
       sentOnce.current = true;
+      sendDone();
       send(initial);
     }
     // eslint-disable-next-line react-hooks/exhaustive-deps
@@ -744,7 +818,9 @@ export function Composer({
   const workflowHref = `/routines${text.trim() ? `?describe=${encodeURIComponent(text.trim())}` : ''}`;
   const busy = sending || externalBusy;
   const pickFiles = (input: HTMLInputElement) => {
-    void attach(Array.from(input.files || []));
+    const cls = nextClass.current;
+    nextClass.current = undefined;
+    void attach(Array.from(input.files || []), cls);
     input.value = '';
   };
   // While Sullam works here a message may still be sent: it waits on the server and joins the work at
@@ -760,21 +836,24 @@ export function Composer({
         : t('Add details, or just send', 'أضف التفاصيل أو أرسل مباشرة')
       : ready.length && !text
         ? t('Say what you need, or just send for a summary', 'اكتب ما تحتاجه، أو أرسل للحصول على ملخص')
-        : prefs.mode === 'ask'
+        : chatOnly
           ? t('Ask a question. Answers cite the Library and records.', 'اطرح سؤالًا. تستشهد الإجابات بالمكتبة والسجلات.')
           : ownPlaceholder
             ? ownPlaceholder
             : threadId
-              ? t('Reply, or ask for the next step…', 'ردّ أو اطلب الخطوة التالية…')
+              ? // On a phone the reply box is a narrow pill, where the long hint would be cut off.
+                narrow && compact
+                ? t('Reply…', 'ردّ…')
+                : t('Reply, or ask for the next step…', 'ردّ أو اطلب الخطوة التالية…')
               : t('Ask anything. Type / for skills, @ to mention', 'اسأل عن أي شيء. اكتب / للمهارات و@ للإشارة');
   // The compact box sits at the foot of a conversation, so its menus open upwards; the Home box
   // sits near the top of the page, so they open downwards and never run off the screen.
   const popUp = !!compact;
   // On a phone the reply box rests as one pill (+, the field, the microphone, Talk or Send) while it is
   // empty and nothing is chosen for it; tapping into the field opens the full box (agent.css).
-  const one = narrow && !!compact && !text && !calling && !skills.length && !tray.items.length && !linkHint && !held && !queue?.length && !web && !(canBg && bg) && prefs.mode !== 'ask' && !(fixedDesk === undefined && desk) && voice.state !== 'recording' && !dict.active;
+  const one = narrow && !!compact && !text && !calling && !skills.length && !tray.items.length && !linkHint && !held.length && !queue?.length && !web && !(canBg && bg) && !chatOnly && !(fixedDesk === undefined && desk) && voice.state !== 'recording' && !dict.active;
   return (
-    <div className={cx('ag-composer', compact && 'compact', one && 'one', prefs.mode === 'ask' && 'ask', drag && 'dragging', voice.state === 'recording' && 'recording', dict.active && 'dictating')}>
+    <div className={cx('ag-composer', compact && 'compact', one && 'one', chatOnly && 'ask', drag && 'dragging', voice.state === 'recording' && 'recording', dict.active && 'dictating')}>
       {canTalk && !inQuick && <CallBar />}
       {menuOpen && trig?.kind === 'skill' && <SkillMenu items={skillHits} sel={sel} setSel={setSel} onPick={pickSkill} up={popUp} query={trig.query} />}
       {menuOpen && trig?.kind === 'mention' && <MentionMenu hits={mentionHits} busy={mention.busy} sel={sel} setSel={setSel} onPick={pickMention} up={popUp} query={trig.query} />}
@@ -847,11 +926,13 @@ export function Composer({
       {threadId &&
         (queue || []).map((q) => (
           <div key={q.id} className={cx('ag-held', 'queued', q.mode)} role="status">
-            <Icon name={q.mode === 'now' ? 'send' : 'clock'} size={14} />
+            <Icon name={q.mode === 'now' ? 'send' : q.mode === 'held' ? 'circle-pause' : 'clock'} size={14} />
             <span className="grow ellipsis" dir="auto">
               {q.mode === 'now'
                 ? t(`Sending now: “${q.text}”`, `يُرسل الآن: «${q.text}»`)
-                : q.mode === 'steer'
+                : q.mode === 'held'
+                  ? t(`Not sent, because the work stopped${q.files ? ` (with ${q.files === 1 ? 'a file' : `${q.files} files`})` : ''}: “${q.text}”`, `لم تُرسل لأن العمل توقّف${q.files ? ` (مع ${q.files === 1 ? 'ملف' : `${q.files} ملفات`})` : ''}: «${q.text}»`)
+                  : q.mode === 'steer'
                   ? waitsOnYou
                     ? t(`After your answer above: “${q.text}”`, `بعد إجابتك أعلاه: «${q.text}»`)
                     : t(`Sullam reads this at its next step: “${q.text}”`, `يقرؤها سُلّم في خطوته التالية: «${q.text}»`)
@@ -859,7 +940,7 @@ export function Composer({
             </span>
             {q.mode !== 'now' && (
               <button type="button" className="btn sm ghost" onClick={() => void sendNow(q)}>
-                {t('Stop and send now', 'أوقف وأرسل الآن')}
+                {q.mode === 'held' ? t('Send now', 'أرسل الآن') : t('Stop and send now', 'أوقف وأرسل الآن')}
               </button>
             )}
             {q.mode !== 'now' && (
@@ -869,19 +950,22 @@ export function Composer({
             )}
           </div>
         ))}
-      {held && (
-        <div className={cx('ag-held', held.why)} role="status">
+      {held.length > 0 && (
+        <div className={cx('ag-held', 'offline')} role="status">
           <Icon name="unplug" size={14} />
           <span className="grow ellipsis" dir="auto">
-            {t(`Not sent yet: your Mac cannot be reached. It goes as soon as it can: “${held.text}”`, `لم يُرسل بعد: لا يمكن الوصول إلى جهازك. يُرسل حالما يمكن: «${held.text}»`)}
+            {held.length === 1
+              ? t(`Not sent yet: your Mac cannot be reached. It goes as soon as it can: “${held[0].text}”`, `لم يُرسل بعد: لا يمكن الوصول إلى جهازك. يُرسل حالما يمكن: «${held[0].text}»`)
+              : t(`${held.length} messages not sent yet: your Mac cannot be reached. They go in order as soon as it can, first “${held[0].text}”`, `${held.length} رسائل لم تُرسل بعد: لا يمكن الوصول إلى جهازك. تُرسل بالترتيب حالما يمكن، أولها «${held[0].text}»`)}
           </span>
           <button
             type="button"
             className="btn icon sm ghost"
-            aria-label={t('Do not send it; put it back in the box', 'لا ترسله؛ أعده إلى المربع')}
+            aria-label={held.length === 1 ? t('Do not send it; put it back in the box', 'لا ترسله؛ أعده إلى المربع') : t('Do not send them; put them back in the box', 'لا ترسلها؛ أعدها إلى المربع')}
             onClick={() => {
-              setText((now) => (now.trim() ? `${now}\n${held.text}` : held.text));
-              setHeld(null);
+              const words = held.map((h) => h.text).join('\n');
+              setText((now) => (now.trim() ? `${now}\n${words}` : words));
+              setHeld(() => []);
             }}
           >
             <Icon name="x" size={13} />
@@ -903,13 +987,13 @@ export function Composer({
             desks={fixedDesk === undefined ? myDesks : null}
             deskId={deskId}
             canRunDesk={fixedDesk !== undefined || myDesks.length > 0}
-            background={canBg ? bg : null}
+            background={canBg && !chatOnly ? bg : null}
             onBackground={setBg}
-            askOnly={prefs.mode === 'ask'}
-            onAskOnly={(on) => save({ mode: on ? 'ask' : 'work' })}
             web={web}
             onWeb={setWeb}
-            onFiles={() => fileInput.current?.click()}
+            onFiles={() => ((nextClass.current = undefined), fileInput.current?.click())}
+            sensitive={sensitive}
+            onSensitive={(c) => ((nextClass.current = c), fileInput.current?.click())}
             onPhoto={() => photoInput.current?.click()}
             onLibrary={() => setDialog('library')}
             onVoice={voice.start}
@@ -926,15 +1010,6 @@ export function Composer({
           />
           <input ref={fileInput} type="file" multiple accept={ACCEPT} hidden onChange={(e) => pickFiles(e.target)} />
           <input ref={photoInput} type="file" accept="image/*" capture="environment" hidden onChange={(e) => pickFiles(e.target)} />
-          {prefs.mode === 'ask' && (
-            <span className="ag-desk ag-ask" title={t('Answers from sources. Changes nothing. Switch it off here or from +.', 'إجابات من المصادر دون أي تغيير. أوقفه من هنا أو من +.')}>
-              <Icon name="message-circle" size={14} />
-              <span className="ellipsis">{t('Answer only', 'إجابة فقط')}</span>
-              <button type="button" onClick={() => save({ mode: 'work' })} aria-label={t('Let Sullam do work again', 'السماح لسُلّم بالعمل مجددًا')}>
-                <Icon name="x" size={12} />
-              </button>
-            </span>
-          )}
           {web && (
             <span className="ag-desk" title={t('Sullam searches the web before it answers this message.', 'يبحث سُلّم في الويب قبل أن يجيب عن هذه الرسالة.')}>
               <Icon name="globe" size={14} />
@@ -1042,7 +1117,10 @@ export function Composer({
 }
 
 /** The attachments waiting to go with the next message. Files upload one by one so each shows its own progress and error. */
-function useTray() {
+const SENSITIVE_RANK: Record<DataClass, number> = { public: 0, internal: 1, confidential: 2, secret: 3 };
+
+/** `thread`: the conversation the files go into; each is read at no lower a class than it. */
+function useTray(thread: () => string | null) {
   const { t } = useI18n();
   const [items, setItems] = useState<TrayItem[]>([]);
   const live = useRef(items);
@@ -1053,11 +1131,11 @@ function useTray() {
   const room = () => LIMITS.perMessage - live.current.filter((i) => i.state !== 'error').length;
   const full = () => toast(t(`Attach at most ${LIMITS.perMessage} things to one message.`, `يمكن إرفاق ${LIMITS.perMessage} عناصر كحدّ أقصى في الرسالة الواحدة.`), { tone: 'danger' });
 
-  const upload = (key: string, file: File) => {
+  const upload = (key: string, file: File, cls?: DataClass) => {
     patch(key, { state: 'uploading', progress: 0, error: undefined, retry: undefined });
     const xhr = new XMLHttpRequest();
     xhrs.current.set(key, xhr);
-    const fail = (msg: string) => patch(key, { state: 'error', error: msg, retry: () => upload(key, file) });
+    const fail = (msg: string) => patch(key, { state: 'error', error: msg, retry: () => upload(key, file, cls) });
     xhr.upload.onprogress = (e) => e.lengthComputable && patch(key, { progress: e.loaded / e.total });
     xhr.upload.onload = () => patch(key, { state: 'reading', progress: 1 });
     xhr.onload = () => {
@@ -1069,7 +1147,8 @@ function useTray() {
         /* not JSON */
       }
       if (xhr.status < 300 && d?.attachment) patch(key, { state: 'ready', a: d.attachment as AttachmentBrief });
-      else fail(d?.error || xhr.statusText || t('The upload failed.', 'تعذّر الرفع.'));
+      // The server's own words, in Arabic too when it gave them (a file over the limit, say).
+      else fail(d?.error ? errorText(new ApiError(d.error, xhr.status, d)) : xhr.statusText || t('The upload failed.', 'تعذّر الرفع.'));
     };
     xhr.onerror = () => {
       xhrs.current.delete(key);
@@ -1078,10 +1157,13 @@ function useTray() {
     xhr.open('POST', '/api/attachments');
     const fd = new FormData();
     fd.append('file', file, file.name);
+    if (cls) fd.append('classification', cls);
+    const t0 = thread();
+    if (t0) fd.append('threadId', t0);
     xhr.send(fd);
   };
 
-  const addFiles = (files: File[]) => {
+  const addFiles = (files: File[], cls?: DataClass) => {
     if (!files.length) return;
     let left = room();
     const add: TrayItem[] = [];
@@ -1107,7 +1189,7 @@ function useTray() {
       left--;
     }
     setItems((list) => [...list, ...add]);
-    start.forEach(([k, f]) => upload(k, f));
+    start.forEach(([k, f]) => upload(k, f, cls));
   };
 
   /** Links, pasted text and Library documents: one request each, read on the server. */
@@ -1146,7 +1228,13 @@ function useTray() {
     live.current.forEach(drop);
     setItems([]);
   };
+  /** Already on the server (a waiting message taken back): shown ready, nothing sent again. */
+  const addReady = (list: AttachmentBrief[]) => {
+    const add: TrayItem[] = list.slice(0, Math.max(0, room())).map((a) => ({ key: nextKey(), name: a.name, source: a.kind, state: 'ready', a }));
+    if (add.length < list.length) full();
+    if (add.length) setItems((l) => [...l, ...add]);
+  };
   useEffect(() => () => live.current.forEach(drop), []);
 
-  return { items, patch, addFiles, addLink, addText, addLibrary, remove, clear };
+  return { items, patch, addFiles, addLink, addText, addLibrary, addReady, remove, clear };
 }
