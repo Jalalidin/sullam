@@ -270,6 +270,7 @@ A test passes when the stated result is seen and the console shows no new error.
 | V2 | A menu on a phone | Comes up from the bottom over a dimmed page; a tap outside closes it; an item still works (Rename) | B at 375 |
 | V3 | A conversation on a phone | Round floating buttons and the title in a pill (a tap opens the options); the reply box one pill at rest, the full box once tapped; approval choices full width | B at 375, light, dark and Arabic |
 | V4 | The tab bar | On Chats, Agent, Activity and Library only; not in a conversation or Settings; hidden while the keyboard is up and behind the menu; no sideways scroll | B at 375 |
+| V7 | A Library upload that cannot be read | The error is on screen next to the button, in English and Arabic, without scrolling, and a screen reader hears it | S: `upload-error-check.mts`; B at 375 |
 | V5 | The phone's home and menu | Avatars with a turning ring while an agent works, counts by the titles; Search pill and New chat ink pill in the menu | B at 375, English and Arabic |
 | V6 | The Agent page | Tabs (Goals, Reminders, Long work, Agents, Recent; `?tab=` opens one); one action per row, the rest in ⋯ | B at 1280 and 375 |
 

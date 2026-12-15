@@ -288,7 +288,8 @@ approvals; a memory note is background about a person and is theirs alone to cha
 The Library takes PDF, Word (.docx), Excel (.xlsx), PowerPoint (.pptx), OpenDocument text, RTF,
 web pages, emails (.eml), Markdown, plain text, CSV/TSV, JSON, meeting transcripts (.vtt, .srt) and
 images (PNG, JPEG, WebP, GIF). Documents can also be imported from a web link (**Library → Add document →
-From a link**); the page keeps a note of where it came from and a saved copy. Spreadsheets open
+From a link**); the page keeps a note of where it came from and a saved copy. If a file cannot be
+read, the sheet says so next to the button, in the reader's language, without scrolling to the end. Spreadsheets open
 sheet by sheet, decks slide by slide, and emails show their sender, recipients and attachments.
 A message that asks for answers at another address shows that address too.
 A long list of recipients is shortened so the message itself stays in view. A forwarded message and a calendar invitation are read, and a part that cannot be read says why. An attachment can be opened on its own. Filing it in the Library or on a record, or turning the message into a record, waits until the person agrees, and the card names the data class.

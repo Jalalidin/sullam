@@ -137,7 +137,9 @@
 .lib-acl { display: flex; flex-wrap: wrap; gap: 6px; }
 .lib-error { padding: 10px 12px; border-radius: var(--r-s); background: var(--danger-soft); color: var(--danger); font-size: var(--fs-body); }
 .lib-error svg { flex: none; }
-.lib-upload-foot { position: sticky; bottom: -1px; z-index: 2; display: flex; flex-wrap: wrap; align-items: center; gap: 8px; margin-top: 4px; padding: 12px 0 2px; border-top: 1px solid var(--line); background: var(--surface); }
+/* Same 18px bleed as .sheet-foot, so a row under the bar cannot show through the sheet padding. */
+.lib-upload-foot { position: sticky; bottom: -18px; z-index: 2; display: flex; flex-wrap: wrap; align-items: center; gap: 8px; margin: 4px -18px -18px; padding: 12px 18px 18px; border-top: 1px solid var(--line); background: var(--surface); }
+.lib-upload-foot .lib-error { flex: 1 1 100%; }
 
 /* ---------- Gaps ---------- */
 .lib-gap { display: flex; flex-wrap: wrap; align-items: flex-start; gap: 14px; padding: 14px 16px; }

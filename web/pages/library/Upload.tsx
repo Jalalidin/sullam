@@ -2,7 +2,7 @@
 // validity, from a file or from a web link. The server indexes it before answering, so it is
 // searchable the moment this closes.
 import { errorText } from '../../lib/errors.ts';
-import { useMemo, useRef, useState, type DragEvent } from 'react';
+import { useEffect, useMemo, useRef, useState, type DragEvent } from 'react';
 import { api, useApi } from '../../lib/api.ts';
 import { useI18n, isArabic } from '../../lib/i18n.tsx';
 import { navigate } from '../../lib/router.tsx';
@@ -71,6 +71,12 @@ function UploadForm({ o }: { o: UploadOptions }) {
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState('');
   const input = useRef<HTMLInputElement>(null);
+  const errorRef = useRef<HTMLDivElement>(null);
+  // The form is longer than a phone. The error lives in the bar that stays on screen (issue 689).
+  useEffect(() => {
+    if (!error) return;
+    errorRef.current?.focus({ preventScroll: true });
+  }, [error]);
 
   const kind = file ? kindOfName(file.name) : undefined;
   const why = file ? whyNot(file.name) : null;
@@ -356,14 +362,13 @@ function UploadForm({ o }: { o: UploadOptions }) {
         </div>
       )}
 
-      {error && (
-        <div className="lib-error row gap-12">
-          <Icon name="triangle-alert" />
-          <span className="grow">{error}</span>
-        </div>
-      )}
-
       <div className="lib-upload-foot">
+        {error && (
+          <div className="lib-error row gap-12" role="alert" tabIndex={-1} ref={errorRef}>
+            <Icon name="triangle-alert" />
+            <span className="grow">{error}</span>
+          </div>
+        )}
         <span className="tiny muted grow">{fromLink ? t('Recorded with the address and a fingerprint of what was read.', 'يُسجَّل مع العنوان وبصمة ما قُرئ.') : t('Recorded with a fingerprint of the file.', 'يُسجَّل مع بصمة الملف.')}</span>
         <button className="btn" type="button" onClick={closeSheet}>
           {t('Cancel', 'إلغاء')}
