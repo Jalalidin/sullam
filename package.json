@@ -32,6 +32,7 @@
     "test:reading": "node --import tsx scripts/arabic-reading-check.mts",
     "test:sheets": "node --import tsx scripts/sheet-reading-check.mts",
     "test:made": "node --import tsx scripts/made-numbers-check.mts",
+    "test:arabic-numbers": "node --import tsx scripts/arabic-numbers-check.mts",
     "coverage": "c8 node --import tsx scripts/run-checks.mts && node --import tsx scripts/coverage.mts",
     "practice:leasing": "node practice/leasing-system.mjs",
     "palette": "node --import tsx scripts/gen-palette.mts",
