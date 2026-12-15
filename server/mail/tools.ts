@@ -1,7 +1,8 @@
 // Mail tools (stage 12), through the Mac's Mail app: list and search recent mail, read a message, open a
 // draft on the Mac, send or reply, and mark, flag, archive or move. Sending always asks, on a card where
-// the person can edit the subject and text; the recipients are shown and cannot be changed there, and a
-// reply goes only to the people the original came from. Nothing about sending can be set to "always".
+// the person can edit the subject and text; the recipients are shown and cannot be changed there. A reply
+// goes to Reply-To when the message has one, and the person can still name the address it came from.
+// Otherwise it goes only to the people the original came from. Nothing about sending can be set to "always".
 import { registerTool } from '../agent/tools.ts';
 import { cutText } from '../agent/text.ts';
 import type { Draft } from '../drafts.ts';
@@ -90,6 +91,48 @@ const withRecipients = (text: string, a: any) => {
   const n = recipientsNote(a?.to, a?.cc, a?.bcc);
   return n ? `${text}. ${n.en}` : text;
 };
+const hostOf = (address: string) => (address.split('@')[1] || '').toLowerCase();
+/**
+ * A subject that already starts as a reply is left as it is (issue 809): Re, Re[n], SV, AW, رد, ردا على.
+ * A forward (FW, FWD, إعادة توجيه) is not a reply, so it gains one Re:.
+ */
+const REPLY_PREFIX = /^(?:re|aw|sv|ردًا على|رداً على|ردا على|رد)(?:\[\d+\])?\s*:/i;
+function replySubject(subject: string): string {
+  const s = String(subject || '').trim();
+  return REPLY_PREFIX.test(s) ? s : `Re: ${s}`;
+}
+/** Where a reply goes when that is not who sent the message, in both languages (issue 806). */
+function replyAddressNote(orig: { from: string; replyTo?: string | null }): { en: string; ar: string } | null {
+  const to = orig.replyTo ? addrOf(orig.replyTo) : '';
+  const from = addrOf(orig.from);
+  if (!to || !from || to === from) return null;
+  const differ = hostOf(to) !== hostOf(from);
+  return {
+    en: `The reply goes to ${to}. The message came from ${from}.${differ ? ' They are on different domains, so check this is who should receive it.' : ''} To write to the address it came from instead, name that address.`,
+    ar: `الرد يذهب إلى ${to}. جاءت الرسالة من ${from}.${differ ? ' العنوانان على نطاقين مختلفين، فتأكد أن هذا هو من يجب أن يصله الرد.' : ''} للكتابة إلى العنوان الذي جاءت منه، سمِّه.`,
+  };
+}
+/** Reply-To when the message has one, otherwise who sent it. A reply to everyone also keeps the other recipients, never this account. */
+function replyRecipients(orig: { from: string; replyTo?: string | null; to: string[]; cc: string[] }, account: string, all: boolean): string[] {
+  const from = addrOf(orig.from);
+  const primary = (orig.replyTo ? addrOf(orig.replyTo) : '') || from;
+  const list = all ? [primary, ...orig.to, ...orig.cc].map(addrOf) : [primary];
+  return [...new Set(list.filter((x) => x && x !== account))];
+}
+/** Who a reply may be sent to: Reply-To and who sent it, plus everyone on it when answering all. */
+function replyAllowed(orig: { from: string; replyTo?: string | null; to: string[]; cc: string[] }, all: boolean): Set<string> {
+  const from = addrOf(orig.from);
+  const replyTo = orig.replyTo ? addrOf(orig.replyTo) : '';
+  return new Set([from, ...(replyTo ? [replyTo] : []), ...(all ? [...orig.to, ...orig.cc].map(addrOf) : [])].filter(Boolean));
+}
+/** A send the server only partly accepted names both sides and tells the model not to send the same message again (issue 596). */
+function deliveryWords(report: { accepted: string[]; refused: { address: string; reason: string }[] }, done: { content: string; summary: string }) {
+  if (!report.refused.length) return done;
+  const got = report.accepted.join(', ');
+  const missed = report.refused.map((r) => `${r.address} (${r.reason})`).join(', ');
+  const text = `Sent to ${got}. Not delivered to ${missed}. Do not send it again to ${got}.`;
+  return { content: text, summary: text, isError: true as const };
+}
 
 function sendDraft(a: any): Draft | null {
   const to = addresses(a?.to);
@@ -161,7 +204,7 @@ export function registerMailTools() {
     mk('mail', {
       name: 'mail_read',
       title: { en: 'Read an email', ar: 'قراءة رسالة بريد' },
-      description: 'Reads one message (ref from mail_list or mail_search): who it is from and to, and its text without quoted earlier messages. Attachments are named.',
+      description: 'Reads one message (ref from mail_list or mail_search): who it is from, where a reply goes when that differs, who it is to, and its text without quoted earlier messages. Attachments are named.',
       parameters: { type: 'object', properties: { ref: { type: 'string' } }, required: ['ref'] },
       risk: 'read',
       preview: () => 'Read an email',
@@ -173,7 +216,7 @@ export function registerMailTools() {
         if (mark) ctx.touchClass(mark.cls, { en: mark.en, ar: mark.ar, found: [`mail_mark:${mark.by}`], where: 'mail_read' });
         const n = ctx.cite({ title: m.subject, snippet: text.slice(0, 200) });
         return {
-          content: `${HEAD('Mail')}\n[${n}] ${m.subject}\nFrom: ${m.from}\nTo: ${m.to.join(', ')}${m.cc.length ? `\nCc: ${m.cc.join(', ')}` : ''}\nDate: ${m.date ? day(m.date) : '?'} · ${m.account}${m.attachments.length ? `\nAttachments: ${m.attachments.join(', ')}` : ''}\n\n${text}`,
+          content: `${HEAD('Mail')}\n[${n}] ${m.subject}\nFrom: ${m.from}${m.replyTo ? `\nReply-To: ${m.replyTo}` : ''}\nTo: ${m.to.join(', ')}${m.cc.length ? `\nCc: ${m.cc.join(', ')}` : ''}\nDate: ${m.date ? day(m.date) : '?'} · ${m.account}${m.attachments.length ? `\nAttachments: ${m.attachments.join(', ')}` : ''}\n\n${text}`,
           summary: clip(m.subject, 80),
         };
       },
@@ -181,7 +224,7 @@ export function registerMailTools() {
     mk('mail', {
       name: 'mail_draft',
       title: { en: 'Draft an email', ar: 'صياغة رسالة بريد' },
-      description: 'Prepares a new message, or a reply (reply_to: a ref), for the person to check and send themselves: in an account signed in inside Sullam it goes to that account\'s Drafts (on the iPhone too); otherwise it opens in Mail on the Mac. Nothing is sent.',
+      description: 'Prepares a new message, or a reply (reply_to: a ref), for the person to check and send themselves: in an account signed in inside Sullam it goes to that account\'s Drafts (on the iPhone too); otherwise it opens in Mail on the Mac. A reply is addressed to Reply-To when the message has one. Nothing is sent.',
       parameters: { type: 'object', properties: { to: { type: 'string', description: 'Addresses, separated by commas.' }, cc: { type: 'string' }, subject: { type: 'string' }, body: { type: 'string' }, reply_to: { type: 'string' }, reply_all: { type: 'boolean' }, account: { type: 'string' } }, required: ['body'] },
       risk: 'draft',
       // A draft in an account signed in inside Sullam is written to that mail server: like any outside
@@ -201,8 +244,8 @@ export function registerMailTools() {
         if (a.reply_to && isImap(a.reply_to)) {
           const r = parseImapRef(String(a.reply_to), ctx.user.id);
           const orig = await imapRead(String(a.reply_to), ctx.user.id);
-          const to = a.reply_all ? [orig.from, ...orig.to, ...orig.cc].map(addrOf).filter((x) => x !== r.account.address) : [addrOf(orig.from)];
-          await imapDraft(r.account, { to, subject: /^re:/i.test(orig.subject) ? orig.subject : `Re: ${orig.subject}`, body: String(a.body || ''), inReplyTo: orig.messageId, references: orig.references });
+          const to = replyRecipients(orig, r.account.address, !!a.reply_all);
+          await imapDraft(r.account, { to, subject: replySubject(orig.subject), body: String(a.body || ''), inReplyTo: orig.messageId, references: orig.references });
           return { content: `The reply is in the Drafts of ${r.account.address}, on the iPhone too, for the person to check and send.`, summary: 'Reply in Drafts' };
         }
         if (a.reply_to) {
@@ -223,7 +266,7 @@ export function registerMailTools() {
     mk('mail', {
       name: 'mail_send',
       title: { en: 'Send an email', ar: 'إرسال رسالة بريد' },
-      description: "Sends an email from the person's Mail on the Mac, or a reply (reply_to: a ref; to must then be who the original came from, and everyone on it with reply_all). Always asks first, showing the message.",
+      description: "Sends an email from the person's Mail on the Mac, or a reply (reply_to: a ref). A reply goes to Reply-To when the message has one, and may also go to the address it came from; with reply_all, to everyone on it. Always asks first, showing the message.",
       parameters: { type: 'object', properties: { to: { type: 'string', description: 'Addresses, separated by commas.' }, cc: { type: 'string' }, bcc: { type: 'string' }, subject: { type: 'string' }, body: { type: 'string' }, reply_to: { type: 'string' }, reply_all: { type: 'boolean' }, account: { type: 'string', description: 'The address to send from; the default account when left out.' } }, required: ['to', 'body'] },
       risk: 'external',
       alwaysApprove: true,
@@ -238,7 +281,20 @@ export function registerMailTools() {
         return null;
       },
       preview: (a) => withRecipients(`${a?.reply_to ? 'Send a reply' : 'Send an email'} to ${clip(String(a?.to || ''), 80)}`, a),
-      draft: (a) => sendDraft(a),
+      // A new message is ready at once (mail-check reads the card without waiting). A reply looks the
+      // message up first, so the card can name Reply-To (issue 806).
+      draft: (a, ctx) => {
+        const base = sendDraft(a);
+        if (!base || !a?.reply_to || !isImap(a.reply_to)) return base;
+        return imapRead(String(a.reply_to), ctx.user.id)
+          .then((orig) => {
+            const extra = replyAddressNote(orig);
+            if (!extra) return base;
+            const toNote = base.toNote ? { en: `${extra.en} ${base.toNote.en}`, ar: `${extra.ar} ${base.toNote.ar}` } : extra;
+            return { ...base, toNote };
+          })
+          .catch(() => base);
+      },
       // A reply approved more than ten minutes ago is looked at again first (round 19): if the sender wrote
       // again since the card was shown, the reply may no longer fit, so it is not sent.
       recheck: async (a, ctx, since) => {
@@ -266,10 +322,13 @@ export function registerMailTools() {
         if (a.reply_to && isImap(a.reply_to)) {
           const r = parseImapRef(String(a.reply_to), ctx.user.id);
           const orig = await imapRead(String(a.reply_to), ctx.user.id);
-          const should = new Set([addrOf(orig.from), ...(a.reply_all ? [...orig.to, ...orig.cc].map(addrOf) : [])]);
-          if (!to.every((x) => should.has(x.toLowerCase()))) return { content: `Nothing was sent: a reply goes to who the message came from (${addrOf(orig.from)}${a.reply_all ? ' and everyone on it' : ''}). To write to someone else, send a new message.`, summary: 'Not sent: the reply named someone the message did not come from', isError: true };
-          await imapSend(r.account, { to, cc: addresses(a.cc || []) || [], subject: /^re:/i.test(orig.subject) ? orig.subject : `Re: ${orig.subject}`, body: ok.body, inReplyTo: orig.messageId, references: orig.references });
-          return { content: `Sent a reply to ${orig.from} from ${r.account.address}.`, summary: `Replied to ${clip(orig.from, 60)}${ctx.approved?.edited ? ' (edited)' : ''}` };
+          const should = replyAllowed(orig, !!a.reply_all);
+          const from = addrOf(orig.from);
+          const replyTo = orig.replyTo ? addrOf(orig.replyTo) : '';
+          const who = replyTo && replyTo !== from ? `${replyTo} (where it asks for replies) or ${from} (who sent it)` : from;
+          if (!to.every((x) => should.has(x.toLowerCase()))) return { content: `Nothing was sent: a reply goes to ${who}${a.reply_all ? ', and everyone on it' : ''}. To write to someone else, send a new message.`, summary: 'Not sent: the reply named someone the message did not come from', isError: true };
+          const report = await imapSend(r.account, { to, cc: addresses(a.cc || []) || [], subject: replySubject(orig.subject), body: ok.body, inReplyTo: orig.messageId, references: orig.references });
+          return deliveryWords(report, { content: `Sent a reply to ${to.join(', ')} from ${r.account.address}.`, summary: `Replied to ${clip(to.join(', '), 60)}${ctx.approved?.edited ? ' (edited)' : ''}` });
         }
         if (a.reply_to) {
           const orig = await readMessage(String(a.reply_to));
@@ -280,8 +339,8 @@ export function registerMailTools() {
         }
         const acct = sender(ctx.user.id, a.account ? String(a.account) : undefined);
         if (acct) {
-          await imapSend(acct, { to, cc: addresses(a.cc || []) || [], bcc: addresses(a.bcc || []) || [], subject: ok.subject || String(a.subject || ''), body: ok.body });
-          return { content: `Sent “${ok.subject || a.subject}” to ${to.join(', ')} from ${acct.address}.`, summary: `Sent to ${clip(to.join(', '), 60)}${ctx.approved?.edited ? ' (edited)' : ''}` };
+          const report = await imapSend(acct, { to, cc: addresses(a.cc || []) || [], bcc: addresses(a.bcc || []) || [], subject: ok.subject || String(a.subject || ''), body: ok.body });
+          return deliveryWords(report, { content: `Sent “${ok.subject || a.subject}” to ${to.join(', ')} from ${acct.address}.`, summary: `Sent to ${clip(to.join(', '), 60)}${ctx.approved?.edited ? ' (edited)' : ''}` });
         }
         if (!apple(ctx.user.id)) return { content: `Nothing was sent: ${a.account} is not one of the accounts Sullam can send from.`, isError: true };
         await compose({ to, cc: addresses(a.cc || []) || [], bcc: addresses(a.bcc || []) || [], subject: ok.subject || String(a.subject || ''), body: ok.body, from: a.account ? String(a.account) : undefined }, 'send');

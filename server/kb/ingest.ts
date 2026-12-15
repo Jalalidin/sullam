@@ -922,6 +922,7 @@ export async function parseFile(file: string, buf: Buffer, input: Pick<IngestInp
     const head = (
       [
         [ar ? 'من' : 'From', m.from],
+        [ar ? 'الرد إلى' : 'Reply-To', m.replyTo],
         [ar ? 'إلى' : 'To', m.to],
         [ar ? 'نسخة' : 'Cc', m.cc],
         [ar ? 'التاريخ' : 'Date', m.date],
@@ -932,7 +933,7 @@ export async function parseFile(file: string, buf: Buffer, input: Pick<IngestInp
       .map(([k, v]) => `- **${k}:** ${v}`)
       .join('\n');
     const first: ChunkIn = { label: ar ? 'الرسالة' : 'Email', heading: m.subject, level: 2, head: !!m.subject, text: head };
-    return { kind, chunks: [first, ...parseMarkdown(m.body, lang)], meta: { mail: { subject: m.subject, from: m.from, to: m.to, cc: m.cc, date: m.date, attachments: m.attachments } } };
+    return { kind, chunks: [first, ...parseMarkdown(m.body, lang)], meta: { mail: { subject: m.subject, from: m.from, replyTo: m.replyTo, to: m.to, cc: m.cc, date: m.date, attachments: m.attachments } } };
   }
   if (kind === 'json') {
     let pretty: string;

@@ -290,6 +290,7 @@ web pages, emails (.eml), Markdown, plain text, CSV/TSV, JSON, meeting transcrip
 images (PNG, JPEG, WebP, GIF). Documents can also be imported from a web link (**Library → Add document →
 From a link**); the page keeps a note of where it came from and a saved copy. Spreadsheets open
 sheet by sheet, decks slide by slide, and emails show their sender, recipients and attachments.
+A message that asks for answers at another address shows that address too.
 Each document has a classification level, and search only returns what the person is cleared to
 see. Search combines keywords with
 meaning-based (vector) matching, and every answer cites the passage it came from. Clicking a

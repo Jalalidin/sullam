@@ -213,7 +213,7 @@ export interface ToolDef {
    * For tools that send a letter or message: the text the approval card shows in full and lets the
    * person edit. The handler must then send ctx.approved.draft, not its own arguments.
    */
-  draft?: (args: any, ctx: ToolContext) => Draft | null;
+  draft?: (args: any, ctx: ToolContext) => Draft | null | Promise<Draft | null>;
   /**
    * The person may do this step themselves instead of approving it (stage 9A: "I'll do it myself" on a browser
    * action). `can` says whether that is possible for this work now; `run` hands the step over, waits for the

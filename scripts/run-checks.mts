@@ -156,6 +156,7 @@ const STEPS: Step[] = [
   check('folder-check'),
   check('mac-check'),
   check('mail-check'),
+  check('mail-send-check'),
   check('create-check'),
   check('notice-check'),
   check('register-check'),
