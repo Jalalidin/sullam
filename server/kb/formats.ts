@@ -1045,7 +1045,12 @@ export interface Mail {
   date: string | null;
   /** Reply-To, when the message asks for answers at another address (issue 806). */
   replyTo: string | null;
-  body: string; // Markdown
+  /** The message's own text, then what a forward, an invitation or an unread part added (issue 595). */
+  body: string;
+  /** The message's own text, without those notes. A reader that strips quoted forwards uses this. */
+  lead: string;
+  /** Forwards, invitations and the lines that say a part was not shown. Empty for an ordinary message. */
+  extra: string;
   attachments: string[];
   sensitivity?: string | null; // Outlook's Sensitivity header: Personal, Private or Company-Confidential
 }
@@ -1092,42 +1097,221 @@ function splitPart(raw: string) {
 }
 const param = (v: string | undefined, name: string) => v?.match(new RegExp(`${name}\\*?=\\s*(?:"([^"]*)"|([^;\\s]+))`, 'i'))?.slice(1).find((x) => x != null) ?? null;
 
-export function extractEml(buf: Buffer): Mail {
+/** How far a message may nest before the rest is named and left unread (issue 595). */
+const MAX_DEPTH = 6;
+/** A forwarded message or an invitation larger than this is named and left unread. */
+const MAX_PART = 100_000;
+
+/** Header parameters, read one at a time, so a continued name (`filename*0*`) is not swallowed. */
+function headerParams(v: string | undefined): { name: string; value: string }[] {
+  if (!v) return [];
+  const out: { name: string; value: string }[] = [];
+  let i = v.indexOf(';');
+  if (i < 0) return out;
+  i += 1;
+  while (i < v.length) {
+    while (i < v.length && /[\s;]/.test(v[i])) i += 1;
+    if (i >= v.length) break;
+    const eq = v.indexOf('=', i);
+    if (eq < 0) break;
+    const name = v.slice(i, eq).trim();
+    i = eq + 1;
+    let value = '';
+    if (v[i] === '"') {
+      i += 1;
+      while (i < v.length && v[i] !== '"') {
+        if (v[i] === '\\' && i + 1 < v.length) {
+          value += v[i + 1];
+          i += 2;
+        } else {
+          value += v[i];
+          i += 1;
+        }
+      }
+      if (v[i] === '"') i += 1;
+    } else {
+      const start = i;
+      while (i < v.length && v[i] !== ';') i += 1;
+      value = v.slice(start, i).trim();
+    }
+    if (name) out.push({ name, value });
+  }
+  return out;
+}
+
+/** A header written as Latin-1 bytes of UTF-8, or as an encoded word, back into text. */
+function plainHeader(s: string): string {
+  const words = decodeWords(s);
+  if (words !== s) return words;
+  const bytes = Buffer.from(s, 'latin1');
+  const utf = bytes.toString('utf8');
+  if (!utf.includes('\uFFFD') && Buffer.from(utf, 'utf8').equals(bytes)) return utf;
+  return s;
+}
+
+/** RFC 2231: `utf-8''%D8%B9…`, percent-decoded after the charset marker. */
+function decode2231(joined: string): string {
+  const m = /^([^']*)'([^']*)'([\s\S]*)$/.exec(joined);
+  const charset = (m?.[1] || 'utf-8').trim() || 'utf-8';
+  const data = m ? m[3] : joined;
+  const bytes = Buffer.from(
+    data.replace(/%([0-9A-Fa-f]{2})/g, (_, h) => String.fromCharCode(parseInt(h, 16))),
+    'latin1',
+  );
+  return decodeBytes(bytes, charset);
+}
+
+/** One parameter, including a continued RFC 2231 value joined before it is decoded. */
+function joinedParam(v: string | undefined, want: string): string | null {
+  const base = want.toLowerCase();
+  const parts = headerParams(v)
+    .map((p) => {
+      const m = /^([A-Za-z0-9_-]+?)(?:\*(\d+))?(\*)?$/.exec(p.name);
+      if (!m || m[1].toLowerCase() !== base) return null;
+      return { index: m[2] != null ? Number(m[2]) : 0, encoded: !!m[3], value: p.value };
+    })
+    .filter((p): p is { index: number; encoded: boolean; value: string } => !!p)
+    .sort((a, b) => a.index - b.index);
+  if (!parts.length) return null;
+  const joined = parts.map((p) => p.value).join('');
+  return parts.some((p) => p.encoded) ? decode2231(joined) : plainHeader(joined);
+}
+
+/** The file name on a part: `filename` before `name`, decoded, not left as `UTF-8''%…`. */
+function fileNameOf(disp: string, ctype: string): string | null {
+  return joinedParam(disp, 'filename') || joinedParam(ctype, 'name');
+}
+
+function partBytes(part: { headers: Map<string, string>; body: string }): Buffer {
+  const enc = (part.headers.get('content-transfer-encoding') || '').toLowerCase();
+  if (enc === 'base64') return Buffer.from(part.body.replace(/\s+/g, ''), 'base64');
+  if (enc === 'quoted-printable') return qp(part.body);
+  return Buffer.from(part.body, 'latin1');
+}
+
+/** A calendar part as a short block. Times stay as written, with the zone in parentheses (issue 595). */
+function calendarBlock(text: string): string {
+  const src = text.replace(/\r?\n[ \t]/g, '');
+  const fields = new Map<string, string>();
+  const zones = new Map<string, string>();
+  let organiser = '';
+  for (const line of src.split(/\r?\n/)) {
+    const m = /^([A-Z0-9-]+)((?:;[^:]*)?):(.*)$/.exec(line);
+    if (!m || fields.has(m[1])) continue;
+    fields.set(m[1], m[3].trim());
+    const tz = /TZID=([^;:]+)/i.exec(m[2]);
+    if (tz) zones.set(m[1], tz[1]);
+    if (m[1] === 'ORGANIZER') organiser = /CN=([^;:]+)/i.exec(m[2])?.[1] || m[3].trim().replace(/^mailto:/i, '');
+  }
+  const when = (key: string) => {
+    const v = fields.get(key);
+    if (!v) return '';
+    const tz = zones.get(key);
+    return tz ? `${v} (${tz})` : v;
+  };
+  const rule = fields.get('RRULE') || '';
+  const freq = /FREQ=([^;]+)/i.exec(rule)?.[1];
+  const lines = ['Calendar invitation'];
+  if (fields.get('METHOD')) lines.push(`Method: ${fields.get('METHOD')}`);
+  if (fields.get('SUMMARY')) lines.push(`Title: ${fields.get('SUMMARY')}`);
+  const start = when('DTSTART');
+  const end = when('DTEND');
+  if (start) lines.push(`Starts: ${start}`);
+  if (end) lines.push(`Ends: ${end}`);
+  if (fields.get('LOCATION')) lines.push(`Place: ${fields.get('LOCATION')}`);
+  if (freq || rule) lines.push(`Repeats: ${freq ? freq.toLowerCase() : rule}`);
+  if (organiser) lines.push(`Organiser: ${organiser}`);
+  return lines.join('\n');
+}
+
+function forwardBlock(mail: Mail): string {
+  const lines = ['--- Forwarded message ---'];
+  if (mail.from) lines.push(`From: ${mail.from}`);
+  if (mail.subject) lines.push(`Subject: ${mail.subject}`);
+  if (mail.date) lines.push(`Date: ${mail.date}`);
+  if (mail.attachments.length) lines.push(`Attachments: ${mail.attachments.join(', ')}`);
+  lines.push('', mail.body);
+  return lines.join('\n');
+}
+
+export function extractEml(buf: Buffer, depth = 0): Mail {
   const raw = buf.toString('latin1');
   const top = splitPart(raw);
   if (!top.headers.has('from') && !top.headers.has('subject') && !top.headers.has('date')) throw new Error('This does not look like a saved email (.eml).');
   const texts: { type: string; text: string }[] = [];
   const attachments: string[] = [];
-  const walk = (part: { headers: Map<string, string>; body: string }, depth = 0) => {
+  const notes: string[] = [];
+  const walk = (part: { headers: Map<string, string>; body: string }, at = 0) => {
     const ctype = part.headers.get('content-type') || 'text/plain';
     const type = ctype.split(';')[0].trim().toLowerCase();
     const disp = part.headers.get('content-disposition') || '';
-    const fileName = param(disp, 'filename') || param(ctype, 'name');
-    if (type.startsWith('multipart/') && depth < 6) {
+    const fileName = fileNameOf(disp, ctype);
+    if (type.startsWith('multipart/')) {
+      if (at >= MAX_DEPTH) {
+        notes.push('Not shown: nested too deep.');
+        return;
+      }
       const boundary = param(ctype, 'boundary');
-      if (!boundary) return;
+      if (!boundary) {
+        notes.push('Not shown: a part had no boundary.');
+        return;
+      }
       const pieces = part.body.split(`--${boundary}`).slice(1);
       for (const p of pieces) {
         if (p.startsWith('--')) break;
-        walk(splitPart(p.replace(/^\r?\n/, '')), depth + 1);
+        walk(splitPart(p.replace(/^\r?\n/, '')), at + 1);
       }
       return;
     }
-    if (/attachment/i.test(disp) || (fileName && !type.startsWith('text/'))) {
-      if (fileName) attachments.push(decodeWords(fileName));
+    const bytes = () => partBytes(part);
+    const tooBig = (label: string) => {
+      if (bytes().length <= MAX_PART) return false;
+      notes.push(`Not shown: ${label} is too large.`);
+      return true;
+    };
+    if (type === 'message/rfc822' || /\.eml$/i.test(fileName || '')) {
+      if (fileName) attachments.push(fileName);
+      const label = fileName || 'a forwarded message';
+      if (tooBig(label)) return;
+      try {
+        notes.push(forwardBlock(extractEml(bytes(), at + 1)));
+      } catch {
+        notes.push(`Not shown: ${label} could not be read.`);
+      }
       return;
     }
-    if (type !== 'text/plain' && type !== 'text/html') return;
-    const enc = (part.headers.get('content-transfer-encoding') || '').toLowerCase();
-    const bytes = enc === 'base64' ? Buffer.from(part.body.replace(/\s+/g, ''), 'base64') : enc === 'quoted-printable' ? qp(part.body) : Buffer.from(part.body, 'latin1');
-    texts.push({ type, text: decodeBytes(bytes, param(ctype, 'charset')) });
+    if (type === 'text/calendar' || /\.ics$/i.test(fileName || '')) {
+      if (fileName) attachments.push(fileName);
+      const label = fileName || 'a calendar invitation';
+      if (tooBig(label)) return;
+      const text = decodeBytes(bytes(), joinedParam(ctype, 'charset') || param(ctype, 'charset'));
+      notes.push(calendarBlock(text));
+      return;
+    }
+    if (/winmail\.dat$/i.test(fileName || '') || type === 'application/ms-tnef' || type === 'application/vnd.ms-tnef') {
+      if (fileName) attachments.push(fileName);
+      notes.push(`Not shown: ${fileName || 'winmail.dat'} is an Outlook package Sullam cannot read.`);
+      return;
+    }
+    if (/attachment/i.test(disp) || (fileName && !type.startsWith('text/'))) {
+      if (fileName) attachments.push(fileName);
+      else notes.push('Not shown: an attachment had no name.');
+      return;
+    }
+    if (type !== 'text/plain' && type !== 'text/html') {
+      notes.push(`Not shown: ${fileName || type} is not a kind of text Sullam reads here.`);
+      return;
+    }
+    texts.push({ type, text: decodeBytes(bytes(), joinedParam(ctype, 'charset') || param(ctype, 'charset')) });
   };
-  walk(top);
+  walk(top, depth);
   const plain = texts.find((t) => t.type === 'text/plain');
   const html = texts.find((t) => t.type === 'text/html');
-  const body = plain ? tidy(plain.text) : html ? htmlToMarkdown(html.text).markdown : '';
+  const lead = plain ? tidy(plain.text) : html ? htmlToMarkdown(html.text).markdown : '';
+  const extra = notes.join('\n\n');
+  const body = [lead, extra].filter(Boolean).join('\n\n');
   const h = (k: string) => (top.headers.get(k) ? decodeWords(decodeBytes(Buffer.from(top.headers.get(k)!, 'latin1'))).trim() : null);
-  return { subject: h('subject'), from: h('from'), to: h('to'), cc: h('cc'), replyTo: h('reply-to'), date: h('date'), body, attachments, sensitivity: h('sensitivity') };
+  return { subject: h('subject'), from: h('from'), to: h('to'), cc: h('cc'), replyTo: h('reply-to'), date: h('date'), body, lead, extra, attachments, sensitivity: h('sensitivity') };
 }
 
 // ---- SubRip subtitles (.srt) ------------------------------------------------------------------

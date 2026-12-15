@@ -3,17 +3,32 @@
 // the person can edit the subject and text; the recipients are shown and cannot be changed there. A reply
 // goes to Reply-To when the message has one, and the person can still name the address it came from.
 // Otherwise it goes only to the people the original came from. Nothing about sending can be set to "always".
+// One attachment can be opened, filed or turned into a record; filing and making a record ask first (issue 405).
+import fs from 'node:fs';
+import path from 'node:path';
 import { registerTool } from '../agent/tools.ts';
 import { cutText } from '../agent/text.ts';
+import { CLASS_AR, asClass, className } from '../agent/clearance.ts';
+import { mailAddress } from '../agent/addresses.ts';
+import { addFile, partsOf } from '../attachments/service.ts';
+import { config, classRank, DATA_CLASSES, type DataClass } from '../config.ts';
+import { all, uid as newId } from '../db.ts';
+import { getDesk } from '../desks/store.ts';
 import type { Draft } from '../drafts.ts';
+import { fold } from '../fold.ts';
+import { ingest } from '../kb/ingest.ts';
+import { slug } from '../kb/text.ts';
 import { HEAD, day, mk } from '../mac/tools.ts';
 import { blockedText, macFor } from '../mac/access.ts';
-import { change, compose, headers, mailRunning, parseRef, plainText, readMessage, reply, type Change, type Header, type Message } from './apple.ts';
-import { mailMark, sensitiveSettings, subjectMark } from '../sensitive.ts';
+import { insertNote, saveFile } from '../modules/store.ts';
+import { createRecordAs, entityFor } from '../modules/registry.ts';
+import { canSee } from '../policy.ts';
+import { getRecord, listRecords } from '../records.ts';
 import { nameProblem, showName } from '../invisible.ts';
 import { addressNote } from '../lookalike.ts';
-import { imapChange, imapDraft, imapHeaders, imapRead, imapSearch, imapSend, listAccounts, parseImapRef, type MailAccount } from './imap.ts';
-import { mailAddress } from '../agent/addresses.ts';
+import { mailMark, sensitiveSettings, subjectMark } from '../sensitive.ts';
+import { change, compose, headers, mailRunning, parseRef, plainText, readMessage, reply, type Change, type Header, type Message } from './apple.ts';
+import { imapChange, imapDraft, imapHeaders, imapOpenPart, imapRead, imapSearch, imapSend, listAccounts, parseImapRef, type MailAccount, type OpenedPart } from './imap.ts';
 
 // Two ways to mail: the Mac's Mail app (refs m_…) and accounts signed in inside Sullam (refs i_…).
 const apple = (userId: string) => macFor(userId, 'mail');
@@ -125,6 +140,87 @@ function replyAllowed(orig: { from: string; replyTo?: string | null; to: string[
   const replyTo = orig.replyTo ? addrOf(orig.replyTo) : '';
   return new Set([from, ...(replyTo ? [replyTo] : []), ...(all ? [...orig.to, ...orig.cc].map(addrOf) : [])].filter(Boolean));
 }
+/** The first few recipients, then how many more, so a long list does not push the message out of view (issue 595). */
+function shortPeople(list: string[], n = 5): string {
+  if (list.length <= n) return list.join(', ');
+  return `${list.slice(0, n).join(', ')} and ${list.length - n} more`;
+}
+const peopleLine = (label: string, list: string[]) => (list.length ? `\n${label}: ${shortPeople(list)}` : '');
+
+/** The class a filed attachment takes: the one named, else the record's, else the desk's, else Internal (issue 405). */
+function filedClass(a: any, ctx: any): DataClass {
+  const asked = String(a?.data_class || '').toLowerCase();
+  if ((DATA_CLASSES as readonly string[]).includes(asked) && classRank(asked as DataClass) <= classRank(ctx.user.clearance)) return asked as DataClass;
+  const where = String(a?.where || '');
+  if (where && where !== 'library') {
+    const rec = getRecord(where);
+    if (rec) return asClass(rec.classification);
+  }
+  const desk = ctx.deskId ? getDesk(String(ctx.deskId)) : undefined;
+  const entity = desk?.module && desk.inbox?.entity ? entityFor(desk.module, desk.inbox.entity) : undefined;
+  return entity ? asClass(entity.classification) : 'internal';
+}
+function classWords(cls: DataClass): { en: string; ar: string } {
+  return { en: className(cls), ar: CLASS_AR[cls] };
+}
+/** Mohammed, Muhammad, Mohamed and the same family of spellings, as one key. */
+function personKey(s: string): string {
+  return fold(s).replace(/mohamm[ae]d|muhamm[ae]d|mohamad|muhamad/g, 'muhammad');
+}
+function displayName(from: string): string {
+  return from.replace(/<[^>]*>/g, '').replace(/"/g, '').replace(/\s+/g, ' ').trim();
+}
+function matchedContact(user: any, from: string) {
+  const addr = addrOf(from);
+  const key = personKey(displayName(from));
+  for (const row of listRecords(user, { module: 'crm', entity: 'contact', limit: 500 })) {
+    const rec = getRecord(row.id);
+    if (!rec || !canSee(user, rec.classification, rec.acl)) continue;
+    const email = String(rec.data.email || '').trim().toLowerCase();
+    if (email && email === addr) return rec;
+    const name = String(rec.data.name || '');
+    if (key && personKey(name) === key) return rec;
+  }
+  return null;
+}
+function messageRecord(messageId: string) {
+  const rows = all<{ record_id: string }>('SELECT record_id FROM record_notes WHERE instr(body, ?) > 0', `Message-ID: ${messageId}`);
+  for (const row of rows) {
+    const rec = getRecord(row.record_id);
+    if (rec) return rec;
+  }
+  return null;
+}
+/** An encrypted PDF is named and left unread. The password is never guessed (issue 405). */
+function encryptedPdf(buf: Buffer): boolean {
+  const head = buf.subarray(0, 256 * 1024).toString('latin1');
+  return head.includes('%PDF-') && /\/Encrypt/.test(head);
+}
+async function keepInLibrary(user: { id: string }, opened: OpenedPart, cls: DataClass) {
+  const dir = path.join(config.dataDir, 'files', 'library');
+  fs.mkdirSync(dir, { recursive: true });
+  const ext = path.extname(opened.name).toLowerCase();
+  const stored = path.join(dir, `${newId()}-${slug(path.basename(opened.name, ext)) || 'file'}${ext}`);
+  fs.writeFileSync(stored, opened.buf);
+  try {
+    return await ingest({
+      title: opened.name,
+      collection: 'Mail',
+      classification: cls,
+      acl: [`user:${user.id}`],
+      owner: user.id,
+      createdBy: user.id,
+      source: 'upload',
+      file: stored,
+      fileName: opened.name,
+      meta: { source: { kind: 'mail', from: opened.from, date: opened.date, subject: opened.subject, messageId: opened.messageId } },
+    });
+  } catch (e) {
+    fs.rmSync(stored, { force: true });
+    throw e;
+  }
+}
+
 /** A send the server only partly accepted names both sides and tells the model not to send the same message again (issue 596). */
 function deliveryWords(report: { accepted: string[]; refused: { address: string; reason: string }[] }, done: { content: string; summary: string }) {
   if (!report.refused.length) return done;
@@ -204,19 +300,20 @@ export function registerMailTools() {
     mk('mail', {
       name: 'mail_read',
       title: { en: 'Read an email', ar: 'قراءة رسالة بريد' },
-      description: 'Reads one message (ref from mail_list or mail_search): who it is from, where a reply goes when that differs, who it is to, and its text without quoted earlier messages. Attachments are named.',
+      description: 'Reads one message (ref from mail_list or mail_search): who it is from, where a reply goes when that differs, its text without quoted earlier messages, then who it is to (a long list keeps the first few). A forward and a calendar invitation are read. Attachments are named.',
       parameters: { type: 'object', properties: { ref: { type: 'string' } }, required: ['ref'] },
       risk: 'read',
       preview: () => 'Read an email',
       gate,
       run: async (a, ctx) => {
         const m = await readAny(String(a.ref), ctx.user.id);
-        const text = plainText(m.text);
+        const prose = plainText(m.text);
+        const text = m.extra ? `${prose}\n\n${m.extra}` : prose;
         const mark = mailMark({ subject: m.subject, text, from: m.from, box: m.box, sensitivity: m.sensitivity });
         if (mark) ctx.touchClass(mark.cls, { en: mark.en, ar: mark.ar, found: [`mail_mark:${mark.by}`], where: 'mail_read' });
-        const n = ctx.cite({ title: m.subject, snippet: text.slice(0, 200) });
+        const n = ctx.cite({ title: m.subject, snippet: prose.slice(0, 200) });
         return {
-          content: `${HEAD('Mail')}\n[${n}] ${m.subject}\nFrom: ${m.from}${m.replyTo ? `\nReply-To: ${m.replyTo}` : ''}\nTo: ${m.to.join(', ')}${m.cc.length ? `\nCc: ${m.cc.join(', ')}` : ''}\nDate: ${m.date ? day(m.date) : '?'} · ${m.account}${m.attachments.length ? `\nAttachments: ${m.attachments.join(', ')}` : ''}\n\n${text}`,
+          content: `${HEAD('Mail')}\n[${n}] ${m.subject}\nFrom: ${m.from}${m.replyTo ? `\nReply-To: ${m.replyTo}` : ''}\nDate: ${m.date ? day(m.date) : '?'} · ${m.account}\n\n${text}${peopleLine('To', m.to)}${peopleLine('Cc', m.cc)}${m.attachments.length ? `\nAttachments: ${m.attachments.join(', ')}` : ''}`,
           summary: clip(m.subject, 80),
         };
       },
@@ -366,6 +463,139 @@ export function registerMailTools() {
         const theirs = refs.filter((r) => !isImap(r));
         const n = (theirs.length ? await change(theirs, action, a.mailbox ? String(a.mailbox) : '') : 0) + (mine.length ? await imapChange(ctx.user.id, mine, action, a.mailbox ? String(a.mailbox) : '') : 0);
         return { content: `Done for ${n} message${n === 1 ? '' : 's'}.${action === 'archive' || action === 'move' ? ' They can be moved back in Mail.' : ''}`, summary: `${action} · ${n}`, data: { refs, action } };
+      },
+    }),
+    mk('mail', {
+      name: 'mail_attachment',
+      title: { en: 'Open an attachment', ar: 'فتح مرفق' },
+      description: 'Opens one attachment of a message signed in inside Sullam (ref, and the file name or its number, 1 being the first). A program, a script, a macro file and a file over 15 MB are refused. An encrypted PDF asks for the password. Mail on the Mac only lists names.',
+      parameters: { type: 'object', properties: { ref: { type: 'string' }, file: { type: 'string', description: 'The file name, or its number in the list.' } }, required: ['ref', 'file'] },
+      risk: 'read',
+      preview: (a) => `Open ${clip(String(a?.file || 'an attachment'), 60)}`,
+      gate,
+      run: async (a, ctx) => {
+        const ref = String(a.ref || '');
+        if (!isImap(ref)) return { content: 'Opening one attachment is only for an account signed in inside Sullam. Mail on the Mac only lists names.', isError: true };
+        const opened = await imapOpenPart(ref, ctx.user.id, String(a.file || ''));
+        if (encryptedPdf(opened.buf)) return { content: 'This file is encrypted. Give the password to open it.', isError: true };
+        const row = await addFile(ctx.user, { name: opened.name, type: opened.type, buf: opened.buf });
+        const text = partsOf(ctx.user, row).map((p) => (p.heading ? `${p.heading}\n${p.text}` : p.text)).join('\n\n');
+        return { content: `${HEAD('Mail')}\n${opened.name}\n\n${text}`.trimEnd(), summary: opened.name };
+      },
+    }),
+    mk('mail', {
+      name: 'mail_file',
+      title: { en: 'File an attachment', ar: 'حفظ مرفق' },
+      description: 'Keeps one attachment in the Library or on a record, after the person agrees. Names the data class. where is "library" or a record id.',
+      parameters: { type: 'object', properties: { ref: { type: 'string' }, file: { type: 'string' }, where: { type: 'string', description: 'library, or a record id.' }, data_class: { type: 'string' } }, required: ['ref', 'file', 'where'] },
+      risk: 'write',
+      alwaysApprove: true,
+      preview: (a) => `File ${clip(String(a?.file || 'an attachment'), 40)}`,
+      draft: (a, ctx) => {
+        const cls = filedClass(a, ctx);
+        const words = classWords(cls);
+        const name = String(a?.file || 'the file');
+        const where = String(a?.where || '');
+        const rec = where && where !== 'library' ? getRecord(where) : undefined;
+        const place = where === 'library' ? 'the Library' : rec?.title || 'the record';
+        const placeAr = where === 'library' ? 'المكتبة' : rec?.title || 'السجل';
+        return {
+          to: where === 'library' ? 'Library' : rec?.title || where,
+          subject: name,
+          body: `File ${name} in ${place} as ${words.en}.\nحفظ ${name} في ${placeAr} بتصنيف ${words.ar}.`,
+          editable: ['body'],
+          dataClass: cls,
+        } satisfies Draft;
+      },
+      gate,
+      run: async (a, ctx) => {
+        if (!ctx.approved) return { content: 'Nothing was filed: a file is kept only after the person agrees.', isError: true };
+        const ref = String(a.ref || '');
+        if (!isImap(ref)) return { content: 'Filing one attachment is only for an account signed in inside Sullam. Mail on the Mac only lists names.', isError: true };
+        const cls = filedClass(a, ctx);
+        const words = classWords(cls);
+        const where = String(a.where || '');
+        const opened = await imapOpenPart(ref, ctx.user.id, String(a.file || ''));
+        if (encryptedPdf(opened.buf)) return { content: 'This file is encrypted. Give the password to open it.', isError: true };
+        const came = opened.messageId ? `Message ${opened.messageId}.` : 'The message had no Message-ID.';
+        if (where === 'library') {
+          const doc = await keepInLibrary(ctx.user, opened, cls);
+          return { content: `Filed ${opened.name} in the Library as ${words.en} (${doc.id}). ${came}`, summary: `Filed ${opened.name}` };
+        }
+        const rec = getRecord(where);
+        if (!rec || !canSee(ctx.user, rec.classification, rec.acl)) return { content: 'Nothing was filed: that record is not one you can add a file to.', isError: true };
+        const saved = saveFile(opened.name, opened.type || 'application/octet-stream', opened.buf, ctx.user.id);
+        insertNote({
+          recordId: rec.id,
+          body: `Filed ${saved.name} (${saved.id}) as ${words.en}. ${came}`,
+          bodyAr: `حُفظ ${saved.name} (${saved.id}) بتصنيف ${words.ar}. ${came}`,
+          by: ctx.user.id,
+          byType: 'agent',
+          jobId: ctx.jobId ?? null,
+        });
+        return { content: `Filed ${saved.name} on ${rec.title} as ${words.en}. ${came}`, summary: `Filed on ${rec.title}` };
+      },
+    }),
+    mk('mail', {
+      name: 'mail_record',
+      title: { en: 'Make a record from a message', ar: 'إنشاء سجل من رسالة' },
+      description: 'Makes one record from a message, after the person agrees. The same message is not made twice. A matching contact is named with the spelling already stored.',
+      parameters: { type: 'object', properties: { ref: { type: 'string' }, module: { type: 'string' }, entity: { type: 'string' } }, required: ['ref'] },
+      risk: 'write',
+      alwaysApprove: true,
+      preview: () => 'Make a record from this message',
+      draft: async (a, ctx) => {
+        const ref = String(a?.ref || '');
+        if (!isImap(ref)) return null;
+        const m = await imapRead(ref, ctx.user.id);
+        const contact = matchedContact(ctx.user, m.from);
+        const who = contact ? String(contact.data.name || '') : displayName(m.from);
+        const cls = filedClass({ where: '' }, ctx);
+        const idLine = m.messageId ? '' : 'This message has no Message-ID, so a second save cannot be recognised as the same one.\n';
+        const body = [`From: ${m.from}`, contact ? `This matches ${who} (${contact.id}).` : '', idLine, m.text, '', `من: ${who || m.from}`, 'ستُحفظ هذه الرسالة كسجل.'].filter((x) => x !== '').join('\n');
+        return {
+          to: who || m.from,
+          subject: m.subject,
+          body,
+          editable: ['subject', 'body'],
+          dataClass: cls,
+        } satisfies Draft;
+      },
+      gate,
+      run: async (a, ctx) => {
+        if (!ctx.approved?.draft) return { content: 'Nothing was saved: a record is made only after the person agrees.', isError: true };
+        const ref = String(a.ref || '');
+        if (!isImap(ref)) return { content: 'Making a record from one part of a message is only for an account signed in inside Sullam.', isError: true };
+        const m = await imapRead(ref, ctx.user.id);
+        if (m.messageId) {
+          const prior = messageRecord(m.messageId);
+          if (prior) return { content: `This message is already ${prior.title} (${prior.id}).`, summary: prior.title };
+        }
+        const contact = matchedContact(ctx.user, m.from);
+        const who = contact ? String(contact.data.name || displayName(m.from)) : displayName(m.from) || m.from;
+        const ok = ctx.approved.draft;
+        const module = String(a.module || 'inquiries');
+        const entity = String(a.entity || 'inquiry');
+        const arabic = (m.text.match(/[\u0600-\u06FF]/g) || []).length > (m.text.match(/[A-Za-z]/g) || []).length;
+        const rec = createRecordAs({ kind: 'agent', user: ctx.user, jobId: ctx.jobId ?? null }, module, entity, {
+          ref: `INQ-MAIL-${newId('').slice(0, 8).toUpperCase()}`,
+          citizen_name: who,
+          subject: ok.subject || m.subject,
+          question: ok.body,
+          channel: 'email',
+          language: arabic ? 'ar' : 'en',
+          status: 'new',
+          received_at: m.date,
+        });
+        insertNote({
+          recordId: rec.id,
+          body: `From: ${m.from}\nDate: ${m.date}\nSubject: ${m.subject}\n${m.messageId ? `Message-ID: ${m.messageId}` : 'This message has no Message-ID, so a second save cannot be recognised as the same one.'}`,
+          bodyAr: `من: ${m.from}\nالتاريخ: ${m.date}\nالموضوع: ${m.subject}\n${m.messageId ? `Message-ID: ${m.messageId}` : 'هذه الرسالة بلا معرّف، فلا يُعرف تكرارها.'}`,
+          by: ctx.user.id,
+          byType: 'agent',
+          jobId: ctx.jobId ?? null,
+        });
+        return { content: `Saved ${rec.title} (${rec.id}). A reply can quote ${rec.title}.`, summary: rec.title };
       },
     }),
   ])

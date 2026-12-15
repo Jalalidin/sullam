@@ -157,6 +157,7 @@ const STEPS: Step[] = [
   check('mac-check'),
   check('mail-check'),
   check('mail-send-check'),
+  check('mail-attachment-check'),
   check('create-check'),
   check('notice-check'),
   check('register-check'),

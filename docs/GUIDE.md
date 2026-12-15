@@ -291,6 +291,7 @@ images (PNG, JPEG, WebP, GIF). Documents can also be imported from a web link (*
 From a link**); the page keeps a note of where it came from and a saved copy. Spreadsheets open
 sheet by sheet, decks slide by slide, and emails show their sender, recipients and attachments.
 A message that asks for answers at another address shows that address too.
+A long list of recipients is shortened so the message itself stays in view. A forwarded message and a calendar invitation are read, and a part that cannot be read says why. An attachment can be opened on its own. Filing it in the Library or on a record, or turning the message into a record, waits until the person agrees, and the card names the data class.
 Each document has a classification level, and search only returns what the person is cleared to
 see. Search combines keywords with
 meaning-based (vector) matching, and every answer cites the passage it came from. Clicking a

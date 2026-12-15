@@ -6,6 +6,7 @@
 //
 // Passwords are sealed (config.ts seal) and never sent back to the page. Every connection passes the
 // outgoing-traffic rule first. Checks replace the connection (setImapFactory, setSmtpFactory).
+import path from 'node:path';
 import { ImapFlow } from 'imapflow';
 import nodemailer from 'nodemailer';
 import { all, get, registerMigration, run, uid as newId } from '../db.ts';
@@ -259,7 +260,112 @@ export function imapRead(ref: string, owner: string): Promise<Message & { messag
       // Recipients from the parsed envelope where the server gives it (a display name may hold a comma or an address).
       const people = (e: any[] | undefined, s: string | null) => (Array.isArray(e) && e.length ? e.map(nameOf).filter(Boolean) : list(s));
       const h = headerOf(r.account, r.box, m);
-      return { ...h, to: people(m.envelope?.to, mail.to), cc: people(m.envelope?.cc, mail.cc), replyTo: mail.replyTo, text: mail.body, attachments: mail.attachments, sensitivity: mail.sensitivity, messageId: m.envelope?.messageId, references: threadOf(Buffer.from(m.source)).join(' ') || m.envelope?.inReplyTo };
+      return { ...h, to: people(m.envelope?.to, mail.to), cc: people(m.envelope?.cc, mail.cc), replyTo: mail.replyTo, text: mail.lead, extra: mail.extra || undefined, attachments: mail.attachments, sensitivity: mail.sensitivity, messageId: m.envelope?.messageId, references: threadOf(Buffer.from(m.source)).join(' ') || m.envelope?.inReplyTo };
+    } finally {
+      lock.release();
+    }
+  });
+}
+
+/** One attachment, named or numbered, fetched on its own. A program, a script, a macro file and a file over 15 MB are refused before the bytes are downloaded (issue 405). */
+const PART_LIMIT = 15 * 1024 * 1024;
+const PROGRAM_EXT = new Set(['.exe', '.dll', '.bat', '.cmd', '.com', '.scr', '.msi', '.app', '.dmg', '.apk']);
+const SCRIPT_EXT = new Set(['.js', '.mjs', '.cjs', '.sh', '.bash', '.command', '.ps1', '.vbs', '.scpt', '.py', '.php', '.hta', '.jar']);
+const MACRO_EXT = new Set(['.xlsm', '.docm', '.pptm', '.xltm', '.dotm', '.xlam']);
+
+interface PartNode {
+  part?: string;
+  type?: string;
+  parameters?: Record<string, string>;
+  encoding?: string;
+  size?: number;
+  disposition?: string;
+  dispositionParameters?: Record<string, string>;
+  childNodes?: PartNode[];
+}
+
+function partName(n: PartNode): string {
+  return String(n.dispositionParameters?.filename || n.parameters?.name || n.parameters?.filename || '').trim();
+}
+function isAttachment(n: PartNode): boolean {
+  const type = String(n.type || '').toLowerCase();
+  if (partName(n)) return true;
+  if (/attachment/i.test(n.disposition || '')) return true;
+  return !!type && !type.startsWith('text/') && !type.startsWith('multipart/');
+}
+function partLeaves(n: PartNode | undefined, out: PartNode[] = []): PartNode[] {
+  if (!n) return out;
+  if (n.childNodes?.length) {
+    for (const c of n.childNodes) partLeaves(c, out);
+    return out;
+  }
+  out.push(n);
+  return out;
+}
+function qpDecode(s: string): Buffer {
+  const bytes: number[] = [];
+  const src = s.replace(/=\r?\n/g, '');
+  for (let i = 0; i < src.length; i++) {
+    if (src[i] === '=' && /^[0-9A-F]{2}$/i.test(src.slice(i + 1, i + 3))) {
+      bytes.push(parseInt(src.slice(i + 1, i + 3), 16));
+      i += 2;
+    } else bytes.push(src.charCodeAt(i) & 0xff);
+  }
+  return Buffer.from(bytes);
+}
+function partBuffer(parts: unknown, id: string): Buffer | null {
+  if (!parts) return null;
+  const v = parts instanceof Map ? parts.get(id) : (parts as Record<string, Uint8Array>)[id];
+  if (v == null) return null;
+  return Buffer.isBuffer(v) ? v : Buffer.from(v);
+}
+
+export interface OpenedPart {
+  name: string;
+  type: string;
+  buf: Buffer;
+  from: string;
+  date: string;
+  subject: string;
+  messageId: string | null;
+}
+
+export function imapOpenPart(ref: string, owner: string, file: string): Promise<OpenedPart> {
+  const r = parseImapRef(ref, owner);
+  const want = String(file || '').trim();
+  if (!want) throw new Error('Name the attachment, or give its number.');
+  return session(r.account, async (c) => {
+    const lock = await c.getMailboxLock(r.box);
+    try {
+      const m = await c.fetchOne(r.uid, { uid: true, envelope: true, bodyStructure: true, flags: true, internalDate: true }, { uid: true });
+      if (!m) throw new Error('That message is no longer there.');
+      const atts = partLeaves(m.bodyStructure).filter(isAttachment);
+      const hit = /^\d+$/.test(want)
+        ? atts[Number(want) - 1]
+        : atts.find((n) => partName(n).toLowerCase() === want.toLowerCase()) || atts.find((n) => partName(n).toLowerCase().includes(want.toLowerCase()));
+      if (!hit) throw new Error(`That message has no attachment “${want}”.`);
+      const name = partName(hit) || want;
+      if ((hit.size ?? 0) > PART_LIMIT) throw new Error(`Not opened: ${name} is larger than 15 MB.`);
+      const ext = path.extname(name).toLowerCase();
+      const blocked = PROGRAM_EXT.has(ext) ? 'program' : SCRIPT_EXT.has(ext) ? 'script' : MACRO_EXT.has(ext) ? 'macro' : '';
+      if (blocked) throw new Error(`Not opened: ${name} is a ${blocked}.`);
+      const partId = String(hit.part || '');
+      if (!partId) throw new Error(`That attachment could not be read.`);
+      const got = await c.fetchOne(r.uid, { uid: true, bodyParts: [partId] }, { uid: true });
+      const raw = partBuffer(got?.bodyParts, partId);
+      if (!raw) throw new Error(`That attachment could not be read.`);
+      const binary = got?.binaryParts instanceof Set && got.binaryParts.has(partId);
+      const enc = String(hit.encoding || '').toLowerCase();
+      const buf = binary ? raw : enc === 'base64' ? Buffer.from(raw.toString('ascii').replace(/\s+/g, ''), 'base64') : enc === 'quoted-printable' ? qpDecode(raw.toString('latin1')) : raw;
+      return {
+        name,
+        type: String(hit.type || 'application/octet-stream'),
+        buf,
+        from: nameOf(m.envelope?.from?.[0]),
+        date: new Date(m.internalDate || m.envelope?.date || 0).toISOString(),
+        subject: m.envelope?.subject || '',
+        messageId: m.envelope?.messageId || null,
+      };
     } finally {
       lock.release();
     }

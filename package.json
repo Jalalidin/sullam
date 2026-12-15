@@ -37,6 +37,7 @@
     "test:record-checks": "node --import tsx scripts/record-checks-check.mts",
     "test:office-clock": "node --import tsx scripts/office-clock-check.mts",
     "test:mail-send": "node --import tsx scripts/mail-send-check.mts",
+    "test:mail-attachment": "node --import tsx scripts/mail-attachment-check.mts",
     "coverage": "c8 node --import tsx scripts/run-checks.mts && node --import tsx scripts/coverage.mts",
     "practice:leasing": "node practice/leasing-system.mjs",
     "palette": "node --import tsx scripts/gen-palette.mts",
