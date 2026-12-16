@@ -570,7 +570,8 @@ export function ApprovalCard({ a, onDone }: { a: Approval; onDone?: () => void }
   const flat = hasArgs ? argRows(a.args, num) : null;
   // What will happen, with every character nobody sees written out as a mark (server/invisible.ts), so the
   // card shows what is stored, in the order it is stored.
-  const sentence = showHidden(flat ? String(a.preview || '').replace(/\s*\([^()]*:[^()]*\)(\.?)$/, '$1') : String(a.preview || ''));
+  const shownPreview = a.preview_ar ? t(String(a.preview || ''), a.preview_ar) : String(a.preview || '');
+  const sentence = showHidden(flat ? shownPreview.replace(/\s*\([^()]*:[^()]*\)(\.?)$/, '$1') : shownPreview);
   // A value the sentence already states in full is not repeated under it.
   const rows = flat?.filter(([, v]) => v.length < 12 || !sentence.includes(v)) || [];
   const head: Record<string, [string, string, string]> = {

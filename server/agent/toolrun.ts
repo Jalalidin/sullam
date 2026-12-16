@@ -392,6 +392,8 @@ export interface AskExtra {
   undo?: S.Undo | null;
   found?: OutFound[];
   offLimits?: string | null;
+  /** The card's sentence in Arabic, when the tool wrote one. The English stays in preview. */
+  previewAr?: string | null;
 }
 
 export async function requestApproval(rt: Runtime, stepId: string, t: Pick<ToolDef, 'name' | 'risk'>, args: any, preview: string, reason: string, assignee: string, draft: Draft | null = null, reasonAr: string | null = null, extra: AskExtra = {}) {
@@ -408,7 +410,7 @@ export async function requestApproval(rt: Runtime, stepId: string, t: Pick<ToolD
   // The card is marked with the class of what it asks about: the work's, raised to that of the record a letter was
   // written from (Draft.dataClass).
   const dataClass = highestClass([rt.dataClass, draft?.dataClass]);
-  const ap = held || S.insertApproval({ job_id: rt.job.id, step_id: stepId, tool: t.name, args, preview, risk: t.risk, reason, reason_ar: reasonAr, assignee, desk_id: rt.job.desk_id, draft, why, undo: extra.undo ?? null, data_class: dataClass });
+  const ap = held || S.insertApproval({ job_id: rt.job.id, step_id: stepId, tool: t.name, args, preview, preview_ar: extra.previewAr ?? null, risk: t.risk, reason, reason_ar: reasonAr, assignee, desk_id: rt.job.desk_id, draft, why, undo: extra.undo ?? null, data_class: dataClass });
   const who = ap.assignee === `user:${rt.job.user_id}` ? 'you' : personName(ap.assignee);
   editStep(rt, stepId, { status: 'waiting', detail: `Waiting for ${who} to approve` });
   setJob(rt, { status: 'waiting' });
@@ -479,8 +481,13 @@ export async function runTool(rt: Runtime, call: ToolCall, callId: string | null
       }
   }
   let preview = '';
+  let previewAr: string | null = null;
   try {
-    preview = t.preview?.(args, ctx) || '';
+    const raw = t.preview?.(args, ctx) || '';
+    if (typeof raw === 'object') {
+      preview = raw.en || '';
+      previewAr = raw.ar || null;
+    } else preview = raw;
   } catch {
     /* preview is cosmetic */
   }
@@ -564,13 +571,12 @@ export async function runTool(rt: Runtime, call: ToolCall, callId: string | null
   // A person who chose "Ask every time" for searching the web is asked, though reading needs no approval,
   // unless they allowed this site always.
   // (A helper's web use was approved once, on the call that asked for the helpers.)
-  let d =
-    t.risk === 'read' && mine && !helper && asksFirst(rt.job.user_id, t.name) && !isAlwaysAllowed(rt.job.user_id, t.name, place)
-      ? { decision: 'approve' as const, reason: 'You asked Sullam to ask before it uses the web.' }
-      : decide({ risk: t.risk, rung, alwaysApprove: t.alwaysApprove, duringStop: stopAllows(t) });
+  const webAsk = t.risk === 'read' && mine && !helper && asksFirst(rt.job.user_id, t.name) && !isAlwaysAllowed(rt.job.user_id, t.name, place);
+  const webAskWhy = { en: 'You asked Sullam to ask before it uses the web.', ar: 'طلبت من سُلّم أن يستأذنك قبل أن يستخدم الويب.' };
+  let d = webAsk ? { decision: 'approve' as const, reason: webAskWhy.en } : decide({ risk: t.risk, rung, alwaysApprove: t.alwaysApprove, duringStop: stopAllows(t) });
   // A tool that decides per call whether to ask (ToolDef.asks): never against a refusal above.
   // Its reason in both languages is kept only while nothing below replaces it (checked against d.reason).
-  let own: { en: string; ar: string } | null = null;
+  let own: { en: string; ar: string } | null = webAsk ? webAskWhy : null;
   if (t.asks && d.decision !== 'deny') {
     const why = t.asks(args, ctx);
     if (why && typeof why === 'object') own = why;
@@ -583,7 +589,8 @@ export async function runTool(rt: Runtime, call: ToolCall, callId: string | null
     else if (d.decision === 'approve' && t.alwaysApprove && !PERSON_ONLY.has(t.name)) via = 'check';
     // What reaches outside is looked at before it runs, though the level allows it.
     if (d.decision === 'allow' && reachesOutside(t)) {
-      d = { decision: 'approve' as const, reason: 'This reaches outside, so the second check looks at it first.' };
+      own = { en: 'This reaches outside, so the second check looks at it first.', ar: 'يصل هذا إلى الخارج، لذا تنظر المراجعة الثانية إليه أولًا.' };
+      d = { decision: 'approve' as const, reason: own.en };
       via = 'check';
     }
   }
@@ -648,7 +655,8 @@ export async function runTool(rt: Runtime, call: ToolCall, callId: string | null
   const outKind = mission ? stepKind(args, reachesOutside(t), !!t.fix && t.name.startsWith('browser_')) : null;
   if (mission && checked && via === 'check' && d.decision === 'approve' && outKind) {
     if (!mission.terms.may.includes(outKind)) {
-      d = { decision: 'approve' as const, reason: 'This mission’s terms leave this kind of step to you.' };
+      own = { en: 'This mission’s terms leave this kind of step to you.', ar: 'شروط هذه المهمة تترك هذا النوع من الخطوات لك.' };
+      d = { decision: 'approve' as const, reason: own.en };
       via = 'person';
     } else if (outKind === 'send' && mission.terms.perDay && sentToday(mission) >= mission.terms.perDay) {
       const why = `Today’s limit for this mission (${mission.terms.perDay}) is reached.`;
@@ -659,7 +667,9 @@ export async function runTool(rt: Runtime, call: ToolCall, callId: string | null
   const orgAsks = org?.effect === 'ask';
   // The card says it is the organisation that asks, so a person who allowed this always knows why.
   if (orgAsks && d.decision !== 'deny') {
-    d = { decision: 'approve' as const, reason: `Your organisation asks for approval before this${org!.note ? `: ${org!.note}` : ''}.` };
+    const note = org!.note ? `: ${org!.note}` : '';
+    own = { en: `Your organisation asks for approval before this${note}.`, ar: org!.note ? `تطلب جهتكم الموافقة قبل هذا: ${org!.note}.` : 'تطلب جهتكم الموافقة قبل هذا.' };
+    d = { decision: 'approve' as const, reason: own.en };
     via = 'person';
   }
   // A helper never asks anyone: what would need approval is left to the work that asked for it.
@@ -786,7 +796,11 @@ export async function runTool(rt: Runtime, call: ToolCall, callId: string | null
         basis = { review: v.id };
         ask = false;
         if (mission && outKind === 'send') countSent(mission);
-      } else reason = `The second check leaves this to you${v.reason ? `: ${v.reason}` : '.'}`;
+      } else {
+        const extra = v.reason ? `: ${v.reason}` : '.';
+        own = { en: `The second check leaves this to you${extra}`, ar: v.reason ? `تترك المراجعة الثانية هذا لك: ${v.reason}` : 'تترك المراجعة الثانية هذا لك.' };
+        reason = own.en;
+      }
     }
     // A mission at "Act and report" does not wait for the person: the step is written down for them and the
     // work goes on (server/agent/missions.ts).
@@ -817,7 +831,7 @@ export async function runTool(rt: Runtime, call: ToolCall, callId: string | null
           return null;
         }
       })();
-      const res = await requestApproval(rt, st.id, t, args, preview || t.title.en, theirs ? `${reason} ${theirs}` : reason, approverFor(rt, t), draft, own && own.en === reason ? own.ar : voided && voided.en === reason ? voided.ar : null, { undo, found, offLimits: offHit });
+      const res = await requestApproval(rt, st.id, t, args, preview || t.title.en, theirs ? `${reason} ${theirs}` : reason, approverFor(rt, t), draft, own && own.en === reason ? own.ar : voided && voided.en === reason ? voided.ar : null, { undo, found, offLimits: offHit, previewAr });
       const by = getUserById(res.by)?.name || res.by;
       if (res.lapsed) {
         editStep(rt, st.id, { status: 'denied', detail: `Nobody answered within ${res.lapsed} hours` });

@@ -7,7 +7,8 @@
 import { Fragment, useEffect } from 'react';
 import { api, useApi, useEvents } from '../../lib/api.ts';
 import { useI18n } from '../../lib/i18n.tsx';
-import { Link } from '../../lib/router.tsx';
+import { Link, useRoute } from '../../lib/router.tsx';
+import { scrollBehavior } from '../../lib/viewport.ts';
 import { useSession } from '../../lib/session.tsx';
 import { cx, Icon, RelTime, toastError } from '../../ui/index.tsx';
 import { ApprovalCard, QuestionCard } from '../../agent/parts.tsx';
@@ -53,6 +54,7 @@ export function hadGlance(): boolean {
 
 export function HomePhone({ wide = false, onContent }: { wide?: boolean; onContent?: (has: boolean) => void }) {
   const { t, num, lang } = useI18n();
+  const route = useRoute();
   const { me } = useSession();
   const page = useApi<Resident>('resident');
   const today = useApi<Today>('resident/today');
@@ -67,6 +69,11 @@ export function HomePhone({ wide = false, onContent }: { wide?: boolean; onConte
   });
   const d = page.data;
   const td = today.data;
+  // A job-limit toast opens this section (issue 675). It only exists once today's list has arrived.
+  useEffect(() => {
+    if (route.query.get('at') !== 'working-now') return;
+    document.getElementById('working-now')?.scrollIntoView({ behavior: scrollBehavior(), block: 'start' });
+  }, [route, td?.running.length]);
   const needs = d ? [...d.needs.approvals.map((a) => ({ kind: 'approval' as const, a })), ...d.needs.questions.map((q) => ({ kind: 'question' as const, q }))] : [];
   const agents = (d?.agents || []).filter((a) => a.status === 'on');
   const shownThreads = new Set([...(td?.running || []).map((j) => j.threadId), ...(td?.finished || []).map((f) => f.id)]);
@@ -200,7 +207,7 @@ export function HomePhone({ wide = false, onContent }: { wide?: boolean; onConte
   );
 
   const runningSec = (td?.running.length || 0) > 0 && (
-    <section className="hp-sec">
+    <section className="hp-sec" id="working-now">
       <div className="hp-head">
         <h2>
           {t('Working now', 'يعمل الآن')}

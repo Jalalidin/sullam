@@ -82,8 +82,8 @@ function layout(name: string, publicUrl: string) {
 const p = layout('proxy', 'https://sullam.example.test');
 check('behind a proxy, Sullam does not count as reachable only from this computer', p.localOnly === false, p.localOnly);
 check('the setup page asks for the code, however the request arrives', p.askLocal?.code === true && p.askProxied?.code === true && p.askNamed?.code === true, [p.askLocal, p.askProxied]);
-check('setup without the code is refused (403), with the reason in English and Arabic', p.noCodeProxied?.status === 403 && /setup code/.test(p.noCodeProxied?.body?.error || '') && /رمز الإعداد/.test(p.noCodeProxied?.body?.error_ar || ''), p.noCodeProxied);
-check('…also when the request names this computer and carries no proxy headers', p.noCodeLocal === 403 && p.noCodeNamed === 403, [p.noCodeLocal, p.noCodeNamed]);
+check('setup without the code asks for it, in English and Arabic, and does not say the code is wrong', p.noCodeProxied?.status === 400 && /enter the setup code/i.test(p.noCodeProxied?.body?.error || '') && /رمز الإعداد/.test(p.noCodeProxied?.body?.error_ar || '') && !/not right|غير صحيح/.test(`${p.noCodeProxied?.body?.error || ''} ${p.noCodeProxied?.body?.error_ar || ''}`), p.noCodeProxied);
+check('…also when the request names this computer and carries no proxy headers', p.noCodeLocal === 400 && p.noCodeNamed === 400, [p.noCodeLocal, p.noCodeNamed]);
 check('the code is printed in the server log', p.logged >= 1, p.logged);
 check('wrong codes are counted: five are answered, the sixth waits', JSON.stringify(p.wrong) === JSON.stringify([403, 403, 403, 403, 403, 429]) && /Too many wrong setup codes/.test(p.waited?.error || '') && !!p.waited?.error_ar, [p.wrong, p.waited]);
 check('…even the right code waits until then', p.rightWhileWaiting === 429, p.rightWhileWaiting);
@@ -94,7 +94,7 @@ check('the sample organisation is not offered through the proxy', p.askProxied?.
 const l = layout('local', 'http://localhost:8080');
 check('a plain local run counts as this computer only', l.localOnly === true, l.localOnly);
 check('…its setup page asks for no code', l.askLocal?.code === false, l.askLocal);
-check('…unless the request came through a proxy, or by another name', l.askProxied?.code === true && l.askNamed?.code === true && l.noCodeProxied?.status === 403 && l.noCodeNamed === 403, [l.askProxied?.code, l.askNamed?.code, l.noCodeProxied?.status, l.noCodeNamed]);
+check('…unless the request came through a proxy, or by another name', l.askProxied?.code === true && l.askNamed?.code === true && l.noCodeProxied?.status === 400 && l.noCodeNamed === 400, [l.askProxied?.code, l.askNamed?.code, l.noCodeProxied?.status, l.noCodeNamed]);
 check('…and then the code is printed, the first time it is asked for', l.logged >= 1, l.logged);
 check('…nor is the sample organisation offered through a proxy', l.askProxied?.sample === false && l.sampleProxied === 409, [l.askProxied?.sample, l.sampleProxied]);
 check('setup from this computer itself needs no code', l.plain?.status === 200 && l.plain.roles?.includes('admin'), l.plain);

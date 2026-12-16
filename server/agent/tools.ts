@@ -207,8 +207,8 @@ export interface ToolDef {
   fix?: (args: any, ctx: ToolContext) => any;
   /** A line for the instructions when this tool is offered, e.g. which folders this person shared. */
   promptNote?: (u: User) => string | null;
-  /** Plain sentence describing what will happen, shown on approval cards. */
-  preview?: (args: any, ctx: ToolContext) => string;
+  /** Plain sentence describing what will happen, shown on approval cards. Both languages when the tool has them; a string stays English. */
+  preview?: (args: any, ctx: ToolContext) => string | { en: string; ar: string };
   /**
    * For tools that send a letter or message: the text the approval card shows in full and lets the
    * person edit. The handler must then send ctx.approved.draft, not its own arguments.
@@ -265,6 +265,10 @@ export function unregisterTools(predicate: (t: ToolDef) => boolean) {
 }
 export function getTool(name: string) {
   return tools.get(name);
+}
+/** The English sentence, when a preview is one string or both languages. */
+export function previewEn(raw: string | { en: string; ar: string } | null | undefined): string {
+  return typeof raw === 'string' ? raw : raw?.en || '';
 }
 const offered = (t: ToolDef) => {
   try {

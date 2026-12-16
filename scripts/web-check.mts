@@ -480,20 +480,20 @@ let threadId = '';
 // 7b. A site whose name reads as another is named the same way where a person approves and where they allow it
 // always (#302): its plain form and a warning. An Arabic name reads in Arabic in both.
 {
-  const { getTool } = await import('../server/agent/tools.ts');
+  const { getTool, previewEn } = await import('../server/agent/tools.ts');
   const { domainToASCII } = await import('node:url');
   const rp = getTool('read_page')!;
   const odd = 'https://exаmple.org/fees';
   const ascii = domainToASCII('exаmple.org');
   const label = rp.resource!({ url: odd }, {} as any) as any;
-  const pv = rp.preview!({ url: odd }, {} as any);
+  const pv = previewEn(rp.preview!({ url: odd }, {} as any));
   check('read_page: the approval text and the always-allow label show the same plain host, and both warn', label?.label?.en === `on ${ascii} (unusual letters)` && pv.includes(ascii) && /unusual letters/.test(pv), { label: label?.label, pv });
   const bo = getTool('browser_open');
   const bl = bo?.resource?.({ url: odd }, {} as any) as any;
-  check('the browser names it the same way', !bo || (bl?.label?.en === label?.label?.en && /unusual letters/.test(bo.preview!({ url: odd }, {} as any))), { bl: bl?.label });
+  check('the browser names it the same way', !bo || (bl?.label?.en === label?.label?.en && /unusual letters/.test(previewEn(bo.preview!({ url: odd }, {} as any)))), { bl: bl?.label });
   const ar = `https://${domainToASCII('وزارة.امارات')}/`;
   const arLabel = rp.resource!({ url: ar }, {} as any) as any;
-  check('an Arabic site is named in Arabic and not warned about', arLabel?.label?.en === 'on وزارة.امارات' && !/unusual/.test(rp.preview!({ url: ar }, {} as any)), arLabel?.label);
+  check('an Arabic site is named in Arabic and not warned about', arLabel?.label?.en === 'on وزارة.امارات' && !/unusual/.test(previewEn(rp.preview!({ url: ar }, {} as any))), arLabel?.label);
 }
 
 // 8. Switched off: the tools are gone and the prompt no longer mentions them.

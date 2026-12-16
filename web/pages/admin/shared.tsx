@@ -174,6 +174,7 @@ export interface FieldSpec {
 export interface ProviderInfo {
   kind: string;
   label: string;
+  label_ar?: string;
   blurb: Bi2;
   icon: string;
   group: 'cloud' | 'network' | 'builtin';

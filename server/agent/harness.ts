@@ -1756,16 +1756,14 @@ export async function startChatJob(input: StartJobInput): Promise<StartedJob> {
   const max = config.agentLoop.maxJobsPerPerson;
   // Workflows and the resident agent keep their own limits (server/resident/router.ts).
   if (max > 0 && input.origin !== 'routine' && input.origin !== 'agent' && activeJobsFor(user.id) >= max) {
-    throw new BusyError(
-      user.locale === 'ar'
-        ? `لديك ${max === 1 ? 'مهمة قيد العمل' : `${max} مهام قيد العمل`} الآن. انتظر انتهاءها أو أوقفها، ثم حاول مرة أخرى.`
-        : `You already have ${max === 1 ? '1 job' : `${max} jobs`} working. Wait for one to finish or stop one, then try again.`,
-    );
+    const en = `You already have ${max === 1 ? '1 job' : `${max} jobs`} working. Wait for one to finish or stop one, then try again.`;
+    const ar = `لديك ${max === 1 ? 'مهمة قيد العمل' : `${max} مهام قيد العمل`} الآن. انتظر انتهاءها أو أوقفها، ثم حاول مرة أخرى.`;
+    throw new BusyError(user.locale === 'ar' ? ar : en, { ar, code: 'jobs-full' });
   }
   // The person's limit for everything in a day (Settings → Usage, off unless they set one).
   if ((input.origin || 'chat') === 'chat') {
     const over = allBlocked(user.id);
-    if (over) throw new BusyError(user.locale === 'ar' ? over.ar : over.en);
+    if (over) throw new BusyError(user.locale === 'ar' ? over.ar : over.en, { ar: over.ar });
   }
   const desk = deskCtx(input.deskId, input.taskId, user);
   // A desk lends its rules, its autonomy level and its viewers to the job: only its own people may use it.
@@ -1785,7 +1783,11 @@ export async function startChatJob(input: StartJobInput): Promise<StartedJob> {
   if (input.editOf) {
     const ar = user.locale === 'ar';
     if (!thread || !edited || edited.thread_id !== thread.id || edited.role !== 'user' || !['chat', 'branch', 'side'].includes(thread.kind)) throw new Error(ar ? 'لا يمكن تعديل هذه الرسالة.' : 'That message cannot be edited.');
-    if (S.threadBusy(thread.id)) throw new BusyError(ar ? 'ما زال Sullam يعمل في هذه المحادثة. انتظر انتهاءه أو أوقفه ثم عدّل.' : 'Sullam is still working in this conversation. Wait for it to finish or stop it, then edit.');
+    if (S.threadBusy(thread.id)) {
+      const en = 'Sullam is still working in this conversation. Wait for it to finish or stop it, then edit.';
+      const arStill = 'ما زال Sullam يعمل في هذه المحادثة. انتظر انتهاءه أو أوقفه ثم عدّل.';
+      throw new BusyError(ar ? arStill : en, { ar: arStill });
+    }
   }
   if (!thread) thread = S.createThread(user.id, clip(input.title || asked, 70), input.deskId ?? sideOf?.desk_id, { ...(sideOf ? { kind: 'side' as const, parentId: sideOf.id } : input.task ? { kind: input.origin === 'agent' ? ('agent' as const) : ('task' as const) } : { projectId: input.projectId ?? null, mode: input.mode }), titleAuto });
 
@@ -1909,8 +1911,10 @@ const chatMode = (input: StartJobInput, thread: S.ThreadRow) =>
 
 async function whileBusy(input: StartJobInput, user: User, thread: S.ThreadRow, busy: Runtime): Promise<StartedJob> {
   const ar = user.locale === 'ar';
-  const still = ar ? 'ما زال Sullam يعمل في هذه المحادثة. انتظر انتهاءه أو أوقفه ثم عدّل.' : 'Sullam is still working in this conversation. Wait for it to finish or stop it, then edit.';
-  if (input.editOf) throw new BusyError(still);
+  const stillEn = 'Sullam is still working in this conversation. Wait for it to finish or stop it, then edit.';
+  const stillAr = 'ما زال Sullam يعمل في هذه المحادثة. انتظر انتهاءه أو أوقفه ثم عدّل.';
+  const still = ar ? stillAr : stillEn;
+  if (input.editOf) throw new BusyError(still, { ar: stillAr });
   let mode = input.whenBusy ?? busyDefault(input.origin);
   // Joining the work in hand keeps its model, thinking level, rung and files: anything else waits for the next piece.
   if (
@@ -1927,14 +1931,21 @@ async function whileBusy(input: StartJobInput, user: User, thread: S.ThreadRow, 
       (pickedAlias(input.aliasId, user.id) ?? null) !== (busy.picked ?? null))
   )
     mode = 'after';
-  if (mode === 'reject') throw new BusyError(ar ? 'ما زال Sullam يعمل في هذه المحادثة. انتظر انتهاءه أو أوقفه.' : 'Sullam is still working in this conversation. Wait for it to finish, or stop it.');
+  if (mode === 'reject') {
+    const en = 'Sullam is still working in this conversation. Wait for it to finish, or stop it.';
+    const arBusy = 'ما زال Sullam يعمل في هذه المحادثة. انتظر انتهاءه أو أوقفه.';
+    throw new BusyError(ar ? arBusy : en, { ar: arBusy });
+  }
   if (mode === 'wait' || mode === 'stop') {
     if (mode === 'stop') halt(busy, user.name);
     for (let r: Runtime | undefined = busy; r; r = liveOn(thread.id)) await r.ended;
     return startChatJob({ ...input, whenBusy: mode === 'stop' ? 'after' : 'wait' });
   }
-  if (Q.waiting(thread.id).length >= Q.QUEUE_MAX)
-    throw new BusyError(ar ? `تنتظر ${Q.QUEUE_MAX} رسائل في هذه المحادثة. انتظر حتى يصل إليها سُلّم، أو استرجع إحداها.` : `${Q.QUEUE_MAX} messages are already waiting in this conversation. Wait for Sullam to reach them, or take one back.`);
+  if (Q.waiting(thread.id).length >= Q.QUEUE_MAX) {
+    const en = `${Q.QUEUE_MAX} messages are already waiting in this conversation. Wait for Sullam to reach them, or take one back.`;
+    const arFull = `تنتظر ${Q.QUEUE_MAX} رسائل في هذه المحادثة. انتظر حتى يصل إليها سُلّم، أو استرجع إحداها.`;
+    throw new BusyError(ar ? arFull : en, { ar: arFull });
+  }
   const q = Q.enqueue(thread.id, user.id, mode, { ...input, threadId: thread.id, whenBusy: undefined });
   publishQueue(thread.id);
   const done = new Promise<{ status: string; text: string }>((resolve) => settledBy.set(q.id, resolve));
