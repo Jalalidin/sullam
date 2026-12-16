@@ -180,6 +180,7 @@ const STEPS: Step[] = [
   check('library-retire-check'),
   check('four-eyes-check'),
   check('clause-check'),
+  check('pack-app-check'),
   check('import-check'),
   check('record-notes-check'),
   check('reference-check'),

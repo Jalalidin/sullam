@@ -377,6 +377,7 @@ const PROBES: Probe[] = [
   { path: '/api/proactive/grants/:id', what: "A's “Always do this”", ids: { id: a.grant } },
   { path: '/api/proactive/tuning/:checkId', what: 'a suggested change to a check', ids: { checkId: 'new-inquiries' } },
   { path: '/api/modules/:id', methods: ['POST'], what: 'installing or removing an app', ids: { id: 'crm' } },
+  { path: '/api/modules/:id/dependents', exact: true, methods: ['GET'], what: 'what uses an installed app', ids: { id: 'crm' } },
   { path: '/api/modules/drafts/:id', what: 'an app someone drafted', ids: { id: 'no-draft' } },
 ];
 

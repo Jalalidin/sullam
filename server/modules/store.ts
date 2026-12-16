@@ -119,6 +119,65 @@ export function setInstalled(id: string, installed: boolean, by: string) {
   else run('UPDATE modules SET installed=0, uninstalled_at=? WHERE id=?', now(), id);
 }
 
+// Earlier copies of an installed app, and workflows paused because a change or a removal broke them (issue 696).
+registerMigration(
+  '336_module_versions',
+  `
+CREATE TABLE module_versions (
+  id TEXT PRIMARY KEY, module_id TEXT NOT NULL, version TEXT, manifest_json TEXT NOT NULL,
+  hash TEXT NOT NULL, seq INTEGER NOT NULL, created_at TEXT NOT NULL, created_by TEXT
+);
+CREATE INDEX module_versions_mod ON module_versions(module_id, seq);
+CREATE TABLE module_holds (
+  id TEXT PRIMARY KEY, module_id TEXT NOT NULL, routine_id TEXT NOT NULL, reason TEXT NOT NULL, created_at TEXT NOT NULL
+);
+CREATE UNIQUE INDEX module_holds_one ON module_holds(module_id, routine_id, reason);
+`,
+);
+
+export interface ModuleVersionRow {
+  version: string;
+  manifest_json: string;
+  hash: string;
+  seq: number;
+  created_at: string;
+}
+
+/** Remembers a manifest when it is not already the latest copy of this app. Returns its hash. */
+export function insertModuleVersion(moduleId: string, version: string, manifest: Manifest, hash: string, by: string) {
+  const latest = get<{ hash: string; seq: number }>('SELECT hash, seq FROM module_versions WHERE module_id = ? ORDER BY seq DESC LIMIT 1', moduleId);
+  if (latest?.hash === hash) return hash;
+  run(
+    'INSERT INTO module_versions (id, module_id, version, manifest_json, hash, seq, created_at, created_by) VALUES (?,?,?,?,?,?,?,?)',
+    uid('mv_'),
+    moduleId,
+    version,
+    J(manifest),
+    hash,
+    (latest?.seq || 0) + 1,
+    now(),
+    by,
+  );
+  return hash;
+}
+export function moduleVersions(moduleId: string): ModuleVersionRow[] {
+  return all<ModuleVersionRow>('SELECT version, manifest_json, hash, seq, created_at FROM module_versions WHERE module_id = ? ORDER BY seq', moduleId);
+}
+
+export function insertHold(moduleId: string, routineId: string, reason: 'field' | 'uninstall') {
+  const existing = get('SELECT id FROM module_holds WHERE module_id = ? AND routine_id = ? AND reason = ?', moduleId, routineId, reason);
+  if (existing) return;
+  run('INSERT INTO module_holds (id, module_id, routine_id, reason, created_at) VALUES (?,?,?,?,?)', uid('mh_'), moduleId, routineId, reason, now());
+}
+export function holdsFor(moduleId: string, reason?: 'field' | 'uninstall'): { id: string; routine_id: string; reason: string }[] {
+  return reason
+    ? all('SELECT id, routine_id, reason FROM module_holds WHERE module_id = ? AND reason = ? ORDER BY created_at', moduleId, reason)
+    : all('SELECT id, routine_id, reason FROM module_holds WHERE module_id = ? ORDER BY created_at', moduleId);
+}
+export function deleteHold(id: string) {
+  run('DELETE FROM module_holds WHERE id = ?', id);
+}
+
 // ---- notes ------------------------------------------------------------------------------------
 export interface NoteRow {
   id: string;

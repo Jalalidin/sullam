@@ -38,6 +38,20 @@ export function clearModules() {
   known.clear();
 }
 
+/**
+ * Puts a manifest in memory so the next record write is checked against it.
+ * Does not save it and does not register tools: a change that fails puts the previous one back (issue 696).
+ */
+export function stageManifest(m: Manifest) {
+  const row = known.get(m.id);
+  if (!row) throw new Error('This app is not in the catalogue.');
+  row.manifest = m;
+  row.version = m.version;
+  row.category = m.category;
+  describeEntities(m);
+  return row;
+}
+
 // Entity metadata is set for every known module, installed or not, so archived records keep titles.
 function describeEntities(m: Manifest) {
   for (const e of m.entities)
