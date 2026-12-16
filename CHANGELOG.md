@@ -8,6 +8,7 @@ Every finished update gets a version number, an entry here, a `vX.Y.Z` git tag a
 ## [Unreleased]
 
 ### Fixed
+- A request that never answers left the page waiting with nothing to try again (#106). It now says the server could not be reached and offers Retry, in the reader's language, the same as a dropped connection.
 - A second job, while one was already working, answered in one language only, and the message had no way to open the work already going (#675). The refusal is in the reader's language, and it opens Working now.
 - The first run asked for a missing name, email or organisation in English only, and an empty setup code was told the code was wrong (#723). Each of those is asked for in the reader's language. An empty code asks for the code. A wrong code still says where to find it.
 - Settings → Models named the built-in connection in English on an Arabic page (#725). The connection, and the provider beside it, use the reader's language. The English name stays the same.
@@ -30,6 +31,7 @@ Every finished update gets a version number, an entry here, a `vX.Y.Z` git tag a
 - An answer had one direction and one language for the whole reply (#209). Each paragraph, heading, list item and table cell now has its own. Code and links stay left to right.
 
 ### Checked
+- The web app in a browser: `scripts/ui-check.mts` (22 checks, in `test:core`; `npm run test:ui` alone) approves, declines and does a step yourself, opens the "/" and "@" menus from the keyboard, shows a failed load and a request that never answers with Retry, switches to Arabic and keeps it after a reload, and checks the main pages at 390 in English and Arabic. With develop's code, 2 of the 22 fail.
 - Server text in Arabic: `scripts/server-ar-check.mts` (30 checks, in `test:core`; `npm run test:server-ar` alone) reads the built-in connection's Arabic name, refuses a second job in both languages, checks the approval sentence for a letter, a file and a program, and asks first-run setup for a missing code, name, email or organisation in Arabic. With Chrome it opens Settings → Models and the job-limit toast. With develop's code, 20 of the 30 fail.
 - Library upload: `scripts/upload-error-check.mts` (8 checks, in `test:core`; `npm run test:upload-error` alone) adds a file that cannot be read and checks the error at 375 in English and Arabic, and on a wide screen: it is on screen, the sheet was not scrolled, a screen reader hears it, and it takes the focus. With develop's code, 6 of the 8 fail.
 - Mail attachments: `scripts/mail-attachment-check.mts` (29 checks, in `test:core`; `npm run test:mail-attachment` alone) reads an Arabic file name in four forms, a forward, a calendar invitation, an Outlook package and a part nested too deep, keeps a long recipient list from hiding the text, opens one attachment, refuses a program, a macro file, a script, a file over 15 MB and an encrypted PDF, and files a copy or makes a record only after agreement. With develop's code, 27 of the 29 fail.

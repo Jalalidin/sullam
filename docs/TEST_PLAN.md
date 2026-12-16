@@ -289,6 +289,7 @@ A test passes when the stated result is seen and the console shows no new error.
 | X9 | Toasts: archive a chat and wait; archive another and switch to another window for a minute; a failure; a plain toast, with a screen reader on | Undo is still there after 10 s, and still there on coming back to the window; each toast is read once, a failure at once; with two Undo toasts showing at once (archive two chats within 10 s), each is read once and the second does not read the first again | S: `toast-check.mts`; B with VoiceOver |
 | X10 | Reduce motion: jump to an item on Activity, open a run from a link, a workbook's sheet tab, a cited passage, Dry run on a routine | With reduced motion emulated each one is there at once; without it each glides; check-style finds no smooth scroll outside `scrollBehavior()` (part 8) | S: `check-style.mts`; B with reduced motion emulated in the dev tools |
 | X11 | Arabic from the server: Settings → Models, a second job, an approval sentence, first-run setup | The built-in connection, the job limit and the setup questions are in the reader's language; a letter, a file and a program say what they will do in both | S: `server-ar-check.mts`; B at 390, English and Arabic |
+| X12 | The web app in a browser: approve, decline and do a step yourself; "/" and "@"; a failed load and a request that never answers; the language switch; the main pages at 390 | Each one works in English and Arabic, and the check fails when one breaks | S: `scripts/ui-check.mts` |
 
 ### Health
 

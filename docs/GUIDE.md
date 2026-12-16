@@ -335,6 +335,8 @@ and how to grow this into a vector database.
   only from Internal work: a skill is read by work of any class, so what it says must be fit for it.
 - **"@" mentions.** A record adds its reference, a Library document is attached, a desk sends the
   job to that desk, and a colleague is named in the request.
+- **When a page cannot load.** A page the server refuses, and a request that never answers, say so
+  and offer Retry, in the reader's language.
 - **"+" menu.** Files and photos (⌘U), the Library, skills and the desk; under **More**, a web
   link, a screenshot, a voice note, running a desk task now and making the request a workflow.
   Pasting or dropping a file attaches it.
