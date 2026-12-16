@@ -173,7 +173,7 @@ function QuoteOnly({ c, note }: { c: Cite; note?: string }) {
 
 // ---- a Library document ---------------------------------------------------------------------------
 function DocSource({ c, docId, chunk, time }: { c: Cite; docId: string; chunk: string | null; time: string | null }) {
-  const { t, lang } = useI18n();
+  const { t, tx, lang } = useI18n();
   const s = useApi<DocResponse>(`library/documents/${encodeURIComponent(docId)}`, [docId]);
   const body = useRef<HTMLDivElement>(null);
   const [away, setAway] = useState<'up' | 'down' | null>(null);
@@ -219,6 +219,32 @@ function DocSource({ c, docId, chunk, time }: { c: Cite; docId: string; chunk: s
   }, [data?.document.id, target]);
 
   if (s.loading && !data) return <Loading lines={8} />;
+  // A withdrawn document answers, and says so. It does not fall through to the "could not be opened" quote (issue 488).
+  if (s.data && (s.data.withdrawn || s.data.document?.withdrawn)) {
+    const note = s.data.document.notice || c.notice || { en: 'This document was withdrawn.', ar: 'سُحب هذا المستند.' };
+    return (
+      <div className="col gap-12">
+        <header className="src-head">
+          <KindTile kind={s.data.document.kind || 'txt'} />
+          <div className="grow">
+            <h2 className="src-title" dir="auto">
+              {ownTitle(s.data.document)}
+            </h2>
+            <div className="src-badges">
+              <Cls c={s.data.document.classification} />
+            </div>
+          </div>
+        </header>
+        <div className="card attention lib-banner" role="status">
+          <Icon name="file-x" size={18} />
+          <div className="grow">
+            <b>{tx(note)}</b>
+            <p className="small">{t('The file and its text are no longer in the library.', 'لم يعد الملف ونصه في المكتبة.')}</p>
+          </div>
+        </div>
+      </div>
+    );
+  }
   if (!data)
     return (
       <div className="col gap-12">
@@ -229,6 +255,7 @@ function DocSource({ c, docId, chunk, time }: { c: Cite; docId: string; chunk: s
 
   const d = data.document;
   const dir = docDir(d.lang);
+  const note = c.notice || (d.needsMatch ? d.twinNotice : undefined);
   const isImage = d.kind === 'image';
   const title = isImage ? (lang === 'ar' && d.title_ar) || d.title : ownTitle(d);
   const where = c.locator || cited?.label || '';
@@ -270,6 +297,27 @@ function DocSource({ c, docId, chunk, time }: { c: Cite; docId: string; chunk: s
           </button>
         </div>
       </header>
+
+      {note && (
+        <div className="card attention lib-banner" role="status">
+          <Icon name={c.withdrawn ? 'file-x' : 'history'} size={18} />
+          <div className="grow">
+            <b>{tx(note)}</b>
+          </div>
+          {c.replacedBy && (
+            <button
+              className="btn sm"
+              type="button"
+              onClick={() => {
+                closeSheet();
+                navigate(`/library/doc/${c.replacedBy!.id}`);
+              }}
+            >
+              {t(c.replacedBy.version ? `Open version ${c.replacedBy.version}` : 'Open the current version', c.replacedBy.version ? `فتح الإصدار ${c.replacedBy.version}` : 'فتح الإصدار الساري')}
+            </button>
+          )}
+        </div>
+      )}
 
       {target && cited ? (
         <button className="src-cited" onClick={() => scrollTo(target)}>
@@ -376,7 +424,7 @@ function RecordSource({ c, id }: { c: Cite; id: string }) {
 
 // ---- the list ---------------------------------------------------------------------------------------
 export function CitationList({ citations, focus, onRead }: { citations: Cite[]; focus?: number; onRead?: (n: number) => void }) {
-  const { t } = useI18n();
+  const { t, tx } = useI18n();
   const read = onRead || ((n: number) => openCitations(citations, n));
   if (!citations.length) return <div className="muted small">{t('No sources were used.', 'لم تُستخدم أي مصادر.')}</div>;
   return (
@@ -426,7 +474,20 @@ export function CitationList({ citations, focus, onRead }: { citations: Cite[]; 
                 )}
                 {c.locator && <span className="mono">· {c.locator}</span>}
               </div>
-              {c.snippet && <blockquote className="ag-snippet">{c.snippet}</blockquote>}
+              {c.notice && <p className="small">{tx(c.notice)}</p>}
+              {c.snippet && !c.withdrawn && <blockquote className="ag-snippet">{c.snippet}</blockquote>}
+              {c.replacedBy && (
+                <button
+                  className="btn sm ghost"
+                  type="button"
+                  onClick={() => {
+                    closeSheet();
+                    navigate(`/library/doc/${c.replacedBy!.id}`);
+                  }}
+                >
+                  {t(c.replacedBy.version ? `Open version ${c.replacedBy.version}` : 'Open the current version', c.replacedBy.version ? `فتح الإصدار ${c.replacedBy.version}` : 'فتح الإصدار الساري')}
+                </button>
+              )}
               <div className="row wrap ag-cite-actions">
                 {can && (
                   <button className="btn sm ghost ag-cite-open" onClick={() => read(c.n)}>

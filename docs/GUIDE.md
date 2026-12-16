@@ -295,7 +295,15 @@ sheet by sheet, decks slide by slide, and emails show their sender, recipients a
 A message that asks for answers at another address shows that address too.
 A long list of recipients is shortened so the message itself stays in view. A forwarded message and a calendar invitation are read, and a part that cannot be read says why. An attachment can be opened on its own. Filing it in the Library or on a record, or turning the message into a record, waits until the person agrees, and the card names the data class.
 Each document has a classification level, and search only returns what the person is cleared to
-see. Search combines keywords with
+see. The person who added a document, or an administrator, can withdraw it or change who can see it.
+Withdrawing removes the file and the text from search. A citation that used it says the document was
+withdrawn, and does not repeat the text. Changing who can see it takes effect for search at once.
+A document added in one language stays in search when a later version exists in the other language,
+and says so. It is not closed on its own. Adding the other language does not close the first.
+A new document that cancels, supersedes or amends an earlier circular by its number and year asks
+what to do: end the earlier one, make this a new version of it, or leave it, because it is not the
+same document. Nothing is closed until that choice.
+Search combines keywords with
 meaning-based (vector) matching, and every answer cites the passage it came from. Clicking a
 citation opens the **whole** source in a reading panel beside the conversation, scrolled to the
 passage Sullam relied on and highlighted, with Contents, "Back to the cited section" and arrows to

@@ -44,6 +44,13 @@ export const MD_KINDS: ReadonlySet<string> = new Set(['md', 'docx', 'odt', 'html
 export const TABLE_KINDS: ReadonlySet<string> = new Set(['csv', 'xlsx']);
 export type DocStatus = 'current' | 'superseded' | 'expired' | 'upcoming';
 
+registerMigration(
+  '335_library_retire',
+  `ALTER TABLE kb_documents ADD COLUMN withdrawn_at TEXT;
+   ALTER TABLE kb_documents ADD COLUMN withdrawn_by TEXT;
+   ALTER TABLE kb_documents ADD COLUMN needs_match INTEGER NOT NULL DEFAULT 0;`,
+);
+
 export interface DocRow {
   id: string;
   family: string;
@@ -61,6 +68,11 @@ export interface DocRow {
   desk: string | null;
   pair_id: string | null;
   superseded_by: string | null;
+  /** Set when the file, passages and search rows were removed (issue 488). The row stays for citations. */
+  withdrawn_at: string | null;
+  withdrawn_by: string | null;
+  /** A later version exists in the other language and this one was left as it is (issue 483). */
+  needs_match: number;
   source: 'pack' | 'upload';
   path: string | null;
   file_name: string | null;
@@ -148,6 +160,9 @@ export function collectionAr(id: string) {
 /** Title in the document's own language (citations quote the passage in that language). */
 export const docTitle = (d: DocRow) => (d.lang === 'ar' ? d.title_ar || d.title : d.title);
 
+/** Shown on a document whose other language has a later version (issue 483). */
+export const TWIN_NOTICE = { en: 'A newer version exists in the other language.', ar: 'يوجد إصدار أحدث باللغة الأخرى.' };
+
 /** Lighter shape used in lists and search results. */
 export function docSummary(d: DocRow, asOf = today()) {
   return {
@@ -166,6 +181,9 @@ export function docSummary(d: DocRow, asOf = today()) {
     desk: d.desk,
     pairId: d.pair_id,
     supersededBy: d.superseded_by,
+    needsMatch: !!d.needs_match,
+    withdrawn: !!d.withdrawn_at,
+    ...(d.needs_match ? { twinNotice: TWIN_NOTICE } : {}),
     source: d.source,
     caption: d.caption,
     tags: d.tags,

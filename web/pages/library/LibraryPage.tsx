@@ -463,7 +463,12 @@ function DocumentBrowser({ meta, collection }: { meta?: LibraryMeta; collection:
   const { t, tx, num, lang } = useI18n();
   const count = useCount();
   const docs = useApi<{ documents: DocSummary[] }>(`library/documents${collection ? `?collection=${encodeURIComponent(collection)}` : ''}`, [collection]);
-  useEvents(['global'], (ev) => ev.type === 'library.changed' && docs.reload(true));
+  const twins = useApi<{ documents: DocSummary[] }>(`library/documents?needsMatch=1${collection ? `&collection=${encodeURIComponent(collection)}` : ''}`, [collection]);
+  useEvents(['global'], (ev) => {
+    if (ev.type !== 'library.changed') return;
+    docs.reload(true);
+    twins.reload(true);
+  });
   if (docs.error && !docs.data) return <ErrorNote error={docs.error} onRetry={() => docs.reload()} />;
   if (!docs.data || !meta)
     return (
@@ -488,11 +493,26 @@ function DocumentBrowser({ meta, collection }: { meta?: LibraryMeta; collection:
           } />
       </div>
     );
+  const openTwins = twins.data?.documents || [];
   const groups = meta.collections.map((c) => ({ c, docs: list.filter((d) => d.collection === c.id) })).filter((g) => g.docs.length);
   const known = new Set(meta.collections.map((c) => c.id));
   const rest = list.filter((d) => !known.has(d.collection));
   return (
     <div className="col gap-24 stagger">
+      {openTwins.length > 0 && (
+        <section className="lib-group">
+          <div className="lib-group-head">
+            <Icon name="languages" size={15} />
+            <b>{t('Documents with an unresolved twin', 'مستندات بترجمة لم تُحدَّث')}</b>
+            <span className="tiny muted">{count(openTwins.length, 'document')}</span>
+          </div>
+          <div className="card lib-doclist">
+            {openTwins.map((d) => (
+              <DocRow key={d.id} row={{ primary: d, langs: [d] }} />
+            ))}
+          </div>
+        </section>
+      )}
       {groups.map(({ c, docs }) => (
         <section key={c.id} className="lib-group">
           {!collection && (
@@ -536,6 +556,7 @@ function DocRow({ row }: { row: Row }) {
         </Link>
         <div className="lib-doc-meta tiny muted">
           {d.version && <span className="mono">{versionLabel(d.version)}</span>}
+          {d.needsMatch && <span>{t('Newer version in the other language', 'إصدار أحدث باللغة الأخرى')}</span>}
           <span>{validity(d.validFrom, d.validTo)}</span>
           {d.owner && <span>{personName(d.owner, lang)}</span>}
           {d.passages != null && <span>{count(d.passages, 'passage')}</span>}

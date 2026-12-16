@@ -290,6 +290,7 @@ A test passes when the stated result is seen and the console shows no new error.
 | X10 | Reduce motion: jump to an item on Activity, open a run from a link, a workbook's sheet tab, a cited passage, Dry run on a routine | With reduced motion emulated each one is there at once; without it each glides; check-style finds no smooth scroll outside `scrollBehavior()` (part 8) | S: `check-style.mts`; B with reduced motion emulated in the dev tools |
 | X11 | Arabic from the server: Settings → Models, a second job, an approval sentence, first-run setup | The built-in connection, the job limit and the setup questions are in the reader's language; a letter, a file and a program say what they will do in both | S: `server-ar-check.mts`; B at 390, English and Arabic |
 | X12 | The web app in a browser: approve, decline and do a step yourself; "/" and "@"; a failed load and a request that never answers; the language switch; the main pages at 390 | Each one works in English and Arabic, and the check fails when one breaks | S: `scripts/ui-check.mts` |
+| X13 | Library: withdraw a document, change who can see it, a language whose other version is newer, a circular named by number | The file and a later answer no longer return the text; a citation says it was withdrawn; the older language stays and says so; nothing closes until the person chooses | S: `scripts/library-retire-check.mts`; B in English and Arabic |
 
 ### Health
 

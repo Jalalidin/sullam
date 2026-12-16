@@ -5,6 +5,7 @@ import { plainError } from '../errors.ts';
 import { Hono } from 'hono';
 import { requireUser, getUserById, type AppEnv } from '../auth.ts';
 import { can, principals, RUNG_LABEL, type Rung } from '../policy.ts';
+import { annotateCitation } from '../kb/retire.ts';
 import { listLedger, record, verifyChain } from '../ledger.ts';
 import { alwaysAllowed, isAlwaysAllowed, ladderView, LADDER, orgNever, orgRules, orgRulesRev, rungOf, setAlwaysAllowed, setLadder, setOrgRules, setOrgRulesIf, switchedOff, type LadderId, type OrgRule, grantTool, storedGrant } from './always.ts';
 import { listGrants } from '../folders/store.ts';
@@ -170,14 +171,16 @@ router.get('/threads/:id', (c) => {
     const now = getAttachment(a.id);
     return { ...a, saved: now?.meta?.savedShown || null, classification: now?.classification ?? a.classification, inherited: now ? inheritedClass(now) : (a.inherited ?? null) };
   };
-  const messages = shownRows.map((m) =>
-    m.role === 'assistant' && m.attachments?.some((a: any) => a?.made)
-      ? { ...m, attachments: m.attachments.map((a: any) => (a?.made ? fresh(a) : a)) }
+  const messages = shownRows.map((m) => {
+    // A citation stored with the answer is read again, so a later withdrawal or replacement can be said here (issues 488, 483).
+    const cited = m.citations?.length ? { ...m, citations: m.citations.map((c) => annotateCitation(u, c)) } : m;
+    return cited.role === 'assistant' && cited.attachments?.some((a: any) => a?.made)
+      ? { ...cited, attachments: cited.attachments.map((a: any) => (a?.made ? fresh(a) : a)) }
       : // An edited message links to the copy kept from before the edit, for as long as that copy exists.
-        m.meta?.edited && !S.getThread(m.meta.edited.earlier)
-        ? { ...m, meta: { ...m.meta, edited: { earlier: null } } }
-        : m,
-  );
+        cited.meta?.edited && !S.getThread(cited.meta.edited.earlier)
+        ? { ...cited, meta: { ...cited.meta, edited: { earlier: null } } }
+        : cited;
+  });
   // The work behind the messages on this page, and any still under way or begun since its first message.
   const shown = new Set(messages.map((m) => m.job_id).filter((x): x is string => !!x));
   const firstAt = rows[0]?.created_at || '';
@@ -398,6 +401,7 @@ const sidesFor = (u: any, t: S.ThreadRow) =>
 router.get('/threads/:id/files', (c) => {
   const r = readThread(c, c.req.param('id'));
   if (r.res) return r.res;
+  const u = c.get('user');
   const t = r.t;
   const attachments = threadAttachments(t.id)
     .filter((a) => a.user_id === t.user_id && !!a.message_id)
@@ -412,7 +416,7 @@ router.get('/threads/:id/files', (c) => {
       const key = S.citationKey(s);
       if (seen.has(key) || (s.attachmentId && (listed.has(s.attachmentId) || !s.external))) continue;
       seen.add(key);
-      sources.push(s);
+      sources.push(annotateCitation(u, s));
     }
   return c.json({ attachments, sources: sources.slice(0, 80) });
 });
@@ -549,7 +553,7 @@ function jobDetail(u: any, j: S.JobRow) {
     steps: S.listSteps(j.id),
     // The helpers this work asked for (stage 3C), each a job whose steps open on their own.
     helpers: S.listHelpers(j.id).map((h) => ({ id: h.id, title: h.title, status: h.status, data_class: h.data_class, call: h.parent_call, error: h.error, started_at: h.started_at, ended_at: h.ended_at })),
-    citations: S.listCitations(j.id),
+    citations: S.listCitations(j.id).map((c) => annotateCitation(u, c)),
     approvals: S.listApprovals('job_id = ?', j.id).map((a) => approvalView(u, a)),
     questions: S.listQuestions('job_id = ?', j.id).map((q) => ({ ...q, canAnswer: q.status === 'pending' && (j.user_id === u.id || can(u, 'admin')), canChange: q.status === 'assumed' && (j.user_id === u.id || can(u, 'admin')) })),
   };

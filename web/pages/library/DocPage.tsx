@@ -4,14 +4,14 @@ import { Fragment, createContext, useContext, useEffect, useMemo, useRef, useSta
 import { TIMED } from '../../lib/files.ts';
 // Also shown outside the Library (the source reader), so it brings its own styles.
 import './library.css';
-import { useApi, useEvents } from '../../lib/api.ts';
+import { api, useApi, useEvents } from '../../lib/api.ts';
 import { useI18n } from '../../lib/i18n.tsx';
 import { Link, navigate, setQuery, type Route } from '../../lib/router.tsx';
 import { useSession } from '../../lib/session.tsx';
 import type { DataClass } from '../../lib/types.ts';
 import { scrollBehavior } from '../../lib/viewport.ts';
-import { Avatar, Badge, Cls, Empty, Icon, Loading, Markdown, RelTime, cx } from '../../ui/index.tsx';
-import { openUpload } from './Upload.tsx';
+import { Avatar, Badge, Cls, Empty, Icon, Loading, Markdown, RelTime, confirmDialog, cx, toast, toastError } from '../../ui/index.tsx';
+import { openChangeAccess, openUpload } from './Upload.tsx';
 import {
   KIND_TEXT,
   KindTile,
@@ -104,6 +104,8 @@ export interface DocDetail extends DocSummary {
   createdAt: string;
 }
 export interface DocResponse {
+  /** The file and its text are gone. Only the notice comes back (issue 488). */
+  withdrawn?: boolean;
   document: DocDetail;
   passages: Passage[];
   versions: (DocSummary & { isThis: boolean })[];
@@ -220,7 +222,40 @@ export function DocPage({ id, route }: { id: string; route: Route }) {
       </div>
     );
   if (!data) return <DocSkeleton />;
+  if (data.withdrawn || data.document.withdrawn) return <WithdrawnDoc document={data.document} meta={meta.data} />;
   return <DocView data={data} chunk={chunk} canUpload={!!meta.data?.canUpload} meta={meta.data} />;
+}
+
+/** The row stays so a citation can find it. The file and the text do not (issue 488). */
+function WithdrawnDoc({ document: d, meta }: { document: DocDetail; meta?: LibraryMeta }) {
+  const { t, tx } = useI18n();
+  const collectionName = useCollectionName(meta);
+  const notice = d.notice || { en: 'This document was withdrawn.', ar: 'سُحب هذا المستند.' };
+  return (
+    <div className="page narrow">
+      <nav className="lib-crumbs small" aria-label={t('Breadcrumb', 'مسار التنقل')}>
+        <Link to="/library">{t('Library', 'المكتبة')}</Link>
+        <Icon name="chevron-right" size={13} />
+        <Link to={`/library?c=${encodeURIComponent(d.collection)}`}>{collectionName(d.collection)}</Link>
+      </nav>
+      <header className="lib-dochead">
+        <KindTile kind={d.kind} size="lg" />
+        <div className="grow">
+          <h1 dir="auto">{ownTitle(d)}</h1>
+          <div className="lib-doc-badges">
+            <Cls c={d.classification} />
+          </div>
+        </div>
+      </header>
+      <div className="card attention lib-banner" role="status">
+        <Icon name="file-x" size={18} />
+        <div className="grow">
+          <b>{tx(notice)}</b>
+          <p className="small">{t('The file and its text are no longer in the library. A citation that used them says so, and does not repeat the text.', 'لم يعد الملف ونصه في المكتبة. والاستشهاد الذي استخدمهما يذكر ذلك، ولا يعيد النص.')}</p>
+        </div>
+      </div>
+    </div>
+  );
 }
 
 function DocSkeleton() {
@@ -246,6 +281,7 @@ function DocSkeleton() {
 
 function DocView({ data, chunk, canUpload, meta }: { data: DocResponse; chunk: string | null; canUpload: boolean; meta?: LibraryMeta }) {
   const { t, tx, lang, date } = useI18n();
+  const { me, hasRole } = useSession();
   const collectionName = useCollectionName(meta);
   const validity = useValidity();
   const d = data.document;
@@ -259,6 +295,24 @@ function DocView({ data, chunk, canUpload, meta }: { data: DocResponse; chunk: s
   const spy = useScrollSpy(data.passages, outline);
   const chunkOrd = data.passages.find((p) => p.id === chunk)?.ord;
   const activeOutline = itemFor(outline, spy ?? chunkOrd);
+  // The person who added an uploaded document, or an administrator (issue 488). A document that came with the organisation stays.
+  const canRetire = d.source === 'upload' && (d.createdBy?.id === me?.user?.id || hasRole('admin'));
+  const newerTwin = (data.versions || []).find((v) => v.lang && v.lang !== d.lang && v.status === 'current' && (v.validFrom || '') > (d.validFrom || ''));
+  const withdraw = async () => {
+    const ok = await confirmDialog({
+      title: t('Withdraw this document?', 'سحب هذا المستند؟'),
+      body: t('The file and its text leave search. A citation that used them will say the document was withdrawn, and will not repeat the text. The title stays.', 'يخرج الملف ونصه من البحث. والاستشهاد الذي استخدمهما سيذكر أن المستند سُحب، ولن يعيد النص. ويبقى العنوان.'),
+      confirm: t('Withdraw', 'سحب'),
+      danger: true,
+    });
+    if (!ok) return;
+    try {
+      await api(`library/documents/${encodeURIComponent(d.id)}`, { method: 'DELETE' });
+      toast(t('This document was withdrawn.', 'سُحب هذا المستند.'));
+    } catch (e) {
+      toastError(e);
+    }
+  };
 
   return (
     <div className="page lib-docpage">
@@ -316,6 +370,18 @@ function DocView({ data, chunk, canUpload, meta }: { data: DocResponse; chunk: s
               {t('New version', 'إصدار جديد')}
             </button>
           )}
+          {canRetire && (
+            <button className="btn sm" onClick={() => openChangeAccess(d, data.access.rules)}>
+              <Icon name="shield" />
+              {t('Change access', 'تغيير الاطلاع')}
+            </button>
+          )}
+          {canRetire && (
+            <button className="btn sm" onClick={withdraw}>
+              <Icon name="file-x" />
+              {t('Withdraw', 'سحب')}
+            </button>
+          )}
         </div>
       </header>
 
@@ -355,6 +421,21 @@ function DocView({ data, chunk, canUpload, meta }: { data: DocResponse; chunk: s
             <b>{t(`Comes into force on ${date(d.validFrom)}`, `يسري اعتبارًا من ${date(d.validFrom)}`)}</b>
             <p className="small muted">{t('Until then, search and the agent use the version in force today.', 'حتى ذلك الحين يعتمد البحث والوكيل على الإصدار الساري اليوم.')}</p>
           </div>
+        </div>
+      )}
+      {d.needsMatch && d.twinNotice && (
+        <div className="card attention lib-banner">
+          <Icon name="languages" size={18} />
+          <div className="grow">
+            <b>{tx(d.twinNotice)}</b>
+            <p className="small">{t('This language stays in search. It is not closed on its own.', 'تبقى هذه اللغة في البحث. ولا تُغلق من تلقاء نفسها.')}</p>
+          </div>
+          {newerTwin && (
+            <Link to={`/library/doc/${newerTwin.id}`} className="btn sm">
+              {t(newerTwin.version ? `Open version ${newerTwin.version}` : 'Open the newer version', newerTwin.version ? `فتح الإصدار ${newerTwin.version}` : 'فتح الإصدار الأحدث')}
+              <Icon name="arrow-right" />
+            </Link>
+          )}
         </div>
       )}
 

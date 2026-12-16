@@ -33,6 +33,13 @@ export interface DocSummary {
   desk?: string | null;
   pairId?: string | null;
   supersededBy?: string | null;
+  /** The other language has a later version still in force (issue 483). */
+  needsMatch?: boolean;
+  /** The file and its text were removed. The row stays so a citation can say so (issue 488). */
+  withdrawn?: boolean;
+  twinNotice?: { en: string; ar: string };
+  /** Set when the file is gone: both languages of "this document was withdrawn". */
+  notice?: { en: string; ar: string };
   source: 'pack' | 'upload';
   caption?: string | null;
   tags?: string[];
