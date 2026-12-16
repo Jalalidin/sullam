@@ -28,7 +28,9 @@ const crmRecords = () => Number(get<any>("SELECT COUNT(*) AS n FROM records WHER
   check('a core app of the client pack cannot be uninstalled (400)', core.status === 400 && /cannot be uninstalled/.test(core.body?.error || ''), core);
   const officer = await raw(NOURA, 'POST', '/api/modules/crm/uninstall');
   check('… and an officer cannot uninstall an add-on (403)', officer.status === 403, officer.status);
-  const off = await as(ADMIN, 'POST', '/api/modules/crm/uninstall');
+  const ask = await raw(ADMIN, 'POST', '/api/modules/crm/uninstall');
+  check('uninstalling waits, and names the desk that uses it', ask.status === 409 && ask.body?.needsConfirm === true && (ask.body?.dependents?.desks || []).some((d: any) => d.id === 'investment'), ask.body);
+  const off = await as(ADMIN, 'POST', '/api/modules/crm/uninstall', { confirm: true });
   check('uninstalled, its records are archived, not deleted', off.module?.installed === false && crmRecords() === seeded && lines('module.uninstalled', 'crm') === 1, { installed: off.module?.installed, kept: crmRecords() });
   const again = await as(ADMIN, 'POST', '/api/modules/crm/install');
   check('installed again, it gets its archived records back instead of a second set of samples', again.restored === seeded && again.seeded === 0 && crmRecords() === seeded, { restored: again.restored, seeded: again.seeded, now: crmRecords() });

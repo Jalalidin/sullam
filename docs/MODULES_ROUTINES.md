@@ -65,7 +65,9 @@ tools:                            # custom actions (see §2)
   and `ctx.touchClass(record.classification)`.
 - **Permissions:** access and write checks reuse the record ACL, so the agent can never see more than the user.
 - **Uninstalling:** tools unregister when an app is uninstalled. Its records are archived, not deleted,
-  and reinstalling brings them back.
+  and reinstalling brings them back. If workflows, imports, links, document checks, connected systems
+  or desks use the app, uninstalling waits until that list is confirmed, then pauses those workflows.
+  Installing it again offers to resume them.
 
 ## 3. Installing an app
 
@@ -80,6 +82,12 @@ tools:                            # custom actions (see §2)
   - Real models are asked for JSON. If parsing fails, the rules take over.
 - **New pack app:** add the YAML and the sample records, then reset the demo.
 - **New catalogue app:** add an entry to `builder.ts`.
+- **Changing an installed app:** an administrator previews the difference, in English and Arabic, and
+  cannot publish until each removed status says where its records go (`POST /api/modules/:id/preview`,
+  then `/publish`). Each moved record keeps the old value in its history. One activity line names both
+  versions. `POST /:id/rollback` puts the earlier version back, and the app's tools follow it. A workflow
+  that used a removed field is paused and its owner is told. `POST /:id/update-from-pack` applies a newer
+  copy only when someone asks; starting Sullam does not. `GET /:id/dependents` lists what uses the app.
 
 ## 4. Workflows
 

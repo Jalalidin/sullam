@@ -8,6 +8,7 @@ import { askNow, Link, navigate, setQuery, type Route } from '../../lib/router.t
 import { useSession } from '../../lib/session.tsx';
 import { Avatar, Badge, Cls, Dropdown, Empty, ErrorNote, Icon, Loading, PageHead, RelTime, Seg, Tabs, closeSheet, cx, openSheet, toast, toastError } from '../../ui/index.tsx';
 import { installApp } from './AppsHome.tsx';
+import { openChange } from './Change.tsx';
 import { FieldValue, RecordForm, RefTitlesProvider } from './fields.tsx';
 import { DashboardView } from './Dashboard.tsx';
 import { openImport, useImports } from './Import.tsx';
@@ -544,6 +545,12 @@ export function ModulePage({ moduleId, entityId, route }: { moduleId: string; en
                   {tx(d.name)}
                 </button>
               ))}
+            {m.installed && can('modules.install') && (
+              <button className="btn" onClick={() => openChange(m, d.manifest, ent?.id, () => (s.reload(), rs.reload(true)))}>
+                <Icon name="pencil" />
+                {t('Change this app', 'تغيير هذا التطبيق')}
+              </button>
+            )}
             {canWrite && (
               <button className="btn primary" onClick={() => openNewRecord(m, ent, t, tx, () => rs.reload(true))}>
                 <Icon name="plus" />

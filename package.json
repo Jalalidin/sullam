@@ -44,6 +44,7 @@
     "test:library-retire": "node --import tsx scripts/library-retire-check.mts",
     "test:four-eyes": "node --import tsx scripts/four-eyes-check.mts",
     "test:clause": "node --import tsx scripts/clause-check.mts",
+    "test:pack-app": "node --import tsx scripts/pack-app-check.mts",
     "coverage": "c8 node --import tsx scripts/run-checks.mts && node --import tsx scripts/coverage.mts",
     "practice:leasing": "node practice/leasing-system.mjs",
     "palette": "node --import tsx scripts/gen-palette.mts",
