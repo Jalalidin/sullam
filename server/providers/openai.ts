@@ -2,9 +2,11 @@
 // for tools) and Chat Completions (local servers, gateways, extra.api = 'chat'). Azure and Bedrock
 // reuse these streams with their own URLs and headers.
 import type { AudioIn, ChatMessage, ChatRequest, Connection, ModelInfo, ProviderAdapter, StreamEvent, ToolCall, Transcript, ContentPart } from './types.ts';
-import { dataUrl, describeError, fetchJson, FriendlyError, guardStream, httpError, joinUrl, newCallId, openStream, parseArgs, readSSE, safeJson, systemText, textOf, type PendingCall, imagesOf } from './http.ts';
+import { dataUrl, describeError, fetchJson, FriendlyError, guardStream, httpError, joinUrl, newCallId, openStream, parseArgs, readSSE, safeJson, systemText, textOf, type PendingCall, type SSEMessage, imagesOf } from './http.ts';
 import { assertEgress, egressFetch, EgressError } from '../integrations/egress.ts';
 import { resolveBaseUrl } from './catalog.ts';
+import { ToolTagParser } from './custom.ts';
+import { getConnection, patchConnectionStatus, type ConnectionStatus } from './store.ts';
 import { SEARCH_SYSTEM, readSearchReply, searchPrompt, type WebHit, type WebSearchOpts, type WebSearchOut } from './websearch.ts';
 
 export interface WireOpts {
@@ -103,79 +105,286 @@ function withToolPictures(msgs: ChatMessage[], picturesMessage: (pics: Extract<C
 
 const isCompleteJson = (s: string) => !!s.trim() && safeJson(s) !== undefined;
 
+/** After the model has finished, wait only this long for a usage line or [DONE]. A server that never closes is not a failed answer. */
+const GRACE_MS = 4_000;
+const ROLE_REFUSAL = /alternat|system (message|role|prompt)|roles must|only user and assistant/i;
+
+function holdTail(s: string, tag: string): number {
+  const low = s.toLowerCase();
+  const t = tag.toLowerCase();
+  for (let n = Math.min(t.length - 1, s.length); n > 0; n--) if (t.startsWith(low.slice(-n))) return n;
+  return 0;
+}
+
+/** `<think>…</think>` written in the answer, including a tag split across chunks and a block that never closes. */
+class ThinkSplit {
+  private buf = '';
+  private inside = false;
+
+  push(delta: string): { text: string; reasoning: string } {
+    if (!delta) return { text: '', reasoning: '' };
+    this.buf += delta;
+    let text = '';
+    let reasoning = '';
+    for (;;) {
+      if (!this.inside) {
+        const at = this.buf.toLowerCase().indexOf('<think>');
+        if (at < 0) {
+          const keep = holdTail(this.buf, '<think>');
+          text += this.buf.slice(0, this.buf.length - keep);
+          this.buf = this.buf.slice(this.buf.length - keep);
+          return { text, reasoning };
+        }
+        text += this.buf.slice(0, at);
+        this.buf = this.buf.slice(at + '<think>'.length);
+        this.inside = true;
+      } else {
+        const end = this.buf.toLowerCase().indexOf('</think>');
+        if (end < 0) {
+          const keep = holdTail(this.buf, '</think>');
+          reasoning += this.buf.slice(0, this.buf.length - keep);
+          this.buf = this.buf.slice(this.buf.length - keep);
+          return { text, reasoning };
+        }
+        reasoning += this.buf.slice(0, end);
+        this.buf = this.buf.slice(end + '</think>'.length);
+        this.inside = false;
+      }
+    }
+  }
+
+  finish(): { text: string; reasoning: string } {
+    if (this.inside) {
+      const reasoning = this.buf;
+      this.buf = '';
+      this.inside = false;
+      return { text: '', reasoning };
+    }
+    const text = this.buf;
+    this.buf = '';
+    return { text, reasoning: '' };
+  }
+}
+
+/** The instructions, then the conversation, with no system role. For a server that refuses one. */
+function foldChat(msgs: ChatMessage[]): ChatMessage[] {
+  const systems = msgs.filter((m) => m.role === 'system').map((m) => textOf(m.content)).filter(Boolean);
+  if (!systems.length) return msgs;
+  const head = systems.join('\n\n');
+  const rest = msgs.filter((m) => m.role !== 'system');
+  const i = rest.findIndex((m) => m.role === 'user');
+  if (i < 0) return [{ role: 'user', content: head }, ...rest];
+  const u = rest[i];
+  const content = typeof u.content === 'string' ? `${head}\n\n${u.content}` : [{ type: 'text' as const, text: head }, ...(Array.isArray(u.content) ? u.content : [])];
+  return rest.map((m, idx) => (idx === i ? { ...m, content } : m));
+}
+
+function foldWire(messages: any[]): any[] {
+  const systems: string[] = [];
+  const rest: any[] = [];
+  for (const m of messages || []) {
+    if (m?.role === 'system') {
+      if (typeof m.content === 'string' && m.content) systems.push(m.content);
+    } else rest.push(m);
+  }
+  if (!systems.length) return messages;
+  const head = systems.join('\n\n');
+  const i = rest.findIndex((m) => m?.role === 'user');
+  if (i < 0) return [{ role: 'user', content: head }, ...rest];
+  const u = rest[i];
+  const content = typeof u.content === 'string' ? `${head}\n\n${u.content}` : Array.isArray(u.content) ? [{ type: 'text', text: head }, ...u.content] : `${head}\n\n${textOf(u.content)}`;
+  return rest.map((m, idx) => (idx === i ? { ...m, content } : m));
+}
+
+/** A connection handed to the adapter may never have been saved. Remembering then does nothing. */
+function rememberedStatus(connId: string | undefined): ConnectionStatus | undefined {
+  if (!connId) return undefined;
+  try {
+    return getConnection(connId)?.status as ConnectionStatus | undefined;
+  } catch (e) {
+    if (/no such table/i.test(String((e as Error)?.message || e))) return undefined;
+    throw e;
+  }
+}
+
+function rememberStatus(connId: string | undefined, patch: Partial<ConnectionStatus>) {
+  if (!connId) return;
+  try {
+    patchConnectionStatus(connId, patch);
+  } catch (e) {
+    if (/no such table/i.test(String((e as Error)?.message || e))) return;
+    throw e;
+  }
+}
+
 export async function* chatCompletionsStream(req: ChatRequest, o: WireOpts): AsyncGenerator<StreamEvent> {
-  const body: Record<string, any> = { model: o.model || req.model, messages: ccMessages(req.messages), stream: true };
-  if (req.tools?.length) body.tools = req.tools.map((t) => ({ type: 'function', function: { name: t.name, description: t.description, parameters: t.parameters || { type: 'object', properties: {} } } }));
+  const remembered = rememberedStatus(o.connId);
+  const folded = !!remembered?.foldSystem;
+  const toolsOff = remembered?.tools === false;
+  const messages = folded ? foldChat(req.messages) : req.messages;
+  const body: Record<string, any> = { model: o.model || req.model, messages: ccMessages(messages), stream: true };
+  let sentTools = !!req.tools?.length && !toolsOff;
+  if (sentTools) body.tools = req.tools!.map((t) => ({ type: 'function', function: { name: t.name, description: t.description, parameters: t.parameters || { type: 'object', properties: {} } } }));
   if (req.temperature != null) body.temperature = req.temperature;
   if (req.maxTokens) body[o.flavor === 'openai' ? 'max_completion_tokens' : 'max_tokens'] = req.maxTokens;
   if (req.effort) body.reasoning_effort = req.effort;
   if (o.streamUsage !== false) body.stream_options = { include_usage: true };
   if (o.cacheKey && req.cacheKey) body.prompt_cache_key = req.cacheKey;
+  let droppedTools = false;
+  let didFold = folded;
 
-  const { res, ctl } = await openStream(o.url, { headers: o.headers, body, signal: req.signal, label: o.label });
+  const { res, ctl } = await openStream(o.url, {
+    headers: o.headers,
+    body,
+    signal: req.signal,
+    label: o.label,
+    onReject: (b, err) => {
+      if (sentTools && b.tools && /tool/i.test(err)) {
+        delete b.tools;
+        delete b.tool_choice;
+        sentTools = false;
+        droppedTools = true;
+        rememberStatus(o.connId, { tools: false });
+        return true;
+      }
+      if (!didFold && ROLE_REFUSAL.test(err)) {
+        b.messages = foldWire(b.messages || []);
+        didFold = true;
+        rememberStatus(o.connId, { foldSystem: true });
+        return true;
+      }
+      return false;
+    },
+  });
+  const parser = new ToolTagParser(sentTools, new Set([...(req.tools || []).map((t) => t.name), ...(req.alsoKnown || [])]));
+  const think = new ThinkSplit();
   const calls: (PendingCall & { idx: number })[] = [];
   let finish = '';
   let ended = false;
   let refused = false;
   let usage: { inputTokens?: number; outputTokens?: number; cachedInputTokens?: number } | null = null;
+  const iter = readSSE(res, ctl, o.label)[Symbol.asyncIterator]();
 
-  for await (const m of readSSE(res, ctl, o.label)) {
-    if (m.data === '[DONE]') {
-      ended = true;
-      break;
+  const take = (raw: string): StreamEvent[] => {
+    const split = think.push(raw);
+    const out: StreamEvent[] = [];
+    if (split.reasoning) out.push({ type: 'reasoning', delta: split.reasoning });
+    if (!split.text) return out;
+    if (sentTools && !calls.length) out.push(...parser.push(split.text));
+    else out.push({ type: 'text', delta: split.text });
+    return out;
+  };
+
+  try {
+    for (;;) {
+      let got: IteratorResult<SSEMessage> | undefined;
+      if (finish) {
+        let timer: ReturnType<typeof setTimeout> | undefined;
+        const pending = iter.next().then(
+          (n) => ({ kind: 'next' as const, n }),
+          (e: unknown) => ({ kind: 'err' as const, e }),
+        );
+        const waited = new Promise<{ kind: 'grace' }>((resolve) => {
+          timer = setTimeout(() => resolve({ kind: 'grace' }), GRACE_MS);
+        });
+        const raced = await Promise.race([pending, waited]);
+        clearTimeout(timer);
+        if (raced.kind === 'grace') {
+          // Closing the iterator waits on the socket. A server that never closes would hold the answer.
+          pending.then(
+            () => {},
+            () => {},
+          );
+          ctl.stop();
+          break;
+        }
+        if (raced.kind === 'err') {
+          console.warn(`[model] ${o.label} went quiet after the answer was complete.`);
+          break;
+        }
+        got = raced.n;
+      } else {
+        try {
+          got = await iter.next();
+        } catch (e) {
+          yield { type: 'error', message: describeError(e, o.label, ctl) };
+          return;
+        }
+      }
+      if (!got || got.done) break;
+      const m = got.value;
+      if (m.data === '[DONE]') {
+        ended = true;
+        break;
+      }
+      const j = safeJson<any>(m.data);
+      if (!j) continue;
+      if (j.error) {
+        yield { type: 'error', message: `${o.label}: ${j.error.message || JSON.stringify(j.error).slice(0, 200)}` };
+        return;
+      }
+      if (j.usage) usage = { inputTokens: j.usage.prompt_tokens, outputTokens: j.usage.completion_tokens, cachedInputTokens: cachedTokens(j.usage) };
+      const ch = j.choices?.[0];
+      if (!ch) continue;
+      const d = ch.delta || ch.message || {};
+      const reasoning = d.reasoning_content ?? (typeof d.reasoning === 'string' ? d.reasoning : undefined);
+      if (reasoning) yield { type: 'reasoning', delta: reasoning };
+      // A refusal comes as its own text; it is shown as the answer and ends the turn as a refusal.
+      if (typeof d.refusal === 'string' && d.refusal) {
+        refused = true;
+        yield { type: 'text', delta: d.refusal };
+      }
+      if (typeof d.content === 'string' && d.content) for (const ev of take(d.content)) yield ev;
+      else if (Array.isArray(d.content)) {
+        const t = d.content.map((p: any) => p?.text || '').join('');
+        if (t) for (const ev of take(t)) yield ev;
+      }
+      for (const f of d.tool_calls || []) {
+        const idx = typeof f.index === 'number' ? f.index : calls.length;
+        let slot = f.id ? calls.find((c) => c.id === f.id) : undefined;
+        if (!slot) {
+          const byIdx = [...calls].reverse().find((c) => c.idx === idx);
+          // Some local servers send every call whole at index 0: a new id, or a new name after
+          // complete arguments, starts a new call.
+          const fresh = byIdx && ((f.id && byIdx.id && byIdx.id !== f.id) || (f.function?.name && byIdx.name && isCompleteJson(byIdx.args)));
+          slot = fresh ? undefined : byIdx;
+        }
+        if (!slot) {
+          slot = { idx, key: `${idx}:${calls.length}`, id: f.id || '', name: '', args: '' };
+          calls.push(slot);
+        }
+        if (f.id && !slot.id) slot.id = f.id;
+        if (f.function?.name && !slot.name) slot.name = f.function.name;
+        const a = f.function?.arguments;
+        if (a != null) slot.args += typeof a === 'string' ? a : JSON.stringify(a);
+        if (f.extra_content) slot.meta = { ...(slot.meta || {}), extra_content: f.extra_content };
+      }
+      if (ch.finish_reason) finish = ch.finish_reason;
     }
-    const j = safeJson<any>(m.data);
-    if (!j) continue;
-    if (j.error) {
-      yield { type: 'error', message: `${o.label}: ${j.error.message || JSON.stringify(j.error).slice(0, 200)}` };
+  } catch (e) {
+    if (!finish) {
+      yield { type: 'error', message: describeError(e, o.label, ctl) };
       return;
     }
-    if (j.usage) usage = { inputTokens: j.usage.prompt_tokens, outputTokens: j.usage.completion_tokens, cachedInputTokens: cachedTokens(j.usage) };
-    const ch = j.choices?.[0];
-    if (!ch) continue;
-    const d = ch.delta || ch.message || {};
-    const reasoning = d.reasoning_content ?? (typeof d.reasoning === 'string' ? d.reasoning : undefined);
-    if (reasoning) yield { type: 'reasoning', delta: reasoning };
-    // A refusal comes as its own text; it is shown as the answer and ends the turn as a refusal.
-    if (typeof d.refusal === 'string' && d.refusal) {
-      refused = true;
-      yield { type: 'text', delta: d.refusal };
-    }
-    if (typeof d.content === 'string' && d.content) yield { type: 'text', delta: d.content };
-    else if (Array.isArray(d.content)) {
-      const t = d.content.map((p: any) => p?.text || '').join('');
-      if (t) yield { type: 'text', delta: t };
-    }
-    for (const f of d.tool_calls || []) {
-      const idx = typeof f.index === 'number' ? f.index : calls.length;
-      let slot = f.id ? calls.find((c) => c.id === f.id) : undefined;
-      if (!slot) {
-        const byIdx = [...calls].reverse().find((c) => c.idx === idx);
-        // Some local servers send every call whole at index 0: a new id, or a new name after
-        // complete arguments, starts a new call.
-        const fresh = byIdx && ((f.id && byIdx.id && byIdx.id !== f.id) || (f.function?.name && byIdx.name && isCompleteJson(byIdx.args)));
-        slot = fresh ? undefined : byIdx;
-      }
-      if (!slot) {
-        slot = { idx, key: `${idx}:${calls.length}`, id: f.id || '', name: '', args: '' };
-        calls.push(slot);
-      }
-      if (f.id && !slot.id) slot.id = f.id;
-      if (f.function?.name && !slot.name) slot.name = f.function.name;
-      const a = f.function?.arguments;
-      if (a != null) slot.args += typeof a === 'string' ? a : JSON.stringify(a);
-      if (f.extra_content) slot.meta = { ...(slot.meta || {}), extra_content: f.extra_content };
-    }
-    if (ch.finish_reason) finish = ch.finish_reason;
+    console.warn(`[model] ${o.label} went quiet after the answer was complete.`);
   }
 
   if (!ended && !finish) {
     yield { type: 'error', message: `${o.label} closed the connection before the answer was complete.` };
     return;
   }
+  const tail = think.finish();
+  if (tail.reasoning) yield { type: 'reasoning', delta: tail.reasoning };
+  if (tail.text) {
+    if (sentTools && !calls.length) for (const ev of parser.push(tail.text)) yield ev;
+    else yield { type: 'text', delta: tail.text };
+  }
+  if (sentTools && !calls.length) for (const ev of parser.finish()) yield ev;
   for (const c of calls) if (c.name) yield { type: 'tool_call', call: { id: c.id || newCallId(), name: c.name, arguments: parseArgs(c.args), ...(c.meta ? { meta: c.meta } : {}) } };
+  if (droppedTools) rememberStatus(o.connId, { tools: false, ok: true, message: 'This model answered without tools.' });
   if (usage) yield { type: 'usage', ...usage };
-  yield { type: 'done', stopReason: calls.some((c) => c.name) ? 'tool_calls' : finish === 'length' ? 'length' : refused ? 'refusal' : 'stop' };
+  const called = calls.some((c) => c.name) || parser.calls > 0;
+  yield { type: 'done', stopReason: called ? 'tool_calls' : finish === 'length' ? 'length' : refused ? 'refusal' : 'stop' };
 }
 
 // ---- Responses API --------------------------------------------------------

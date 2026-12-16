@@ -78,7 +78,9 @@ Supported connection types:
 - Anthropic (Claude), OpenAI (GPT), xAI (Grok), Google Gemini and Vertex AI
 - Azure OpenAI (deployment name plus an API key or an Entra ID token)
 - Amazon Bedrock, through its OpenAI-compatible endpoint
-- Any OpenAI-compatible server: Ollama, vLLM, LM Studio, OpenRouter or an internal gateway
+- Any OpenAI-compatible server: Ollama, vLLM, LM Studio, OpenRouter or an internal gateway.
+  Ollama often keeps only 4,096 tokens. Sullam reads that size from the server and shortens a long
+  chat to fit. The connection test says when the start of a long prompt was cut.
 - Any Anthropic-compatible endpoint
 - **Any HTTP model API**: a model server with its own request format (an in-house gateway, Hugging
   Face TGI, Ollama's native API and so on). The admin writes the request body as a JSON template

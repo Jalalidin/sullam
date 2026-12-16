@@ -37,6 +37,8 @@ export interface CallCtl {
   bump(): void;
   end(): void;
   idle(): boolean;
+  /** Stop reading a stream that already finished. Does not count as the model going quiet. */
+  stop(): void;
   user?: AbortSignal;
 }
 
@@ -57,6 +59,10 @@ export function startCall(user?: AbortSignal, idleMs = IDLE_MS): CallCtl {
     bump,
     end: () => clearTimeout(timer),
     idle: () => idled,
+    stop: () => {
+      clearTimeout(timer);
+      ctl.abort();
+    },
     user,
   };
 }

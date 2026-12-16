@@ -381,6 +381,24 @@ export interface TestResult {
   reply?: string;
   tools?: boolean | null;
   error?: string;
+  context?: 'ok' | 'cut';
+  kept?: number;
+}
+
+/** 1,048,576 → "1M", 200,000 → "200k", 4,096 → the person's own grouping ("4,096"). */
+export function tokenCount(n: number, format: (n: number) => string): string {
+  if (n >= 1_000_000) return `${Math.round(n / 100_000) / 10}M`;
+  if (n >= 10_000 && n % 1000 === 0) return `${Math.round(n / 1000)}k`;
+  if (n >= 1000) return format(n);
+  return String(n);
+}
+
+/** The connection test, or the model card, when this server keeps less than Sullam needs. Digits follow num(). */
+export function contextCut(t: (en: string, ar: string) => string, num: (n: number) => string, kept: number): string {
+  return t(
+    `Context is cut: this model keeps ${num(kept)} tokens. Sullam needs at least ${num(32_000)}.`,
+    `السياق مقطوع: هذا النموذج يحتفظ بـ ${num(kept)} رمزًا فقط، ويحتاج سُلّم إلى ${num(32_000)} على الأقل.`,
+  );
 }
 
 /** The outcome of "Test connection" in plain words. */
@@ -417,6 +435,8 @@ export function TestLine({ r, busy }: { r: TestResult | null; busy?: boolean }) 
           {r.model && <span className="badge mono">{r.model}</span>}
           {r.tools === true && <span className="badge ok">{t('Tools work', 'الأدوات تعمل')}</span>}
           {r.tools === false && <span className="badge attention">{t('No tool calls: agents need tools', 'لا يستدعي الأدوات، والوكلاء يحتاجونها')}</span>}
+          {r.context === 'ok' && <span className="badge ok">{t('Context ok', 'السياق سليم')}</span>}
+          {r.context === 'cut' && r.kept ? <span className="tiny wrap-any">{contextCut(t, num, r.kept)}</span> : null}
           {r.reply && (
             <span className="muted ellipsis" dir="auto">
               “{r.reply}”
@@ -481,7 +501,7 @@ export function ModelBrowser({ load, value, onPick, suggestions = [], canList = 
                 <span className="grow ellipsis">{m.id}</span>
                 {m.capabilities?.includes('tools') && <span className="badge ok">tools</span>}
                 {m.capabilities?.includes('embed') && <span className="badge info">embed</span>}
-                {m.contextWindow ? <span className="tiny muted">{Math.round(m.contextWindow / 1000)}k</span> : null}
+                {m.contextWindow ? <span className="tiny muted">{tokenCount(m.contextWindow, num)}</span> : null}
               </button>
             ))}
             {!shown.length && <div className="small muted pad-12">{t('No models match.', 'لا توجد نماذج مطابقة.')}</div>}

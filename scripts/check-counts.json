@@ -52,6 +52,7 @@
   "link-check": 10,
   "list-mine-check": 10,
   "list-sort-check": 15,
+  "local-models-check": 34,
   "mac-check": 44,
   "mac-files-check": 30,
   "mail-check": 66,

@@ -30,6 +30,7 @@ import { OFF_LIMITS_LINE, OFF_LIMITS_MAX, offLimitsOf, setOffLimits } from './ou
 import { chatMandate } from './toolrun.ts';
 import { skillsFor } from '../skills/store.ts';
 import { get } from '../db.ts';
+import { stripThink } from './text.ts';
 import { getAttachment, threadAttachments } from '../attachments/store.ts';
 import { attachmentBrief, inheritedClass } from '../attachments/service.ts';
 import { applySkills } from '../skills/index.ts';
@@ -172,8 +173,10 @@ router.get('/threads/:id', (c) => {
     return { ...a, saved: now?.meta?.savedShown || null, classification: now?.classification ?? a.classification, inherited: now ? inheritedClass(now) : (a.inherited ?? null) };
   };
   const messages = shownRows.map((m) => {
+    // Reasoning written as <think> tags is not part of the answer, including replies saved before this was stripped on the way in.
+    const row = m.role === 'assistant' && typeof m.content === 'string' ? { ...m, content: stripThink(m.content) } : m;
     // A citation stored with the answer is read again, so a later withdrawal or replacement can be said here (issues 488, 483).
-    const cited = m.citations?.length ? { ...m, citations: m.citations.map((c) => annotateCitation(u, c)) } : m;
+    const cited = row.citations?.length ? { ...row, citations: row.citations.map((c) => annotateCitation(u, c)) } : row;
     return cited.role === 'assistant' && cited.attachments?.some((a: any) => a?.made)
       ? { ...cited, attachments: cited.attachments.map((a: any) => (a?.made ? fresh(a) : a)) }
       : // An edited message links to the copy kept from before the edit, for as long as that copy exists.

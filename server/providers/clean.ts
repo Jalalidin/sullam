@@ -1,6 +1,6 @@
 // Models sometimes write another product's tool-call markup as plain text (<invoke>, <function_calls>
 // and the like). It does nothing here, so it is removed before anyone reads it.
-const NAMES = ['function_calls', 'function_results', 'invoke', 'parameter', 'tool_use'];
+const NAMES = ['function_calls', 'function_results', 'invoke', 'parameter', 'tool_use', 'tool_call'];
 const CANDIDATES = [...NAMES, ...NAMES.map((n) => `antml:${n}`)];
 const TAG = String.raw`(?:antml:)?(?:${NAMES.join('|')})`;
 const BLOCK = new RegExp(String.raw`<(${TAG})\b[^<>]*>[\s\S]*?</\1\s*>`, 'g');

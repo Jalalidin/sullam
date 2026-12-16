@@ -9,10 +9,10 @@ import { rungNow, underCheck } from './rules.ts';
 import { missionOf } from './missions.ts';
 import { plainError } from '../errors.ts';
 import { route, chatStream, ask, RouteError, seesImages, smallerOf } from '../providers/router.ts';
-import { getAlias } from '../providers/store.ts';
+import { getAlias, getConnection } from '../providers/store.ts';
 import { MarkupFilter } from '../providers/clean.ts';
 import { TRANSIENT_ERROR, imagesOf, textOf } from '../providers/http.ts';
-import { contextWindow, factsFor, noteOverflow } from '../providers/facts.ts';
+import { contextWindow, factsFor, noteOverflow, noteSilentCut } from '../providers/facts.ts';
 import { keepsContext, releasePlan } from '../providers/cli.ts';
 import { allBlocked, ownBlocked } from '../usage/store.ts';
 import { getModelsPolicy } from '../providers/service.ts';
@@ -20,6 +20,7 @@ import type { ChatMessage, Fallback, RouteDecision, StreamEvent, ToolCall, ToolS
 import { getTool, type ToolDef, type ToolContext, type Citation, type ToolResult } from './tools.ts';
 import { decide, rungRank, can, principals, type Risk, type Rung, type User } from '../policy.ts';
 import { classRank, config, type DataClass } from '../config.ts';
+import { all } from '../db.ts';
 import { publish } from '../events.ts';
 import { notify } from '../notify.ts';
 import { record as ledger } from '../ledger.ts';
@@ -37,7 +38,7 @@ import { verbFor, toolsFor, touch, raiseFor, noModelFor, approverFor, requestApp
 import { argsObject } from './validate.ts';
 import { halt } from './decisions.ts';
 import { checkDone, repairNote } from './donecheck.ts';
-import { foldThread, handoffNote, keepVersion, sideContext, threadHistory, titleThread } from './upkeep.ts';
+import { foldThread, handoffNote, keepVersion, sideContext, SUMMARY_NOTE, threadHistory, titleThread } from './upkeep.ts';
 import { clip, cutText, estimateTokens, isArabicChar, workName, WorkName } from './text.ts';
 import { className, cleared, highestClass, ownCleared, viewedOnce } from './clearance.ts';
 import { aboveClearance, mayReadThread } from './threadAccess.ts';
@@ -527,6 +528,8 @@ export interface LoopState {
   checks: number; // checks before "done" made so far
   repairs: number; // rounds of extra work a check sent back
   nudged: boolean; // a reply that only said what it would do was sent back once to do it
+  /** The person was told once that this model cannot call tools. */
+  saidNoTools?: boolean;
   /** A part of long work was told its time is up: it saves its progress, then answers by this turn. */
   wrapBy?: number;
   aliasId: string | null;
@@ -973,17 +976,48 @@ async function makeRoom(rt: Runtime, st: LoopState, d: RouteDecision, appendOnly
     if (used() <= 0.7 && !force) return 'ok';
     const ratio = projected(st) / Math.max(1, st.messages.reduce((n, m) => n + msgChars(m), 0) + st.specChars);
     let room = projected(st);
+    // The summary, and the note that the conversation began earlier, stay. Whole messages after them go first.
+    const pinned = (m: ChatMessage | undefined) => typeof m?.content === 'string' && (m.content.startsWith(SUMMARY_NOTE) || m.content.startsWith('(This conversation began'));
+    let start = 1;
+    while (start < st.userAt && pinned(st.messages[start])) start++;
     let drop = 0;
-    while (1 + drop < st.userAt && room / win > 0.6) room -= msgChars(st.messages[1 + drop++]) * ratio;
+    while (start + drop < st.userAt && room / win > 0.6) room -= msgChars(st.messages[start + drop++]) * ratio;
     if (drop > 0) {
-      const note: ChatMessage = { role: 'user', content: '(Earlier messages of this conversation were left out so the request fits the model.)' };
-      replaceView(rt, st, 1, 1 + drop, [note], (at) => (at < 1 + drop ? null : at - drop + 1));
+      const pinnedMsg = st.messages.slice(1, start).find((m) => pinned(m));
+      const cover = typeof pinnedMsg?.content === 'string' ? pinnedMsg.content.match(/covers messages \d+–\d+/) : null;
+      const note: ChatMessage = { role: 'user', content: `(Earlier messages of this conversation were left out so the request fits the model. ${cover ? `The summary ${cover[0]}. ` : ''}The newest messages stay.)` };
+      replaceView(rt, st, start, start + drop, [note], (at) => (at < start ? at : at < start + drop ? null : at - drop + 1));
       st.userAt = st.userAt - drop + 1;
-      if (rt.events) rt.eventSeq = T.appendEvent(job.id, 'compact', st.turn, { from: 1, to: 1 + drop, replacement: [note], userAt: st.userAt });
+      if (rt.events) rt.eventSeq = T.appendEvent(job.id, 'compact', st.turn, { from: start, to: start + drop, replacement: [note], userAt: st.userAt });
+      addStep(rt, { kind: 'note', verb: 'note', title: 'Earlier messages were left out so this fits the model', titleAr: 'تُركت رسائل سابقة حتى يتسع هذا للنموذج', status: 'done' });
+    }
+    // Only after whole messages are gone: shorten the summary itself, keeping its note and which messages it covers.
+    if (used() > 0.7) {
+      for (let i = 1; i < st.userAt; i++) {
+        const m = st.messages[i];
+        if (typeof m.content !== 'string' || !m.content.startsWith(SUMMARY_NOTE)) continue;
+        const second = m.content.indexOf('\n', (m.content.indexOf('\n') + 1) || 0);
+        if (second < 0) break;
+        const head = m.content.slice(0, second);
+        let body = m.content.slice(second + 1);
+        while (body.length > 200 && used() > 0.6) {
+          body = body.slice(0, Math.floor(body.length * 0.6));
+          st.messages[i] = { ...m, content: `${head}\n${body}` };
+        }
+        break;
+      }
     }
     if (used() > 0.85) {
-      const ar = mostlyArabic(job.prompt);
-      throw new Error(ar ? `هذا الطلب أكبر مما يتسع له النموذج (نحو ${Math.round(projected(st) / 1000)} ألف رمز لنموذج يتسع لـ ${Math.round(win / 1000)} ألفًا). أرفق أقل، أو اختر نموذجًا يتسع لأكثر.` : `This request is more than the model can hold (about ${Math.round(projected(st) / 1000)}k tokens for a model of ${Math.round(win / 1000)}k). Attach less, or choose a model that holds more.`);
+      const curChars = st.messages[st.userAt] ? msgChars(st.messages[st.userAt]) : 0;
+      const short = curChars < 2000;
+      // History was dropped and the new message is short: send what remains.
+      // A short new chat that only just passes 85% of a small local window (the standing
+      // instructions on 4,096 tokens) is still sent. Far over the window, it stops.
+      const barely = drop === 0 && short && used() <= 1.15;
+      if (!(drop > 0 && short) && !barely) {
+        const ar = mostlyArabic(job.prompt);
+        throw new Error(ar ? `هذا الطلب أكبر مما يتسع له النموذج (نحو ${Math.round(projected(st) / 1000)} ألف رمز لنموذج يتسع لـ ${Math.round(win / 1000)} ألفًا). أرفق أقل، أو اختر نموذجًا يتسع لأكثر.` : `This request is more than the model can hold (about ${Math.round(projected(st) / 1000)}k tokens for a model of ${Math.round(win / 1000)}k). Attach less, or choose a model that holds more.`);
+      }
     }
     return 'ok';
   }
@@ -1221,6 +1255,13 @@ async function runLoop(rt: Runtime, st: LoopState) {
       // A reply carried on after the output limit keeps adding to the same answer on screen.
       if (job.thread_id && !st.carry) publish(`thread:${job.thread_id}`, 'message.turn', { jobId: job.id, turn });
       const cacheKey = saver ? `sullam-${job.thread_id || job.id}` : undefined;
+      const noTools = getConnection(d.connection.id)?.status?.tools === false;
+      const sayNoTools = () => {
+        if (st.saidNoTools) return;
+        st.saidNoTools = true;
+        addStep(rt, { kind: 'note', verb: 'note', title: 'This model cannot search the Library or use tools', titleAr: 'هذا النموذج لا يستطيع البحث في المكتبة ولا استخدام الأدوات', status: 'done' });
+      };
+      if (noTools) sayNoTools();
       let stop: string | undefined;
       let refusalCategory: string | null = null;
       let fell: Fallback | undefined; // another model answered after the one asked declined
@@ -1233,7 +1274,7 @@ async function runLoop(rt: Runtime, st: LoopState) {
         const release = await takeSlot(rt.abort.signal);
         mark(rt, 'model');
         try {
-          for await (const ev of chatStream(d, { messages, tools: lastTurn && !appendOnly ? undefined : specs, ...(rt.deferred?.length ? { alsoKnown: rt.deferred } : {}), ...(lastTurn && appendOnly ? { toolChoice: 'none' as const } : {}), maxTokens: outputCap(d), signal: rt.abort.signal, cacheKey, cache: saver, cacheAt: st.userAt - 1, effort, thinkingSummary: true, session: helper && d.connection.kind === 'cli-plan' ? undefined : `job:${job.id}`, ...(planThread(rt) ? { thread: planThread(rt)! } : {}), use: useOf(rt, job.origin === 'chat' ? 'chat' : job.origin) })) {
+          for await (const ev of chatStream(d, { messages, tools: (lastTurn && !appendOnly) || noTools ? undefined : specs, ...(rt.deferred?.length ? { alsoKnown: rt.deferred } : {}), ...(lastTurn && appendOnly ? { toolChoice: 'none' as const } : {}), maxTokens: outputCap(d), signal: rt.abort.signal, cacheKey, cache: saver, cacheAt: st.userAt - 1, effort, thinkingSummary: true, session: helper && d.connection.kind === 'cli-plan' ? undefined : `job:${job.id}`, ...(planThread(rt) ? { thread: planThread(rt)! } : {}), use: useOf(rt, job.origin === 'chat' ? 'chat' : job.origin) })) {
             if (ev.type === 'reasoning') {
               // Thinking the model shows is passed on as it comes, so the line under the question is not still.
               if (ev.delta && !text) {
@@ -1299,6 +1340,30 @@ async function runLoop(rt: Runtime, st: LoopState) {
         st.lastIn = usage.inputTokens;
         st.lastChars = sentChars;
       }
+      if (getConnection(d.connection.id)?.status?.tools === false) sayNoTools();
+      // A local server that counted far fewer tokens than the request kept the rest. Later requests use that size, and the admin is told once.
+      if (usage?.inputTokens && (d.connection.kind === 'openai-compatible' || d.connection.kind === 'custom-http')) {
+        const estimate = Math.round(sentChars / charsPerToken(messages));
+        const reported = usage.inputTokens;
+        const wellBelow = estimate >= 6_000 && reported < estimate * 0.7;
+        const smallKept = reported >= 1_000 && reported <= 8_192 && estimate >= reported + 100 && estimate >= 3_500;
+        if ((wellBelow || smallKept) && noteSilentCut(d.connection, d.model, reported)) {
+          const about = Math.round(estimate / 1000) * 1000;
+          const grouped = (n: number) => new Intl.NumberFormat('en-GB').format(n);
+          const admins = all<{ id: string; locale: string | null }>("SELECT id, locale FROM users WHERE roles_json LIKE '%\"admin\"%' AND source IS NOT 'removed' AND disabled_at IS NULL");
+          for (const u of admins) {
+            notify(u.id, {
+              kind: 'model.context',
+              title:
+                u.locale === 'ar'
+                  ? `احتفظ هذا النموذج بـ ${grouped(reported)} رمزًا من طلب بنحو ${grouped(about)}. تُقصَّر الطلبات التالية حتى تتسع.`
+                  : `This model kept ${grouped(reported)} tokens of a request of about ${grouped(about)}. Later requests are shortened to fit.`,
+              href: '#/settings/models',
+              attention: true,
+            });
+          }
+        }
+      }
       st.tin += tIn;
       st.tout += tOut;
       st.tcached += tCached;
@@ -1344,7 +1409,7 @@ async function runLoop(rt: Runtime, st: LoopState) {
         if (turnFirst != null) mark(rt, 'answer', turnFirst);
         break;
       }
-      if (!calls.length && !lastTurn && specs.length && !st.nudged && !st.carry && promisedOnly(text)) {
+      if (!calls.length && !lastTurn && specs.length && !noTools && !st.nudged && !st.carry && promisedOnly(text)) {
         st.nudged = true;
         rt.partial = '';
         if (job.thread_id) publish(`thread:${job.thread_id}`, 'message.turn', { jobId: job.id, turn, clear: true });

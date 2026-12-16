@@ -19,9 +19,11 @@ import {
   StatusLine,
   Tile,
   classRank,
+  contextCut,
   enN,
   modelName,
   providerOf,
+  tokenCount,
   useCatalog,
   useLive,
   type ModelRow,
@@ -65,9 +67,6 @@ interface AdminList {
   personalCount: number;
   factsDate?: string;
 }
-
-/** 1,048,576 → "1M", 200,000 → "200k", 32,768 → "32k". */
-const tokens = (n: number) => (n >= 1_000_000 ? `${Math.round(n / 100_000) / 10}M` : n >= 1000 ? `${n % 1024 === 0 ? n / 1024 : Math.round(n / 1000)}k` : String(n));
 
 export interface LaneRow {
   dataClass: DataClass;
@@ -390,6 +389,7 @@ export function Models({ route, embedded }: { route: Route; embedded?: boolean }
                             {a.isDefault && <Badge tone="accent" icon="star">{t('Default', 'افتراضي')}</Badge>}
                           </div>
                           <div className="tiny muted ellipsis">{t(a.connectionName, a.connectionName_ar || a.connectionName)}</div>
+                          {a.facts && a.facts.contextWindow < 32_000 && (a.facts.source === 'provider' || a.facts.source === 'learned') ? <div className="tiny wrap-any">{contextCut(t, num, a.facts.contextWindow)}</div> : null}
                         </div>
                       </div>
                     </td>
@@ -547,7 +547,7 @@ function FactsLine({ f }: { f: ModelFacts }) {
           : t('price not known', 'السعر غير معروف');
   return (
     <div className="tiny muted models-facts" dir="auto">
-      {t(`Holds ${tokens(f.contextWindow)} tokens`, `يتسع لـ ${tokens(f.contextWindow)} رمز`)} · {price}
+      {t(`Holds ${tokenCount(f.contextWindow, num)} tokens`, `يتسع لـ ${tokenCount(f.contextWindow, num)} رمز`)} · {price}
       {f.source === 'family' ? t(' · estimated from its family', ' · مقدّر من عائلته') : ''}
     </div>
   );

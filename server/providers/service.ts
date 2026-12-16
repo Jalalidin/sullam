@@ -2,6 +2,7 @@
 // no header values), the "Test connection" probe, model listing and the composer's model list.
 import { plainError } from '../errors.ts';
 import { factsFor, noteListed } from './facts.ts';
+import { contextProbePrompt, learnLocalModels, learnOne, localKind, probeKeptFact } from './localctx.ts';
 import { classRank, config, type DataClass } from '../config.ts';
 import { all, getSetting } from '../db.ts';
 import { egressCheck } from '../integrations/egress.ts';
@@ -139,6 +140,10 @@ export interface TestResult {
   tools?: boolean | null;
   error?: string;
   usage?: { inputTokens?: number; outputTokens?: number };
+  /** The long prompt kept its opening fact, or the server dropped the start. */
+  context?: 'ok' | 'cut';
+  /** Tokens the server keeps, from /api/show, when that call answered. */
+  kept?: number;
 }
 
 async function drain(stream: AsyncIterable<StreamEvent>) {
@@ -168,7 +173,15 @@ export async function testConnection(conn: Connection, model?: string, opts: { s
   const m = model || firstAliasModel(conn.id) || defaultModelFor(conn);
   const finish = (r: TestResult) => {
     if (opts.save !== false && getConnection(conn.id))
-      setConnectionStatus(conn.id, { ok: r.ok, message: r.ok ? `Replied in ${r.latencyMs} ms` : r.error || 'Failed', latencyMs: r.latencyMs, model: r.model, tools: r.tools ?? null });
+      setConnectionStatus(conn.id, {
+        ok: r.ok,
+        message: r.ok ? `Replied in ${r.latencyMs} ms` : r.error || 'Failed',
+        latencyMs: r.latencyMs,
+        model: r.model,
+        tools: r.tools ?? null,
+        ...(r.context ? { context: r.context } : {}),
+        ...(r.kept ? { kept: r.kept } : {}),
+      });
     return r;
   };
   if (!adapter) return finish({ ok: false, error: `No adapter is installed for ${conn.kind}.` });
@@ -202,7 +215,32 @@ export async function testConnection(conn: Connection, model?: string, opts: { s
       );
       tools = b.error ? false : b.calls > 0;
     }
-    return finish({ ok: true, model: m, latencyMs: a.ms, firstTokenMs: a.first != null ? Math.round(a.first) : undefined, reply: a.text.trim().slice(0, 160), tools, usage: a.usage });
+    // After the short reply and the tool probe: what this server keeps, then whether a long prompt loses its start.
+    // A failure here does not fail the test. The short reply already worked. Cloud accounts are not probed.
+    let context: TestResult['context'];
+    let kept: number | undefined;
+    if (localKind(conn.kind)) {
+      try {
+        const learned = await learnOne(conn, m);
+        if (learned) kept = learned.kept;
+      } catch {
+        /* /api/show is optional */
+      }
+      try {
+        const probe = await drain(
+          adapter.chat(conn, {
+            model: m,
+            messages: [{ role: 'user', content: contextProbePrompt() }],
+            maxTokens: 32,
+            signal: AbortSignal.timeout(45_000),
+          }),
+        );
+        if (!probe.error) context = probeKeptFact(probe.text) ? 'ok' : 'cut';
+      } catch {
+        /* the short reply already worked */
+      }
+    }
+    return finish({ ok: true, model: m, latencyMs: a.ms, firstTokenMs: a.first != null ? Math.round(a.first) : undefined, reply: a.text.trim().slice(0, 160), tools, usage: a.usage, context, kept });
   } catch (e) {
     return finish({ ok: false, model: m, error: describeError(e, label) });
   }
@@ -218,6 +256,8 @@ export async function listModelsFor(conn: Connection, save = true): Promise<{ ok
     if (save && getConnection(conn.id)) {
       setConnectionStatus(conn.id, { ok: true, message: `${models.length} models listed`, models: models.length });
       noteListed(conn.id, models);
+      // Ollama's OpenAI list has no context length. /api/show on this host overwrites a larger guess with num_ctx.
+      if (localKind(conn.kind)) await learnLocalModels(conn, models.map((mm) => mm.id));
     }
     return { ok: true, models };
   } catch (e) {

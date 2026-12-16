@@ -149,11 +149,27 @@ export interface ConnectionStatus {
   models?: number;
   model?: string;
   tools?: boolean | null; // true: a tool call came back in the probe; false: none; null: not checked
+  /** This server refuses a system message: the instructions go in the first user message. */
+  foldSystem?: boolean;
+  /** The long context probe: the server kept the start of the prompt, or it did not. */
+  context?: 'ok' | 'cut';
+  /** Tokens the server keeps, when the probe or /api/show said. */
+  kept?: number;
 }
 export function setConnectionStatus(id: string, status: ConnectionStatus) {
   if (status.message) status = { ...status, message: scrubUserinfo(status.message) };
   const prev = P<ConnectionStatus | null>(get<any>('SELECT status_json FROM connections WHERE id = ?', id)?.status_json, null);
   run('UPDATE connections SET status_json = ? WHERE id = ?', J({ ...(prev || {}), ...status, at: status.at || now() }), id);
+}
+
+/** Merges one learnt fact (tools, folding the system message) without wiping ok or the last message. No row: nothing is written. */
+export function patchConnectionStatus(id: string, patch: Partial<ConnectionStatus>) {
+  const row = get<any>('SELECT status_json FROM connections WHERE id = ?', id);
+  if (!row) return;
+  const prev = P<ConnectionStatus | null>(row.status_json, null) || { ok: false, message: '' };
+  const next: ConnectionStatus = { ...prev, ...patch, at: now() };
+  if (next.message) next.message = scrubUserinfo(next.message);
+  run('UPDATE connections SET status_json = ? WHERE id = ?', J(next), id);
 }
 
 /**

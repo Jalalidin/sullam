@@ -34,7 +34,8 @@ What this area owns, how to call it, and how to add a model provider. Code: `ser
 - **`custom-http`** (`server/providers/custom.ts`): for a model server with its own format.
   `extra.bodyTemplate` is a JSON template; placeholders are `{{messages}}` (role and text list),
   `{{turns}}` (the same without instructions), `{{system}}`, `{{prompt}}` (one text transcript),
-  `{{last_user}}`, `{{model}}`, `{{max_tokens}}` and `{{temperature}}`. A template that is not
+  `{{last_user}}`, `{{model}}`, `{{max_tokens}}`, `{{temperature}}` and `{{num_ctx}}` (how many
+  tokens this server keeps; left out when that number is not known). A template that is not
   JSON, or names an unknown placeholder, is refused on save. `extra.responsePath` says where the
   answer is (blank tries the OpenAI, Ollama, Hugging Face and Gemini shapes); `extra.stream` is
   `none`, `sse` or `ndjson` with `extra.streamPath`; `extra.tools` is `prompt` (tools described in
@@ -42,6 +43,17 @@ What this area owns, how to call it, and how to add a model provider. Code: `ser
   `<tool_result>`) or `none`; `extra.auth` puts the key in `x-api-key` or `Authorization:
   Bearer`. Examples in the catalog: Ollama, vLLM, LM Studio, OpenRouter, Azure UAE North, OpenAI
   UAE, Ollama native, TGI `/generate` and an in-house gateway.
+- **What a local server keeps.** On test, or when the model list is read, an OpenAI-compatible or
+  custom HTTP connection is asked how many tokens that same host keeps. The Models page shows the
+  number. Under 32,000, and when the server itself reported it, the page says the context is cut
+  and that Sullam needs at least 32,000. The connection test sends a long prompt with a fact at
+  the start: "Context is cut" when the model cannot repeat it, "Context ok" when it can. When a
+  server keeps far fewer tokens than the request was estimated at, each administrator is told
+  once and the next request is shortened. A tool call written as tags or a JSON block is run.
+  Reasoning written in think tags is not saved with the answer. A finished answer is kept when
+  the server never closes the stream. A server that refuses tools, or a system message, is asked
+  again without them, and that is remembered. The chat says, once, that this model cannot search
+  the Library or use tools.
 - **Purposes.** Aliases have a purpose (`agent`, `chat`, `draft`, `vision`, `grader`, `embed` or
   `transcribe`) and the router falls back along a fixed list (an `agent` request may use a `chat`
   alias, and so on). `transcribe` ("Speech to text") has no fallback, because chat models cannot
