@@ -8,7 +8,7 @@ import { publish } from '../events.ts';
 import * as S from './store.ts';
 import { SUMMARY_HEAD } from './prompts.ts';
 import { takeSlot } from './runtime.ts';
-import { capText, clip, dropSourceNumbers } from './text.ts';
+import { capText, clip, dropSourceNumbers, stripThink } from './text.ts';
 // A conversation is resent whole while it is short. Once more than SUMMARY_AFTER messages (or
 // SUMMARY_CHARS characters) are waiting, the older ones are folded into a summary kept with the
 // conversation and only the newest SUMMARY_KEEP stay whole. Messages are never shortened one by one
@@ -34,7 +34,7 @@ export function threadHistory(threadId: string, exceptJob: string): { msgs: Chat
   const usable = (m: S.MessageRow) => m.job_id !== exceptJob && !!m.content && !(m.meta as any)?.greeting;
   // A thumbs down stays with the answer it was given to, so later answers do not repeat the mistake.
   const rated = (m: S.MessageRow) => (m.role === 'assistant' && m.meta?.rating?.v === 'down' ? `\n\n(The person marked this answer as not helpful${m.meta.rating.note ? `. They said: "${clip(m.meta.rating.note, 300)}"` : ''}.)` : '');
-  const one = (m: S.MessageRow): ChatMessage => ({ role: m.role, content: capText(m.role === 'assistant' ? dropSourceNumbers(m.content) : m.content, HISTORY_CAP) + rated(m) });
+  const one = (m: S.MessageRow): ChatMessage => ({ role: m.role, content: capText(m.role === 'assistant' ? stripThink(dropSourceNumbers(m.content)) : m.content, HISTORY_CAP) + rated(m) });
   // A run an agent did on its own, posted into its conversation: a line that says so, then its report.
   const shown = (m: S.MessageRow): ChatMessage[] => {
     const run = (m.meta as any)?.run;
@@ -61,7 +61,7 @@ export function threadHistory(threadId: string, exceptJob: string): { msgs: Chat
   const sum = S.getThreadSummary(threadId);
   if (sum) {
     const after = S.messagesAfter(threadId, sum.upto_seq).filter(usable).slice(-HISTORY_MAX);
-    return { msgs: [{ role: 'user', content: `${SUMMARY_NOTE}\n${sum.summary}` }, ...render(after)], saved: Math.max(0, sum.covered - sum.summary.length) };
+    return { msgs: [{ role: 'user', content: `${SUMMARY_NOTE}\nIt covers messages 1–${sum.upto_seq}.\n${sum.summary}` }, ...render(after)], saved: Math.max(0, sum.covered - sum.summary.length) };
   }
   const tail = S.recentMessages(threadId, HISTORY_MESSAGES + 2).filter(usable).slice(-HISTORY_MESSAGES);
   const out = render(tail);
@@ -108,7 +108,9 @@ export async function foldThread(threadId: string, aliasId: string | null) {
   if (folding.has(threadId)) return;
   folding.add(threadId);
   try {
-    for (let round = 0; round < 3; round++) {
+    // Keep folding until the backlog fits. Three rounds leave a long conversation half folded.
+    // Stop if a round does not move the summary forward, and after a hard cap so a stuck model cannot loop.
+    for (let round = 0; round < 50; round++) {
       const thread = S.getThread(threadId);
       if (!thread) return;
       const sum = S.getThreadSummary(threadId);
@@ -158,6 +160,8 @@ export async function foldThread(threadId: string, aliasId: string | null) {
       // that, if it is still long.
       const last = fold[fold.length - 1];
       if (!S.saveFold(threadId, from, { id: last.id, seq: last.seq }, capText(text, 6000), (sum?.covered || 0) + fold.reduce((n, m) => n + m.content.length, 0))) continue;
+      const now = S.getThreadSummary(threadId);
+      if (!now || now.upto_seq <= from) return;
     }
   } catch {
     /* the conversation is resent as it is; the fold is tried again after the next answer */

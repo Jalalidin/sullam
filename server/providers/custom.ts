@@ -7,8 +7,9 @@ import { jsonSpot } from '../errors.ts';
 import type { ChatMessage, ChatRequest, Connection, ProviderAdapter, StreamEvent, ToolSpec } from './types.ts';
 import { FriendlyError, describeError, fetchJson, guardStream, newCallId, openStream, parseArgs, pick, readSSE, safeJson, systemText, textOf, type CallCtl } from './http.ts';
 import { resolveBaseUrl } from './catalog.ts';
+import { factsFor } from './facts.ts';
 
-export const PLACEHOLDERS = ['messages', 'turns', 'system', 'prompt', 'last_user', 'model', 'max_tokens', 'temperature'] as const;
+export const PLACEHOLDERS = ['messages', 'turns', 'system', 'prompt', 'last_user', 'model', 'max_tokens', 'temperature', 'num_ctx'] as const;
 type Placeholder = (typeof PLACEHOLDERS)[number];
 
 /** Where common APIs put the answer, tried in order when the admin leaves "Where the answer is" empty. */
@@ -128,7 +129,16 @@ export function checkTemplate(tpl: string | undefined): string {
   return '';
 }
 
-const sample: Record<Placeholder, unknown> = { messages: [{ role: 'user', content: 'hi' }], turns: [{ role: 'user', content: 'hi' }], system: 'Be brief.', prompt: 'User: hi\n\nAssistant:', last_user: 'hi', model: 'm', max_tokens: 16, temperature: 0.2 };
+const sample: Record<Placeholder, unknown> = { messages: [{ role: 'user', content: 'hi' }], turns: [{ role: 'user', content: 'hi' }], system: 'Be brief.', prompt: 'User: hi\n\nAssistant:', last_user: 'hi', model: 'm', max_tokens: 16, temperature: 0.2, num_ctx: 4096 };
+
+/** Tokens this server keeps, for {{num_ctx}}. An admin's number wins; otherwise a size the server itself reported. Null when the size is still the default guess, so the field is left out. */
+export function numCtxValue(conn: Connection, model: string): number | null {
+  const set = Number(conn.extra?.numCtx);
+  if (Number.isFinite(set) && set >= 1000) return Math.floor(set);
+  const f = factsFor(conn, model);
+  if (f.source !== 'default' && f.contextWindow >= 1000) return f.contextWindow;
+  return null;
+}
 
 /** Error text for the admin form, or '' when the custom settings are usable. */
 export function checkCustomExtra(x: Record<string, any>): string {
@@ -338,6 +348,7 @@ async function* customStream(conn: Connection, req: ChatRequest, label: string):
   const useTools = x.tools !== 'none';
   const turns = plainTurns(req.messages, req.tools, useTools);
   const lastUser = [...turns].reverse().find((t) => t.role === 'user')?.content || '';
+  const ctx = numCtxValue(conn, req.model);
   const values: Record<Placeholder, unknown> = {
     messages: turns,
     turns: turns.filter((t) => t.role !== 'system'),
@@ -347,12 +358,18 @@ async function* customStream(conn: Connection, req: ChatRequest, label: string):
     model: req.model,
     max_tokens: req.maxTokens || 1024,
     temperature: req.temperature ?? 0.2,
+    num_ctx: ctx,
   };
   let body: Record<string, any>;
   try {
     body = JSON.parse(fillTemplate(x.bodyTemplate, values));
   } catch (e) {
     throw new FriendlyError(`${label}: the request body is not valid JSON once filled in${jsonSpot(e)}.`);
+  }
+  // A template that asks for num_ctx leaves it out until the size is known, so an older server sees the same body as before.
+  if (ctx == null) {
+    if (body.options && typeof body.options === 'object') delete body.options.num_ctx;
+    delete body.num_ctx;
   }
   const headers = headersFor(conn);
   const parser = new ToolTagParser(useTools && !!req.tools?.length, new Set([...(req.tools || []).map((t) => t.name), ...(req.alsoKnown || [])]));

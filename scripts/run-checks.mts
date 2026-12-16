@@ -181,6 +181,7 @@ const STEPS: Step[] = [
   check('four-eyes-check'),
   check('clause-check'),
   check('pack-app-check'),
+  check('local-models-check'),
   check('import-check'),
   check('record-notes-check'),
   check('reference-check'),
