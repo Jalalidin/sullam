@@ -318,8 +318,19 @@ const MODE_TEXT: Record<string, Bi> = {
   sequence: { en: 'one after another', ar: 'بالتتابع' },
 };
 
+/** Four-eyes is on when the step says so, and by default when the step reads a money field. */
+export function approvalRuleOn(s: Step, ent?: { fields?: { id: string; type: string }[] }): boolean {
+  if (s.type !== 'approval') return false;
+  if (s.maker_checker === false) return false;
+  if (s.maker_checker === true) return true;
+  const fields = ent?.fields || [];
+  const ids = new Set<string>([...(s.show || []), ...(s.when || []).map((c) => c.field)]);
+  if (!s.show?.length) for (const f of fields) if (f.type === 'money') ids.add(f.id);
+  return [...ids].some((id) => fields.some((f) => f.id === id && f.type === 'money'));
+}
+
 /** "Ask the section heads to sign off within 8 hours, then pass it to …" */
-export function describeApproval(s: Step, ctx: DescribeCtx, lang: Lang): string {
+export function describeApproval(s: Step, ctx: DescribeCtx, lang: Lang, ent?: DEntity): string {
   const ar = lang === 'ar';
   const list = s.approvers || [];
   const parts = list.map((t) => describeTarget(t, ctx, lang, 'owner'));
@@ -332,7 +343,7 @@ export function describeApproval(s: Step, ctx: DescribeCtx, lang: Lang): string 
   const sla = Number(s.sla_hours) || 0;
   const within = sla ? (ar ? ` خلال ${arCount(sla, 'hour')}` : ` within ${enCount(sla, 'hour')}`) : '';
   const esc = s.escalate_to ? (ar ? `، وإن تأخر يُحال إلى ${describeTarget(s.escalate_to, ctx, 'ar', 'owner')}` : `; if late, pass it to ${describeTarget(s.escalate_to, ctx, 'en', 'owner')}`) : '';
-  const mc = s.maker_checker ? (ar ? '، على ألا يعتمده من رفع الطلب' : ', never by the person who raised it') : '';
+  const mc = approvalRuleOn(s, ent) ? (ar ? '، على ألا يعتمده من رفعه أو سُمّي فيه أو غيّر المبلغ أو بيانات الحساب أو اعتمد خطوة سابقة' : ', never by someone who raised it, is named on it, changed the amount or the bank details, or signed an earlier step') : '';
   return ar ? `طلب اعتماد ${who}${how}${mc}${within}${esc}` : `Ask ${who} to sign off${how}${mc}${within}${esc}`;
 }
 
@@ -369,7 +380,7 @@ function describeStepOnly(s: Step, ctx: DescribeCtx, trigger: Trigger | undefine
   const ent = ctx.entity(trigger?.module, trigger?.entity);
   switch (s.type) {
     case 'approval':
-      return describeApproval(s, ctx, lang);
+      return describeApproval(s, ctx, lang, ent);
     case 'check':
       return ar ? `المتابعة فقط إذا: ${describeConditions(s.conditions, ent, lang, fmt)}` : `Continue only if ${lower(describeConditions(s.conditions, ent, lang, fmt))}`;
     case 'set_field': {

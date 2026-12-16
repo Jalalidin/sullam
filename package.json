@@ -42,6 +42,7 @@
     "test:server-ar": "node --import tsx scripts/server-ar-check.mts",
     "test:ui": "node --import tsx scripts/ui-check.mts",
     "test:library-retire": "node --import tsx scripts/library-retire-check.mts",
+    "test:four-eyes": "node --import tsx scripts/four-eyes-check.mts",
     "coverage": "c8 node --import tsx scripts/run-checks.mts && node --import tsx scripts/coverage.mts",
     "practice:leasing": "node practice/leasing-system.mjs",
     "palette": "node --import tsx scripts/gen-palette.mts",

@@ -29,6 +29,7 @@ const EXACT: Record<string, Words> = {
   'library.document.withdrawn': { en: 'A document withdrawn', ar: 'سحب مستند' },
   'library.document.access': { en: 'Who can see a document changed', ar: 'تغيير من يطلع على مستند' },
   'library.document.choice': { en: 'A choice about an earlier document', ar: 'اختيار بشأن مستند سابق' },
+  'routine.duties_off': { en: 'Four-eyes rule turned off', ar: 'إيقاف قاعدة الاعتماد المزدوج' },
   'record.erased': { en: 'A record erased', ar: 'محو سجل' },
   'record.field_erased': { en: 'A value erased from a record', ar: 'محو قيمة من سجل' },
   'attachment.downloaded': { en: 'A file from a chat downloaded', ar: 'تنزيل ملف من محادثة' },

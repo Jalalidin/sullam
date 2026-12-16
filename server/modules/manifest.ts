@@ -51,6 +51,10 @@ export interface FieldDef {
   required?: boolean;
   unique?: boolean; // no two records in the list may share a non-empty value (one close per period)
   editors?: string[]; // only these people change it by hand ("user:u_x", "group:archive", "role:admin"); workflows are free
+  /** A user field naming the person the record is for. They cannot sign off a payment on it (issue 436). */
+  beneficiary?: boolean;
+  /** Bank details and the like. The last person who changed it cannot sign off a payment on this record. */
+  sensitive?: boolean;
   notice?: boolean; // a remark: shown, never blocking, on this record and on the records that link to it
   options?: FieldOption[];
   entity?: string; // ref target entity
@@ -262,6 +266,8 @@ function normField(raw: any): FieldDef {
   if (raw.required) f.required = true;
   if (raw.unique) f.unique = true;
   if (raw.editors != null) f.editors = principalList(raw.editors, `Field "${id}" editors`);
+  if (raw.beneficiary === true && type === 'user') f.beneficiary = true;
+  if (raw.sensitive === true) f.sensitive = true;
   if (raw.notice) {
     if (!['text', 'longtext'].includes(type)) throw new Error(`Field "${id}": a remark (notice) is a text or long text field.`);
     f.notice = true;

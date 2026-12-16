@@ -300,6 +300,8 @@ entities:
   `_number`) must make it unique; the pack checker says so.
 - **`editors`:** only the named people, groups or roles change the field by hand (an archive
   correction by one designated user and a backup). Workflows and connected systems are not limited.
+- **`beneficiary`:** on a user field, the person the record is for. They cannot sign off a payment on it.
+- **`sensitive`:** bank details and the like. The last person who changed the field cannot sign off a payment on that record. A person who may edit such a field and also sign off a live payment workflow is listed on the conflicts report.
 - **`notice`:** a text field shown as a remark on the record and on every record that links to it (a
   plot's remark on the request for that plot). It never blocks anything.
 - **`outside`:** on a field, `true` says people outside the organisation write it (a citizen's question,
@@ -593,8 +595,11 @@ do:
     escalate_to: role:director         # a late sign-off goes here once; it is never auto-approved
     show: [waiver_reason, fee_aed, applicant_age, kind]   # up to 12 fields on the sign-off card
     # require_comment: true            # approving needs a comment too (declining always does)
-    # maker_checker: true              # four-eyes: whoever started the run or created the record is
-    #                                  # left out of approvers and escalation, and is refused if they try
+    # maker_checker: true              # four-eyes. Omitted on a sign-off that reads a money field, the
+    #                                  # rule is on: the person who started the run, who created the
+    #                                  # record, who the record names, who last changed an amount or a
+    #                                  # bank-details field, and who signed an earlier step are left out.
+    # maker_checker: false             # turn it off. Saving that in the product needs maker_checker_reason.
     # on_reject: { field: status, value: returned }   # declined: write this; a value may be a formula,
     #                                  # e.g. "=if(method == 'direct', 'direct_review', 'published')"
   - type: approval

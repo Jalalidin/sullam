@@ -6,7 +6,7 @@ import { useI18n } from '../../lib/i18n.tsx';
 import { useExamples } from '../../lib/session.tsx';
 import { Dropdown, Field, Icon, Seg, Switch, cx } from '../../ui/index.tsx';
 import { STEP_TYPES, type ApprovalMode, type Op } from '../../../server/routines/types.ts';
-import { cronValid } from '../../../server/routines/describe.ts';
+import { approvalRuleOn, cronValid } from '../../../server/routines/describe.ts';
 import { workingDaysCron } from '../../../server/workweek.ts';
 import { STEP_TEXT, TRIGGER_TEXT, entKey, findEntity, readableFields, useDescribe, type Bi, type Condition, type Meta, type MetaEntity, type MetaField, type Step, type StepType, type Trigger, type TriggerType } from './shared.tsx';
 
@@ -501,6 +501,26 @@ function ApprovalForm({ s, set, ent, meta }: { s: Step; set: (p: Partial<Step>) 
         <Icon name="shield-check" size={13} />
         {t('Only a person can approve. Declining needs a reason, which goes on the record. A missed deadline escalates; it never approves by itself.', 'لا يعتمد إلا شخص. يحتاج الرفض إلى سبب يُسجَّل في السجل. تجاوز الموعد يُصعِّد ولا يعتمد تلقائيًا أبدًا.')}
       </p>
+      {(approvalRuleOn(s, ent) || s.maker_checker === false) && (
+        <Block
+          label={t('Four-eyes rule', 'قاعدة الاعتماد المزدوج')}
+          hint={
+            s.maker_checker === false
+              ? t('One person may raise this and sign it off. Say why.', 'يجوز لشخص واحد أن يرفع هذا الطلب ويعتمده. اذكر السبب.')
+              : t('The person who raised this, the person it is for, anyone who changed the amount or the bank details, and anyone who signed an earlier step cannot approve it.', 'لا يعتمد الطلب من رفعه، ولا صاحبه، ولا من غيّر المبلغ أو بيانات الحساب، ولا من اعتمد خطوة سابقة.')
+          }
+        >
+          <div className="row gap-8">
+            <Switch on={s.maker_checker !== false} onChange={(on) => set(on ? { maker_checker: true, maker_checker_reason: undefined } : { maker_checker: false })} label={t('Four-eyes rule', 'قاعدة الاعتماد المزدوج')} />
+            <span className="small">{s.maker_checker === false ? t('Off for this sign-off', 'موقفة لهذا الاعتماد') : t('On for this sign-off', 'مفعّلة لهذا الاعتماد')}</span>
+          </div>
+          {s.maker_checker === false && (
+            <Field label={t('Why one person may do both', 'سبب جمع الواجبين لشخص واحد')} hint={t('This reason is kept with the workflow.', 'يُحفظ هذا السبب مع سير العمل.')}>
+              <textarea className="textarea" rows={2} dir="auto" value={s.maker_checker_reason || ''} onChange={(e) => set({ maker_checker_reason: e.target.value })} />
+            </Field>
+          )}
+        </Block>
+      )}
     </div>
   );
 }

@@ -754,7 +754,7 @@ export async function decide(runId: string, by: User, decision: 'approve' | 'rej
   if (executing.has(r.id)) throw new StepError('This run is already continuing.', 'هذا التشغيل يتابع بالفعل.');
   const st = w.state;
   const now_ = deciders(st);
-  if (st.makers?.includes(by.id)) throw new StepError('You raised this request, so someone else must sign it off.', 'أنت من رفع هذا الطلب، فيجب أن يعتمده شخص آخر.');
+  if (st.makers?.includes(by.id)) throw new StepError('You already took part in this request, so someone else must sign it off.', 'سبق أن شاركت في هذا الطلب، فيجب أن يعتمده شخص آخر.');
   if (!now_.includes(by.id)) throw new StepError('You are not one of the people asked to sign this off right now.', 'لست ممن طُلب منهم اعتماد هذا الطلب الآن.');
   const reason = String(comment || '').trim().slice(0, 2000);
   if (decision === 'reject' && !reason) throw new StepError('Say why you are declining, so the officer can explain it.', 'اذكر سبب الرفض ليتمكن الموظف من توضيحه.');

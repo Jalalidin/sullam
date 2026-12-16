@@ -25,7 +25,7 @@ import { addWorkingDays as addWorkingDaysOn } from '../calendar.ts';
 import { deskMap, getRun, runsForRecord } from './store.ts';
 import { addTableVars } from '../modules/tables.ts';
 import { applyLetterLessons } from '../desks/letters.ts';
-import { approverIds, assigneeField, makersOf, notifyApprovers } from './approval.ts';
+import { approverIds, assigneeField, dutiesOn, earlierApprovers, makersOf, notifyApprovers } from './approval.ts';
 import { evaluate as evalFormula, localToday, parseFormula } from '../modules/compute.ts';
 import { callOperation, fill as deepFill } from '../connectors/engine.ts';
 import { getConnector } from '../connectors/store.ts';
@@ -724,11 +724,12 @@ export async function executeStep(s: Step, ctx: StepCtx): Promise<StepOutcome> {
 
     case 'approval': {
       const rec = ctx.record ? getRecord(ctx.record.id) || null : null;
-      const makers = s.maker_checker ? makersOf(getRun(ctx.runId)?.trigger?.by, rec) : [];
+      const run = getRun(ctx.runId);
+      const makers = dutiesOn(s, rec) ? makersOf(run?.trigger?.by, rec, earlierApprovers(run, ctx.index)) : [];
       let ids = approverIds(s.approvers, ctx.def, rec).filter((id) => !makers.includes(id));
-      // Maker-checker: when the person who raised it is the only one who could sign, the escalation group signs instead.
+      // Four-eyes: when everyone who could sign already took part, the escalation group signs instead.
       if (!ids.length && makers.length && s.escalate_to) ids = approverIds([s.escalate_to], ctx.def, rec).filter((id) => !makers.includes(id));
-      if (!ids.length && makers.length) throw new StepError('Only the person who raised this could sign it off, and nobody may approve their own request. Add another approver or an escalation.', 'لا يملك اعتماد هذا الطلب إلا من رفعه، ولا يجوز لأحد اعتماد طلبه بنفسه. أضف معتمدًا آخر أو جهة تصعيد.');
+      if (!ids.length && makers.length) throw new StepError('The people who could sign this off already took part in it, and nobody may approve their own part. Add another approver or an escalation.', 'من يمكنهم اعتماد هذا الطلب شاركوا فيه أصلًا، ولا يجوز لأحد اعتماد ما شارك فيه. أضف معتمدًا آخر أو جهة تصعيد.');
       if (!ids.length) throw new StepError('Nobody who may see this record was found to sign it off. Check the approvers.', 'لم يُعثر على شخص مخوَّل بالاطلاع على هذا السجل لاعتماده. راجع المعتمدين.');
       const mode = s.mode || 'any';
       const first = mode === 'sequence' ? ids.slice(0, 1) : ids;

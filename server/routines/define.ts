@@ -114,6 +114,11 @@ export function normalizeSteps(list: any): Step[] {
         if (Array.isArray(raw.show)) s.show = raw.show.map((f: any) => slug(String(f))).slice(0, 12);
         if (raw.require_comment === true) s.require_comment = true;
         if (raw.maker_checker === true) s.maker_checker = true;
+        else if (raw.maker_checker === false) {
+          s.maker_checker = false;
+          const reason = String(raw.maker_checker_reason || '').trim().slice(0, 500);
+          if (reason) s.maker_checker_reason = reason;
+        }
         if (raw.on_reject?.field) s.on_reject = { field: slug(raw.on_reject.field), value: raw.on_reject.value };
         break;
       }

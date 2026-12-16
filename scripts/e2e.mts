@@ -932,7 +932,8 @@ if (ap) {
   check('sign-offs: with both answers the workflow finishes', r410.status === 'done' && r410.steps[1]?.status === 'done', r410.steps.map((x) => [x.type, x.status]));
 
   // 0418: declining needs a reason, which reaches the case and the officer.
-  const run1 = await as('u_khalid', 'POST', '/api/routines/fee-waiver-signoff/run', { recordId: 'app_0418', dry: false });
+  // Aisha starts it. A money sign-off leaves out the person who raised it (issue 436), and Khalid is the approver.
+  const run1 = await as('u_aisha', 'POST', '/api/routines/fee-waiver-signoff/run', { recordId: 'app_0418', dry: false });
   const noWhy = await decide('u_khalid', run1.run.id, 'reject');
   const no = await decide('u_khalid', run1.run.id, 'reject', 'The age on the licence does not match the ID. Ask for a copy of the ID.');
   const r418 = RS.getRun(run1.run.id)!;
@@ -942,7 +943,7 @@ if (ap) {
   check('sign-offs: Noura hears the decline and the reason', listNotifications('u_noura').some((n: any) => /(Sign-off declined|رُفض الاعتماد)/.test(n.title) && /does not match/.test(n.body || '')));
 
   // 0418 again: Khalid misses the deadline. The clock escalates to the Director and never approves.
-  const run2 = await as('u_khalid', 'POST', '/api/routines/fee-waiver-signoff/run', { recordId: 'app_0418', dry: false });
+  const run2 = await as('u_aisha', 'POST', '/api/routines/fee-waiver-signoff/run', { recordId: 'app_0418', dry: false });
   const late = RS.getRun(run2.run.id)!;
   late.resume_at = new Date(Date.now() - 60_000).toISOString();
   RS.saveRun(late);
@@ -1044,7 +1045,8 @@ if (ap) {
       desk_id: 'licensing',
       trigger: { type: 'manual', module: 'licensing', entity: 'application' },
       steps: [
-        { type: 'approval', approvers, mode: 'any', min, show: ['fee_aed'] },
+        // Not a money field: showing the fee would leave out whoever started the run (issue 436).
+        { type: 'approval', approvers, mode: 'any', min, show: ['status'] },
         { type: 'add_note', text: { en: 'Jointly approved.', ar: 'اعتُمد بشكل مشترك.' } },
       ],
     });
@@ -1098,7 +1100,8 @@ if (ap) {
   const note = (n: number) => ({ type: 'add_note', text: { en: `Step ${n} after the wait.`, ar: `الخطوة ${n} بعد الانتظار.` } });
   const slow = await make('Wait, then five notes', [{ type: 'wait', days: 1 }, note(1), note(2), note(3), note(4), note(5)]);
   const quick = await make('Wait, then one note', [{ type: 'wait', days: 1 }, note(1)]);
-  const signoff = await make('Sign-off with a deadline', [{ type: 'approval', approvers: ['u_khalid'], sla_hours: 1, escalate_to: 'u_mariam' }, note(1)]);
+  // Status is not an amount. An empty card would count as a money sign-off and leave Khalid out (issue 436).
+  const signoff = await make('Sign-off with a deadline', [{ type: 'approval', approvers: ['u_khalid'], show: ['status'], sla_hours: 1, escalate_to: 'u_mariam' }, note(1)]);
   // Each run waits, and is made due in this order: the slow one first, so the round is busy with it. Its
   // five steps are quick; the round is "slow" because each step's awaits let the other calls below run first.
   const due = async (routine: string, recordId: string, minutesAgo: number) => {

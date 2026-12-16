@@ -178,6 +178,7 @@ const STEPS: Step[] = [
   check('upload-error-check'),
   check('ui-check'),
   check('library-retire-check'),
+  check('four-eyes-check'),
   check('import-check'),
   check('record-notes-check'),
   check('reference-check'),

@@ -176,7 +176,7 @@ export function SignoffCard({ v, onDone, compact }: { v: ApprovalView; onDone?: 
       {v.makerChecker && (
         <p className="so-why tiny">
           <Icon name="user-check" size={12} />
-          <span>{t('Four-eyes rule: the person who raised this cannot approve it.', 'قاعدة الاعتماد المزدوج: لا يعتمد الطلب من رفعه.')}</span>
+          <span>{t('Four-eyes rule: the person who raised this, the person it is for, anyone who changed the amount or the bank details, and anyone who signed an earlier step cannot approve it.', 'قاعدة الاعتماد المزدوج: لا يعتمد الطلب من رفعه، ولا صاحبه، ولا من غيّر المبلغ أو بيانات الحساب، ولا من اعتمد خطوة سابقة.')}</span>
         </p>
       )}
 

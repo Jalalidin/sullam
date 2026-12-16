@@ -264,6 +264,10 @@ export function claimEscalation(id: string, cursor: number, resumeAt: string | n
 export function listRuns(routineId: string, limit = 30): RunRow[] {
   return all('SELECT * FROM routine_runs WHERE routine_id = ? ORDER BY started_at DESC LIMIT ?', routineId, limit).map(toRun);
 }
+/** Recent live runs, newest first, for the separation-of-duties report (issue 436). */
+export function recentLiveRuns(limit = 300): RunRow[] {
+  return all("SELECT * FROM routine_runs WHERE mode = 'live' AND status IN ('waiting','done','failed','stopped') ORDER BY started_at DESC LIMIT ?", limit).map(toRun);
+}
 export function runsForRecord(recordId: string, limit = 20): RunRow[] {
   return all("SELECT * FROM routine_runs WHERE record_id = ? AND mode = 'live' AND NOT (status = 'skipped' AND error IS NULL) ORDER BY started_at DESC LIMIT ?", recordId, limit).map(toRun);
 }
