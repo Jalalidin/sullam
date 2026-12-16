@@ -39,6 +39,7 @@ export function safeConnection(c: Connection & { status?: any; hasKey?: boolean 
     id: c.id,
     kind: c.kind,
     name: c.name,
+    name_ar: c.name_ar || '',
     baseUrl: c.baseUrl || '',
     resolvedUrl: url || '',
     residency: c.residency,
@@ -64,6 +65,7 @@ export function safeAlias(a: Alias, conns: Map<string, Connection>) {
     ...a,
     effectiveClass: conn ? effectiveClass(a, conn) : a.maxClass,
     connectionName: conn?.name || '',
+    connectionName_ar: conn?.name_ar || '',
     kind: conn?.kind || null,
     residency: conn?.residency || null,
     enabled: !!conn?.enabled,
@@ -100,6 +102,7 @@ export function availableFor(userId: string) {
       model: a.model,
       label: modelLabel(a.model),
       connectionName: c.name,
+      connectionName_ar: c.name_ar || '',
       effort: a.isDefault && c.kind === 'demo' ? AUTO_EFFORT : effortSpec(c.kind, a.model) || (a.isDefault ? AUTO_EFFORT : null),
     };
   };
@@ -116,7 +119,7 @@ export function routingPreview(purpose: Alias['purpose'] = 'agent') {
   return (['public', 'internal', 'confidential', 'secret'] as DataClass[]).map((cls) => {
     try {
       const d = route({ purpose, dataClass: cls });
-      return { dataClass: cls, ok: true, aliasId: d.alias.id, aliasName: d.alias.name, connectionName: d.connection.name, kind: d.connection.kind, residency: d.connection.residency, reason: d.reason };
+      return { dataClass: cls, ok: true, aliasId: d.alias.id, aliasName: d.alias.name, connectionName: d.connection.name, connectionName_ar: d.connection.name_ar || '', kind: d.connection.kind, residency: d.connection.residency, reason: d.reason };
     } catch (e) {
       return { dataClass: cls, ok: false, reason: e instanceof RouteError ? e.message : (e as Error).message };
     }

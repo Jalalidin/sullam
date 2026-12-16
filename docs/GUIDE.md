@@ -53,7 +53,8 @@ How much initiative it takes is a setting: **Off**, **Suggest** or **Autonomous*
 
 Sullam works with whatever AI is already there: the big cloud models, any model server with its
 own API, and other agents. It reads scanned documents and recordings on its own server, so a photo
-or a voice note can be searched and cited like any other file.
+or a voice note can be searched and cited like any other file. Settings → Models names the built-in
+connection in the reader's language. The English name stays the same.
 
 ## How it is customised: packs and apps
 
@@ -614,7 +615,8 @@ same permission, data-class and approval checks.
   the work stops and says why, and nothing is sent. A pack can tune this (`docs/PACK_FORMAT.md`, What
   raises the data class).
 - Risky actions, such as sending, paying or deleting, always stop for an approval card. The
-  approver sees a preview and the evidence first. Only the person the card is assigned to (or
+  approver sees a preview and the evidence first. A letter, a saved file and a short program name
+  what they will do in the reader's language. Only the person the card is assigned to (or
   someone in the role or desk it names) can answer it, and only the person whose work it is
   answers its questions. An administrator sees that a card waits and for whom, not what it would
   do, and can stop the work.
@@ -641,7 +643,7 @@ same permission, data-class and approval checks.
 - Live updates only carry topics the person may see, and a slow browser is told to reload rather
   than let the server's memory grow.
 - One person can have at most three jobs working at once by default, so nobody can flood the
-  models.
+  models. The refusal is in the reader's language, and it opens the work already going.
 
 See [OPERATIONS.md](OPERATIONS.md) for the details and the measurements.
 

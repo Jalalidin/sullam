@@ -520,9 +520,12 @@ export function registerSignIn(api: Hono<AppEnv>) {
   );
 
   api.post('/setup', async (c) => {
-    if (!setupNeeded()) return c.json({ error: 'This installation is already set up. Sign in instead.' }, 409);
+    const already = { error: 'This installation is already set up. Sign in instead.', error_ar: 'هذا التثبيت مُعدّ بالفعل. سجّلوا الدخول بدل ذلك.' };
+    if (!setupNeeded()) return c.json(already, 409);
     const b = await body(c);
     if (askCode(c)) {
+      // An empty code is a missing field, not a wrong guess, so it is not counted.
+      if (!str(b.code, 64)) return c.json({ error: 'Enter the setup code.', error_ar: 'أدخلوا رمز الإعداد.' }, 400);
       // Wrong codes are counted like wrong passwords: from this client, and from everyone together.
       const slot = reserveTry([{ key: `setup:${clientOf(c)}` }, { key: 'setup:*', max: 20, forgive: false }]);
       if (slot.wait)
@@ -542,9 +545,9 @@ export function registerSignIn(api: Hono<AppEnv>) {
     const org_ar = str(b.org_ar, 120) || (personal ? PERSONAL.name_ar : org);
     const password = typeof b.password === 'string' ? b.password : '';
     const emailOptional = personal && config.desktop && !password;
-    if (!name) return c.json({ error: 'Enter your name.' }, 400);
-    if (email ? !EMAIL.test(email) : !emailOptional) return c.json({ error: 'Enter a valid email.' }, 400);
-    if (!org) return c.json({ error: 'Enter the name of your organisation.' }, 400);
+    if (!name) return c.json({ error: 'Enter your name.', error_ar: 'أدخلوا اسمكم.' }, 400);
+    if (email ? !EMAIL.test(email) : !emailOptional) return c.json({ error: 'Enter a valid email.', error_ar: 'أدخلوا بريدًا إلكترونيًا صحيحًا.' }, 400);
+    if (!org) return c.json({ error: 'Enter the name of your organisation.', error_ar: 'أدخلوا اسم المؤسسة.' }, 400);
     if (password || !config.desktop) {
       const bad = passwordProblem(password, { email, name }, [org, org_ar]);
       if (bad) return c.json({ error: bad.en, error_ar: bad.ar }, 400);
@@ -571,7 +574,7 @@ export function registerSignIn(api: Hono<AppEnv>) {
         return u;
       });
     } catch {
-      return c.json({ error: 'This installation is already set up. Sign in instead.' }, 409);
+      return c.json(already, 409);
     }
     config.tenant.name = org;
     config.tenant.name_ar = org_ar;

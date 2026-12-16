@@ -178,6 +178,7 @@ registerMigration('138_lapses', 'ALTER TABLE approvals ADD COLUMN lapses_at TEXT
 // reason_ar: set when the reason is the tool's own (ToolDef.asks with both languages), so a personal
 // workspace's card shows it instead of its plain general line (stage 16).
 registerMigration('151_approval_reason_ar', 'ALTER TABLE approvals ADD COLUMN reason_ar TEXT;');
+registerMigration('153_approval_preview_ar', 'ALTER TABLE approvals ADD COLUMN preview_ar TEXT;');
 // The card says everything (round 19): why now, what was read before it, what was found in what goes out,
 // and whether the step can be undone.
 registerMigration('274_approval_packet', 'ALTER TABLE approvals ADD COLUMN why_json TEXT; ALTER TABLE approvals ADD COLUMN undo TEXT;');
@@ -399,6 +400,8 @@ export interface ApprovalRow {
   tool: string;
   args: any;
   preview: string;
+  /** The same sentence in Arabic, when the tool wrote one. */
+  preview_ar?: string | null;
   risk: string;
   reason: string;
   /** The tool's own reason in Arabic: present only when reason is the tool's own words (stage 16). */
@@ -1195,14 +1198,15 @@ export const listCitations = (jobId: string): (Citation & { n: number })[] =>
 export function insertApproval(a: Omit<ApprovalRow, 'id' | 'status' | 'decided_by' | 'decided_at' | 'note' | 'apply_similar' | 'created_at' | 'edited'>): ApprovalRow {
   const id = uid('ap_');
   run(
-    `INSERT INTO approvals (id, job_id, step_id, tool, args_json, preview, risk, reason, reason_ar, status, assignee, desk_id, created_at, draft_json, why_json, undo, data_class)
-     VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, 'pending', ?, ?, ?, ?, ?, ?, ?)`,
+    `INSERT INTO approvals (id, job_id, step_id, tool, args_json, preview, preview_ar, risk, reason, reason_ar, status, assignee, desk_id, created_at, draft_json, why_json, undo, data_class)
+     VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'pending', ?, ?, ?, ?, ?, ?, ?)`,
     id,
     a.job_id,
     a.step_id,
     a.tool,
     J(a.args),
     a.preview,
+    a.preview_ar ?? null,
     a.risk,
     a.reason,
     a.reason_ar ?? null,

@@ -30,6 +30,8 @@ export interface Approval {
   tool: string;
   args: any;
   preview: string;
+  /** The same sentence in Arabic, when the tool wrote one (issue 56). */
+  preview_ar?: string | null;
   risk: string;
   reason: string;
   /** The tool's own reason in Arabic, set only when reason is the tool's own words (stage 16). */

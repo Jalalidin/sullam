@@ -26,6 +26,8 @@ export interface Connection {
   id: string;
   kind: ProviderKind;
   name: string;
+  /** The same name in Arabic, when Sullam wrote it (the built-in connection). A name a person typed stays as written. */
+  name_ar?: string | null;
   baseUrl?: string | null;
   apiKey?: string | null; // decrypted in memory only
   headers?: Record<string, string> | null;

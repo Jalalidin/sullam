@@ -496,7 +496,8 @@ router.post('/chat', async (c) => {
     started.done.catch((e) => console.warn('[agent] job failed', e));
     return c.json({ threadId: started.threadId, jobId: started.jobId, ...(started.queued ? { queued: started.queued } : {}) });
   } catch (e) {
-    return c.json({ error: plainError(e, undefined, 'chat') }, e instanceof BusyError ? 429 : 400);
+    if (e instanceof BusyError) return c.json({ error: plainError(e, undefined, 'chat'), ...(e.ar ? { error_ar: e.ar } : {}), ...(e.code ? { code: e.code } : {}) }, 429);
+    return c.json({ error: plainError(e, undefined, 'chat') }, 400);
   }
 });
 

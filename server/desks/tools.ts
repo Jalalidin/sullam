@@ -131,7 +131,13 @@ export function registerDeskTools() {
       const rv = pendingReviewOf(ctx.user, a?.id);
       const rec = rv?.record_id ? getRecord(rv.record_id) : undefined;
       const c = contactOf(rec);
-      return rv ? `Send the ${rv.ref} letter${c.name ? ` to ${c.name}` : ''}${c.email ? ` (${c.email})` : ''}` : `Send the letter for ${a?.id ?? 'that record'}`;
+      if (!rv) {
+        const id = a?.id ?? 'that record';
+        return { en: `Send the letter for ${id}`, ar: `إرسال الخطاب الخاص بـ ${id}` };
+      }
+      const to = `${c.name ? ` to ${c.name}` : ''}${c.email ? ` (${c.email})` : ''}`;
+      const toAr = `${c.name ? ` إلى ${c.name}` : ''}${c.email ? ` (${c.email})` : ''}`;
+      return { en: `Send the ${rv.ref} letter${to}`, ar: `إرسال خطاب ${rv.ref}${toAr}` };
     },
     // The approval card shows the letter in both languages and lets the approver edit it first.
     draft: (a, ctx) => {

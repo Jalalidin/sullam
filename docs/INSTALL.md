@@ -152,7 +152,8 @@ server listening on this computer (`SULLAM_HOST=127.0.0.1`) whose public address
 (`http://localhost:…`), opened here directly. Behind a reverse proxy it is asked for (see
 [Behind a reverse proxy](#behind-a-reverse-proxy)). The code is printed in the server log at start, or
 the first time someone opens setup, or set it yourself with `SULLAM_SETUP_CODE`. Wrong codes are
-counted like wrong passwords.
+counted like wrong passwords. A missing code, name, email or organisation is asked for in the
+reader's language.
 
 Any OpenID Connect provider works: Entra ID, Okta, Keycloak, or a UAE PASS gateway. Add it in
 **Admin → Sign-in**. Sullam reads the provider before it saves, and does not turn single sign-on on

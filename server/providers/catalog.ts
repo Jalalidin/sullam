@@ -22,6 +22,8 @@ export interface FieldSpec {
 export interface ProviderInfo {
   kind: ProviderKind;
   label: string;
+  /** The same label in Arabic, when the English label is Sullam's own words. */
+  label_ar?: string;
   blurb: Bi;
   icon: string;
   group: 'cloud' | 'network' | 'builtin';
@@ -95,6 +97,7 @@ export const PROVIDERS: ProviderInfo[] = [
   {
     kind: 'demo',
     label: 'Sullam Demo',
+    label_ar: 'عرض سُلّم',
     blurb: { en: 'Built-in offline model. Always available, runs on this server, no key.', ar: 'نموذج مدمج يعمل دون اتصال على هذا الخادم، متاح دائمًا ولا يحتاج مفتاحًا.' },
     icon: 'box',
     group: 'builtin',

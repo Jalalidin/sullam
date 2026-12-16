@@ -522,7 +522,9 @@ export function Composer({
         setText((now) => (now.trim() ? `${now}\n${prompt}` : prompt));
       }
       if (own) setText((now) => (now.trim() ? now : prompt));
-      toastError(e);
+      // The job limit names the work already going, and the button opens it (issue 675).
+      const jobsFull = e instanceof ApiError && e.data?.code === 'jobs-full';
+      toastError(e, jobsFull ? { action: { label: t('Working now', 'يعمل الآن'), onClick: () => navigate('/?at=working-now') } } : undefined);
       return false;
     } finally {
       setSending(false);

@@ -380,7 +380,11 @@ export function registerFolderTools() {
       }
       const text = String(a?.content || '');
       const lines = text === '' ? 0 : text.replace(/\n$/, '').split('\n').length;
-      return how === 'append' ? `Add ${lines} ${lines === 1 ? 'line' : 'lines'} to the end of ${where}` : how === 'replace' ? `Replace the text of ${where} (${lines} ${lines === 1 ? 'line' : 'lines'})` : `Create ${where} (${lines} ${lines === 1 ? 'line' : 'lines'})`;
+      const enWord = lines === 1 ? 'line' : 'lines';
+      const arWord = lines === 1 ? 'سطر' : 'أسطر';
+      if (how === 'append') return { en: `Add ${lines} ${enWord} to the end of ${where}`, ar: `إضافة ${lines} ${arWord} إلى نهاية ${where}` };
+      if (how === 'replace') return { en: `Replace the text of ${where} (${lines} ${enWord})`, ar: `استبدال نص ${where} (${lines} ${arWord})` };
+      return { en: `Create ${where} (${lines} ${enWord})`, ar: `إنشاء ${where} (${lines} ${arWord})` };
     },
     handler: async (args, ctx) => {
       let r: Resolved;
