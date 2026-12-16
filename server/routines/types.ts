@@ -98,7 +98,8 @@ export interface Step {
   escalate_to?: string;
   show?: string[]; // fields the approver sees on the sign-off card
   require_comment?: boolean; // approving needs a comment too (declining always does)
-  maker_checker?: boolean; // the person who raised the request may not sign it off (segregation of duties)
+  maker_checker?: boolean; // four-eyes on a payment: left out when true, off when false, on for a money step when omitted (issue 436)
+  maker_checker_reason?: string; // why it is off; a payment sign-off saved without one is refused
   on_reject?: { field: string; value: any } | null;
   // any step: what happens when it fails (without it the run stops and the workflow owner is told)
   on_fail?: OnFail;
@@ -132,7 +133,7 @@ export interface ApprovalState {
   asked_at: string;
   due_at: string | null;
   escalated: { to: string[]; at: string } | null;
-  makers?: string[]; // maker-checker: who raised it, so may not decide
+  makers?: string[]; // four-eyes: who already took part, so may not decide
 }
 
 export interface RoutineDef {

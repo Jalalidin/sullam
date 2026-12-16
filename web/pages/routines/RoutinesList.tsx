@@ -347,6 +347,36 @@ function RoutineRow({ r }: { r: Brief }) {
   );
 }
 
+// One person holding two duties on a payment (issue 436). Hidden when the report is empty or refused.
+function Duties() {
+  const { t, tx } = useI18n();
+  const [data, setData] = useState<{ runs: { id: string; record: string; person: string; name: Bi }[]; people: { id: string; href: string; name: Bi }[] } | null>(null);
+  useEffect(() => {
+    api<{ runs: { id: string; record: string; person: string; name: Bi }[]; people: { id: string; href: string; name: Bi }[] }>('routines/conflicts')
+      .then(setData)
+      .catch(() => setData(null));
+  }, []);
+  if (!data || (!data.runs.length && !data.people.length)) return null;
+  return (
+    <section className="rt-duties" aria-label={t('One person, two duties', 'شخص واحد وواجبان')}>
+      <div className="caps">{t('One person, two duties', 'شخص واحد وواجبان')}</div>
+      <p className="tiny muted">{t('A payment sign-off keeps these apart. These are the places they were not.', 'اعتماد المبلغ يفصل بين هذه الواجبات. هذه المواضع التي اجتمعت فيها.')}</p>
+      <ul>
+        {data.runs.map((r) => (
+          <li key={`${r.id}:${r.person}`}>
+            <Link to={r.record.replace(/^#/, '')}>{tx(r.name)}</Link>
+          </li>
+        ))}
+        {data.people.map((p) => (
+          <li key={p.id}>
+            <Link to={p.href.replace(/^#/, '')}>{tx(p.name)}</Link>
+          </li>
+        ))}
+      </ul>
+    </section>
+  );
+}
+
 // ---- page -----------------------------------------------------------------------------------------
 export function RoutinesList({ route }: { route: Route }) {
   const { t, tx, num } = useI18n();
@@ -388,6 +418,8 @@ export function RoutinesList({ route }: { route: Route }) {
       )}
 
       <Describer canCreate={d ? !!d.canCreate : null} have={new Set(all.map((r) => r.name.en.toLowerCase()))} onOpen={setOpen} />
+
+      {d && <Duties />}
 
       <ErrorNote error={s.error && !d ? s.error : undefined} onRetry={() => s.reload()} />
       {!d && !s.error && (

@@ -17,7 +17,7 @@ import { describeChain } from './describe.ts';
 import { bi, lint, normalizeConditions, normalizeSteps, normalizeTrigger, serverCtx } from './define.ts';
 import { draftRoutine, sentencesFor } from './draft.ts';
 import { decide, impactOf, nextRunAt, refreshSchedules, runNow, sampleRecord, skipWait, startRun } from './engine.ts';
-import { approvalView, isApproverOf } from './approval.ts';
+import { approvalView, dutiesReasonMissing, dutyReport, isApproverOf } from './approval.ts';
 import { StepError } from './steps.ts';
 import { deleteRoutine, deskMap, getRoutine, getRun, hookToken, insertRoutine, listRoutineRows, listRuns, rotateHookToken, runStats, saveRoutine, tokenMatches, waitingRuns, type RunRow } from './store.ts';
 import { listTemplates } from './templates.ts';
@@ -117,6 +117,19 @@ function changed(id: string) {
 
 /** The body, and then the person acting asked about again (freshBody): a change acts on who they are when it arrives. */
 const body = async (c: Context) => (await freshBody(c as Context<AppEnv>)) as any;
+
+const DUTIES_OFF = new StepError('A payment sign-off with the four-eyes rule turned off needs a reason.', 'إيقاف قاعدة الاعتماد المزدوج في اعتماد يتعلق بمبلغ يحتاج إلى سبب.');
+
+/** The reason for turning the rule off is kept in the activity record, once per distinct reason. */
+function noteDutiesOff(me: User, d: RoutineDef, before: RoutineDef['steps'] = []) {
+  const had = new Set(before.filter((s) => s.type === 'approval' && s.maker_checker === false).map((s) => s.maker_checker_reason || ''));
+  for (const s of d.steps) {
+    if (s.type !== 'approval' || s.maker_checker !== false) continue;
+    const reason = String(s.maker_checker_reason || '').trim();
+    if (!reason || had.has(reason)) continue;
+    ledger({ actor: me.id, actorType: 'user', action: 'routine.duties_off', subject: d.id, deskId: d.desk_id, summary: reason, data: { reason } });
+  }
+}
 
 function uniqueRoutineId(name: string) {
   const base = slug(name).replace(/_/g, '-').slice(0, 40) || 'routine';
@@ -218,6 +231,7 @@ routinesRouter.post('/', async (c) => {
   try {
     const p = parseDef(b);
     if (p.desk_id && !can(me, 'admin') && !inDesk(me, p.desk_id)) return c.json({ error: 'You can only add workflows to your own desk.' }, 403);
+    if (dutiesReasonMissing(p.trigger!, p.steps || [])) throw DUTIES_OFF;
     const d = insertRoutine({
       id: uniqueRoutineId(p.name?.en || 'routine'),
       name: p.name || { en: 'New workflow', ar: 'إجراء جديد' },
@@ -235,6 +249,7 @@ routinesRouter.post('/', async (c) => {
       created_by: me.id,
     });
     ledger({ actor: me.id, actorType: 'user', action: 'routine.created', subject: d.id, deskId: d.desk_id, summary: `${me.name} created the workflow “${d.name.en}” as a draft.`, data: { steps: d.steps.length } });
+    noteDutiesOff(me, d);
     changed(d.id);
     return c.json({ routine: brief(d, me) }, 201);
   } catch (e) {
@@ -284,6 +299,22 @@ routinesRouter.post('/runs/:runId/skip-wait', async (c) => {
   }
 });
 
+// One person holding two duties on a payment. Registered before /:id so "conflicts" is not read as an id.
+routinesRouter.get('/conflicts', (c) => {
+  const me = c.get('user');
+  if (!can(me, 'admin') && !can(me, 'ledger.read')) return c.json({ error: 'You cannot see this report.', error_ar: 'لا يمكنك الاطلاع على هذا التقرير.' }, 403);
+  const report = dutyReport();
+  const runs = report.runs.filter((hit) => {
+    const d = getRoutine(hit.routineId);
+    if (!d || !canView(me, d)) return false;
+    const recId = hit.record.startsWith('#/record/') ? hit.record.slice('#/record/'.length) : '';
+    if (!recId) return true;
+    const rec = getRecord(recId);
+    return !!rec && canSee(me, rec.classification, rec.acl);
+  });
+  return c.json({ runs, people: report.people });
+});
+
 routinesRouter.get('/:id', (c) => {
   const me = c.get('user');
   const d = getRoutine(c.req.param('id'));
@@ -310,6 +341,7 @@ routinesRouter.put('/:id', async (c) => {
   try {
     const p = parseDef(b, d);
     if (p.desk_id && p.desk_id !== d.desk_id && !can(me, 'admin') && !inDesk(me, p.desk_id)) return c.json({ error: 'You can only move workflows to your own desk.' }, 403);
+    if (dutiesReasonMissing(p.trigger || d.trigger, p.steps || d.steps)) throw DUTIES_OFF;
     // A live routine acts under its publisher's authority; edits by someone who cannot publish send it back to draft.
     const demote = d.status === 'live' && !canPublish(me, { desk_id: p.desk_id ?? d.desk_id });
     // A live routine keeps running its current version unless the edit is complete and valid.
@@ -319,6 +351,7 @@ routinesRouter.put('/:id', async (c) => {
     }
     const next = saveRoutine(d.id, { ...p, ...(demote ? { status: 'draft' as const } : {}) });
     ledger({ actor: me.id, actorType: 'user', action: 'routine.updated', subject: d.id, deskId: next.desk_id, summary: `${me.name} changed the workflow “${next.name.en}” (version ${next.version})${demote ? '; it went back to draft until a desk owner publishes it' : ''}.`, data: { fields: Object.keys(p), demoted: demote } });
+    if (p.steps) noteDutiesOff(me, next, d.steps);
     changed(d.id);
     return c.json({ routine: brief(getRoutine(d.id)!, me), demoted: demote, issues: lint(getRoutine(d.id)!) });
   } catch (e) {

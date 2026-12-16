@@ -103,6 +103,10 @@ cases stay on the version they started with. A sign-off covers the figures its a
 fields on the card and those its condition reads (the record's amounts when the card shows none).
 If one of them is changed afterwards by anyone but the workflow itself, the earlier sign-offs are
 void, the record and the Ledger say what changed and who changed it, and the sign-off starts again.
+A sign-off that covers an amount follows the four-eyes rule unless it says otherwise and gives a
+reason. The person who raised it, the person it is for, anyone who changed the amount or the bank
+details, and anyone who signed an earlier step are not asked. When nobody else can sign, it goes to
+the escalation contact, or it stops and says so. Workflows lists where one person held both duties.
 
 ## Assistants (always on)
 

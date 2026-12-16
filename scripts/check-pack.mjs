@@ -103,7 +103,7 @@ for (const m of Object.values(modules)) {
 ok(Object.keys(modules).sort().join() === 'crm,inquiries,licensing', `modules: expected crm, inquiries, licensing; found ${Object.keys(modules)}`);
 
 const optionIds = (mod, ent, field) => (entityOf(mod, ent)?.fields?.find((f) => f.id === field)?.options || []).map((o) => o.id);
-const APP_FIELDS = ['ref', 'kind', 'business_name', 'business_name_ar', 'activity', 'applicant_name', 'applicant_age', 'applicant_email', 'district', 'submitted_at', 'lease_expiry', 'has_site_plan', 'civil_defence_cert', 'inspection_result', 'fee_aed', 'fee_waiver_requested', 'waiver_reason', 'status', 'assigned_to', 'notes', 'draft_decision', 'draft_letter'];
+const APP_FIELDS = ['ref', 'kind', 'business_name', 'business_name_ar', 'activity', 'applicant_name', 'applicant_age', 'applicant_email', 'district', 'submitted_at', 'lease_expiry', 'has_site_plan', 'civil_defence_cert', 'inspection_result', 'fee_aed', 'fee_waiver_requested', 'waiver_reason', 'status', 'assigned_to', 'for_person', 'iban', 'notes', 'draft_decision', 'draft_letter'];
 const app = entityOf('licensing', 'application');
 ok(app && JSON.stringify(app.fields.map((f) => f.id)) === JSON.stringify(APP_FIELDS), 'licensing.application: field ids must match the spec exactly');
 const SELECTS = {

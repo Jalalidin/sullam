@@ -35,6 +35,7 @@
   "facts-check": 25,
   "field-limits-check": 20,
   "folder-check": 116,
+  "four-eyes-check": 10,
   "handed-check": 14,
   "handed-tools-check": 5,
   "identity-check": 105,

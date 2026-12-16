@@ -95,6 +95,8 @@ entities:
           - { id: rejected, en: Rejected, ar: مرفوض }
           - { id: closed, en: Closed (no reply), ar: مغلق لعدم الرد, tone: neutral }
       - { id: assigned_to, type: user, label: { en: Assigned to, ar: المكلَّف بالطلب } }
+      - { id: for_person, type: user, beneficiary: true, label: { en: Person this is for, ar: صاحب العلاقة } }
+      - { id: iban, type: text, sensitive: true, editors: [role:section_head], label: { en: IBAN, ar: رقم الآيبان } }
       - { id: notes, type: longtext, label: { en: Notes, ar: ملاحظات } }
       - id: draft_decision
         type: select
