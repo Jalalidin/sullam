@@ -248,7 +248,12 @@
 .lib-passage + .lib-passage { margin-top: 4px; }
 .lib-passage.only-head { padding-block: 0; }
 .lib-passage-body { position: relative; }
-.lib-gutter { position: absolute; top: 4px; inset-inline-start: -66px; width: 54px; padding: 1px 4px; border: 0; border-radius: var(--r-2xs); background: none; color: var(--ink-4); font-size: var(--fs-small); line-height: 1.6; text-align: end; cursor: pointer; }
+.lib-gutter { position: absolute; top: 4px; inset-inline-start: -66px; width: 54px; padding: 1px 4px; border: 0; border-radius: var(--r-2xs); background: none; color: var(--ink-4); font-size: var(--fs-small); line-height: 1.6; text-align: end; white-space: nowrap; cursor: pointer; }
+/* Article 5 and Schedule 1 need a wider margin than §4.2. Every number in that document lines up (issue 452). */
+.lib-wide-nos .lib-passage { padding-inline-start: 136px; }
+.lib-wide-nos .lib-gutter { inset-inline-start: -128px; width: 120px; }
+.lib-titleline .lib-h { margin: 0; }
+.lib-titleline .lib-gutter { top: 1px; }
 .lib-gutter:hover { color: var(--accent); background: var(--accent-soft); }
 .lib-h { margin: 26px 0 8px; color: var(--ink); line-height: 1.35; font-weight: 650; }
 h2.lib-h { font-size: 1.22em; }
@@ -268,8 +273,8 @@ h4.lib-h { font-size: 1em; color: var(--ink-2); }
 .lib-pagebreak::before, .lib-pagebreak::after { content: ""; flex: 1; height: 1px; background: var(--line); }
 @container (max-width: 560px) {
   .lib-article { padding: 20px 16px 28px; }
-  .lib-passage { padding-inline: 10px; }
-  .lib-gutter { position: static; display: inline-block; width: auto; margin-bottom: 2px; padding: 0 6px; background: var(--surface-3); text-align: start; }
+  .lib-passage, .lib-wide-nos .lib-passage { padding-inline: 10px; }
+  .lib-gutter, .lib-wide-nos .lib-gutter { position: static; display: inline-block; width: auto; margin-bottom: 2px; padding: 0 6px; background: var(--surface-3); text-align: start; white-space: nowrap; inset-inline-start: auto; }
 }
 
 /* Meeting transcripts */

@@ -292,6 +292,7 @@ A test passes when the stated result is seen and the console shows no new error.
 | X12 | The web app in a browser: approve, decline and do a step yourself; "/" and "@"; a failed load and a request that never answers; the language switch; the main pages at 390 | Each one works in English and Arabic, and the check fails when one breaks | S: `scripts/ui-check.mts` |
 | X13 | Library: withdraw a document, change who can see it, a language whose other version is newer, a circular named by number | The file and a later answer no longer return the text; a citation says it was withdrawn; the older language stays and says so; nothing closes until the person chooses | S: `scripts/library-retire-check.mts`; B in English and Arabic |
 | X14 | Four-eyes on a payment: the person named on a claim, who changed the amount or the bank details, or who signed an earlier step; a rule turned off without a reason; the conflicts report | Those people are not asked; the escalation is; with nobody left the run stops; a reason is kept; the report links the run and the person | S: `scripts/four-eyes-check.mts`; B at 390, English and Arabic |
+| X15 | Clause numbers in a Word contract, المادة, clause 9.3, a defined term, the document's class | The labels match a hand list; Latin and Arabic-Indic digits match; a missing clause stays unresolved; someone without clearance does not see the sentence | S: `scripts/clause-check.mts`; B in English and Arabic |
 
 ### Health
 

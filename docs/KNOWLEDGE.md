@@ -45,7 +45,9 @@ Code: `server/kb/*` (server) and `web/pages/library/*` (screens at `#/library` a
      character 3/4-grams; IDF-weighted queries). It always works offline and is the same on every
      machine.
    - A small bilingual lexicon (`lexicon.ts`, extendable from the pack) links related words
-     ("elderly" ↔ "senior" ↔ كبار السن) for the built-in embedding only.
+     ("elderly" ↔ "senior" ↔ كبار السن) for the built-in embedding only. It also links a few
+     contract words (indemnity ↔ تعويض, clause ↔ بند, schedule ↔ ملحق). A lawyer should check
+     those Arabic words before treating them as final.
 4. **Fusion.** Weighted reciprocal rank fusion with K = 60. With the built-in embedding the
    meaning list counts 0.6; with a real model it counts 1. Scores are scaled so a passage that
    is first in both lists scores 1.

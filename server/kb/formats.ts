@@ -811,6 +811,66 @@ export async function extractDocx(z: JSZip): Promise<string> {
   return tidy(out.join('\n\n'));
 }
 
+export interface DocxPara {
+  text: string;
+  /** Heading level from the paragraph style, or 0. */
+  level: number;
+  numId: string | null;
+  ilvl: number | null;
+}
+
+/**
+ * Paragraphs of a Word file and its numbering part, when it has one (issue 452).
+ * A file with no numbering part is not walked: the caller keeps today's reading.
+ */
+export async function docxParagraphs(z: JSZip): Promise<{ paras: DocxPara[]; numbering: string | null }> {
+  const main = [...(await rels(z, '_rels/.rels', '')).values()].find((r) => /\/officeDocument$/.test(r.type))?.target || 'word/document.xml';
+  const dir = main.replace(/[^/]*$/, '');
+  const docRels = await rels(z, `${dir}_rels/${main.slice(dir.length)}.rels`, dir);
+  const numberingPart = [...docRels.values()].find((r) => /\/numbering$/.test(r.type))?.target;
+  const numbering = numberingPart ? await read(z, numberingPart) : null;
+  if (!numbering || !/<w:num\b/.test(numbering)) return { paras: [], numbering: null };
+  const xml = await read(z, main);
+  if (xml == null) return { paras: [], numbering: null };
+  const stylesPart = [...docRels.values()].find((r) => /\/styles$/.test(r.type))?.target;
+  const levels = new Map<string, number>();
+  for (const m of ((stylesPart && (await read(z, stylesPart))) || '').matchAll(/<w:style\b[^>]*>[\s\S]*?<\/w:style>/g)) {
+    const id = attr(m[0].slice(0, m[0].indexOf('>') + 1), 'w:styleId');
+    const name = (attr(m[0].match(/<w:name\b[^>]*>/)?.[0] || '', 'w:val') || '').toLowerCase();
+    const level = name === 'title' ? 1 : Number(name.match(/^heading ([1-9])$/)?.[1]);
+    if (id && level) levels.set(id, Math.min(6, level));
+  }
+  const levelOf = (style: string | null) => (style ? levels.get(style) ?? (Number(style.match(/^heading([1-9])$/i)?.[1]) || 0) : 0);
+  const paras: DocxPara[] = [];
+  let row: string[] | null = null;
+  for (const m of xml.matchAll(/<w:p\b([^>]*?)(?:\/>|>([\s\S]*?)<\/w:p>)|<w:tr\b[^>]*>|<\/w:tr>/g)) {
+    if (m[0].startsWith('<w:tr')) {
+      row = [];
+      continue;
+    }
+    if (m[0] === '</w:tr>') {
+      if (row?.some(Boolean)) paras.push({ text: row.join(' | '), level: 0, numId: null, ilvl: null });
+      row = null;
+      continue;
+    }
+    const p = m[2] || '';
+    let text = '';
+    for (const r of p.matchAll(/<w:t(?:\s[^>]*)?>([^<]*)<\/w:t>|<w:tab\/>|<w:br\b[^>]*\/>/g)) text += r[1] != null ? r[1] : r[0].startsWith('<w:tab') ? '\t' : '\n';
+    text = decodeEntities(text).trim();
+    const numPr = p.match(/<w:numPr\b[^>]*>([\s\S]*?)<\/w:numPr>/)?.[1] || '';
+    const numId = attr(numPr.match(/<w:numId\b[^>]*\/?>/)?.[0] || '', 'w:val');
+    const ilvlRaw = attr(numPr.match(/<w:ilvl\b[^>]*\/?>/)?.[0] || '', 'w:val');
+    if (row) {
+      row.push(text);
+      continue;
+    }
+    if (!text && !numId) continue;
+    const level = levelOf(attr(p.match(/<w:pStyle\b[^>]*>/)?.[0] || '', 'w:val'));
+    paras.push({ text, level, numId, ilvl: ilvlRaw == null ? (numId ? 0 : null) : Number(ilvlRaw) });
+  }
+  return { paras, numbering };
+}
+
 // ---- RTF ------------------------------------------------------------------------------------
 
 /** Plain text from RTF: drops destinations ({\*...}, fonts, colours, pictures) and control words. */

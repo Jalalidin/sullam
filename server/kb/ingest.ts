@@ -14,7 +14,9 @@ import type { DataClass } from '../config.ts';
 import { HASH_MODEL, hashEmbed, toBlob } from './embed.ts';
 import { indexText, plain, slug } from './text.ts';
 import { docById, ensureCollection, invalidate, MD_KINDS, TABLE_KINDS, type DocRow, type Kind } from './store.ts';
-import { extractDocx, extractEml, extractOdt, extractPptx, extractRtf, formulaPattern, hiddenWordPart, htmlToMarkdown, looksLikeText, openZip, readWorkbook, type Sheet, srtToVtt, takeHiddenWord } from './formats.ts';
+import { docxParagraphs, extractDocx, extractEml, extractOdt, extractPptx, extractRtf, formulaPattern, hiddenWordPart, htmlToMarkdown, looksLikeText, openZip, readWorkbook, type Sheet, srtToVtt, takeHiddenWord } from './formats.ts';
+import { articleOf, clauseIndex, numberedChunks, sectionLabel, type ClauseIndex } from './clauses.ts';
+export { clauseAnswer } from './clauses.ts';
 import { imageCoverage, ocrEnabled, pageImages, recognize, type OcrResult } from './ocr.ts';
 import { pageText } from './pdftext.ts';
 import { readingSettings } from './reading.ts';
@@ -216,10 +218,12 @@ export function parseMarkdown(src: string, lang?: string | null): ChunkIn[] {
     if (h) {
       const level = h[1].length;
       const text = h[2].replace(/\*\*/g, '').trim();
+      const art = articleOf(text);
       // The single H1 is the document title; the viewer shows the title from metadata.
-      if (level === 1 && sections.length === 1 && !sections[0].body.join('').trim()) continue;
-      const m = toLatinDigits(text).match(SECTION_NO);
-      sections.push({ level, heading: text, section: m ? m[1] : null, body: [] });
+      // An article heading (المادة 5) is the clause, so it stays (issue 452).
+      if (level === 1 && sections.length === 1 && !sections[0].body.join('').trim() && !art) continue;
+      const m = art ? null : toLatinDigits(text).match(SECTION_NO);
+      sections.push({ level, heading: art ? art.rest || text : text, section: art ? art.label : m ? m[1] : null, body: [] });
     } else sections[sections.length - 1].body.push(line);
   }
 
@@ -230,7 +234,7 @@ export function parseMarkdown(src: string, lang?: string | null): ChunkIn[] {
       .split(/\n\s*\n/)
       .map((p) => p.replace(/^\n+|\s+$/g, ''))
       .filter((p) => p.trim());
-    const baseLabel = s.section ? `§${s.section}` : s.heading ? s.heading.slice(0, 48) : introLabel(lang);
+    const baseLabel = sectionLabel(s.section) || (s.heading ? s.heading.slice(0, 48) : introLabel(lang));
     if (!paras.length) {
       if (s.heading) out.push({ section: s.section, heading: s.heading, level: s.level, head: true, label: baseLabel, text: '', searchable: false });
       continue;
@@ -238,10 +242,12 @@ export function parseMarkdown(src: string, lang?: string | null): ChunkIn[] {
     // Group paragraphs; a numbered paragraph ("4.2 ...") starts its own passage.
     const groups: { section: string | null; paras: string[] }[] = [];
     for (const p of paras) {
-      const num = toLatinDigits(p.trimStart()).match(NUMBERED_PARA);
+      const art = articleOf(p.trim());
+      const num = art ? null : toLatinDigits(p.trimStart()).match(NUMBERED_PARA);
+      const marked = art ? art.label : num ? num[1] : null;
       const last = groups[groups.length - 1];
       const size = last ? last.paras.join('\n\n').length : 0;
-      if (!last || num || size + p.length > MAX_CHUNK) groups.push({ section: num ? num[1] : last ? last.section : s.section, paras: [p] });
+      if (!last || marked || size + p.length > MAX_CHUNK) groups.push({ section: marked || (last ? last.section : s.section), paras: [p] });
       else last.paras.push(p);
     }
     groups.forEach((g, i) => {
@@ -250,7 +256,7 @@ export function parseMarkdown(src: string, lang?: string | null): ChunkIn[] {
         heading: s.heading,
         level: s.level || null,
         head: i === 0 && !!s.heading,
-        label: g.section ? `§${g.section}` : baseLabel,
+        label: sectionLabel(g.section) || baseLabel,
         text: g.paras.join('\n\n'),
       });
     });
@@ -406,15 +412,17 @@ function pdfChunks(text: string[], lang: string | null | undefined, ocrPages: Se
     let bufSection = section;
     const flush = () => {
       const t = buf.join('\n').trim();
-      if (t) out.push({ page, section: bufSection, heading, label: `${p} ${page}${ocrPages.has(page) ? ' · OCR' : ''}${bufSection ? ` · §${bufSection}` : ''}`, text: t });
+      const mark = sectionLabel(bufSection);
+      if (t) out.push({ page, section: bufSection, heading, label: `${p} ${page}${ocrPages.has(page) ? ' · OCR' : ''}${mark ? ` · ${mark}` : ''}`, text: t });
       buf = [];
       bufSection = section;
     };
     for (const line of lines) {
-      const m = line.length < 90 ? toLatinDigits(line).match(SECTION_NO) : null;
-      if (m && !/[.:;,]$/.test(line)) {
+      const art = line.length < 90 ? articleOf(line) : null;
+      const m = !art && line.length < 90 ? toLatinDigits(line).match(SECTION_NO) : null;
+      if ((art || m) && !/[.:;,]$/.test(line)) {
         flush();
-        section = m[1];
+        section = art ? art.label : m![1];
         heading = line;
         bufSection = section;
       }
@@ -435,12 +443,24 @@ function pdfChunks(text: string[], lang: string | null | undefined, ocrPages: Se
  */
 export const WORD_CONVERT_MAX = 2 * 1024 * 1024;
 
-async function parseDocx(buf: Buffer, lang?: string | null): Promise<{ chunks: ChunkIn[]; hidden: number }> {
+function withClauses(chunks: ChunkIn[]): { chunks: ChunkIn[]; clauses?: ClauseIndex } {
+  const clauses = clauseIndex(chunks);
+  return { chunks, ...(clauses.clauses.length ? { clauses } : {}) };
+}
+
+async function parseDocx(buf: Buffer, lang?: string | null): Promise<{ chunks: ChunkIn[]; hidden: number; clauses?: ClauseIndex }> {
   const { z, xml } = await openZip(buf); // what it really expands to, before anything is read
   // What Word hides from the reader is taken out where it stood and kept apart, labelled, at the end (#383).
   const hidden = await takeHiddenWord(z);
   const part = hiddenWordPart(hidden, lang === 'ar');
-  if (xml > WORD_CONVERT_MAX) return { chunks: parseMarkdown((await extractDocx(z)) + part, lang), hidden: hidden.length };
+  // Word's own numbers, when the file actually has them (issue 452). A numPr with no numbering part stays on the path below.
+  const structure = await docxParagraphs(z);
+  const numbered = structure.numbering ? numberedChunks(structure.paras, structure.numbering, lang) : null;
+  if (numbered) {
+    const extra = part.trim() ? parseMarkdown(part, lang) : [];
+    return { ...withClauses([...numbered, ...extra]), hidden: hidden.length };
+  }
+  if (xml > WORD_CONVERT_MAX) return { ...withClauses(parseMarkdown((await extractDocx(z)) + part, lang)), hidden: hidden.length };
   const mod: any = await import('mammoth');
   const mammoth = mod.convertToMarkdown ? mod : mod.default;
   // A picture is kept as its description. Its bytes are not read: the converter would write each one into the text.
@@ -449,7 +469,7 @@ async function parseDocx(buf: Buffer, lang?: string | null): Promise<{ chunks: C
     .replace(/!\[((?:\\.|[^\]\\])*)\]\(\)/g, '$1')
     .replace(/\\([\\`*_{}[\]()#+\-.!])/g, '$1')
     .replace(/__(.+?)__/g, '**$1**');
-  return { chunks: parseMarkdown(md + part, lang), hidden: hidden.length };
+  return { ...withClauses(parseMarkdown(md + part, lang)), hidden: hidden.length };
 }
 
 // ---- CSV ----------------------------------------------------------------------------------
@@ -889,15 +909,20 @@ export async function parseFile(file: string, buf: Buffer, input: Pick<IngestInp
   if (!kind && opts.sniff && !MEDIA_EXT.has(ext) && !OLD_OFFICE[ext] && !NEVER_SNIFF.has(ext) && looksLikeText(buf)) kind = 'txt';
   if (!kind) throw new Error(unsupportedReason(file));
   const lang = input.lang;
-  if (kind === 'md') return { kind, chunks: parseMarkdown(decodeText(buf), lang), meta: {} };
+  if (kind === 'md') {
+    const chunks = parseMarkdown(decodeText(buf), lang);
+    const clauses = clauseIndex(chunks);
+    return { kind, chunks, meta: clauses.clauses.length ? { clauses } : {} };
+  }
   if (kind === 'txt') return { kind, chunks: parseTxt(decodeText(buf)), meta: {} };
   if (kind === 'pdf') {
     const r = await parsePdf(buf, lang, input);
-    return { kind, chunks: r.chunks, meta: { pages: r.pages, ...(r.ocr ? { ocr: r.ocr } : {}) } };
+    const clauses = clauseIndex(r.chunks);
+    return { kind, chunks: r.chunks, meta: { pages: r.pages, ...(r.ocr ? { ocr: r.ocr } : {}), ...(clauses.clauses.length ? { clauses } : {}) } };
   }
   if (kind === 'docx') {
     const r = await parseDocx(buf, lang);
-    return { kind, chunks: r.chunks, meta: r.hidden ? { hidden: { text: r.hidden } } : {} };
+    return { kind, chunks: r.chunks, meta: { ...(r.hidden ? { hidden: { text: r.hidden } } : {}), ...(r.clauses ? { clauses: r.clauses } : {}) } };
   }
   if (kind === 'odt') return { kind, chunks: parseMarkdown(await extractOdt(buf), lang), meta: {} };
   if (kind === 'rtf') return { kind, chunks: parseTxt(extractRtf(buf)), meta: {} };
