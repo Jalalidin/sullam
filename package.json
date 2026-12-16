@@ -61,7 +61,7 @@
     "@fontsource/geist-mono": "^5.2.0",
     "@fontsource/ibm-plex-sans-arabic": "^5.2.0",
     "@hono/node-server": "^2.1.11",
-    "@huggingface/transformers": "^3.7.0",
+    "@huggingface/transformers": "^4.3.2",
     "@modelcontextprotocol/client": "^2.4.0",
     "@tesseract.js-data/ara": "^1.0.0",
     "@tesseract.js-data/eng": "^1.0.0",
