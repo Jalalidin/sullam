@@ -10,6 +10,7 @@ import { publish } from '../events.ts';
 import { record } from '../ledger.ts';
 import type { User } from '../policy.ts';
 import { addGap, canManageGaps, listGaps, openGapCount, resolveGap } from './gaps.ts';
+import { clauseIndex } from './clauses.ts';
 import { ingest, kindOf, MIME, parseFile, relinkFamily, TIMED_KINDS, unsupportedReason } from './ingest.ts';
 import { ffmpeg, ocrLanguages, readingSettings, saveReadingSettings, SPEECH_MODELS, tesseractInstalled, type ReadingSettings } from './reading.ts';
 import { builtinSpeech } from './transcribe.ts';
@@ -137,6 +138,8 @@ router.get('/documents/:id', (c) => {
     speaker: ch.speaker,
     text: ch.text,
   }));
+  // Rebuilt from the passages this reader can already see (issue 452).
+  const clauses = clauseIndex(passages);
   return c.json({
     document: {
       ...docSummary(d, asOf),
@@ -161,6 +164,7 @@ router.get('/documents/:id', (c) => {
       createdAt: d.created_at,
     },
     passages,
+    ...(clauses.clauses.length ? { clauses } : {}),
     versions,
     supersededBy: supersededBy && userMaySee(u, supersededBy) ? docSummary(supersededBy, asOf) : null,
     pair: pair && userMaySee(u, pair) ? docSummary(pair, asOf) : null,

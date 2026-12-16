@@ -296,6 +296,10 @@ images (PNG, JPEG, WebP, GIF). Documents can also be imported from a web link (*
 From a link**); the page keeps a note of where it came from and a saved copy. If a file cannot be
 read, the sheet says so next to the button, in the reader's language, without scrolling to the end. Spreadsheets open
 sheet by sheet, decks slide by slide, and emails show their sender, recipients and attachments.
+A Word file keeps the clause numbers Word shows, such as 14.2, 14.2(a), Article 5 and Schedule 1.
+Typed numbers do too, including المادة with Latin or Arabic-Indic digits. Asking for a clause
+returns that clause, and a term defined in the contract comes with it. Someone who cannot see
+the document cannot see the clause.
 A message that asks for answers at another address shows that address too.
 A long list of recipients is shortened so the message itself stays in view. A forwarded message and a calendar invitation are read, and a part that cannot be read says why. An attachment can be opened on its own. Filing it in the Library or on a record, or turning the message into a record, waits until the person agrees, and the card names the data class.
 Each document has a classification level, and search only returns what the person is cleared to

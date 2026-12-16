@@ -507,10 +507,24 @@ export function buildOutline(data: DocResponse, t: (en: string, ar?: string) => 
   const heads = passages.filter((p) => p.head && p.heading);
   if (heads.length) {
     const top = Math.min(...heads.map((p) => p.level || 2));
-    return heads.map((p) => {
-      const text = p.section ? p.heading!.replace(/^[\d٠-٩]+(\.[\d٠-٩]+)*\.?\s+/, '') : p.heading!;
-      return { id: p.id, ord: p.ord, label: p.section ? `§${p.section}` : '', text: clip(text), level: Math.min(3, Math.max(1, (p.level || top) - top + 1)) };
+    const item = (p: Passage, text: string) => ({
+      id: p.id,
+      ord: p.ord,
+      label: p.section ? sectionMark(p.section) : '',
+      text: clip(text),
+      level: Math.min(3, Math.max(1, (p.level || top) - top + 1)),
     });
+    const items = heads.map((p) => {
+      const text = p.section ? p.heading!.replace(/^[\d٠-٩]+(\.[\d٠-٩]+)*\.?\s+/, '') : p.heading!;
+      return item(p, text);
+    });
+    // A numbered sentence is its own passage. It belongs in the contents under its clause number (issue 452).
+    for (const p of passages) {
+      if (p.head || !p.section || !clauseLike(p.section)) continue;
+      items.push(item(p, p.text.split('\n')[0]));
+    }
+    items.sort((a, b) => a.ord - b.ord);
+    return items;
   }
   if (d.kind === 'pdf') {
     const seen = new Set<number>();
@@ -579,11 +593,16 @@ function Outline({ items, active, kind }: { items: OutlineItem[]; active: string
 
 // ---- bodies -------------------------------------------------------------------------------
 
+function passageMark(p: Passage) {
+  // Slides ("S3") and line ranges ("L41") show their number. A plain number shows §.
+  // Article 5, 1.1(a) and المادة 5 already are the label a person sees (issue 452).
+  return /^[SL]\d+$/.test(p.section || '') ? p.section!.slice(1) : p.section && !GROUP.test(p.section) ? sectionMark(p.section) : p.label.length <= 6 ? p.label : '';
+}
+
 function Gutter({ p }: { p: Passage }) {
   const { t } = useI18n();
   const pick = usePick();
-  // Slides ("S3") and line ranges ("L41") show their number; numbered clauses show §.
-  const label = /^[SL]\d+$/.test(p.section || '') ? p.section!.slice(1) : p.section && !GROUP.test(p.section) ? `§${p.section}` : p.label.length <= 6 ? p.label : '';
+  const label = passageMark(p);
   if (!label) return null;
   return (
     <button type="button" className="lib-gutter mono" onClick={() => pick(p.id)} title={t('Link to this passage', 'رابط هذا المقطع')}>
@@ -603,8 +622,10 @@ function TextBody({ data, chunk }: { data: DocResponse; chunk: string | null }) 
   const md = MD_KINDS.has(d.kind);
   const ocrPages = new Set(d.meta.ocr?.pages || []);
   if (!data.passages.length) return <Empty icon="file-question" title={t('No readable text', 'لا يوجد نص مقروء')} />;
+  // A long clause number (Article 5, Schedule 1) widens the margin for the whole document (issue 452).
+  const wide = data.passages.some((p) => passageMark(p).length > 6);
   return (
-    <div className="lib-text">
+    <div className={cx('lib-text', wide && 'lib-wide-nos')}>
       {data.passages.map((p, i) => {
         const prev = data.passages[i - 1];
         const pageBreak = d.kind === 'pdf' && p.page != null && p.page !== prev?.page;
@@ -624,12 +645,21 @@ function TextBody({ data, chunk }: { data: DocResponse; chunk: string | null }) 
               </div>
             )}
             <section id={p.id} data-ord={p.ord} className={cx('lib-passage', p.id === chunk && 'hit', !p.text && 'only-head')}>
-              {p.head && p.heading && <Heading level={p.level}>{p.heading}</Heading>}
-              {p.text && (
-                <div className="lib-passage-body">
+              {p.head && p.heading && p.text.trim() === p.heading.trim() ? (
+                <div className="lib-passage-body lib-titleline">
                   <Gutter p={p} />
-                  {md ? <Markdown text={unwrapSoftBreaks(p.text)} autoDir={false} /> : <div className="lib-plain">{p.text}</div>}
+                  <Heading level={p.level}>{p.heading}</Heading>
                 </div>
+              ) : (
+                <>
+                  {p.head && p.heading && <Heading level={p.level}>{p.heading}</Heading>}
+                  {p.text && (
+                    <div className="lib-passage-body">
+                      <Gutter p={p} />
+                      {md ? <Markdown text={unwrapSoftBreaks(p.text)} autoDir={false} /> : <div className="lib-plain">{p.text}</div>}
+                    </div>
+                  )}
+                </>
               )}
             </section>
           </Fragment>
@@ -736,6 +766,16 @@ function Transcript({ data, chunk }: { data: DocResponse; chunk: string | null }
 
 /** Row-group sections: "12-17" for one table, "2:12-17" for the second sheet of a workbook. */
 const GROUP = /^(?:(\d+):)?(\d+)-(\d+)$/;
+/** A clause number Word or a typed article already shows, as opposed to a row group or a slide (issue 452). */
+function clauseLike(section: string) {
+  return /^(?:\d+(?:\.\d+)*(?:\([a-z]\))?|(?:Article|Schedule) \d+|(?:المادة|البند) \d+(?:\.\d+)*)$/i.test(section);
+}
+/** § for 4.2. A clause Word already numbered, or an article, keeps that label (issue 452). */
+function sectionMark(section: string) {
+  if (/^\d+(?:\.\d+)*$/.test(section)) return `§${section}`;
+  if (/^(?:\d+(?:\.\d+)*\([a-z]\)|(?:Article|Schedule) \d+|(?:المادة|البند) \d+(?:\.\d+)*)$/i.test(section)) return section;
+  return `§${section}`;
+}
 const groupOf = (p: Passage) => {
   const m = (p.section || '').match(GROUP);
   return m ? { p, sheet: m[1] ? Number(m[1]) : 1, a: Number(m[2]), b: Number(m[3]) } : null;

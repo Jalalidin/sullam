@@ -13,7 +13,8 @@ import { getJob, threadClass } from '../agent/store.ts';
 import { highestClass } from '../agent/clearance.ts';
 import { isPersonal } from '../workspace.ts';
 import { TWIN_AR, TWIN_EN } from './retire.ts';
-import { docById, docTitle, docs, userMaySee, versionLabel } from './store.ts';
+import { definitionsFor } from './clauses.ts';
+import { chunksOf, docById, docTitle, docs, userMaySee, versionLabel } from './store.ts';
 
 // The library tools are offered once the library holds something this person may see.
 const hasDocs = (u: Parameters<typeof userMaySee>[0], kind?: string) => {
@@ -230,6 +231,14 @@ export function registerKnowledgeTools() {
         lines.push(`[${n}] ${p.label}${p.heading && !p.label.includes(p.heading) ? ` ${p.heading.replace(/^\d+(\.\d+)*\.?\s*/, '')}` : ''} — ${text}`);
       }
       const more = doc.passages.length - lines.length;
+      // A clause that uses a defined term also gives the model the definition (issue 452).
+      if (args?.section) {
+        const defs = definitionsFor(
+          chunksOf(doc.doc.id).map((c) => ({ label: c.label, heading: c.heading, text: c.text })),
+          shown.map((p) => p.text).join('\n'),
+        );
+        for (const line of defs) lines.push(line);
+      }
       const statusNote = doc.doc.status !== 'current' ? ` Note: this version is ${doc.doc.status} (valid ${doc.doc.validFrom || '…'} to ${doc.doc.validTo || '…'}).` : '';
       const head = `${doc.title}${doc.doc.version ? ` (${versionLabel(doc.doc.version)})` : ''}${statusNote}`;
       const where = args?.section ? `§${String(args.section).replace(/^§/, '')}` : 'whole document';
