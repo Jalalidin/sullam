@@ -68,6 +68,9 @@ const ignore = [
   /\/private_terms\.txt$/,
   /^\/\.private-terms\.txt$/,
   /^\/\.git($|\/)/,
+  // Claude Code's settings and its worktrees: whole copies of the project, each with its own data folder.
+  // Git leaves them out (.git/info/exclude), so they are easy to miss; 0.11.0 and 0.12.0 carried them.
+  /^\/\.claude($|\/)/,
   /^\/data[^/]*($|\/)/, // data, data-<pack>, data.bak-..., every local data folder
   ...modelRule,
   /^\/release($|\/)/,

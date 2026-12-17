@@ -10,3 +10,5 @@ models
 *.log
 .git
 .private-terms.txt
+# Claude Code's worktrees are whole copies of the project.
+.claude
