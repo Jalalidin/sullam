@@ -156,6 +156,9 @@ const STEPS: Step[] = [
   check('folder-check'),
   check('mac-check'),
   check('mail-check'),
+  check('mail-send-check'),
+  check('mail-attachment-check'),
+  check('server-ar-check'),
   check('create-check'),
   check('notice-check'),
   check('register-check'),
@@ -172,6 +175,13 @@ const STEPS: Step[] = [
   check('meeting-check'),
   check('project-check'),
   check('kb-answer-check'),
+  check('upload-error-check'),
+  check('ui-check'),
+  check('library-retire-check'),
+  check('four-eyes-check'),
+  check('clause-check'),
+  check('pack-app-check'),
+  check('local-models-check'),
   check('import-check'),
   check('record-notes-check'),
   check('reference-check'),
@@ -187,6 +197,16 @@ const STEPS: Step[] = [
   // Spreadsheets: amounts with a currency in their format, two-row headers, a sheet's true size, hidden sheets
   // and formulas (#222, #602, #608).
   check('sheet-reading-check'),
+  // Amounts and dates written the Gulf way in a workbook Sullam makes, and text cells a formula reads as numbers (#641).
+  check('made-numbers-check'),
+  // Dates, phones and ID numbers inside Arabic text, in an answer and in a Word file (#219, #738, #802, #209).
+  check('arabic-numbers-check'),
+  // A long attachment asked for as a whole is read from the start, in order (#836).
+  check('long-attachment-check'),
+  // A changed record re-runs the watch on that record, and Run every watch now returns at once (#393).
+  check('record-checks-check'),
+  // One office clock, and the slot a schedule missed while Sullam was off (#15, #475, #502, #16).
+  check('office-clock-check'),
   check('secret-key-check'),
   check('sealed-headers-check'),
   check('crash-check'),

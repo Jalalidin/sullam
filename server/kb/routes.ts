@@ -10,6 +10,7 @@ import { publish } from '../events.ts';
 import { record } from '../ledger.ts';
 import type { User } from '../policy.ts';
 import { addGap, canManageGaps, listGaps, openGapCount, resolveGap } from './gaps.ts';
+import { clauseIndex } from './clauses.ts';
 import { ingest, kindOf, MIME, parseFile, relinkFamily, TIMED_KINDS, unsupportedReason } from './ingest.ts';
 import { ffmpeg, ocrLanguages, readingSettings, saveReadingSettings, SPEECH_MODELS, tesseractInstalled, type ReadingSettings } from './reading.ts';
 import { builtinSpeech } from './transcribe.ts';
@@ -19,6 +20,22 @@ import { sendFile } from '../files.ts';
 import { decodeEntities } from './formats.ts';
 import { fetchLink, extFor, LinkError } from '../attachments/fetchLink.ts';
 import { afterIngest, embedderStatus, relevant, search, searchImages, toResult } from './search.ts';
+import {
+  WITHDRAWN_AR,
+  WITHDRAWN_EN,
+  aboveClearance,
+  applyChoice,
+  cancelCandidates,
+  changeDocumentAccess,
+  cleanAcl,
+  cleanClass,
+  mayRetire,
+  noteOpenTwins,
+  recordAccess,
+  recordChoice,
+  recordWithdrawal,
+  withdrawDocument,
+} from './retire.ts';
 import { chunksOf, docById, docs, docSummary, listCollections, personBrief, principalOptions, statusOf, userMaySee, whoCanSee } from './store.ts';
 import { slug, today } from './text.ts';
 
@@ -77,7 +94,8 @@ router.get('/documents', (c) => {
   const u = c.get('user');
   const q = c.req.query();
   const asOf = today();
-  let list = [...docs().values()].filter((d) => userMaySee(u, d));
+  let list = [...docs().values()].filter((d) => userMaySee(u, d) && !d.withdrawn_at);
+  if (q.needsMatch === '1') list = list.filter((d) => d.needs_match);
   if (q.collection) list = list.filter((d) => d.collection.toLowerCase() === q.collection.toLowerCase());
   if (q.kind) list = list.filter((d) => q.kind.split(',').includes(d.kind));
   if (q.lang) list = list.filter((d) => d.lang === q.lang);
@@ -96,6 +114,8 @@ router.get('/documents/:id', (c) => {
   const u = c.get('user');
   const d = docById(c.req.param('id'));
   if (!d || !userMaySee(u, d)) return c.json({ error: 'This document does not exist or you do not have access to it.' }, 404);
+  // The file and its passages are gone. The page says so, and does not repeat the text (issue 488).
+  if (d.withdrawn_at) return c.json({ withdrawn: true, document: { ...docSummary(d), notice: { en: WITHDRAWN_EN, ar: WITHDRAWN_AR } }, passages: [] });
   const asOf = today();
   const family = [...docs().values()].filter((o) => o.family === d.family && userMaySee(u, o));
   const versions = family
@@ -118,6 +138,8 @@ router.get('/documents/:id', (c) => {
     speaker: ch.speaker,
     text: ch.text,
   }));
+  // Rebuilt from the passages this reader can already see (issue 452).
+  const clauses = clauseIndex(passages);
   return c.json({
     document: {
       ...docSummary(d, asOf),
@@ -142,12 +164,81 @@ router.get('/documents/:id', (c) => {
       createdAt: d.created_at,
     },
     passages,
+    ...(clauses.clauses.length ? { clauses } : {}),
     versions,
     supersededBy: supersededBy && userMaySee(u, supersededBy) ? docSummary(supersededBy, asOf) : null,
     pair: pair && userMaySee(u, pair) ? docSummary(pair, asOf) : null,
     access: whoCanSee(d),
     index: embedderStatus().active,
   });
+});
+
+const retired = (c: any, d: ReturnType<typeof docById>) => {
+  if (!d) return c.json({ error: 'This document does not exist or you do not have access to it.', error_ar: 'هذا المستند غير موجود أو ليست لديك صلاحية الاطلاع عليه.' }, 404);
+  if (!mayRetire(c.get('user'), d))
+    return c.json(
+      {
+        error: d.source === 'upload' ? 'Only the person who added this document, or an administrator, can change it.' : 'A document that came with the pack stays with the pack.',
+        error_ar: d.source === 'upload' ? 'لا يغيّر هذا المستند إلا من أضافه أو أحد المسؤولين.' : 'المستند الذي جاء مع الحزمة يبقى مع الحزمة.',
+      },
+      403,
+    );
+  return null;
+};
+
+/** Who can see an uploaded document, and its class, without uploading it again (issue 488). */
+router.patch('/documents/:id', async (c) => {
+  const u = c.get('user');
+  const d = docById(c.req.param('id'));
+  const denied = retired(c, d);
+  if (denied) return denied;
+  const b = await c.req.json().catch(() => ({}));
+  const classification = b.classification === undefined ? d!.classification : cleanClass(b.classification);
+  if (!classification) return c.json({ error: 'That classification is not one Sullam uses.', error_ar: 'هذا التصنيف ليس من التصنيفات التي يستخدمها سُلّم.' }, 400);
+  if (aboveClearance(u, classification)) return c.json({ error: `You cannot file a document above your own clearance (${u.clearance}).`, error_ar: `لا يمكنك حفظ مستند أعلى من تصريحك (${u.clearance}).` }, 403);
+  const acl = b.acl === undefined ? d!.acl : cleanAcl(b.acl);
+  if (!acl || !acl.length) return c.json({ error: 'Say who can see this document.', error_ar: 'حدّدوا من يمكنه الاطلاع على هذا المستند.' }, 400);
+  const saved = changeDocumentAccess(d!, { classification, acl });
+  recordAccess(u, saved.id, { classification: saved.classification, acl: saved.acl });
+  publish('global', 'library.changed', { docId: saved.id });
+  return c.json({ document: docSummary(saved) });
+});
+
+/** Drops the file, the passages and the search rows. A citation opened later says the document was withdrawn (issue 488). */
+router.delete('/documents/:id', (c) => {
+  const u = c.get('user');
+  const d = docById(c.req.param('id'));
+  // A second withdraw is a no-op. Someone who cannot see the document learns nothing about it.
+  if (d?.withdrawn_at) {
+    if (!userMaySee(u, d)) return c.json({ error: 'This document does not exist or you do not have access to it.', error_ar: 'هذا المستند غير موجود أو ليست لديك صلاحية الاطلاع عليه.' }, 404);
+    return c.json({ withdrawn: true });
+  }
+  const denied = retired(c, d);
+  if (denied) return denied;
+  withdrawDocument(d!, u.id);
+  recordWithdrawal(u, d!.id);
+  publish('global', 'library.changed', { docId: d!.id });
+  return c.json({ withdrawn: true });
+});
+
+/**
+ * The uploader's choice when a new file names an earlier circular (issue 483).
+ * `end` closes that circular, `version` makes this file its next version, `ignore` changes nothing.
+ */
+router.post('/documents/:id/choice', async (c) => {
+  const u = c.get('user');
+  const newer = docById(c.req.param('id'));
+  const denied = retired(c, newer);
+  if (denied) return denied;
+  const b = await c.req.json().catch(() => ({}));
+  const choice = b.choice === 'version' || b.choice === 'end' || b.choice === 'ignore' ? b.choice : null;
+  if (!choice) return c.json({ error: 'Choose whether this replaces the earlier document, ends it, or is not the same document.', error_ar: 'اختاروا: هل يحل هذا محل المستند السابق، أم ينهيه، أم أنه ليس المستند نفسه.' }, 400);
+  const older = docById(String(b.candidateId || ''));
+  if (!older || older.id === newer!.id || !userMaySee(u, older)) return c.json({ error: 'The earlier document was not found.', error_ar: 'لم يُعثر على المستند السابق.' }, 404);
+  applyChoice(newer!, older, choice);
+  recordChoice(u, newer!.id, older.id, choice);
+  publish('global', 'library.changed', { docId: newer!.id });
+  return c.json({ ok: true });
 });
 
 router.post('/search', async (c) => {
@@ -200,6 +291,9 @@ router.post('/upload', async (c) => {
   const lang = str('lang') === 'ar' ? 'ar' : 'en';
   const supersedes = str('supersedes') ? docById(str('supersedes')) : undefined;
   if (str('supersedes') && (!supersedes || !userMaySee(u, supersedes))) return c.json({ error: 'The document to replace was not found.' }, 404);
+  // The other language of a document already in the library, joined without closing either (issue 483).
+  const pairWith = str('pairWith') ? docById(str('pairWith')) : undefined;
+  if (str('pairWith') && (!pairWith || !userMaySee(u, pairWith) || pairWith.withdrawn_at)) return c.json({ error: 'The document to pair with was not found.', error_ar: 'لم يُعثر على المستند الذي يُقرن به.' }, 404);
   let validFrom = date('validFrom');
   const validTo = date('validTo');
   if (validFrom && validTo && validTo < validFrom) return c.json({ error: 'The end date is before the start date.' }, 400);
@@ -227,7 +321,7 @@ router.post('/upload', async (c) => {
       source: 'upload',
       file: stored,
       fileName: file.name,
-      family: supersedes?.family,
+      family: supersedes?.family || pairWith?.family,
       caption: str('caption') || null,
       tags: str('tags') ? str('tags').split(',').map((s) => s.trim()).filter(Boolean) : [],
       createdBy: u.id,
@@ -244,9 +338,15 @@ router.post('/upload', async (c) => {
     run('UPDATE kb_documents SET valid_to = ?, updated_at = ? WHERE id = ?', prev.toISOString().slice(0, 10), new Date().toISOString(), supersedes.id);
     relinkFamily(supersedes.family);
   }
+  noteOpenTwins(doc.family);
   afterIngest();
 
   const fresh = docById(doc.id)!;
+  const opening = chunksOf(fresh.id)
+    .slice(0, 4)
+    .map((ch) => ch.text)
+    .join('\n');
+  const candidates = cancelCandidates(opening, u, fresh.id);
   record({
     actor: u.id,
     actorType: 'user',
@@ -262,7 +362,7 @@ router.post('/upload', async (c) => {
 
   const gapId = str('gapId');
   if (gapId) resolveGap(u, gapId, { docId: fresh.id, note: `Answered by "${fresh.title}"` });
-  return c.json({ document: docSummary(fresh) });
+  return c.json({ document: docSummary(fresh), cancelCandidates: candidates });
 });
 
 /**
@@ -393,6 +493,7 @@ router.get('/file/:id', (c) => {
   const u = c.get('user');
   const d = docById(c.req.param('id'));
   if (!d || !userMaySee(u, d)) return c.json({ error: 'This document does not exist or you do not have access to it.' }, 404);
+  if (d.withdrawn_at) return c.json({ withdrawn: true, error: WITHDRAWN_EN, error_ar: WITHDRAWN_AR }, 410);
   const p = filePathOf(d);
   if (!p || !fs.existsSync(p)) return c.json({ error: 'The original file is missing.' }, 410);
   const ext = path.extname(p).toLowerCase();

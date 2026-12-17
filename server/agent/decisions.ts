@@ -52,7 +52,7 @@ export const BELOW_CARD = {
 
 /** A card as someone it is not assigned to sees it in a list: that it waits, for whom and in which work, never what it would do. */
 export function waitingOnly<T extends S.ApprovalRow>(ap: T): T {
-  return { ...ap, args: null, preview: '', reason: '', reason_ar: null, draft: null, edited: null, note: null };
+  return { ...ap, args: null, preview: '', preview_ar: null, reason: '', reason_ar: null, draft: null, edited: null, note: null };
 }
 
 /** A card as this person may see it: whole, or, below the work's class, that it waits and why they cannot decide it. */

@@ -9,6 +9,7 @@
 // Any arithmetic with an empty value gives an empty result, so half-filled records stay quiet.
 
 import { addWorkingDays, workingDaysBetween } from '../calendar.ts';
+import { TIME_ZONE } from '../resident/when.ts';
 
 export type Value = number | string | boolean | null;
 type Node =
@@ -162,10 +163,9 @@ function addMonths(d: string, n: number) {
 
 export type Lookup = (path: string[]) => Value | undefined;
 
-/** Today on this server's calendar (YYYY-MM-DD). */
+/** Today on the office clock (YYYY-MM-DD). */
 export function localToday() {
-  const d = new Date();
-  return `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}`;
+  return new Intl.DateTimeFormat('en-CA', { timeZone: TIME_ZONE, year: 'numeric', month: '2-digit', day: '2-digit' }).format(new Date());
 }
 
 export function evaluate(n: Node, look: Lookup, todayIso = localToday()): Value {

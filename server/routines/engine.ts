@@ -13,7 +13,8 @@ import { notify } from '../notify.ts';
 import { getRecord, getRecordFor, listRecords, recordHistory, type RecordRow } from '../records.ts';
 import { can, canSee, type User } from '../policy.ts';
 import { actorName, addNoteAs, entityFor, personName, updateRecordAs, ValidationError, type Actor } from '../modules/registry.ts';
-import { activeRunFor, claimEscalation, claimWaitingRun, createRun, dueRuns, getRoutine, getRun, interruptedRuns, listRoutineRows, liveWaitingRuns, runsForRecord, saveRun, type RunRow } from './store.ts';
+import { activeRunFor, claimEscalation, claimWaitingRun, createRun, dueRuns, getRoutine, getRun, interruptedRuns, listRoutineRows, listRuns, liveWaitingRuns, runsForRecord, saveRun, type RunRow } from './store.ts';
+import { localOf, previousSlot, TIME_ZONE } from '../resident/when.ts';
 import { evaluate, executeStep, handleFailure, money, seriesValue, StepError, type StepOutcome } from './steps.ts';
 import { localToday } from '../modules/compute.ts';
 import { describeConditions, duration } from './describe.ts';
@@ -94,14 +95,14 @@ export function stopEngine() {
   depthOf.clear();
 }
 
-/** Registers croner jobs for live schedule routines. Nothing fires at boot; the first run is the next slot. */
+/** Registers croner jobs for live schedule routines, then records the one slot missed while Sullam was off. */
 export function refreshSchedules() {
   for (const c of crons.values()) c.stop();
   crons.clear();
   for (const r of listRoutineRows()) {
     if (r.status !== 'live' || r.trigger.type !== 'schedule' || !r.trigger.cron) continue;
     try {
-      const job = new Cron(r.trigger.cron, { timezone: 'Asia/Dubai', protect: true, unref: true }, () => {
+      const job = new Cron(r.trigger.cron, { timezone: TIME_ZONE, protect: true, unref: true }, () => {
         const cur = getRoutine(r.id);
         if (cur?.status === 'live') void runSchedule(cur).catch((e) => console.warn('[routines] schedule', cur.id, (e as Error).message));
       });
@@ -110,14 +111,64 @@ export function refreshSchedules() {
       console.warn('[routines] bad schedule', r.id, (e as Error).message);
     }
   }
+  catchUpSchedules();
+}
+
+function slotLabel(slot: Date): string {
+  const l = localOf(slot);
+  return `${l.date} ${l.time}`;
+}
+
+/** The latest slot before now, once, and only when an earlier run does not already cover it. */
+function catchUpSchedules() {
+  for (const r of listRoutineRows()) {
+    try {
+      if (r.status !== 'live' || r.trigger.type !== 'schedule' || !r.trigger.cron) continue;
+      const slot = previousSlot(r.trigger.cron);
+      if (!slot) continue;
+      const slotIso = slot.toISOString();
+      if (r.published_at && r.published_at > slotIso) continue;
+      const runs = listRuns(r.id, 40);
+      if (!runs.length) continue;
+      if (runs.some((run) => run.started_at >= slotIso || run.trigger?.due === slotIso)) continue;
+      const due = slotLabel(slot);
+      const ar = getUserById(r.owner)?.locale === 'ar';
+      if (r.trigger.catchUp) {
+        const ran = slotLabel(new Date());
+        void runSchedule(r, slotIso).catch((e) => console.warn('[routines] catch-up', r.id, (e as Error).message));
+        notify(r.owner, {
+          kind: 'routine',
+          title: ar ? `تشغيل متأخر: ${r.name.ar || r.name.en}` : `Ran late: ${r.name.en}`,
+          body: ar ? `شُغّل عند ${ran}، وكان موعده ${due}.` : `Ran at ${ran}, was due ${due}.`,
+          href: `#/routines/${r.id}`,
+          attention: false,
+          data: { routineId: r.id, due: slotIso },
+        });
+        continue;
+      }
+      const run = createRun({ routine: r, trigger: { type: 'schedule', cron: r.trigger.cron, due: slotIso }, recordId: null, mode: 'live', depth: 0, actor: r.owner });
+      const error = { en: `Missed while Sullam was off. It was due at ${due}.`, ar: `فات أثناء توقف سُلّم. كان موعده ${due}.` };
+      finish(run, 'skipped', error);
+      notify(r.owner, {
+        kind: 'routine',
+        title: ar ? `فات موعد: ${r.name.ar || r.name.en}` : `Missed: ${r.name.en}`,
+        body: ar ? error.ar! : error.en,
+        href: `#/routines/${r.id}?run=${run.id}`,
+        attention: true,
+        data: { routineId: r.id, runId: run.id, due: slotIso },
+      });
+    } catch (e) {
+      console.warn('[routines] catch-up', r.id, (e as Error).message);
+    }
+  }
 }
 
 export const nextRunAt = (id: string) => crons.get(id)?.nextRun()?.toISOString() ?? null;
 
 const EACH_MAX = 500;
-/** One scheduled slot: a single run, or with `each` one run per record that passes the check (oldest first). Exported for tests. */
-export async function runSchedule(def: RoutineDef): Promise<RunRow[]> {
-  const trigger = { type: 'schedule', cron: def.trigger.cron };
+/** One scheduled slot: a single run, or with `each` one run per record that passes the check (oldest first). A due time marks a catch-up of a slot that already passed. Exported for tests. */
+export async function runSchedule(def: RoutineDef, missedAt?: string): Promise<RunRow[]> {
+  const trigger = { type: 'schedule', cron: def.trigger.cron, ...(missedAt ? { due: missedAt, late: true } : {}) };
   // An early-morning workflow may fire before the nightly refresh: read today's figures, not yesterday's.
   ensureDatedFormulasFresh();
   const sc = def.trigger.each ? scopeOf(def) : null;
@@ -703,7 +754,7 @@ export async function decide(runId: string, by: User, decision: 'approve' | 'rej
   if (executing.has(r.id)) throw new StepError('This run is already continuing.', 'هذا التشغيل يتابع بالفعل.');
   const st = w.state;
   const now_ = deciders(st);
-  if (st.makers?.includes(by.id)) throw new StepError('You raised this request, so someone else must sign it off.', 'أنت من رفع هذا الطلب، فيجب أن يعتمده شخص آخر.');
+  if (st.makers?.includes(by.id)) throw new StepError('You already took part in this request, so someone else must sign it off.', 'سبق أن شاركت في هذا الطلب، فيجب أن يعتمده شخص آخر.');
   if (!now_.includes(by.id)) throw new StepError('You are not one of the people asked to sign this off right now.', 'لست ممن طُلب منهم اعتماد هذا الطلب الآن.');
   const reason = String(comment || '').trim().slice(0, 2000);
   if (decision === 'reject' && !reason) throw new StepError('Say why you are declining, so the officer can explain it.', 'اذكر سبب الرفض ليتمكن الموظف من توضيحه.');

@@ -53,7 +53,8 @@ How much initiative it takes is a setting: **Off**, **Suggest** or **Autonomous*
 
 Sullam works with whatever AI is already there: the big cloud models, any model server with its
 own API, and other agents. It reads scanned documents and recordings on its own server, so a photo
-or a voice note can be searched and cited like any other file.
+or a voice note can be searched and cited like any other file. Settings → Models names the built-in
+connection in the reader's language. The English name stays the same.
 
 ## How it is customised: packs and apps
 
@@ -89,6 +90,7 @@ an app brings automatically gives the agent tools to search, read and update tho
 the same permissions as a person.
 
 **Workflows** run on a schedule or when a record changes, with the same approvals and ledger.
+Schedules, quiet hours and the usage day follow one office clock: Asia/Dubai in the Docker image, or `SULLAM_TIMEZONE` / `timezone` in the settings file. A slot missed while Sullam was off is recorded and the owner is told. A workflow can ask to run that one slot instead, and a goal that has already run is run once for it.
 A department builds one in the step editor or describes it in a sentence, in English or Arabic.
 The menu beside the sentence says how sensitive it is (Internal unless chosen, never above your
 clearance), and the same holds when you describe an app: only a model allowed that class drafts it,
@@ -101,6 +103,10 @@ cases stay on the version they started with. A sign-off covers the figures its a
 fields on the card and those its condition reads (the record's amounts when the card shows none).
 If one of them is changed afterwards by anyone but the workflow itself, the earlier sign-offs are
 void, the record and the Ledger say what changed and who changed it, and the sign-off starts again.
+A sign-off that covers an amount follows the four-eyes rule unless it says otherwise and gives a
+reason. The person who raised it, the person it is for, anyone who changed the amount or the bank
+details, and anyone who signed an earlier step are not asked. When nobody else can sign, it goes to
+the escalation contact, or it stops and says so. Workflows lists where one person held both duties.
 
 ## Assistants (always on)
 
@@ -181,6 +187,12 @@ Each desk can have **watches** (`watch/<desk>.yaml` in the pack): deadlines abou
 applications missing a document, sign-offs waiting too long, unusual volume and similar. A watch
 either tells people (`notify`), prepares an action and asks (`ask`), or does it up to its ladder
 rung and reports (`do`).
+
+A change to one record runs the watches that read that list. A watch about one record reads that
+record, so its finding appears or clears, and the others stay. A watch about the whole list, such
+as a decision limit or a week's volume, still reads the list. **Run every watch now**, and switching
+Proactive Sullam back on, queue the watches and return at once; the page updates as each one finishes.
+The first round, when Sullam opens, still finishes before it answers anyone.
 
 - **Morning briefing.** Every weekday at 07:30 each person gets "Needs your OK", "Done for you" and
   "For your information", plus a heartbeat line. Only high-severity findings may interrupt between
@@ -281,10 +293,25 @@ approvals; a memory note is background about a person and is theirs alone to cha
 The Library takes PDF, Word (.docx), Excel (.xlsx), PowerPoint (.pptx), OpenDocument text, RTF,
 web pages, emails (.eml), Markdown, plain text, CSV/TSV, JSON, meeting transcripts (.vtt, .srt) and
 images (PNG, JPEG, WebP, GIF). Documents can also be imported from a web link (**Library → Add document →
-From a link**); the page keeps a note of where it came from and a saved copy. Spreadsheets open
+From a link**); the page keeps a note of where it came from and a saved copy. If a file cannot be
+read, the sheet says so next to the button, in the reader's language, without scrolling to the end. Spreadsheets open
 sheet by sheet, decks slide by slide, and emails show their sender, recipients and attachments.
+A Word file keeps the clause numbers Word shows, such as 14.2, 14.2(a), Article 5 and Schedule 1.
+Typed numbers do too, including المادة with Latin or Arabic-Indic digits. Asking for a clause
+returns that clause, and a term defined in the contract comes with it. Someone who cannot see
+the document cannot see the clause.
+A message that asks for answers at another address shows that address too.
+A long list of recipients is shortened so the message itself stays in view. A forwarded message and a calendar invitation are read, and a part that cannot be read says why. An attachment can be opened on its own. Filing it in the Library or on a record, or turning the message into a record, waits until the person agrees, and the card names the data class.
 Each document has a classification level, and search only returns what the person is cleared to
-see. Search combines keywords with
+see. The person who added a document, or an administrator, can withdraw it or change who can see it.
+Withdrawing removes the file and the text from search. A citation that used it says the document was
+withdrawn, and does not repeat the text. Changing who can see it takes effect for search at once.
+A document added in one language stays in search when a later version exists in the other language,
+and says so. It is not closed on its own. Adding the other language does not close the first.
+A new document that cancels, supersedes or amends an earlier circular by its number and year asks
+what to do: end the earlier one, make this a new version of it, or leave it, because it is not the
+same document. Nothing is closed until that choice.
+Search combines keywords with
 meaning-based (vector) matching, and every answer cites the passage it came from. Clicking a
 citation opens the **whole** source in a reading panel beside the conversation, scrolled to the
 passage Sullam relied on and highlighted, with Contents, "Back to the cited section" and arrows to
@@ -324,6 +351,8 @@ and how to grow this into a vector database.
   only from Internal work: a skill is read by work of any class, so what it says must be fit for it.
 - **"@" mentions.** A record adds its reference, a Library document is attached, a desk sends the
   job to that desk, and a colleague is named in the request.
+- **When a page cannot load.** A page the server refuses, and a request that never answers, say so
+  and offer Retry, in the reader's language.
 - **"+" menu.** Files and photos (⌘U), the Library, skills and the desk; under **More**, a web
   link, a screenshot, a voice note, running a desk task now and making the request a workflow.
   Pasting or dropping a file attaches it.
@@ -424,7 +453,10 @@ and how to grow this into a vector database.
   **Open** previews it (a web page or drawing runs in a closed frame), **Save as…** keeps a copy, and
   in the desktop app Sullam can save it into a shared folder once you approve. It never replaces a
   file that is already there. A file takes the class of the work that made it, and its Library copy
-  keeps that class.
+  keeps that class. In an Excel workbook, amounts and dates written the usual way ("AED 45,000",
+  "١٬٢٥٠٫٥٠", "15/12/2026", day first) are real numbers and dates that add up, shown as written.
+  In a Word file, and in an answer, a date, a phone number or an ID written inside Arabic text stays
+  in the order you wrote it.
 - **Working things out with code.** For totals, statistics, a chart or a cleaned-up table, Sullam
   writes a short Python or JavaScript program and runs it on your computer in a closed box: no
   internet, it sees only its own folder, and it stops after a minute unless it asks for longer. It
@@ -458,8 +490,9 @@ filling the box.
   part it used, and the preview sheet opens at that place. Later messages in the same conversation
   can look back into earlier attachments.
 - **Limits.** 25 MB per file, 15 MB per link, 10 attachments per message, 200,000 pasted
-  characters. Very long files are read selectively: the opening, the parts that match the
-  question, and an even spread.
+  characters. A long file attached to a question is read selectively: the opening, the parts
+  that match the question, and an even spread. A request to translate, proofread or reformat a
+  long file is read from the start, in order, and the answer says which parts were left.
 - **Images.** A model that can see (Claude, GPT, Gemini, Grok, or a vision model on the client's
   own servers) looks at photos directly. The offline demo model says that it cannot.
 - **Links.** Sullam fetches the page or file itself. Addresses inside the organisation's network
@@ -600,7 +633,8 @@ same permission, data-class and approval checks.
   the work stops and says why, and nothing is sent. A pack can tune this (`docs/PACK_FORMAT.md`, What
   raises the data class).
 - Risky actions, such as sending, paying or deleting, always stop for an approval card. The
-  approver sees a preview and the evidence first. Only the person the card is assigned to (or
+  approver sees a preview and the evidence first. A letter, a saved file and a short program name
+  what they will do in the reader's language. Only the person the card is assigned to (or
   someone in the role or desk it names) can answer it, and only the person whose work it is
   answers its questions. An administrator sees that a card waits and for whom, not what it would
   do, and can stop the work.
@@ -627,7 +661,7 @@ same permission, data-class and approval checks.
 - Live updates only carry topics the person may see, and a slow browser is told to reload rather
   than let the server's memory grow.
 - One person can have at most three jobs working at once by default, so nobody can flood the
-  models.
+  models. The refusal is in the reader's language, and it opens the work already going.
 
 See [OPERATIONS.md](OPERATIONS.md) for the details and the measurements.
 

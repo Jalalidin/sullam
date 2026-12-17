@@ -62,6 +62,7 @@ export function normalizeTrigger(raw: any): Trigger {
   } else if (type === 'schedule') {
     t.cron = String(raw.cron || '').trim();
     if (!cronValid(t.cron)) throw new Error('The schedule needs five parts, for example “0 7 * * 1” (Mondays at 07:00).');
+    if (raw.catchUp === true || raw.catch_up === true) t.catchUp = true;
   }
   // Optional scope for record-less triggers (the digest reads this module).
   if (type !== 'event' && raw?.module && raw?.entity) Object.assign(t, { module: String(raw.module), entity: String(raw.entity) });
@@ -113,6 +114,11 @@ export function normalizeSteps(list: any): Step[] {
         if (Array.isArray(raw.show)) s.show = raw.show.map((f: any) => slug(String(f))).slice(0, 12);
         if (raw.require_comment === true) s.require_comment = true;
         if (raw.maker_checker === true) s.maker_checker = true;
+        else if (raw.maker_checker === false) {
+          s.maker_checker = false;
+          const reason = String(raw.maker_checker_reason || '').trim().slice(0, 500);
+          if (reason) s.maker_checker_reason = reason;
+        }
         if (raw.on_reject?.field) s.on_reject = { field: slug(raw.on_reject.field), value: raw.on_reject.value };
         break;
       }

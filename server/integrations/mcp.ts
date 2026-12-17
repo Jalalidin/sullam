@@ -7,7 +7,7 @@ import type { AppEnv } from '../auth.ts';
 import { classRank, APP_VERSION, type DataClass } from '../config.ts';
 import { findInOtherText, sensitiveSettings } from '../sensitive.ts';
 import { decide, RUNG_LABEL, stopAllows, type Decision, type Risk, type User } from '../policy.ts';
-import { getTool, listTools, type Citation, type ToolDef, type ToolResult } from '../agent/tools.ts';
+import { getTool, listTools, previewEn, type Citation, type ToolDef, type ToolResult } from '../agent/tools.ts';
 import { record } from '../ledger.ts';
 import { getPolicy, tokenAuth, type ExposurePolicy, type TokenAuth } from './store.ts';
 import { PROMPT_LIMIT, emergencyOn, handOff, HandoffError, insideFailure, internalError, isFinal, originOk, ownJob, packDesks, publicBase, tenantName, type JobView } from './common.ts';
@@ -266,7 +266,7 @@ async function callTool(auth: TokenAuth, name: string, args: any, policy: Exposu
   if (d.decision !== 'allow') {
     let preview = '';
     try {
-      preview = t.preview?.(args, ctx) || '';
+      preview = previewEn(t.preview?.(args, ctx));
     } catch {
       /* cosmetic */
     }

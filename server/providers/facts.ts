@@ -54,6 +54,10 @@ export interface FactsPatch {
   maxOutput?: number;
   vision?: boolean;
   price?: Price | null;
+  /** The admin was told once that this server kept less than the estimate. Not a size. */
+  told?: boolean;
+  /** The largest window the server reported (Ollama's context_length), beside the size it keeps. */
+  maxContext?: number;
 }
 
 // ---- the bundled snapshot -----------------------------------------------------------------------------
@@ -250,11 +254,41 @@ function save(connectionId: string, model: string, source: 'admin' | 'learned' |
   for (const k of cache.keys()) if (k.startsWith(`${connectionId}|`)) cache.delete(k);
 }
 
+function learnedRow(connectionId: string, model: string): FactsPatch {
+  const r = get<{ facts_json: string }>("SELECT facts_json FROM model_facts WHERE connection_id = ? AND model = ? AND source = 'learned'", connectionId, model);
+  if (!r) return {};
+  try {
+    const j = JSON.parse(r.facts_json);
+    return j && typeof j === 'object' ? j : {};
+  } catch {
+    return {};
+  }
+}
+
+/** A learned ceiling keeps what was already learned (that the admin was told). A later save must not wipe it. */
+function saveLearned(connectionId: string, model: string, patch: FactsPatch) {
+  save(connectionId, model, 'learned', { ...learnedRow(connectionId, model), ...patch });
+}
+
 /** A provider said a request was too long: what was sent is more than the model holds. Only ever lowers. */
 export function noteOverflow(conn: Pick<Connection, 'id' | 'kind' | 'residency'>, model: string, sentTokens: number) {
   const now = factsFor(conn, model).contextWindow;
   const ceiling = Math.floor(sentTokens * 0.9);
-  if (ceiling >= 1000 && ceiling < now) save(conn.id, model, 'learned', { contextWindow: ceiling });
+  if (ceiling >= 1000 && ceiling < now) saveLearned(conn.id, model, { contextWindow: ceiling });
+}
+
+/**
+ * The server counted far fewer tokens than the estimate, so later requests use that size.
+ * True only the first time, so the admin is told once.
+ */
+export function noteSilentCut(conn: Pick<Connection, 'id' | 'kind' | 'residency'>, model: string, kept: number): boolean {
+  const prev = learnedRow(conn.id, model);
+  const fresh = !prev.told;
+  const now = factsFor(conn, model).contextWindow;
+  const lower = kept >= 1000 && kept < now;
+  if (lower) saveLearned(conn.id, model, { contextWindow: Math.floor(kept), told: true });
+  else if (fresh) saveLearned(conn.id, model, { told: true });
+  return fresh && lower;
 }
 
 /** The sizes a provider's own model list gave ("List models", a connection test). */

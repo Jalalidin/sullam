@@ -7,6 +7,7 @@ import DOMPurify from 'dompurify';
 import { useEffect, useLayoutEffect, useRef, useState, useSyncExternalStore, type MouseEvent } from 'react';
 import { createPortal } from 'react-dom';
 import { textLang, useI18n } from '../lib/i18n.tsx';
+import { isolateRuns } from '../../server/create/bidi.ts';
 import { isDesktop, openOutside } from '../lib/desktop.ts';
 import { ICONS } from './icon-set.ts';
 import { useCitePeek } from './cite-peek.tsx';
@@ -303,6 +304,95 @@ function linkPhones(root: DocumentFragment) {
   }
 }
 
+const FSI = '\u2068';
+const PDI = '\u2069';
+const LRO = '\u202D';
+const PDF = '\u202C';
+const BIDI_MARK = new Set([FSI, PDI, LRO, PDF]);
+
+/** The direction dir="auto" will settle on: the first strong letter, or the answer's direction when there is none. */
+function blockReadsRtl(text: string, answerRtl: boolean): boolean {
+  for (let i = 0; i < text.length; i++) {
+    const c = text.charCodeAt(i);
+    if ((c >= 0x0660 && c <= 0x0669) || (c >= 0x06f0 && c <= 0x06f9)) continue;
+    if ((c >= 0x0590 && c <= 0x08ff) || (c >= 0xfb50 && c <= 0xfdff) || (c >= 0xfe70 && c <= 0xfeff)) return true;
+    if ((c >= 65 && c <= 90) || (c >= 97 && c <= 122)) return false;
+  }
+  return answerRtl;
+}
+
+/**
+ * One phrase split by bold or italic is still one phrase: the isolates are written back into the text
+ * nodes, so a name of several words is not reversed word by word (issue 219).
+ */
+function isolateBlock(block: Element) {
+  const nodes: Text[] = [];
+  const walker = document.createTreeWalker(block, NodeFilter.SHOW_TEXT);
+  let n: Node | null;
+  while ((n = walker.nextNode())) {
+    const t = n as Text;
+    if (!t.data || t.parentElement?.closest('pre, code, a, .md-math')) continue;
+    nodes.push(t);
+  }
+  if (!nodes.length) return;
+  const joined = nodes.map((t) => t.data).join('');
+  const isolated = isolateRuns(joined);
+  if (isolated === joined) return;
+  const parts: string[] = [];
+  let at = 0;
+  for (let i = 0; i < nodes.length; i++) {
+    const raw = nodes[i].data;
+    let out = '';
+    let r = 0;
+    while (r < raw.length && at < isolated.length) {
+      const ch = isolated[at];
+      if (ch === raw[r]) {
+        out += ch;
+        at += 1;
+        r += 1;
+      } else if (BIDI_MARK.has(ch)) {
+        out += ch;
+        at += 1;
+      } else return;
+    }
+    if (r !== raw.length) return;
+    if (i === nodes.length - 1) {
+      out += isolated.slice(at);
+      at = isolated.length;
+    } else {
+      while (at < isolated.length && (isolated[at] === PDI || isolated[at] === PDF)) {
+        out += isolated[at];
+        at += 1;
+      }
+    }
+    parts.push(out);
+  }
+  if (at !== isolated.length) return;
+  nodes.forEach((t, i) => (t.data = parts[i]));
+}
+
+/**
+ * Each paragraph, heading, list item and table cell follows its own language. Numbers inside Arabic
+ * text keep the order they were written in. Code, links and maths stay left to right (issue 209, issue 738).
+ * Direction is "auto", so a paragraph still being written does not flip until its first letter does.
+ */
+function markAnswerDirection(frag: DocumentFragment, answerRtl: boolean) {
+  for (const el of frag.querySelectorAll('p, h1, h2, h3, h4, h5, h6, li, blockquote, td, th, ul, ol')) {
+    if (el.closest('pre')) {
+      el.setAttribute('dir', 'ltr');
+      continue;
+    }
+    const lang = textLang(el.textContent || '').lang;
+    el.setAttribute('dir', 'auto');
+    if (lang) el.setAttribute('lang', lang);
+  }
+  for (const el of frag.querySelectorAll('pre, code, a')) el.setAttribute('dir', 'ltr');
+  for (const el of frag.querySelectorAll('p, h1, h2, h3, h4, h5, h6, li, blockquote, td, th')) {
+    if (el.closest('pre')) continue;
+    if (blockReadsRtl(el.textContent || '', answerRtl)) isolateBlock(el);
+  }
+}
+
 /**
  * Parses, sanitises, turns [n] into chips, and marks outside links. `copy` wraps code blocks with a slot
  * for the copy button; `open`: the text ends inside a code block still being written.
@@ -315,6 +405,7 @@ function build(text: string, citeCount: number, copy: boolean, open = false): Do
   addCites(frag, citeCount);
   linkPhones(frag);
   paintCode(frag, open);
+  markAnswerDirection(frag, textLang(text).dir === 'rtl');
   for (const a of frag.querySelectorAll('a[href]:not(.cite)')) {
     if (isOutside(a.getAttribute('href'))) a.setAttribute('target', '_blank');
     if (a.hasAttribute('target')) a.setAttribute('rel', 'noopener noreferrer');

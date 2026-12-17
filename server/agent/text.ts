@@ -17,6 +17,18 @@ export function plainForPrompt(s: string): string {
   return s.replace(/<(?=\s*\/?\s*[\p{L}_!?])/gu, '‹').replace(/^([ \t]*)(system|assistant|developer|user|human|tool)([ \t]*):/gimu, '$1"$2"$3:');
 }
 
+/**
+ * Reasoning a model wrote inside the answer (`<think>…</think>`), including a block it never closed.
+ * The words around the block are kept. Nothing is trimmed when the text has no such tag.
+ */
+export function stripThink(s: string): string {
+  if (!s.includes('<think') && !s.includes('</think>')) return s;
+  let out = s.replace(/<think\b[^>]*>[\s\S]*?<\/think>/gi, '');
+  const open = out.search(/<think\b/i);
+  if (open >= 0) out = out.slice(0, open);
+  return out.replace(/^\s+/, '').replace(/\s+$/, '');
+}
+
 /** The first n units of s, one fewer where the cut would split a character in two. */
 export function cutText(s: string, n: number) {
   if (s.length <= n) return s;

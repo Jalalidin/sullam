@@ -1,12 +1,15 @@
-// When a goal runs, as a croner pattern in this computer's own time zone, and in words.
+// When a goal runs, as a croner pattern in the office time zone, and in words.
 import fs from 'node:fs';
 import { Cron } from 'croner';
+import { config } from '../config.ts';
 import { workingWeek } from '../calendar.ts';
 import type { Bi, When } from './types.ts';
 
-// ---- the computer's time zone ----------------------------------------------------------------------------
-// Read again while Sullam runs (round 19): a Mac taken to another country changes zone, and quiet hours,
-// the morning brief and every schedule follow it. A zone given in TZ (as the checks do) always wins.
+// ---- the office time zone --------------------------------------------------------------------------------
+// SULLAM_TIMEZONE, or timezone in the settings file, is the one clock for schedules, quiet hours, the
+// usage day and reference numbers. Left unset, the computer's zone is used, and a zone given in TZ (as
+// the checks do) wins over the zone the computer was set to. A Mac taken to another country, with no
+// office zone set, changes quiet hours, the morning brief and every schedule.
 let ownTz = false;
 function zoneNow(): string {
   if (!process.env.TZ || ownTz) {
@@ -28,11 +31,15 @@ const isZone = (tz: string) => {
     return false;
   }
 };
+/** The office zone when one is set, otherwise the computer's zone. */
+function officeNow(): string {
+  return config.timezone || zoneNow();
+}
 /** The time zone in use now. A live binding: modules that import it see a change. */
-export let TIME_ZONE = zoneNow();
-/** Looks at the computer's zone again; true when it changed (the caller rebuilds the schedules). */
+export let TIME_ZONE = officeNow();
+/** Looks at the office zone again; true when it changed (the caller rebuilds the schedules). */
 export function refreshTimeZone(): boolean {
-  const tz = zoneNow();
+  const tz = officeNow();
   if (tz === TIME_ZONE) return false;
   TIME_ZONE = tz;
   // Dates written with local methods follow too. Node starts over with its zone when TZ is set.
@@ -102,6 +109,35 @@ export function nextRun(w: When, from = new Date()): string | null {
   } catch {
     return null;
   }
+}
+
+/**
+ * The latest slot of a cron strictly before `from`. One slot, however long the clock was stopped:
+ * croner's previousRun only remembers a fire that already happened in this process.
+ */
+export function previousSlot(cron: string, from = new Date(), tz = TIME_ZONE): Date | null {
+  let job: Cron;
+  try {
+    job = new Cron(cron, { timezone: tz, paused: true });
+  } catch {
+    return null;
+  }
+  const limit = from.getTime();
+  const first = job.nextRun(new Date(limit - 370 * 86_400_000));
+  if (!first || first.getTime() >= limit) return null;
+  let best = first;
+  let lo = first.getTime();
+  let hi = limit;
+  for (let steps = 0; hi - lo > 1000 && steps < 60; steps++) {
+    const mid = (lo + hi) / 2;
+    const n = job.nextRun(new Date(mid - 1));
+    if (n && n.getTime() < limit && n.getTime() > lo) {
+      best = n;
+      lo = n.getTime();
+    } else if (n && n.getTime() < limit) lo = mid;
+    else hi = mid;
+  }
+  return best.getTime() < limit ? best : null;
 }
 
 export function describeWhen(w: When): Bi {

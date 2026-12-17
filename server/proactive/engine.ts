@@ -5,6 +5,7 @@ import { plainError } from '../errors.ts';
 import { contactOf } from '../modules/contact.ts';
 import { Cron } from 'croner';
 import { workingWeek } from '../calendar.ts';
+import { localToDate, TIME_ZONE } from '../resident/when.ts';
 import { now, run } from '../db.ts';
 import { publish, subscribe } from '../events.ts';
 import { record as ledger } from '../ledger.ts';
@@ -21,7 +22,7 @@ import { fill, getTemplate, templateVars } from '../routines/templates.ts';
 import { applyLetterLessons } from '../desks/letters.ts';
 import * as St from '../desks/store.ts';
 import { isMember, runTask, DeskError } from '../desks/engine.ts';
-import { evaluate } from './checks.ts';
+import { evaluate, readsOneRecord } from './checks.ts';
 import { guard, guardFor, stopActive } from './guard.ts';
 import { addDays, dubaiDate } from './dates.ts';
 import {
@@ -80,8 +81,8 @@ export interface RunOutcome {
   error?: string;
 }
 
-/** Runs one check. A dry run evaluates and returns what it would raise, and writes nothing. */
-export function runCheck(id: string, o: { dry?: boolean; today?: string; manual?: boolean } = {}): RunOutcome {
+/** Runs one check. A dry run evaluates and returns what it would raise, and writes nothing. `records` limits a watch about one record to those records; a watch about the whole list still reads its list. */
+export function runCheck(id: string, o: { dry?: boolean; today?: string; manual?: boolean; records?: string[] } = {}): RunOutcome {
   const row = getCheck(id) || fail(404, 'No such check.');
   const s = getSettings();
   if (!o.dry) {
@@ -90,17 +91,18 @@ export function runCheck(id: string, o: { dry?: boolean; today?: string; manual?
     if (!row.enabled && !o.manual) return { check: id, ran: false, skipped: { en: 'This check is switched off', ar: 'هذا الفحص متوقف' } };
   }
   const at = now();
+  const one = !!(o.records && o.records.length && readsOneRecord(row.def.kind));
   let result: CheckResult;
   try {
-    result = evaluate(row.def, o.today);
+    result = evaluate(row.def, o.today, one ? { records: o.records } : undefined);
   } catch (e) {
     const error = (e as Error).message;
     if (!o.dry) saveLastRun(id, { at, looked: 0, found: 0, quiet: [], error });
     return { check: id, ran: false, error };
   }
   if (o.dry) return { check: id, ran: true, result };
-  const created = store(row.def, result, s);
-  saveLastRun(id, { at, looked: result.looked, found: result.found.length, quiet: result.quiet.slice(0, 60), ...(result.cut ? { cut: result.cut } : {}) });
+  const created = store(row.def, result, s, one ? o.records : undefined);
+  saveLastRun(id, { at, looked: result.looked, found: result.found.length, quiet: result.quiet.slice(0, 60), quietCount: result.quietCount ?? result.quiet.length, ...(result.cut ? { cut: result.cut } : {}) });
   return { check: id, ran: true, result, created };
 }
 
@@ -115,11 +117,12 @@ export function runAll(o: { manual?: boolean } = {}) {
   });
 }
 
-/** Upserts findings by fingerprint. Done and dismissed findings never reopen; what is no longer true expires. */
-function store(def: CheckDef, res: CheckResult, s: Settings) {
+/** Upserts findings by fingerprint. Done and dismissed findings never reopen; what is no longer true expires. `records` expires only findings for those records, so a run for one change leaves the others. */
+function store(def: CheckDef, res: CheckResult, s: Settings, records?: string[]) {
   let created = 0;
   let touched = false;
   const seen = new Set<string>();
+  const limit = records?.length ? new Set(records) : null;
   for (const c of res.found) {
     seen.add(c.fingerprint);
     const cur = findingByFingerprint(def.id, c.fingerprint);
@@ -137,6 +140,7 @@ function store(def: CheckDef, res: CheckResult, s: Settings) {
   }
   for (const f of listFindings("check_id = ? AND status = 'open'", def.id)) {
     if (seen.has(f.fingerprint)) continue;
+    if (limit && (!f.record_id || !limit.has(f.record_id))) continue;
     updateFinding(f.id, { status: 'expired', resolvedBy: actorOf(def) });
     touched = true;
   }
@@ -455,7 +459,7 @@ export function seenFinding(user: User, id: string) {
   return updateFinding(f.id, { seen: true });
 }
 
-const briefingInstant = (day: string, s: Settings) => new Date(`${day}T${s.briefing}:00+04:00`).toISOString();
+const briefingInstant = (day: string, s: Settings) => localToDate(`${day}T${s.briefing}:00`)!.toISOString();
 
 /** useful: noted · not_now: hidden until tomorrow's briefing · never: never again for this subject (or this check, for a group). */
 export function feedbackFinding(user: User, id: string, kind: string) {
@@ -485,7 +489,7 @@ export function applyTuning(user: User, checkId: string) {
 }
 
 // ---- telling people ---------------------------------------------------------------------------
-const dayStart = () => new Date(`${dubaiDate()}T00:00:00+04:00`).toISOString();
+const dayStart = () => localToDate(`${dubaiDate()}T00:00`)!.toISOString();
 
 /**
  * A push for urgent findings only: high severity, within the installation's daily budget, once. Each
@@ -535,23 +539,43 @@ let briefingCron: Cron | null = null;
 
 // Runs from the schedule and from changes go through one queue (issue 393): one check at a time, with a turn
 // of the event loop between checks so requests are answered, never two sweeps at once. A change re-runs only the
-// checks that read its list, and a check a change ran less than SULLAM_PROACTIVE_GAP_MS ago (30 s) waits out
-// the rest of the gap, so a burst of edits costs one run of each check it touches, not one run of every check each.
+// checks that read its list, on the records that changed when the watch is about one record, and a check a change
+// ran less than SULLAM_PROACTIVE_GAP_MS ago (30 s) waits out the rest of the gap, so a burst of edits costs one run
+// of each check it touches. The queue starts on a later turn, so a request that asks for a run can answer first.
 const gapMs = () => Math.max(0, Number(process.env.SULLAM_PROACTIVE_GAP_MS ?? 30_000) || 0);
-const queued = new Set<string>(); // ready to run, in order
+interface Queued {
+  manual?: boolean;
+  records?: string[]; // absent: read the whole list
+}
+const queued = new Map<string, Queued>(); // ready to run, in order
 const waiting = new Set<string>(); // touched by a change, waiting for the debounce or the gap
+const waitingRecords = new Map<string, Set<string> | null>(); // null: the change named no record, so read the list
 const ranFromChange = new Map<string, number>();
 let draining = false;
+let drainSoon: NodeJS.Immediate | null = null;
+
+function enqueue(id: string, o: Queued = {}) {
+  const prev = queued.get(id);
+  if (!prev) {
+    queued.set(id, { manual: o.manual, records: o.records ? [...o.records] : undefined });
+    return;
+  }
+  if (o.manual) prev.manual = true;
+  // A run of the whole list covers any records already waiting. A record named later widens a partial run.
+  if (!o.records || !prev.records) prev.records = undefined;
+  else for (const r of o.records) if (!prev.records.includes(r)) prev.records.push(r);
+}
 
 async function drain() {
   if (draining) return;
   draining = true;
   try {
     while (queued.size) {
-      const id = queued.values().next().value as string;
+      const id = queued.keys().next().value as string;
+      const job = queued.get(id)!;
       queued.delete(id);
       try {
-        runCheck(id);
+        runCheck(id, { manual: job.manual, records: job.records });
       } catch (e) {
         console.warn('[proactive]', id, (e as Error).message);
       }
@@ -559,13 +583,27 @@ async function drain() {
     }
   } finally {
     draining = false;
+    if (queued.size) scheduleDrain();
   }
 }
 
-/** Puts checks in the queue to run soon, one at a time; a check already queued keeps its place. */
-export function queueChecks(ids: string[]) {
-  for (const id of ids) queued.add(id);
-  void drain();
+function scheduleDrain() {
+  if (draining || drainSoon) return;
+  drainSoon = setImmediate(() => {
+    drainSoon = null;
+    void drain();
+  });
+}
+
+/** Puts checks in the queue to run soon, one at a time; a check already queued keeps its place. The drain starts on a later turn. */
+export function queueChecks(ids: string[], o: Queued = {}) {
+  for (const id of ids) enqueue(id, o);
+  scheduleDrain();
+}
+
+/** How many checks are queued and have not started. A request uses this to show it answered first. */
+export function queueDepth() {
+  return queued.size;
 }
 
 function due() {
@@ -615,15 +653,18 @@ function flushWaiting() {
   for (const id of ready) {
     waiting.delete(id);
     ranFromChange.set(id, t);
+    const recs = waitingRecords.get(id);
+    waitingRecords.delete(id);
+    enqueue(id, recs ? { records: [...recs] } : {});
   }
-  if (ready.length) queueChecks(ready);
+  if (ready.length) scheduleDrain();
   if (next < Infinity) flushSoon(next);
 }
 
 export function scheduleBriefing() {
   briefingCron?.stop();
   const [hh, mm] = getSettings().briefing.split(':').map(Number);
-  briefingCron = new Cron(`${mm || 0} ${hh || 7} * * ${workingWeek().cron}`, { timezone: 'Asia/Dubai', protect: true, unref: true }, () => {
+  briefingCron = new Cron(`${mm || 0} ${hh || 7} * * ${workingWeek().cron}`, { timezone: TIME_ZONE, protect: true, unref: true }, () => {
     try {
       sendBriefings();
     } catch (e) {
@@ -638,12 +679,24 @@ export function startEngine() {
   ticker.unref();
   // Re-run soon after the work changes: a record moves, a note or draft lands, a job finishes. Only the checks
   // that read the changed list run, two seconds after the first change and no closer together than the gap.
+  // A watch about one record is given the records that changed. A change that names no record, or every list,
+  // still reads the whole list.
   unsub = subscribe(['*'], (ev) => {
     const list = touched(ev);
     if (!list) return;
     const ids = listChecks().filter((c) => readsFrom(c.def, list)).map((c) => c.id);
     if (!ids.length) return;
-    for (const id of ids) waiting.add(id);
+    const id = list === '*' || ev.type === 'records.seeded' ? null : ev.data?.record?.id || ev.data?.recordId;
+    const records = typeof id === 'string' && id ? [id] : null;
+    for (const checkId of ids) {
+      waiting.add(checkId);
+      if (!records) waitingRecords.set(checkId, null);
+      else if (waitingRecords.get(checkId) !== null) {
+        const cur = waitingRecords.get(checkId);
+        if (cur) for (const r of records) cur.add(r);
+        else waitingRecords.set(checkId, new Set(records));
+      }
+    }
     flushSoon(2000);
   });
   scheduleBriefing();
@@ -655,7 +708,11 @@ export function stopEngine() {
   unsub?.();
   briefingCron?.stop();
   waiting.clear();
+  waitingRecords.clear();
   queued.clear();
+  if (drainSoon) clearImmediate(drainSoon);
+  drainSoon = null;
+  draining = false;
   ticker = debounce = null;
   unsub = null;
   briefingCron = null;

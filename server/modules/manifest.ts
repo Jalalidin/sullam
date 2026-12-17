@@ -51,6 +51,10 @@ export interface FieldDef {
   required?: boolean;
   unique?: boolean; // no two records in the list may share a non-empty value (one close per period)
   editors?: string[]; // only these people change it by hand ("user:u_x", "group:archive", "role:admin"); workflows are free
+  /** A user field naming the person the record is for. They cannot sign off a payment on it (issue 436). */
+  beneficiary?: boolean;
+  /** Bank details and the like. The last person who changed it cannot sign off a payment on this record. */
+  sensitive?: boolean;
   notice?: boolean; // a remark: shown, never blocking, on this record and on the records that link to it
   options?: FieldOption[];
   entity?: string; // ref target entity
@@ -106,7 +110,7 @@ export const holdsOutsideText = (e: Pick<EntityDef, 'fields' | 'outside'>, data:
   outsideFields(e).some((f) => data?.[f.id] != null && String(data[f.id]).trim() !== '');
 
 /** Fields Sullam fills in itself: people and the agent never type them. */
-/** Tokens a number pattern fills from the date (Asia/Dubai; HYYYY is the Umm al-Qura year). Any other {name} is a field of the record. */
+/** Tokens a number pattern fills from the date (the office clock; HYYYY is the Umm al-Qura year). Any other {name} is a field of the record. */
 export const NUMBER_DATE_TOKENS = ['YYYY', 'YY', 'HYYYY', 'MM', 'DD'];
 export const NUMBER_TOKEN = /\{([A-Za-z_][A-Za-z0-9_]*)(?::(\d+))?\}/g;
 /** The fields a number pattern reads, such as "dept" in "{dept}/{YYYY}/{seq:4}". */
@@ -262,6 +266,8 @@ function normField(raw: any): FieldDef {
   if (raw.required) f.required = true;
   if (raw.unique) f.unique = true;
   if (raw.editors != null) f.editors = principalList(raw.editors, `Field "${id}" editors`);
+  if (raw.beneficiary === true && type === 'user') f.beneficiary = true;
+  if (raw.sensitive === true) f.sensitive = true;
   if (raw.notice) {
     if (!['text', 'longtext'].includes(type)) throw new Error(`Field "${id}": a remark (notice) is a text or long text field.`);
     f.notice = true;

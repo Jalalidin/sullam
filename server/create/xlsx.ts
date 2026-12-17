@@ -1,11 +1,14 @@
 // An Excel workbook from rows: one sheet per table, the first row bold and frozen with a filter,
-// columns sized to their text. Numbers, percentages, thousands ("1,250.50") and dates ("2026-11-14")
-// become real values Excel can add up and sort; a cell that starts with "=" is a formula. Formulas are
-// worked out here too (formula.ts) so the file carries their results; Excel recalculates on opening. Sheets that are mostly Arabic run right to left.
+// columns sized to their text. Numbers, amounts and dates as people write them ("1,250.50", "AED 45,000",
+// "١٬٢٥٠٫٥٠", "15%", "2026-11-14", "15/12/2026") become real values Excel can add up and sort, shown as they
+// were written (server/numbers.ts, issue 641); a cell that starts with "=" is a formula. Formulas are
+// worked out here too (formula.ts) so the file carries their results; Excel recalculates on opening. A text
+// cell a formula reads as a number is noted, for create_file's reply. Sheets that are mostly Arabic run right to left.
 import JSZip from 'jszip';
 import { isArabicText } from '../kb/text.ts';
+import { latinNumber, readWritten } from '../numbers.ts';
 import { esc } from './docx.ts';
-import { evaluateSheet, XlError, type Val } from './formula.ts';
+import { evaluateSheet, XlError, type TextRead, type Val } from './formula.ts';
 
 export type Cell = string | number | boolean | null | undefined;
 export interface SheetIn {
@@ -13,17 +16,35 @@ export interface SheetIn {
   rows: Cell[][];
 }
 
-// Style numbers in styles.xml below.
+// Style numbers in styles.xml below. Other number formats get a style of their own after these (Styles).
 const S = { header: 1, wrap: 2, percent: 3, percent2: 4, date: 5, thousands: 6, thousands2: 7 };
+const FIXED: Record<string, number> = { '0%': S.percent, '0.00%': S.percent2, 'yyyy\\-mm\\-dd': S.date, '#,##0': S.thousands, '#,##0.00': S.thousands2 };
+
+/** The number formats a workbook uses: the fixed ones above, then one style per other format, in the order met. */
+class Styles {
+  custom: string[] = [];
+  of(format: string | null): number {
+    if (!format) return 0;
+    if (FIXED[format]) return FIXED[format];
+    let i = this.custom.indexOf(format);
+    if (i < 0) i = this.custom.push(format) - 1;
+    return 8 + i;
+  }
+  xml() {
+    const fmts = ['yyyy\\-mm\\-dd', ...this.custom].map((f, i) => `<numFmt numFmtId="${164 + i}" formatCode="${esc(f)}"/>`).join('');
+    const xfs = this.custom.map((_, i) => `<xf numFmtId="${165 + i}" fontId="0" fillId="0" borderId="0" xfId="0" applyNumberFormat="1"/>`).join('');
+    // Functions, not strings, as replacements: a format such as "$"#,##0 holds "$&", which a string would expand.
+    return STYLES.replace('<numFmts count="1">' + '<numFmt numFmtId="164" formatCode="yyyy\\-mm\\-dd"/>', () => `<numFmts count="${1 + this.custom.length}">${fmts}`)
+      .replace('<cellXfs count="8">', () => `<cellXfs count="${8 + this.custom.length}">`)
+      .replace('</cellXfs>', () => `${xfs}</cellXfs>`);
+  }
+}
 
 const colName = (i: number) => {
   let s = '';
   for (let n = i + 1; n > 0; n = Math.floor((n - 1) / 26)) s = String.fromCharCode(65 + ((n - 1) % 26)) + s;
   return s;
 };
-
-const DAY = 86_400_000;
-const EPOCH = Date.UTC(1899, 11, 30);
 
 interface Out {
   xml: string;
@@ -35,7 +56,7 @@ interface Out {
 }
 
 /** One cell as Excel stores it. */
-function cellXml(ref: string, v: Cell, head: boolean, reference: boolean): Out {
+function cellXml(ref: string, v: Cell, head: boolean, reference: boolean, styles: Styles): Out {
   if (v == null || v === '') return { xml: '', width: 0 };
   const style = (s: number) => (head ? ` s="${S.header}"` : s ? ` s="${s}"` : '');
   if (typeof v === 'number' && Number.isFinite(v)) return { xml: `<c r="${ref}"${style(0)}><v>${v}</v></c>`, width: String(v).length, val: v };
@@ -44,21 +65,13 @@ function cellXml(ref: string, v: Cell, head: boolean, reference: boolean): Out {
   const t = s.trim();
   if (!head) {
     if (/^=[^=]/.test(t)) return { xml: '', width: 10, formula: t.slice(1) };
-    // Long digit strings (phone numbers, IDs) and numbers with a leading zero stay as text.
-    if (!(reference && t.includes('.')) && /^-?(0|[1-9]\d{0,10})(\.\d+)?$/.test(t)) return { xml: `<c r="${ref}"><v>${Number(t)}</v></c>`, width: t.length, val: Number(t) };
-    const th = /^(-?)(\d{1,3}(?:,\d{3})+)(\.\d+)?$/.exec(t);
-    if (th) {
-      const n = Number(th[1] + th[2].replace(/,/g, '') + (th[3] || ''));
-      return { xml: `<c r="${ref}" s="${th[3] ? S.thousands2 : S.thousands}"><v>${n}</v></c>`, width: t.length, val: n };
-    }
-    const pc = /^(-?\d+(?:\.(\d+))?)\s?%$/.exec(t);
-    if (pc) return { xml: `<c r="${ref}" s="${pc[2] ? S.percent2 : S.percent}"><v>${Number(pc[1]) / 100}</v></c>`, width: t.length, val: Number(pc[1]) / 100 };
-    const d = /^(\d{4})-(\d{2})-(\d{2})$/.exec(t);
-    if (d) {
-      const ms = Date.UTC(+d[1], +d[2] - 1, +d[3]);
-      const ok = new Date(ms).getUTCDate() === +d[3];
-      const serial = Math.round((ms - EPOCH) / DAY);
-      if (ok) return { xml: `<c r="${ref}" s="${S.date}"><v>${serial}</v></c>`, width: 10, val: serial };
+    // In a column of clause or version numbers, 4.1 and 4.10 are different things: they keep their spelling.
+    // Long digit strings (phone numbers, IDs) and numbers with a leading zero stay text too (server/numbers.ts).
+    const w = reference && /^-?\d+\.\d+$/.test(latinNumber(t)) ? null : readWritten(t);
+    if (w) {
+      const st = styles.of(w.format);
+      const value = Math.round(w.value * 1e10) / 1e10;
+      return { xml: `<c r="${ref}"${st ? ` s="${st}"` : ''}><v>${value}</v></c>`, width: w.kind === 'date' ? Math.max(10, t.length) : t.length, val: value };
     }
     if (t === 'TRUE' || t === 'FALSE') return { xml: `<c r="${ref}" t="b"><v>${t === 'TRUE' ? 1 : 0}</v></c>`, width: 5, val: t === 'TRUE' };
   }
@@ -90,11 +103,19 @@ function sheetNames(sheets: SheetIn[]) {
 
 export const MAX_CELLS = 500_000;
 
-export async function makeXlsx(sheets: SheetIn[], o: { title: string; author?: string }): Promise<Buffer> {
+/** A text cell a formula read as a number: "B3 "AED 45,000" is text, so the formula in D3 leaves it out". */
+function textNote(sheet: string | null, at: string, value: string, formula: string, how: TextRead['how']) {
+  const shown = value.length > 40 ? value.slice(0, 39) + '…' : value;
+  const where = sheet ? `${sheet}!` : '';
+  return how === 'error' ? `${where}${at} "${shown}" is text, so ${where}${formula} shows #VALUE!` : `${where}${at} "${shown}" is text, so the formula in ${where}${formula} leaves it out`;
+}
+
+export async function makeXlsx(sheets: SheetIn[], o: { title: string; author?: string; notes?: string[] }): Promise<Buffer> {
   if (!sheets.length) sheets = [{ name: 'Sheet1', rows: [] }];
   const names = sheetNames(sheets);
   const z = new JSZip();
   const filters: string[] = [];
+  const styles = new Styles();
   sheets.forEach((sh, si) => {
     const rows = sh.rows.map((r) => (Array.isArray(r) ? r : [r as Cell]));
     const cols = Math.max(0, ...rows.map((r) => r.length));
@@ -111,14 +132,20 @@ export async function makeXlsx(sheets: SheetIn[], o: { title: string; author?: s
     const widths = new Array(cols).fill(0);
     const grid = rows.map((r, ri) =>
       r.map((v, ci) => {
-        const c = cellXml(`${colName(ci)}${ri + 1}`, v, head && ri === 0, references.has(ci));
+        const c = cellXml(`${colName(ci)}${ri + 1}`, v, head && ri === 0, references.has(ci), styles);
         widths[ci] = Math.max(widths[ci], c.width + (head && ri === 0 ? 2 : 0));
         return c;
       }),
     );
     const formulas = grid.flatMap((r, ri) => r.flatMap((c, ci) => (c.formula ? [{ r: ri, c: ci, src: c.formula }] : [])));
+    const seen = new Set<string>();
     const results = formulas.length
-      ? evaluateSheet({ value: (r, c) => { const x = grid[r]?.[c]; return !x ? null : x.formula ? { formula: x.formula } : x.val ?? null; } }, formulas)
+      ? evaluateSheet({ value: (r, c) => { const x = grid[r]?.[c]; return !x ? null : x.formula ? { formula: x.formula } : x.val ?? null; } }, formulas, (t) => {
+          const key = `${t.r},${t.c},${t.at.r},${t.at.c}`;
+          if (!o.notes || seen.has(key)) return;
+          seen.add(key);
+          o.notes.push(textNote(sheets.length > 1 ? names[si] : null, `${colName(t.at.c)}${t.at.r + 1}`, t.value, `${colName(t.c)}${t.r + 1}`, t.how));
+        })
       : new Map<string, Val | XlError>();
     const data = grid
       .map((r, ri) => `<row r="${ri + 1}">${r.map((c, ci) => (c.formula ? formulaXml(`${colName(ci)}${ri + 1}`, c.formula, results.get(`${ri},${ci}`)) : c.xml)).join('')}</row>`)
@@ -158,7 +185,7 @@ export async function makeXlsx(sheets: SheetIn[], o: { title: string; author?: s
       .map((_, i) => `<Relationship Id="rId${i + 1}" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/worksheet" Target="worksheets/sheet${i + 1}.xml"/>`)
       .join('')}<Relationship Id="rId${sheets.length + 1}" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/styles" Target="styles.xml"/></Relationships>`,
   );
-  z.file('xl/styles.xml', STYLES);
+  z.file('xl/styles.xml', styles.xml());
   const at = new Date().toISOString().replace(/\.\d+Z$/, 'Z');
   z.file(
     'docProps/core.xml',

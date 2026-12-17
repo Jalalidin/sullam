@@ -234,6 +234,13 @@ export interface Message extends Header {
   text: string;
   attachments: string[];
   sensitivity?: string | null; // the Sensitivity header, where the message was read in full (accounts signed in inside Sullam)
+  /** Reply-To, when the message asks for answers elsewhere (issue 806). Mail on the Mac does not provide it. */
+  replyTo?: string | null;
+  /**
+   * Forwards, invitations and unread parts (issue 595). Kept off `text` so plainText does not stop at the
+   * forwarded-message line. Mail on the Mac does not provide it.
+   */
+  extra?: string;
 }
 
 /** A message's reference: m_ + its account, mailbox and Mail's id, so it can be found again. */

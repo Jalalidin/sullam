@@ -3,7 +3,7 @@
 import { Cron } from 'croner';
 import * as R from './store.ts';
 import { scheduled } from './router.ts';
-import { cronOf, refreshTimeZone, TIME_ZONE } from './when.ts';
+import { cronOf, previousSlot, refreshTimeZone, TIME_ZONE } from './when.ts';
 
 const clocks = new Map<string, { cron: Cron; pattern: string }>();
 const ZONE_EVERY = 5 * 60_000;
@@ -52,6 +52,29 @@ export function syncSchedules() {
       console.warn('[agent] schedule', id, (e as Error).message);
     }
   }
+  for (const id of want.keys()) {
+    try {
+      catchUpGoal(id);
+    } catch (e) {
+      console.warn('[agent] catch-up', id, (e as Error).message);
+    }
+  }
+}
+
+/** The latest slot before now, once, when an earlier ticket does not already cover it. A goal that has never run waits. */
+function catchUpGoal(id: string) {
+  const g = R.getGoal(id);
+  if (!g || g.status !== 'on') return;
+  const pattern = cronOf(g.when);
+  if (!pattern) return;
+  const slot = previousSlot(pattern);
+  if (!slot) return;
+  const slotIso = slot.toISOString();
+  if (g.created_at > slotIso) return;
+  if (R.openTicketFor(g.id)) return;
+  const last = R.lastEndedFor(g.id);
+  if (!last || last.created_at >= slotIso) return;
+  scheduled(g, { due: slotIso });
 }
 
 export function nextFire(goalId: string) {

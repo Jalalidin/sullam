@@ -59,7 +59,18 @@ jobs:
       # The core checks; at night the full run. The summary is printed, and every check's whole output goes
       # into check-output.log, which is kept below when the run fails.
       # They run under c8 (.c8rc.json), which notes which lines of server/ each one ran (#551).
+      # The checks pass, then c8 builds one report from every check's coverage. That report no longer fits
+      # in Node's default heap (about 4 GB), so this step asks for 6 GB. The runners have the room.
+      # The browser smoke check drives the built page (issue 106). findChrome looks here on Linux.
+      - name: Install Chromium
+        run: |
+          wget -q -O /tmp/chrome.deb https://dl.google.com/linux/direct/google-chrome-stable_current_amd64.deb
+          sudo apt-get update
+          sudo apt-get install -y /tmp/chrome.deb
       - name: Checks
+        env:
+          NODE_OPTIONS: --max-old-space-size=6144
+          SULLAM_BROWSER_PATH: /usr/bin/google-chrome
         run: npx c8 node --import tsx scripts/run-checks.mts --log check-output.log ${{ github.event_name == 'schedule' && '--full' || '' }}
       # The files that decide access, approvals, sign-in and data writes keep the share of lines and branches the
       # checks run (scripts/coverage-floors.json); the table goes into this run's summary.

@@ -74,7 +74,10 @@ export async function api<T = any>(path: string, opts: { method?: string; body?:
       headers: { ...(opts.body !== undefined && !isForm ? { 'content-type': 'application/json' } : {}), ...opts.headers },
       body: isForm ? opts.body : opts.body !== undefined ? JSON.stringify(opts.body) : undefined,
       credentials: 'same-origin',
-      signal: opts.signal,
+      // A request that never answers becomes the same "could not reach the server" as a dropped
+      // connection, so the page can offer Retry (issue 106). A caller that passes its own signal
+      // keeps that signal, and a cancel stays an AbortError.
+      signal: opts.signal ?? AbortSignal.timeout(25_000),
     });
   let res: Response;
   try {
@@ -82,7 +85,8 @@ export async function api<T = any>(path: string, opts: { method?: string; body?:
     // The phone's session ran out while the app was away: get a new one and ask again, once.
     if (res.status === 401 && phoneDoor && !RENEWS_ITSELF.test(full(path)) && (await renewPhoneSession())) res = await send();
   } catch (e) {
-    // A cancelled request stays an AbortError; anything else here is the network.
+    // A cancelled request stays an AbortError. A request that never answers is a TimeoutError, and a
+    // dropped connection is a TypeError: both are the network error (issue 106).
     if ((e as Error)?.name === 'AbortError') throw e;
     throw new ApiError(NETWORK_ERROR, 0, null);
   }

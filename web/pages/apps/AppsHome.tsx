@@ -1,15 +1,15 @@
 // Apps home: installed apps with counts, the catalogue (install / uninstall live) and the AI app
 // builder ("Describe the app you need" → draft preview → Install).
-import { errorText } from '../../lib/errors.ts';
+import { ApiError, errorText } from '../../lib/errors.ts';
 import { Fragment, useEffect, useState } from 'react';
 import { api } from '../../lib/api.ts';
-import { useI18n } from '../../lib/i18n.tsx';
+import { textLang, useI18n } from '../../lib/i18n.tsx';
 import { navigate, setQuery, type Route } from '../../lib/router.tsx';
 import { Badge, Cls, Dropdown, Empty, ErrorNote, Icon, PageHead, Spinner, confirmDialog, cx, toast, toastError } from '../../ui/index.tsx';
 import { ClassPick } from '../../ui/class-pick.tsx';
 import type { DataClass } from '../../lib/types.ts';
 import { TypeChip } from './fields.tsx';
-import { SOURCE_TEXT, badgeTone, bySection, toneFor, useModules, type Manifest, type ModuleSummary } from './shared.tsx';
+import { SOURCE_TEXT, badgeTone, bySection, toneFor, useModules, type Bi, type Manifest, type ModuleSummary } from './shared.tsx';
 
 // ---- install / uninstall -------------------------------------------------------------------------
 export async function installApp(m: ModuleSummary, t: (en: string, ar?: string) => string, tx: (v: any) => string) {
@@ -43,13 +43,38 @@ export async function installApp(m: ModuleSummary, t: (en: string, ar?: string) 
   });
   if (!ok) return false;
   try {
-    const r = await api<{ module: ModuleSummary; seeded: number; restored: number }>(`modules/${m.id}/install`, { method: 'POST' });
+    const r = await api<{ module: ModuleSummary; seeded: number; restored: number; resume?: { id: string; name: Bi }[] }>(`modules/${m.id}/install`, { method: 'POST' });
     toast(
       r.restored
         ? t(`${m.name.en} is back with ${r.restored} records.`, `عاد «${m.name.ar || m.name.en}» مع ${r.restored} سجلًا.`)
         : t(`${m.name.en} installed${r.seeded ? ` with ${r.seeded} sample records` : ''}. Sullam can use it now.`, `ثُبّت «${m.name.ar || m.name.en}»${r.seeded ? ` مع ${r.seeded} سجلًا تجريبيًا` : ''}، ويمكن لسُلّم استخدامه الآن.`),
       { tone: 'ok' },
     );
+    // Workflows paused when the app was removed stay paused until someone asks to resume them (issue 696).
+    if (r.resume?.length) {
+      const yes = await confirmDialog({
+        title: t('These were paused when the app was removed.', 'أُوقفت عند إزالة التطبيق.'),
+        confirm: t('Resume them', 'استئنافها'),
+        body: (
+          <ul className="apps-bullets">
+            {r.resume.map((w) => (
+              <li key={w.id}>
+                <Icon name="workflow" size={15} />
+                <span {...textLang(tx(w.name))}>{tx(w.name)}</span>
+              </li>
+            ))}
+          </ul>
+        ),
+      });
+      if (yes) {
+        try {
+          await api(`modules/${m.id}/install`, { method: 'POST', body: { resume: true } });
+          toast(t('They are running again.', 'عادت إلى العمل.'), { tone: 'ok' });
+        } catch (e) {
+          toastError(e);
+        }
+      }
+    }
     return true;
   } catch (e) {
     toastError(e);
@@ -57,35 +82,113 @@ export async function installApp(m: ModuleSummary, t: (en: string, ar?: string) 
   }
 }
 
-export async function uninstallApp(m: ModuleSummary, t: (en: string, ar?: string) => string) {
+interface Deps {
+  workflows?: { id: string; name: Bi }[];
+  imports?: { id: string; name: Bi }[];
+  links?: { app: string; field: string; name?: Bi }[];
+  reviews?: { id: string; name: Bi }[];
+  connectors?: { id: string; name: Bi }[];
+  desks?: { id: string; name: Bi }[];
+}
+
+/** What uses an app, one line each, so the confirm can name them before anything is removed (issue 696). */
+function depItems(d: Deps | null | undefined, t: (en: string, ar?: string) => string, tx: (v: Bi) => string) {
+  if (!d) return [];
+  const rows: { key: string; icon: string; en: string; ar: string; name: string }[] = [];
+  const push = (kind: string, icon: string, en: string, ar: string, list: { id?: string; field?: string; name?: Bi }[] | undefined) => {
+    for (const item of list || []) {
+      const name = item.name ? tx(item.name) : item.id || item.field || '';
+      rows.push({ key: `${kind}:${item.id || item.field || name}`, icon, en, ar, name });
+    }
+  };
+  push('workflow', 'workflow', 'Workflow', 'سير العمل', d.workflows);
+  push('import', 'file-up', 'Files read into it', 'ملفات تُقرأ إليه', d.imports);
+  push('link', 'link', 'Links from other apps', 'روابط من تطبيقات أخرى', d.links);
+  push('review', 'scroll-text', 'Document checks', 'فحوصات المستندات', d.reviews);
+  push('connector', 'unplug', 'Connected systems', 'أنظمة متصلة', d.connectors);
+  push('desk', 'building', 'Desks', 'مكاتب', d.desks);
+  return rows;
+}
+
+function DepList({ d, t, tx }: { d: Deps | null | undefined; t: (en: string, ar?: string) => string; tx: (v: Bi) => string }) {
+  const rows = depItems(d, t, tx);
+  if (!rows.length) return null;
+  return (
+    <div className="col">
+      <p>{t('These use it. Their workflows pause until it is installed again.', 'هذه تستخدمه. يُوقَف سير العمل الذي يستخدمه حتى يُثبَّت من جديد.')}</p>
+      <ul className="apps-bullets">
+        {rows.map((r) => (
+          <li key={r.key}>
+            <Icon name={r.icon} size={15} />
+            <span {...textLang(`${t(r.en, r.ar)}: ${r.name}`)}>
+              {t(r.en, r.ar)}: {r.name}
+            </span>
+          </li>
+        ))}
+      </ul>
+    </div>
+  );
+}
+
+export async function uninstallApp(m: ModuleSummary, t: (en: string, ar?: string) => string, tx: (v: Bi) => string) {
   const total = m.entities.reduce((n, e) => n + (e.count || 0), 0);
+  let deps: Deps | null = null;
+  try {
+    deps = (await api<{ dependents: Deps }>(`modules/${m.id}/dependents`)).dependents;
+  } catch {
+    deps = null;
+  }
+  const named = depItems(deps, t, tx).length > 0;
   const ok = await confirmDialog({
     title: t(`Uninstall ${m.name.en}?`, `إلغاء تثبيت «${m.name.ar || m.name.en}»؟`),
     confirm: t('Uninstall', 'إلغاء التثبيت'),
     danger: true,
     body: (
-      <ul className="apps-bullets">
-        <li>
-          <Icon name="archive" size={15} />
-          {t(`Its ${total} records are archived, not deleted. Installing it again brings them back.`, `تُؤرشف سجلاته (${total}) ولا تُحذف، وتعود عند إعادة تثبيته.`)}
-        </li>
-        <li>
-          <Icon name="unplug" size={15} />
-          {t(`Sullam loses its ${m.tools.length} tools at once, including in running chats.`, `يفقد سُلّم أدواته (${m.tools.length}) فورًا، بما في ذلك في المحادثات الجارية.`)}
-        </li>
-        <li>
-          <Icon name="scroll-text" size={15} />
-          {t('The change is recorded in the Ledger.', 'يُسجَّل التغيير في السجل الموثّق.')}
-        </li>
-      </ul>
+      <div className="col gap-12">
+        <ul className="apps-bullets">
+          <li>
+            <Icon name="archive" size={15} />
+            {t(`Its ${total} records are archived, not deleted. Installing it again brings them back.`, `تُؤرشف سجلاته (${total}) ولا تُحذف، وتعود عند إعادة تثبيته.`)}
+          </li>
+          <li>
+            <Icon name="unplug" size={15} />
+            {t(`Sullam loses its ${m.tools.length} tools at once, including in running chats.`, `يفقد سُلّم أدواته (${m.tools.length}) فورًا، بما في ذلك في المحادثات الجارية.`)}
+          </li>
+          <li>
+            <Icon name="scroll-text" size={15} />
+            {t('The change is recorded in the Ledger.', 'يُسجَّل التغيير في السجل الموثّق.')}
+          </li>
+        </ul>
+        <DepList d={deps} t={t} tx={tx} />
+      </div>
     ),
   });
   if (!ok) return false;
-  try {
-    await api(`modules/${m.id}/uninstall`, { method: 'POST' });
+  const finish = () => {
     toast(t(`${m.name.en} uninstalled. Its records are archived.`, `أُلغي تثبيت «${m.name.ar || m.name.en}» وأُرشفت سجلاته.`));
     return true;
+  };
+  try {
+    await api(`modules/${m.id}/uninstall`, { method: 'POST', body: named ? { confirm: true } : {} });
+    return finish();
   } catch (e) {
+    // Something started using it after the list was read: ask again with the list the server just sent (issue 696).
+    if (e instanceof ApiError && e.status === 409 && e.data?.needsConfirm) {
+      const again = await confirmDialog({
+        title: t(`Uninstall ${m.name.en}?`, `إلغاء تثبيت «${m.name.ar || m.name.en}»؟`),
+        confirm: t('Uninstall', 'إلغاء التثبيت'),
+        danger: true,
+        body: <DepList d={e.data.dependents} t={t} tx={tx} />,
+      });
+      if (!again) return false;
+      try {
+        await api(`modules/${m.id}/uninstall`, { method: 'POST', body: { confirm: true } });
+        return finish();
+      } catch (e2) {
+        toastError(e2);
+        return false;
+      }
+    }
     toastError(e);
     return false;
   }
@@ -126,7 +229,7 @@ function AppCard({ m, canInstall, onChanged }: { m: ModuleSummary; canInstall: b
                   <Icon name="ellipsis" />
                 </button>
               )}
-              items={[{ label: t('Uninstall', 'إلغاء التثبيت'), icon: <Icon name="archive" />, danger: true, onClick: async () => (await uninstallApp(m, t)) && onChanged() }]}
+              items={[{ label: t('Uninstall', 'إلغاء التثبيت'), icon: <Icon name="archive" />, danger: true, onClick: async () => (await uninstallApp(m, t, tx)) && onChanged() }]}
             />
           </span>
         )}

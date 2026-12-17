@@ -22,6 +22,8 @@ ENV NODE_ENV=production \
     SULLAM_PORT=4310 \
     SULLAM_DATA_DIR=/app/data \
     SULLAM_MODELS_DIR=/app/models
+# The office clock when nobody sets a zone. -e TZ=UTC is one UTC clock on purpose.
+ENV TZ=Asia/Dubai
 # A single shipped pack other than the demo: also run with -e SULLAM_PACK_DIR=packs/<id>.
 WORKDIR /app
 COPY --from=build /app/node_modules ./node_modules

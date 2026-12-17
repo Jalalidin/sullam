@@ -34,6 +34,7 @@ CREATE INDEX aliases_owner ON aliases(owner);
 );
 // Header values carry keys: kept sealed like the API key (#131).
 registerMigration('seal_headers_connections', () => sealStoredHeaders('connections'));
+registerMigration('012_connection_name_ar', 'ALTER TABLE connections ADD COLUMN name_ar TEXT;');
 
 /** Personal connections may never receive more than this. */
 export const PERSONAL_CEILING: DataClass = 'internal';
@@ -62,6 +63,7 @@ function toConnection(r: any, withKey = true): Connection & { status?: any; hasK
     id: r.id,
     kind: r.kind,
     name: r.name,
+    name_ar: r.name_ar ?? null,
     baseUrl: r.base_url ? scrubUserinfo(r.base_url) : r.base_url,
     apiKey: withKey ? unseal(r.api_key_sealed) : null,
     hasKey: !!r.api_key_sealed,
@@ -98,13 +100,15 @@ export function saveConnection(c: Partial<Connection> & { kind: ProviderKind; na
   const existing = get<any>('SELECT * FROM connections WHERE id = ?', id);
   const sealed = c.apiKey ? seal(c.apiKey) : existing && c.keepKey !== false ? existing.api_key_sealed : null;
   const owner = existing ? existing.owner : (c.owner ?? null);
+  const nameAr = c.name_ar !== undefined ? c.name_ar || null : (existing?.name_ar ?? null);
   let maxClass = c.maxClass || existing?.max_class || 'internal';
   if (owner && classRank(maxClass) > classRank(PERSONAL_CEILING)) maxClass = PERSONAL_CEILING;
   if (existing) {
     run(
-      'UPDATE connections SET kind=?, name=?, base_url=?, api_key_sealed=?, headers_json=?, residency=?, max_class=?, enabled=?, extra_json=?, updated_at=? WHERE id=?',
+      'UPDATE connections SET kind=?, name=?, name_ar=?, base_url=?, api_key_sealed=?, headers_json=?, residency=?, max_class=?, enabled=?, extra_json=?, updated_at=? WHERE id=?',
       c.kind,
       c.name,
+      nameAr,
       c.baseUrl ? scrubUserinfo(c.baseUrl) : null,
       sealed,
       sealHeaders(c.headers ?? null),
@@ -117,10 +121,11 @@ export function saveConnection(c: Partial<Connection> & { kind: ProviderKind; na
     );
   } else {
     run(
-      'INSERT INTO connections (id, kind, name, base_url, api_key_sealed, headers_json, residency, max_class, enabled, extra_json, owner, created_at, updated_at) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?)',
+      'INSERT INTO connections (id, kind, name, name_ar, base_url, api_key_sealed, headers_json, residency, max_class, enabled, extra_json, owner, created_at, updated_at) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?)',
       id,
       c.kind,
       c.name,
+      nameAr,
       c.baseUrl ? scrubUserinfo(c.baseUrl) : null,
       sealed,
       sealHeaders(c.headers ?? null),
@@ -144,11 +149,27 @@ export interface ConnectionStatus {
   models?: number;
   model?: string;
   tools?: boolean | null; // true: a tool call came back in the probe; false: none; null: not checked
+  /** This server refuses a system message: the instructions go in the first user message. */
+  foldSystem?: boolean;
+  /** The long context probe: the server kept the start of the prompt, or it did not. */
+  context?: 'ok' | 'cut';
+  /** Tokens the server keeps, when the probe or /api/show said. */
+  kept?: number;
 }
 export function setConnectionStatus(id: string, status: ConnectionStatus) {
   if (status.message) status = { ...status, message: scrubUserinfo(status.message) };
   const prev = P<ConnectionStatus | null>(get<any>('SELECT status_json FROM connections WHERE id = ?', id)?.status_json, null);
   run('UPDATE connections SET status_json = ? WHERE id = ?', J({ ...(prev || {}), ...status, at: status.at || now() }), id);
+}
+
+/** Merges one learnt fact (tools, folding the system message) without wiping ok or the last message. No row: nothing is written. */
+export function patchConnectionStatus(id: string, patch: Partial<ConnectionStatus>) {
+  const row = get<any>('SELECT status_json FROM connections WHERE id = ?', id);
+  if (!row) return;
+  const prev = P<ConnectionStatus | null>(row.status_json, null) || { ok: false, message: '' };
+  const next: ConnectionStatus = { ...prev, ...patch, at: now() };
+  if (next.message) next.message = scrubUserinfo(next.message);
+  run('UPDATE connections SET status_json = ? WHERE id = ?', J(next), id);
 }
 
 /**

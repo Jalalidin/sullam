@@ -36,7 +36,7 @@ const setMail = (patch: Record<string, unknown>) => {
 };
 const stand = path.join(process.cwd(), 'scripts', 'fixtures', 'mac-stand-in.mjs');
 const k = await bootKit({ env: { SULLAM_MAC_HELPER: stand, SULLAM_OSASCRIPT: stand, SULLAM_MAC_WORLD: worldFile, SULLAM_MAC_OPEN: '/usr/bin/true' } });
-const { getTool } = await import('../server/agent/tools.ts');
+const { getTool, previewEn } = await import('../server/agent/tools.ts');
 const { getUserById } = await import('../server/auth.ts');
 const { readOutside } = await import('../server/agent/outside.ts');
 const { plainText, refOf } = await import('../server/mail/apple.ts');
@@ -106,12 +106,12 @@ k.check('in cc too', typeof hiddenCc === 'string' && /U\+202E/.test(hiddenCc), h
 {
   const odd = getTool('mail_send')!.draft!({ to: 'mariam@exаmple.ae', subject: 'Thursday', body: 'x' }, {} as any) as any;
   k.check('a recipient with a Cyrillic letter in a Latin domain is named on the card, with its plain form, in both languages', /unusual letters/.test(odd?.toNote?.en || '') && /xn--/.test(odd?.toNote?.en || '') && /حروف غير مألوفة/.test(odd?.toNote?.ar || ''), odd);
-  const pv = getTool('mail_send')!.preview!({ to: 'mariam@exаmple.ae', subject: 'Thursday', body: 'x' }, {} as any);
+  const pv = previewEn(getTool('mail_send')!.preview!({ to: 'mariam@exаmple.ae', subject: 'Thursday', body: 'x' }, {} as any));
   k.check('and in the approval text, with the same plain form', /unusual letters/.test(pv) && pv.includes(odd?.toNote?.en.match(/xn--[\w.-]+/)?.[0] || '?'), pv);
-  const ccOdd = getTool('mail_draft')!.preview!({ to: 'mariam@example.ae', cc: 'omar@exаmple.ae' }, {} as any);
+  const ccOdd = previewEn(getTool('mail_draft')!.preview!({ to: 'mariam@example.ae', cc: 'omar@exаmple.ae' }, {} as any));
   k.check('a draft’s approval text names one in cc too', /omar@exаmple\.ae has unusual letters/.test(ccOdd), ccOdd);
   const plainCard = getTool('mail_send')!.draft!({ to: 'mariam@example.ae, مريم@مثال.امارات', subject: 'x', body: 'x' }, {} as any) as any;
-  k.check('an ordinary address and an Arabic one get no note', !!plainCard && !plainCard.toNote && !/unusual/.test(getTool('mail_send')!.preview!({ to: 'مريم@مثال.امارات' }, {} as any)), plainCard);
+  k.check('an ordinary address and an Arabic one get no note', !!plainCard && !plainCard.toNote && !/unusual/.test(previewEn(getTool('mail_send')!.preview!({ to: 'مريم@مثال.امارات' }, {} as any))), plainCard);
 }
 const locked = await k.raw(ADMIN, 'GET', '/api/always');
 k.check('sending has no “Always allow”', !JSON.stringify(locked.body).includes('"mail_send"') && !getTool('mail_send')!.remember && !!getTool('mail_send')!.alwaysApprove && getTool('mail_send')!.risk === 'external');

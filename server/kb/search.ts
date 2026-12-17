@@ -267,6 +267,7 @@ function allowedDocs(user: User, o: SearchOpts, asOf: string): Map<string, DocRo
   const deskCols = o.deskId ? deskCollections(o.deskId) : null;
   for (const d of docs().values()) {
     if (!userMaySee(user, d)) continue;
+    if (d.withdrawn_at) continue;
     if (!validOn(d, asOf)) continue;
     if (o.collection && d.collection.toLowerCase() !== o.collection.toLowerCase()) continue;
     if (o.deskId && !(d.desk === o.deskId || (deskCols && deskCols.includes(d.collection)))) continue;

@@ -335,6 +335,11 @@
   .rt-res-step, .rt-savebar, .rt-row { animation: none; transition: none; }
 }
 
+/* One person, two duties (issue 436). Links wrap on a narrow page. */
+.rt-duties { display: flex; flex-direction: column; gap: 8px; margin-top: 18px; }
+.rt-duties ul { display: flex; flex-direction: column; gap: 6px; margin: 0; padding: 0; list-style: none; }
+.rt-duties a { overflow-wrap: anywhere; }
+
 /* ---- sign-off steps in the editor ---------------------------------------------------------------- */
 .rt-step-ico.approval { background: var(--attention-soft); color: var(--attention-ink); }
 .rt-approval-form { display: flex; flex-direction: column; gap: 14px; }

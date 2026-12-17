@@ -29,6 +29,7 @@ export interface ConnView {
   id: string;
   kind: string;
   name: string;
+  name_ar?: string;
   baseUrl: string;
   resolvedUrl: string;
   residency: Residency;

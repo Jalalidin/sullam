@@ -77,6 +77,12 @@ export interface Citation {
   external?: string;
   /** The file's place in a folder shared from this computer ("Documents/notes.md"). */
   local?: string;
+  /** The document was withdrawn after this answer used it (issue 488). The quote is not repeated. */
+  withdrawn?: boolean;
+  /** Why this source is no longer the one to rely on: withdrawn, replaced, or a newer other language (issue 483, issue 488). */
+  notice?: { en: string; ar: string };
+  /** The version that replaced this one, when the reader may open it. No title, so a hidden document stays hidden. */
+  replacedBy?: { id: string; version?: string | null; href: string };
 }
 
 /** Something attached to a message (server/attachments/service.ts attachmentBrief). */

@@ -144,7 +144,7 @@ async function rpc(server: McpServer, method: string, params: any, opts: { sessi
   }
   let msg: any;
   if ((res.headers.get('content-type') || '').includes('text/event-stream')) {
-    const ctl: CallCtl = { signal, bump() {}, end() {}, idle: () => false };
+    const ctl: CallCtl = { signal, bump() {}, end() {}, idle: () => false, stop() {} };
     try {
       for await (const ev of readSSE(res, ctl, label)) {
         const m = safeJson<any>(ev.data);

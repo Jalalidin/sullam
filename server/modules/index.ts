@@ -9,6 +9,7 @@ import { catalogueTemplates } from './builder.ts';
 import { setSamples } from './store.ts';
 import { seedPackRecords } from './seeding.ts';
 import { Cron } from 'croner';
+import { TIME_ZONE } from '../resident/when.ts';
 import { ensureDatedFormulasFresh, recalculateLinked } from './derive.ts';
 import { parametersRouter, resetParameters } from '../parameters.ts';
 
@@ -39,7 +40,7 @@ export const feature: Feature = {
     registerModuleSearch();
     // Days late, days to expiry and other today()-based figures: once a day, and now if the server slept.
     dailyRefresh?.stop();
-    dailyRefresh = new Cron('1 0 * * *', { timezone: 'Asia/Dubai', protect: true, unref: true }, () => {
+    dailyRefresh = new Cron('1 0 * * *', { timezone: TIME_ZONE, protect: true, unref: true }, () => {
       try {
         ensureDatedFormulasFresh();
       } catch (e) {

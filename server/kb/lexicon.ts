@@ -36,6 +36,10 @@ const BUILT_IN: string[][] = [
   ['business', 'company', 'establishment', 'shop', 'store', 'منشأة', 'شركة', 'محل'],
   ['apply', 'application', 'submit', 'request', 'طلب', 'تقديم'],
   ['cancel', 'cancellation', 'close', 'closure', 'إلغاء', 'شطب'],
+  // Contract words. A lawyer should check the Arabic before treating it as final (issue 452).
+  ['indemnity', 'indemnify', 'indemnification', 'تعويض', 'التعويض'],
+  ['clause', 'بند', 'البند'],
+  ['schedule', 'annex', 'ملحق'],
 ];
 
 interface Phrase {

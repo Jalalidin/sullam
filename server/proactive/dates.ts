@@ -1,6 +1,8 @@
-// Calendar arithmetic on Asia/Dubai dates (YYYY-MM-DD). Working days come from the pack's calendar
-// (server/calendar.ts). Plain UTC maths on date strings avoids time-zone drift around midnight.
-const TZ = 'Asia/Dubai';
+// Calendar arithmetic on office-zone dates (YYYY-MM-DD). The names dubaiDate and dubaiTime stay.
+// Working days come from the pack's calendar (server/calendar.ts). Plain UTC maths on date strings
+// avoids time-zone drift around midnight.
+import { TIME_ZONE } from '../resident/when.ts';
+
 const DAY = 86_400_000;
 
 // A formatter is costly to make and cheap to use, so each kind is made once (issue 393: a run made thousands).
@@ -12,8 +14,8 @@ const fmt = (locale: string, o: Intl.DateTimeFormatOptions) => {
   return f;
 };
 
-export const dubaiDate = (d: Date | string = new Date()) => fmt('en-CA', { timeZone: TZ, year: 'numeric', month: '2-digit', day: '2-digit' }).format(new Date(d));
-export const dubaiTime = (d: Date = new Date()) => fmt('en-GB', { timeZone: TZ, hour: '2-digit', minute: '2-digit', hour12: false }).format(d);
+export const dubaiDate = (d: Date | string = new Date()) => fmt('en-CA', { timeZone: TIME_ZONE, year: 'numeric', month: '2-digit', day: '2-digit' }).format(new Date(d));
+export const dubaiTime = (d: Date = new Date()) => fmt('en-GB', { timeZone: TIME_ZONE, hour: '2-digit', minute: '2-digit', hour12: false }).format(d);
 
 const ms = (iso: string) => {
   const [y, m, d] = iso.slice(0, 10).split('-').map(Number);

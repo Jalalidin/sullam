@@ -1,7 +1,7 @@
 // The router: every input (a goal's schedule, a watcher, a message from the phone, "Run now") becomes a
 // ticket here, and only here. It does no work itself. It checks the switches, freezes the mandate, keeps
 // at most CAP tickets working per person, and hands each one to a worker.
-import { getActiveUser } from '../auth.ts';
+import { getActiveUser, getUserById } from '../auth.ts';
 import { ownBlocked } from '../usage/store.ts';
 import { getInitiative } from '../initiative.ts';
 import { stopActive } from '../proactive/guard.ts';
@@ -12,7 +12,7 @@ import { highestClass } from '../agent/clearance.ts';
 import * as R from './store.ts';
 import { agentFor, getAgent, mandateAgent, narrowTools } from './agents.ts';
 import { work } from './worker.ts';
-import { describeWhen } from './when.ts';
+import { describeWhen, localOf } from './when.ts';
 import { getLong, longPartMinutes } from './long-store.ts';
 import { underPressure } from './upkeep.ts';
 import type { Bi, GoalRow, Mandate, TicketRow, TicketSource } from './types.ts';
@@ -142,8 +142,17 @@ function pausedOwner(g: GoalRow) {
   const a = g.agent_id ? getAgent(g.agent_id) : undefined;
   return a && a.user_id === g.user_id && a.status === 'paused' ? a : undefined;
 }
-/** A goal's clock fired. */
-export const scheduled = (goal: GoalRow) => submit({ userId: goal.user_id, source: 'goal', goal, why: describeWhen(goal.when).en });
+function lateWhy(userId: string, dueIso: string): string {
+  const due = localOf(new Date(dueIso));
+  const ran = localOf(new Date());
+  if (getUserById(userId)?.locale === 'ar') return `شُغّل عند ${ran.date} ${ran.time}، وكان موعده ${due.date} ${due.time}.`;
+  return `Ran at ${ran.date} ${ran.time}, was due ${due.date} ${due.time}.`;
+}
+
+/** A goal's clock fired. A missed slot says when it was due. */
+export function scheduled(goal: GoalRow, o: { due?: string } = {}) {
+  return submit({ userId: goal.user_id, source: 'goal', goal, why: o.due ? lateWhy(goal.user_id, o.due) : describeWhen(goal.when).en });
+}
 
 let pumping = false;
 /** Starts queued tickets while there is room, the most urgent first. */

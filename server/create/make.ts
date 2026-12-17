@@ -2,6 +2,7 @@
 // into the bytes of the file. The kind follows the name's extension.
 import path from 'node:path';
 import { detectCsvDelimiter, parseCsvRows } from '../kb/ingest.ts';
+import { isArabicText } from '../kb/text.ts';
 import { docxLabel } from '../labels.ts';
 import { makeDocx, titleOf } from './docx.ts';
 import { clean, tables } from './markdown.ts';
@@ -21,6 +22,8 @@ export interface Made {
   text: string;
   /** For the step log: "3 sheets, 120 rows", "4 pages of text". */
   about: string;
+  /** What the model should look at before the person does: a text cell a formula reads as a number (issue 641). */
+  notes?: string[];
 }
 
 const csvCell = (v: Cell) => {
@@ -65,16 +68,19 @@ export async function makeFile(args: any, author?: string): Promise<Made> {
 
   if (ext === '.docx') {
     if (!content.trim()) throw new MakeError('Give content: the document in Markdown (# headings, paragraphs, lists, | tables |).');
-    const buf = await makeDocx(content, { title: titleOf(content, base), author, label: docxLabel(content) });
+    // A file that is mostly Arabic runs right to left as a whole, so a line that is mostly a Latin name
+    // still follows the letter (issue 802). An English file is left to each paragraph.
+    const buf = await makeDocx(content, { title: titleOf(content, base), author, label: docxLabel(content), rtl: isArabicText(content) });
     return { name, buf, text: content, about: `${content.trim().split(/\s+/).length} words` };
   }
   if (ext === '.xlsx') {
     const sheets = sheetsArg || (content.trim() ? sheetsFromText(content) : null);
     if (!sheets || !sheets.some((s) => s.rows.length)) throw new MakeError('Give sheets ([{ name, rows: [[…], …] }]) or content as CSV or a Markdown table.');
     if (cellCount(sheets) > MAX_CELLS) throw new MakeError(`That is more than ${MAX_CELLS.toLocaleString('en')} cells. Split it into more than one workbook.`);
-    const buf = await makeXlsx(sheets, { title: base, author });
+    const notes: string[] = [];
+    const buf = await makeXlsx(sheets, { title: base, author, notes });
     const rows = sheets.reduce((n, s) => n + s.rows.length, 0);
-    return { name, buf, text: sheets.map((s) => `## ${s.name || 'Sheet'}\n${toCsv(s.rows)}`).join('\n'), about: sheets.length > 1 ? `${sheets.length} sheets, ${rowWords(rows)}` : rowWords(rows) };
+    return { name, buf, text: sheets.map((s) => `## ${s.name || 'Sheet'}\n${toCsv(s.rows)}`).join('\n'), about: sheets.length > 1 ? `${sheets.length} sheets, ${rowWords(rows)}` : rowWords(rows), ...(notes.length ? { notes } : {}) };
   }
 
   let text = content;

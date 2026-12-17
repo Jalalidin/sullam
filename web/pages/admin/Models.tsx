@@ -19,9 +19,11 @@ import {
   StatusLine,
   Tile,
   classRank,
+  contextCut,
   enN,
   modelName,
   providerOf,
+  tokenCount,
   useCatalog,
   useLive,
   type ModelRow,
@@ -40,6 +42,7 @@ export interface AliasView {
   isDefault: boolean;
   fallbackAliasId?: string | null;
   connectionName: string;
+  connectionName_ar?: string;
   kind: string | null;
   residency: Residency | null;
   enabled: boolean;
@@ -65,14 +68,12 @@ interface AdminList {
   factsDate?: string;
 }
 
-/** 1,048,576 → "1M", 200,000 → "200k", 32,768 → "32k". */
-const tokens = (n: number) => (n >= 1_000_000 ? `${Math.round(n / 100_000) / 10}M` : n >= 1000 ? `${n % 1024 === 0 ? n / 1024 : Math.round(n / 1000)}k` : String(n));
-
 export interface LaneRow {
   dataClass: DataClass;
   ok: boolean;
   aliasName?: string | null;
   connectionName?: string;
+  connectionName_ar?: string;
   kind?: string;
   residency?: Residency | string | null;
   reason?: string;
@@ -100,7 +101,7 @@ export function RoutingLanes({ rows, compact }: { rows: LaneRow[]; compact?: boo
                     <b className="ellipsis">{modelName(t, r.aliasName)}</b>
                     {r.residency && <ResidencyChip r={r.residency} />}
                   </div>
-                  {!compact && r.connectionName && <div className="tiny muted ellipsis">{r.connectionName}</div>}
+                  {!compact && r.connectionName && <div className="tiny muted ellipsis">{t(r.connectionName, r.connectionName_ar || r.connectionName)}</div>}
                 </div>
               </>
             ) : (
@@ -289,12 +290,12 @@ export function Models({ route, embedded }: { route: Route; embedded?: boolean }
                   <Tile icon={p?.icon || 'cpu'} tone={c.enabled ? (c.status?.ok === false ? 'danger' : 'accent') : undefined} />
                   <div className="min-w0">
                     <div className="row wrap gap-4">
-                      <span className="admin-conn-name">{c.name}</span>
+                      <span className="admin-conn-name">{t(c.name, c.name_ar || c.name)}</span>
                       {c.builtIn && <Badge tone="outline">{t('Built in', 'مدمج')}</Badge>}
                       {!c.enabled && <Badge>{t('Off', 'متوقف')}</Badge>}
                     </div>
                     <div className="admin-conn-meta">
-                      <span className="small muted">{p?.label || c.kind}</span>
+                      <span className="small muted">{t(p?.label || c.kind, p?.label_ar || p?.label || c.kind)}</span>
                       <ResidencyChip r={c.residency} />
                       {team && (
                         <span className="row gap-4 tiny muted">
@@ -387,7 +388,8 @@ export function Models({ route, embedded }: { route: Route; embedded?: boolean }
                             <b>{modelName(t, a.name)}</b>
                             {a.isDefault && <Badge tone="accent" icon="star">{t('Default', 'افتراضي')}</Badge>}
                           </div>
-                          <div className="tiny muted ellipsis">{a.connectionName}</div>
+                          <div className="tiny muted ellipsis">{t(a.connectionName, a.connectionName_ar || a.connectionName)}</div>
+                          {a.facts && a.facts.contextWindow < 32_000 && (a.facts.source === 'provider' || a.facts.source === 'learned') ? <div className="tiny wrap-any">{contextCut(t, num, a.facts.contextWindow)}</div> : null}
                         </div>
                       </div>
                     </td>
@@ -545,7 +547,7 @@ function FactsLine({ f }: { f: ModelFacts }) {
           : t('price not known', 'السعر غير معروف');
   return (
     <div className="tiny muted models-facts" dir="auto">
-      {t(`Holds ${tokens(f.contextWindow)} tokens`, `يتسع لـ ${tokens(f.contextWindow)} رمز`)} · {price}
+      {t(`Holds ${tokenCount(f.contextWindow, num)} tokens`, `يتسع لـ ${tokenCount(f.contextWindow, num)} رمز`)} · {price}
       {f.source === 'family' ? t(' · estimated from its family', ' · مقدّر من عائلته') : ''}
     </div>
   );

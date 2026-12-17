@@ -26,7 +26,7 @@ export function registerCreateTools() {
     description:
       'Make a file the person can open and save; the extension in name sets its kind: .docx, .xlsx, .md, .txt, .csv, .json, .html, .svg or other plain text. ' +
       '.docx: content in Markdown, which becomes a formatted document (Arabic right to left). ' +
-      '.xlsx: sheets, or CSV or Markdown tables in content; numbers, percentages and dates become real values, and a cell starting with = is a formula. ' +
+      '.xlsx: sheets, or CSV or Markdown tables in content; numbers, amounts with a currency (AED 1,250.50, 45,000 درهم), Arabic-Indic digits, percentages and dates (2026-12-15, or 15/12/2026 read day first) become real values shown as written, and a cell starting with = is a formula. ' +
       '.html opens in a locked preview with no internet: keep styles and scripts inline. ' +
       'The file shows under your answer: say in a sentence what it holds instead of repeating it. To change it, make it again with the same name; to put it in a shared folder, use save_file after.',
     parameters: {
@@ -67,8 +67,13 @@ export function registerCreateTools() {
       if (ctx.threadId) attachToThread(a.id, ctx.threadId);
       const ext = path.extname(a.name).toLowerCase();
       const [en, ar] = KIND[ext] || ['file', 'ملف'];
+      // A total that quietly left a cell out is wrong, so the model hears of it before the person opens the file.
+      const notes = made.notes || [];
+      const check = notes.length
+        ? ` Check before you answer: ${notes.slice(0, 6).join('; ')}${notes.length > 6 ? `; and ${notes.length - 6} more` : ''}. Write such a cell as a plain number (45000), or as an amount written the usual way (AED 45,000), and make the file again with the same name.`
+        : '';
       return {
-        content: `Made ${a.name} (${en}, ${made.about}, ${sizeText(a.size)}), id ${a.id}. It is shown to the person under your answer, with Open and Save.`,
+        content: `Made ${a.name} (${en}, ${made.about}, ${sizeText(a.size)}), id ${a.id}. It is shown to the person under your answer, with Open and Save.${check}`,
         summary: `Made ${a.name}`,
         data: { summary: { en: `Made ${a.name} (${made.about})`, ar: `أنشأ ${a.name} (${ar})` }, attachmentId: a.id },
       };

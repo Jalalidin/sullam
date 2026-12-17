@@ -2,7 +2,7 @@
 // validity, from a file or from a web link. The server indexes it before answering, so it is
 // searchable the moment this closes.
 import { errorText } from '../../lib/errors.ts';
-import { useMemo, useRef, useState, type DragEvent } from 'react';
+import { useEffect, useMemo, useRef, useState, type DragEvent } from 'react';
 import { api, useApi } from '../../lib/api.ts';
 import { useI18n, isArabic } from '../../lib/i18n.tsx';
 import { navigate } from '../../lib/router.tsx';
@@ -11,6 +11,17 @@ import type { DataClass } from '../../lib/types.ts';
 import { ACCEPT, FORMATS_TEXT, LIMITS, kindOfName, whyNot } from '../../lib/files.ts';
 import { Field, Icon, Seg, closeSheet, cx, openSheet, toast } from '../../ui/index.tsx';
 import { KindTile, fileSize, useCount, versionLabel, uiTitle, type DocSummary, type LibraryMeta } from './shared.tsx';
+
+interface CancelCandidate {
+  id: string;
+  title: string;
+  number: string;
+  year: string;
+}
+interface Filed {
+  document: DocSummary;
+  cancelCandidates: CancelCandidate[];
+}
 
 const CLASSES: DataClass[] = ['public', 'internal', 'confidential', 'secret'];
 const CLASS_TEXT: Record<DataClass, { en: string; ar: string; hint: { en: string; ar: string } }> = {
@@ -66,11 +77,19 @@ function UploadForm({ o }: { o: UploadOptions }) {
   const [validTo, setValidTo] = useState('');
   const [version, setVersion] = useState('');
   const [replaces, setReplaces] = useState(o.replaces?.id || '');
+  const [pairWith, setPairWith] = useState('');
+  const [filed, setFiled] = useState<Filed | null>(null);
   const [caption, setCaption] = useState('');
   const [tags, setTags] = useState('');
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState('');
   const input = useRef<HTMLInputElement>(null);
+  const errorRef = useRef<HTMLDivElement>(null);
+  // The form is longer than a phone. The error lives in the bar that stays on screen (issue 689).
+  useEffect(() => {
+    if (!error) return;
+    errorRef.current?.focus({ preventScroll: true });
+  }, [error]);
 
   const kind = file ? kindOfName(file.name) : undefined;
   const why = file ? whyNot(file.name) : null;
@@ -158,13 +177,20 @@ function UploadForm({ o }: { o: UploadOptions }) {
     if (validTo) f.set('validTo', validTo);
     if (version.trim()) f.set('version', version.trim());
     if (replaces) f.set('supersedes', replaces);
+    // The other language, joined without closing either (issue 483).
+    if (pairWith && !replaces) f.set('pairWith', pairWith);
     if (caption.trim()) f.set('caption', caption.trim());
     if (tags.trim()) f.set('tags', tags.trim());
     if (o.gap) f.set('gapId', o.gap.id);
     setBusy(true);
     setError('');
     try {
-      const r = await api<{ document: DocSummary }>('library/upload', { body: f });
+      const r = await api<{ document: DocSummary; cancelCandidates?: CancelCandidate[] }>('library/upload', { body: f });
+      // A circular named by number stays as it is until the person chooses (issue 483).
+      if (r.cancelCandidates?.length) {
+        setFiled({ document: r.document, cancelCandidates: r.cancelCandidates });
+        return;
+      }
       closeSheet();
       toast(
         <span>
@@ -181,6 +207,7 @@ function UploadForm({ o }: { o: UploadOptions }) {
   };
 
   const collections = o.meta?.collections || [];
+  if (filed) return <ChoiceStep filed={filed} />;
   return (
     <div className="lib-upload col gap-16">
       {o.gap && (
@@ -333,7 +360,15 @@ function UploadForm({ o }: { o: UploadOptions }) {
 
       {!isImage && !fromLink && (
         <Field label={t('Replaces (optional)', 'يحل محل (اختياري)')} hint={replaces ? t('The old version stays readable, marked superseded, and leaves default search the day before this one starts.', 'يبقى الإصدار القديم متاحًا للقراءة مع وسمه بأنه ملغى، ويخرج من البحث الافتراضي في اليوم السابق لسريان هذا الإصدار.') : undefined}>
-          <select className="select" value={replaces} onChange={(e) => setReplaces(e.target.value)} disabled={!collection}>
+          <select
+            className="select"
+            value={replaces}
+            onChange={(e) => {
+              setReplaces(e.target.value);
+              if (e.target.value) setPairWith('');
+            }}
+            disabled={!collection}
+          >
             <option value="">{collection ? t('Nothing, this is a new document', 'لا شيء، هذا مستند جديد') : t('Choose a collection first', 'اختر مجموعة أولًا')}</option>
             {replaceable.map((d) => (
               <option key={d.id} value={d.id}>
@@ -341,6 +376,27 @@ function UploadForm({ o }: { o: UploadOptions }) {
               </option>
             ))}
             {o.replaces && !replaceable.some((d) => d.id === o.replaces!.id) && <option value={o.replaces.id}>{uiTitle(o.replaces, lang)}</option>}
+          </select>
+        </Field>
+      )}
+
+      {!isImage && !fromLink && (
+        <Field label={t('Other language of (optional)', 'اللغة الأخرى لـ (اختياري)')} hint={pairWith ? t('The two stay in search. The older one says a newer version exists in the other language.', 'يبقيان في البحث. ويذكر الأقدم أن إصدارًا أحدث موجود باللغة الأخرى.') : undefined}>
+          <select
+            className="select"
+            value={pairWith}
+            onChange={(e) => {
+              setPairWith(e.target.value);
+              if (e.target.value) setReplaces('');
+            }}
+            disabled={!collection || !!replaces}
+          >
+            <option value="">{replaces ? t('A new version replaces, it does not translate', 'الإصدار الجديد يحل محل السابق، ولا يترجمه') : collection ? t('Not a translation of another document', 'ليست ترجمة لمستند آخر') : t('Choose a collection first', 'اختر مجموعة أولًا')}</option>
+            {replaceable.filter((d) => d.id !== replaces).map((d) => (
+              <option key={d.id} value={d.id}>
+                {uiTitle(d, lang)} {versionLabel(d.version)} {d.lang ? `(${d.lang === 'ar' ? t('Arabic', 'العربية') : t('English', 'الإنجليزية')})` : ''}
+              </option>
+            ))}
           </select>
         </Field>
       )}
@@ -356,14 +412,13 @@ function UploadForm({ o }: { o: UploadOptions }) {
         </div>
       )}
 
-      {error && (
-        <div className="lib-error row gap-12">
-          <Icon name="triangle-alert" />
-          <span className="grow">{error}</span>
-        </div>
-      )}
-
       <div className="lib-upload-foot">
+        {error && (
+          <div className="lib-error row gap-12" role="alert" tabIndex={-1} ref={errorRef}>
+            <Icon name="triangle-alert" />
+            <span className="grow">{error}</span>
+          </div>
+        )}
         <span className="tiny muted grow">{fromLink ? t('Recorded with the address and a fingerprint of what was read.', 'يُسجَّل مع العنوان وبصمة ما قُرئ.') : t('Recorded with a fingerprint of the file.', 'يُسجَّل مع بصمة الملف.')}</span>
         <button className="btn" type="button" onClick={closeSheet}>
           {t('Cancel', 'إلغاء')}
@@ -371,6 +426,176 @@ function UploadForm({ o }: { o: UploadOptions }) {
         <button className="btn primary" type="button" onClick={submit} disabled={busy || (fromLink ? !linkOk : !file || !kind)}>
           {busy ? <span className="spinner" /> : <Icon name={fromLink ? 'globe' : 'file-plus-2'} />}
           {busy ? (fromLink ? t('Reading the page…', 'جارٍ قراءة الصفحة…') : t('Indexing…', 'جارٍ الفهرسة…')) : fromLink ? t('Import into the library', 'استيراد إلى المكتبة') : t('Add to library', 'إضافة إلى المكتبة')}
+        </button>
+      </div>
+    </div>
+  );
+}
+
+/** Nothing is closed until the person chooses. Leaving the rest as they are records no choice (issue 483). */
+function ChoiceStep({ filed }: { filed: Filed }) {
+  const { t, lang } = useI18n();
+  const [left, setLeft] = useState(filed.cancelCandidates);
+  const [busy, setBusy] = useState('');
+  const [error, setError] = useState('');
+  const choose = async (candidateId: string, choice: 'end' | 'version' | 'ignore') => {
+    setBusy(candidateId);
+    setError('');
+    try {
+      await api(`library/documents/${encodeURIComponent(filed.document.id)}/choice`, { body: { candidateId, choice } });
+      setLeft((cur) => cur.filter((c) => c.id !== candidateId));
+    } catch (e) {
+      setError(errorText(e));
+    } finally {
+      setBusy('');
+    }
+  };
+  const done = () => {
+    closeSheet();
+    navigate(`/library/doc/${filed.document.id}`);
+  };
+  return (
+    <div className="lib-upload col gap-16">
+      <div className="card pad col gap-4">
+        <b dir="auto">{uiTitle(filed.document, lang)}</b>
+        <p className="small">{t('This names an earlier circular. Nothing changes until you choose.', 'هذا يذكر تعميمًا سابقًا. لا يتغير شيء حتى تختار.')}</p>
+      </div>
+      {left.map((c) => (
+        <div key={c.id} className="card pad col gap-12">
+          <div dir="auto">
+            <b>{c.title}</b>
+          </div>
+          <div className="tiny muted" dir="ltr">
+            {c.number} / {c.year}
+          </div>
+          <div className="row wrap gap-8">
+            <button className="btn sm" type="button" disabled={!!busy} onClick={() => choose(c.id, 'end')}>
+              {t('End the earlier circular', 'إنهاء التعميم السابق')}
+            </button>
+            <button className="btn sm" type="button" disabled={!!busy} onClick={() => choose(c.id, 'version')}>
+              {t('Make this a new version of it', 'اجعل هذا إصدارًا جديدًا منه')}
+            </button>
+            <button className="btn sm" type="button" disabled={!!busy} onClick={() => choose(c.id, 'ignore')}>
+              {t('Not the same document', 'ليس المستند نفسه')}
+            </button>
+          </div>
+        </div>
+      ))}
+      {!left.length && <p className="small">{t('Saved. The earlier documents are as you left them.', 'تم الحفظ. والمستندات السابقة كما تركتها.')}</p>}
+      {error && (
+        <div className="lib-error row gap-12" role="alert">
+          <Icon name="triangle-alert" />
+          <span className="grow">{error}</span>
+        </div>
+      )}
+      <div className="lib-upload-foot">
+        <span className="grow" />
+        <button className="btn primary" type="button" onClick={done}>
+          {left.length ? t('Leave the rest as they are', 'اترك الباقي كما هو') : t('Open the document', 'فتح المستند')}
+        </button>
+      </div>
+    </div>
+  );
+}
+
+function AccessTitle() {
+  const { t } = useI18n();
+  return <b className="fs-read">{t('Change access', 'تغيير الاطلاع')}</b>;
+}
+
+/** Who can see an uploaded document, and its class, without uploading it again (issue 488). */
+export function openChangeAccess(doc: DocSummary, rules: { principal: string }[]) {
+  openSheet({ title: <AccessTitle />, width: 600, render: () => <AccessForm doc={doc} rules={rules} /> });
+}
+
+function AccessForm({ doc, rules }: { doc: DocSummary; rules: { principal: string }[] }) {
+  const { t, tx, lang } = useI18n();
+  const me = useUser();
+  const principals = useApi<Principals>('library/principals');
+  const start = rules.map((r) => r.principal).filter(Boolean);
+  const [cls, setCls] = useState<DataClass>(doc.classification);
+  const [acl, setAcl] = useState<string[]>(start.length ? start : ['all']);
+  const [busy, setBusy] = useState(false);
+  const [error, setError] = useState('');
+  const clearance = CLASSES.indexOf(me.clearance);
+  const toggle = (p: string) => {
+    if (p === 'all') return setAcl(['all']);
+    setAcl((cur) => {
+      const rest = cur.filter((x) => x !== 'all');
+      const next = rest.includes(p) ? rest.filter((x) => x !== p) : [...rest, p];
+      return next.length ? next : ['all'];
+    });
+  };
+  const audience = useMemo(() => {
+    if (acl.includes('all')) return t('Everyone in the organisation', 'جميع موظفي الجهة');
+    const all = [...(principals.data?.groups || []), ...(principals.data?.roles || []), ...(principals.data?.people || [])];
+    return acl.map((p) => tx(all.find((x) => x.id === p)?.label || p)).join(t(', ', '، '));
+  }, [acl, principals.data, lang]);
+  const save = async () => {
+    setBusy(true);
+    setError('');
+    try {
+      await api(`library/documents/${encodeURIComponent(doc.id)}`, { method: 'PATCH', body: { classification: cls, acl } });
+      closeSheet();
+      toast(t('Who can see it was saved.', 'حُفظ من يمكنه الاطلاع.'));
+    } catch (e) {
+      setError(errorText(e));
+    } finally {
+      setBusy(false);
+    }
+  };
+  return (
+    <div className="lib-upload col gap-16">
+      <p className="small" dir="auto">
+        {uiTitle(doc, lang)}
+      </p>
+      <Field label={t('Classification', 'التصنيف')} hint={tx(CLASS_TEXT[cls].hint)}>
+        <div className="lib-cls-pick">
+          {CLASSES.map((c, i) => (
+            <button key={c} type="button" className={cx('lib-cls-opt', c, cls === c && 'on')} disabled={i > clearance} onClick={() => setCls(c)} title={i > clearance ? t('Above your clearance', 'أعلى من تصريحك') : undefined}>
+              {i > clearance && <Icon name="lock" size={12} />}
+              {tx(CLASS_TEXT[c])}
+            </button>
+          ))}
+        </div>
+      </Field>
+      <Field label={t('Who can see it', 'من يمكنه الاطلاع')} hint={<span>{t('Visible to:', 'متاح لـ:')} {audience}</span>}>
+        <div className="lib-acl">
+          <button type="button" className={cx('lib-chip', acl.includes('all') && 'on')} onClick={() => toggle('all')}>
+            <Icon name="users" size={13} />
+            {t('Everyone', 'الجميع')}
+          </button>
+          {(principals.data?.groups || []).map((g) => (
+            <button key={g.id} type="button" className={cx('lib-chip', acl.includes(g.id) && 'on')} onClick={() => toggle(g.id)}>
+              {tx(g.label)}
+            </button>
+          ))}
+          {(principals.data?.roles || []).map((r) => (
+            <button key={r.id} type="button" className={cx('lib-chip', 'role', acl.includes(r.id) && 'on')} onClick={() => toggle(r.id)}>
+              {tx(r.label)}
+            </button>
+          ))}
+          {(principals.data?.people || []).map((p) => (
+            <button key={p.id} type="button" className={cx('lib-chip', acl.includes(p.id) && 'on')} onClick={() => toggle(p.id)}>
+              {tx(p.label)}
+            </button>
+          ))}
+        </div>
+      </Field>
+      <div className="lib-upload-foot">
+        {error && (
+          <div className="lib-error row gap-12" role="alert">
+            <Icon name="triangle-alert" />
+            <span className="grow">{error}</span>
+          </div>
+        )}
+        <span className="grow" />
+        <button className="btn" type="button" onClick={closeSheet}>
+          {t('Cancel', 'إلغاء')}
+        </button>
+        <button className="btn primary" type="button" onClick={save} disabled={busy}>
+          {busy ? <span className="spinner" /> : <Icon name="shield" />}
+          {t('Save', 'حفظ')}
         </button>
       </div>
     </div>

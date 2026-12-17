@@ -78,7 +78,9 @@ Supported connection types:
 - Anthropic (Claude), OpenAI (GPT), xAI (Grok), Google Gemini and Vertex AI
 - Azure OpenAI (deployment name plus an API key or an Entra ID token)
 - Amazon Bedrock, through its OpenAI-compatible endpoint
-- Any OpenAI-compatible server: Ollama, vLLM, LM Studio, OpenRouter or an internal gateway
+- Any OpenAI-compatible server: Ollama, vLLM, LM Studio, OpenRouter or an internal gateway.
+  Ollama often keeps only 4,096 tokens. Sullam reads that size from the server and shortens a long
+  chat to fit. The connection test says when the start of a long prompt was cut.
 - Any Anthropic-compatible endpoint
 - **Any HTTP model API**: a model server with its own request format (an in-house gateway, Hugging
   Face TGI, Ollama's native API and so on). The admin writes the request body as a JSON template
@@ -152,7 +154,8 @@ server listening on this computer (`SULLAM_HOST=127.0.0.1`) whose public address
 (`http://localhost:…`), opened here directly. Behind a reverse proxy it is asked for (see
 [Behind a reverse proxy](#behind-a-reverse-proxy)). The code is printed in the server log at start, or
 the first time someone opens setup, or set it yourself with `SULLAM_SETUP_CODE`. Wrong codes are
-counted like wrong passwords.
+counted like wrong passwords. A missing code, name, email or organisation is asked for in the
+reader's language.
 
 Any OpenID Connect provider works: Entra ID, Okta, Keycloak, or a UAE PASS gateway. Add it in
 **Admin → Sign-in**. Sullam reads the provider before it saves, and does not turn single sign-on on
@@ -192,6 +195,8 @@ Sullam runs with Compose's default, `SULLAM_EGRESS=open`. Set the Compose ones i
 to `docker-compose.yml` instead, for example `SULLAM_EGRESS=local-only`. The image's own ones are
 fixed for the container (Compose does not pass them from `.env`), so leave the file's host, port and
 folder settings out. `PORT`, where a platform sets it, wins over `SULLAM_PORT` and the file.
+
+The image's clock is Asia/Dubai (`TZ`). Schedules, quiet hours, the usage day and reference numbers follow one office clock: that zone, or `SULLAM_TIMEZONE` / `timezone` in the settings file when one is set. An explicit `TZ` is the clock when no office zone is set, so `-e TZ=UTC` is one UTC clock on purpose.
 
 Set `SULLAM_PUBLIC_URL` to the address people type to open Sullam, for example
 `SULLAM_PUBLIC_URL=http://sullam.example.lan:4310` in a `.env` file next to `docker-compose.yml`.

@@ -7,6 +7,7 @@ import { readLibraryManifest } from '../seed/pack.ts';
 import { formatValue, getField, moneyText, type EntityDef, type FieldDef } from '../modules/manifest.ts';
 import type { Bi } from './types.ts';
 import { addWorkingDays as addWorkingDaysOn } from '../calendar.ts';
+import { localToDate, TIME_ZONE } from '../resident/when.ts';
 
 export interface Template {
   id: string;
@@ -59,13 +60,13 @@ export const RESPOND_WORKING_DAYS = 15;
 
 /** Adds n working days, skipping the working calendar's weekend and holidays. */
 export function addWorkingDays(from: Date, n: number) {
-  const day = new Intl.DateTimeFormat('en-CA', { timeZone: 'Asia/Dubai', year: 'numeric', month: '2-digit', day: '2-digit' }).format(from);
-  // Noon in Dubai, so the long date never slips a day whatever the server's time zone.
-  return new Date(`${addWorkingDaysOn(day, n)}T12:00:00+04:00`);
+  const day = new Intl.DateTimeFormat('en-CA', { timeZone: TIME_ZONE, year: 'numeric', month: '2-digit', day: '2-digit' }).format(from);
+  // Noon on the office clock, so the long date never slips a day.
+  return localToDate(`${addWorkingDaysOn(day, n)}T12:00`)!;
 }
 
 export function longDate(d: Date, lang: 'en' | 'ar') {
-  return new Intl.DateTimeFormat(lang === 'ar' ? 'ar-AE-u-nu-latn' : 'en-GB', { day: 'numeric', month: 'long', year: 'numeric', timeZone: 'Asia/Dubai' }).format(d);
+  return new Intl.DateTimeFormat(lang === 'ar' ? 'ar-AE-u-nu-latn' : 'en-GB', { day: 'numeric', month: 'long', year: 'numeric', timeZone: TIME_ZONE }).format(d);
 }
 
 /** Replaces {{placeholders}} with record fields and a few computed values ({{gis.finding}} reads into an
@@ -81,7 +82,7 @@ export function fill(text: string, vars: Record<string, any>) {
 /** How a field reads inside a letter: long dates, money with two decimals, choices by their label. */
 export function letterValue(f: FieldDef | undefined, v: any, lang: 'en' | 'ar', names?: (id: string) => string | undefined) {
   if (v == null || v === '' || !f || f.type === 'text' || f.type === 'longtext') return v;
-  if (f.type === 'date' && /^\d{4}-\d{2}-\d{2}/.test(String(v))) return longDate(new Date(`${String(v).slice(0, 10)}T12:00:00+04:00`), lang);
+  if (f.type === 'date' && /^\d{4}-\d{2}-\d{2}/.test(String(v))) return longDate(localToDate(`${String(v).slice(0, 10)}T12:00`)!, lang);
   if (f.type === 'money') return moneyText(Number(v), lang, f.currency || 'AED', true);
   return formatValue(f, v, lang, names);
 }

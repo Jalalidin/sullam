@@ -4,14 +4,14 @@ import { Fragment, createContext, useContext, useEffect, useMemo, useRef, useSta
 import { TIMED } from '../../lib/files.ts';
 // Also shown outside the Library (the source reader), so it brings its own styles.
 import './library.css';
-import { useApi, useEvents } from '../../lib/api.ts';
+import { api, useApi, useEvents } from '../../lib/api.ts';
 import { useI18n } from '../../lib/i18n.tsx';
 import { Link, navigate, setQuery, type Route } from '../../lib/router.tsx';
 import { useSession } from '../../lib/session.tsx';
 import type { DataClass } from '../../lib/types.ts';
 import { scrollBehavior } from '../../lib/viewport.ts';
-import { Avatar, Badge, Cls, Empty, Icon, Loading, Markdown, RelTime, cx } from '../../ui/index.tsx';
-import { openUpload } from './Upload.tsx';
+import { Avatar, Badge, Cls, Empty, Icon, Loading, Markdown, RelTime, confirmDialog, cx, toast, toastError } from '../../ui/index.tsx';
+import { openChangeAccess, openUpload } from './Upload.tsx';
 import {
   KIND_TEXT,
   KindTile,
@@ -89,7 +89,7 @@ export interface DocDetail extends DocSummary {
     slides?: number;
     /** What the file hides from its reader: Word's hidden passages, Excel's hidden rows and columns, hidden slides. */
     hidden?: { text?: number; rows?: number; columns?: number; slides?: number };
-    mail?: { subject?: string | null; from?: string | null; to?: string | null; cc?: string | null; date?: string | null; attachments?: string[] };
+    mail?: { subject?: string | null; from?: string | null; replyTo?: string | null; to?: string | null; cc?: string | null; date?: string | null; attachments?: string[] };
     pageTitle?: string | null;
     /** Where an imported document was read from (Library "From a link", or a chat attachment). */
     source?: { url?: string; finalUrl?: string; fetchedAt?: string; contentType?: string; attachment?: boolean };
@@ -104,6 +104,8 @@ export interface DocDetail extends DocSummary {
   createdAt: string;
 }
 export interface DocResponse {
+  /** The file and its text are gone. Only the notice comes back (issue 488). */
+  withdrawn?: boolean;
   document: DocDetail;
   passages: Passage[];
   versions: (DocSummary & { isThis: boolean })[];
@@ -220,7 +222,40 @@ export function DocPage({ id, route }: { id: string; route: Route }) {
       </div>
     );
   if (!data) return <DocSkeleton />;
+  if (data.withdrawn || data.document.withdrawn) return <WithdrawnDoc document={data.document} meta={meta.data} />;
   return <DocView data={data} chunk={chunk} canUpload={!!meta.data?.canUpload} meta={meta.data} />;
+}
+
+/** The row stays so a citation can find it. The file and the text do not (issue 488). */
+function WithdrawnDoc({ document: d, meta }: { document: DocDetail; meta?: LibraryMeta }) {
+  const { t, tx } = useI18n();
+  const collectionName = useCollectionName(meta);
+  const notice = d.notice || { en: 'This document was withdrawn.', ar: 'سُحب هذا المستند.' };
+  return (
+    <div className="page narrow">
+      <nav className="lib-crumbs small" aria-label={t('Breadcrumb', 'مسار التنقل')}>
+        <Link to="/library">{t('Library', 'المكتبة')}</Link>
+        <Icon name="chevron-right" size={13} />
+        <Link to={`/library?c=${encodeURIComponent(d.collection)}`}>{collectionName(d.collection)}</Link>
+      </nav>
+      <header className="lib-dochead">
+        <KindTile kind={d.kind} size="lg" />
+        <div className="grow">
+          <h1 dir="auto">{ownTitle(d)}</h1>
+          <div className="lib-doc-badges">
+            <Cls c={d.classification} />
+          </div>
+        </div>
+      </header>
+      <div className="card attention lib-banner" role="status">
+        <Icon name="file-x" size={18} />
+        <div className="grow">
+          <b>{tx(notice)}</b>
+          <p className="small">{t('The file and its text are no longer in the library. A citation that used them says so, and does not repeat the text.', 'لم يعد الملف ونصه في المكتبة. والاستشهاد الذي استخدمهما يذكر ذلك، ولا يعيد النص.')}</p>
+        </div>
+      </div>
+    </div>
+  );
 }
 
 function DocSkeleton() {
@@ -246,6 +281,7 @@ function DocSkeleton() {
 
 function DocView({ data, chunk, canUpload, meta }: { data: DocResponse; chunk: string | null; canUpload: boolean; meta?: LibraryMeta }) {
   const { t, tx, lang, date } = useI18n();
+  const { me, hasRole } = useSession();
   const collectionName = useCollectionName(meta);
   const validity = useValidity();
   const d = data.document;
@@ -259,6 +295,24 @@ function DocView({ data, chunk, canUpload, meta }: { data: DocResponse; chunk: s
   const spy = useScrollSpy(data.passages, outline);
   const chunkOrd = data.passages.find((p) => p.id === chunk)?.ord;
   const activeOutline = itemFor(outline, spy ?? chunkOrd);
+  // The person who added an uploaded document, or an administrator (issue 488). A document that came with the organisation stays.
+  const canRetire = d.source === 'upload' && (d.createdBy?.id === me?.user?.id || hasRole('admin'));
+  const newerTwin = (data.versions || []).find((v) => v.lang && v.lang !== d.lang && v.status === 'current' && (v.validFrom || '') > (d.validFrom || ''));
+  const withdraw = async () => {
+    const ok = await confirmDialog({
+      title: t('Withdraw this document?', 'سحب هذا المستند؟'),
+      body: t('The file and its text leave search. A citation that used them will say the document was withdrawn, and will not repeat the text. The title stays.', 'يخرج الملف ونصه من البحث. والاستشهاد الذي استخدمهما سيذكر أن المستند سُحب، ولن يعيد النص. ويبقى العنوان.'),
+      confirm: t('Withdraw', 'سحب'),
+      danger: true,
+    });
+    if (!ok) return;
+    try {
+      await api(`library/documents/${encodeURIComponent(d.id)}`, { method: 'DELETE' });
+      toast(t('This document was withdrawn.', 'سُحب هذا المستند.'));
+    } catch (e) {
+      toastError(e);
+    }
+  };
 
   return (
     <div className="page lib-docpage">
@@ -316,6 +370,18 @@ function DocView({ data, chunk, canUpload, meta }: { data: DocResponse; chunk: s
               {t('New version', 'إصدار جديد')}
             </button>
           )}
+          {canRetire && (
+            <button className="btn sm" onClick={() => openChangeAccess(d, data.access.rules)}>
+              <Icon name="shield" />
+              {t('Change access', 'تغيير الاطلاع')}
+            </button>
+          )}
+          {canRetire && (
+            <button className="btn sm" onClick={withdraw}>
+              <Icon name="file-x" />
+              {t('Withdraw', 'سحب')}
+            </button>
+          )}
         </div>
       </header>
 
@@ -355,6 +421,21 @@ function DocView({ data, chunk, canUpload, meta }: { data: DocResponse; chunk: s
             <b>{t(`Comes into force on ${date(d.validFrom)}`, `يسري اعتبارًا من ${date(d.validFrom)}`)}</b>
             <p className="small muted">{t('Until then, search and the agent use the version in force today.', 'حتى ذلك الحين يعتمد البحث والوكيل على الإصدار الساري اليوم.')}</p>
           </div>
+        </div>
+      )}
+      {d.needsMatch && d.twinNotice && (
+        <div className="card attention lib-banner">
+          <Icon name="languages" size={18} />
+          <div className="grow">
+            <b>{tx(d.twinNotice)}</b>
+            <p className="small">{t('This language stays in search. It is not closed on its own.', 'تبقى هذه اللغة في البحث. ولا تُغلق من تلقاء نفسها.')}</p>
+          </div>
+          {newerTwin && (
+            <Link to={`/library/doc/${newerTwin.id}`} className="btn sm">
+              {t(newerTwin.version ? `Open version ${newerTwin.version}` : 'Open the newer version', newerTwin.version ? `فتح الإصدار ${newerTwin.version}` : 'فتح الإصدار الأحدث')}
+              <Icon name="arrow-right" />
+            </Link>
+          )}
         </div>
       )}
 
@@ -426,10 +507,24 @@ export function buildOutline(data: DocResponse, t: (en: string, ar?: string) => 
   const heads = passages.filter((p) => p.head && p.heading);
   if (heads.length) {
     const top = Math.min(...heads.map((p) => p.level || 2));
-    return heads.map((p) => {
-      const text = p.section ? p.heading!.replace(/^[\d٠-٩]+(\.[\d٠-٩]+)*\.?\s+/, '') : p.heading!;
-      return { id: p.id, ord: p.ord, label: p.section ? `§${p.section}` : '', text: clip(text), level: Math.min(3, Math.max(1, (p.level || top) - top + 1)) };
+    const item = (p: Passage, text: string) => ({
+      id: p.id,
+      ord: p.ord,
+      label: p.section ? sectionMark(p.section) : '',
+      text: clip(text),
+      level: Math.min(3, Math.max(1, (p.level || top) - top + 1)),
     });
+    const items = heads.map((p) => {
+      const text = p.section ? p.heading!.replace(/^[\d٠-٩]+(\.[\d٠-٩]+)*\.?\s+/, '') : p.heading!;
+      return item(p, text);
+    });
+    // A numbered sentence is its own passage. It belongs in the contents under its clause number (issue 452).
+    for (const p of passages) {
+      if (p.head || !p.section || !clauseLike(p.section)) continue;
+      items.push(item(p, p.text.split('\n')[0]));
+    }
+    items.sort((a, b) => a.ord - b.ord);
+    return items;
   }
   if (d.kind === 'pdf') {
     const seen = new Set<number>();
@@ -498,11 +593,16 @@ function Outline({ items, active, kind }: { items: OutlineItem[]; active: string
 
 // ---- bodies -------------------------------------------------------------------------------
 
+function passageMark(p: Passage) {
+  // Slides ("S3") and line ranges ("L41") show their number. A plain number shows §.
+  // Article 5, 1.1(a) and المادة 5 already are the label a person sees (issue 452).
+  return /^[SL]\d+$/.test(p.section || '') ? p.section!.slice(1) : p.section && !GROUP.test(p.section) ? sectionMark(p.section) : p.label.length <= 6 ? p.label : '';
+}
+
 function Gutter({ p }: { p: Passage }) {
   const { t } = useI18n();
   const pick = usePick();
-  // Slides ("S3") and line ranges ("L41") show their number; numbered clauses show §.
-  const label = /^[SL]\d+$/.test(p.section || '') ? p.section!.slice(1) : p.section && !GROUP.test(p.section) ? `§${p.section}` : p.label.length <= 6 ? p.label : '';
+  const label = passageMark(p);
   if (!label) return null;
   return (
     <button type="button" className="lib-gutter mono" onClick={() => pick(p.id)} title={t('Link to this passage', 'رابط هذا المقطع')}>
@@ -522,8 +622,10 @@ function TextBody({ data, chunk }: { data: DocResponse; chunk: string | null }) 
   const md = MD_KINDS.has(d.kind);
   const ocrPages = new Set(d.meta.ocr?.pages || []);
   if (!data.passages.length) return <Empty icon="file-question" title={t('No readable text', 'لا يوجد نص مقروء')} />;
+  // A long clause number (Article 5, Schedule 1) widens the margin for the whole document (issue 452).
+  const wide = data.passages.some((p) => passageMark(p).length > 6);
   return (
-    <div className="lib-text">
+    <div className={cx('lib-text', wide && 'lib-wide-nos')}>
       {data.passages.map((p, i) => {
         const prev = data.passages[i - 1];
         const pageBreak = d.kind === 'pdf' && p.page != null && p.page !== prev?.page;
@@ -543,12 +645,21 @@ function TextBody({ data, chunk }: { data: DocResponse; chunk: string | null }) 
               </div>
             )}
             <section id={p.id} data-ord={p.ord} className={cx('lib-passage', p.id === chunk && 'hit', !p.text && 'only-head')}>
-              {p.head && p.heading && <Heading level={p.level}>{p.heading}</Heading>}
-              {p.text && (
-                <div className="lib-passage-body">
+              {p.head && p.heading && p.text.trim() === p.heading.trim() ? (
+                <div className="lib-passage-body lib-titleline">
                   <Gutter p={p} />
-                  {md ? <Markdown text={unwrapSoftBreaks(p.text)} autoDir={false} /> : <div className="lib-plain">{p.text}</div>}
+                  <Heading level={p.level}>{p.heading}</Heading>
                 </div>
+              ) : (
+                <>
+                  {p.head && p.heading && <Heading level={p.level}>{p.heading}</Heading>}
+                  {p.text && (
+                    <div className="lib-passage-body">
+                      <Gutter p={p} />
+                      {md ? <Markdown text={unwrapSoftBreaks(p.text)} autoDir={false} /> : <div className="lib-plain">{p.text}</div>}
+                    </div>
+                  )}
+                </>
               )}
             </section>
           </Fragment>
@@ -655,6 +766,16 @@ function Transcript({ data, chunk }: { data: DocResponse; chunk: string | null }
 
 /** Row-group sections: "12-17" for one table, "2:12-17" for the second sheet of a workbook. */
 const GROUP = /^(?:(\d+):)?(\d+)-(\d+)$/;
+/** A clause number Word or a typed article already shows, as opposed to a row group or a slide (issue 452). */
+function clauseLike(section: string) {
+  return /^(?:\d+(?:\.\d+)*(?:\([a-z]\))?|(?:Article|Schedule) \d+|(?:المادة|البند) \d+(?:\.\d+)*)$/i.test(section);
+}
+/** § for 4.2. A clause Word already numbered, or an article, keeps that label (issue 452). */
+function sectionMark(section: string) {
+  if (/^\d+(?:\.\d+)*$/.test(section)) return `§${section}`;
+  if (/^(?:\d+(?:\.\d+)*\([a-z]\)|(?:Article|Schedule) \d+|(?:المادة|البند) \d+(?:\.\d+)*)$/i.test(section)) return section;
+  return `§${section}`;
+}
 const groupOf = (p: Passage) => {
   const m = (p.section || '').match(GROUP);
   return m ? { p, sheet: m[1] ? Number(m[1]) : 1, a: Number(m[2]), b: Number(m[3]) } : null;
@@ -1090,6 +1211,8 @@ function Details({ data, collectionName }: { data: DocResponse; collectionName: 
   const mail = d.meta.mail;
   if (d.kind === 'eml' && mail) {
     if (mail.from) rows.push([t('From', 'من'), <span className="lib-break" dir="auto">{mail.from}</span>]);
+    // Where answers are asked for, when that is not the sender (issue 806).
+    if (mail.replyTo) rows.push([t('Reply-To', 'الرد إلى'), <span className="lib-break" dir="auto">{mail.replyTo}</span>]);
     if (mail.to) rows.push([t('To', 'إلى'), <span className="lib-break" dir="auto">{mail.to}</span>]);
     if (mail.date) rows.push([t('Sent', 'أُرسلت'), <span dir="auto">{mail.date}</span>]);
     if (mail.attachments?.length) rows.push([t('Its attachments', 'مرفقاتها'), <span className="lib-break" dir="auto">{mail.attachments.join(', ')}</span>]);

@@ -3,7 +3,11 @@
 // of XML parts) with JSZip, so Word, Pages, LibreOffice and Google Docs open it as a normal document.
 import JSZip from 'jszip';
 import { isArabicText } from '../kb/text.ts';
+import { isolateRuns } from './bidi.ts';
 import { blocks, clean, runs, type Block, type Run } from './markdown.ts';
+
+/** The complex-script font. Arial has no Arabic, so other programs were drawing a fallback (issue 219). */
+const ARABIC_FONT = 'Geeza Pro';
 
 export const esc = (s: string) =>
   s
@@ -55,7 +59,7 @@ export async function makeDocx(markdown: string, o: { title: string; author?: st
   z.file(
     'word/document.xml',
     `<?xml version="1.0" encoding="UTF-8" standalone="yes"?>
-<w:document xmlns:w="${W}" xmlns:r="${R}"><w:body>${body.join('')}<w:sectPr>${label ? '<w:footerReference w:type="default" r:id="rIdFooter1"/>' : ''}<w:pgSz w:w="11906" w:h="16838"/><w:pgMar w:top="1440" w:right="1440" w:bottom="1440" w:left="1440" w:header="708" w:footer="708" w:gutter="0"/></w:sectPr></w:body></w:document>`,
+<w:document xmlns:w="${W}" xmlns:r="${R}"><w:body>${body.join('')}<w:sectPr>${label ? '<w:footerReference w:type="default" r:id="rIdFooter1"/>' : ''}${o.rtl ? '<w:bidi/>' : ''}<w:pgSz w:w="11906" w:h="16838"/><w:pgMar w:top="1440" w:right="1440" w:bottom="1440" w:left="1440" w:header="708" w:footer="708" w:gutter="0"/></w:sectPr></w:body></w:document>`,
   );
   z.file('word/styles.xml', STYLES);
   z.file('word/numbering.xml', numbering(nums));
@@ -112,20 +116,29 @@ function block(b: Block, links: string[], nums: { ordered: boolean }[], listNum:
 }
 
 function para(text: string, links: string[], o: { style?: string; num?: number; level?: number; raw?: boolean; bold?: boolean; rtl?: boolean }) {
-  const rtl = isArabicText(text);
+  // Own letters decide a paragraph that stands alone. o.rtl is the whole document (an Arabic letter, the
+  // privacy-record export): every paragraph follows it, including one that is mostly a Latin name.
+  const own = isArabicText(text);
+  const bidi = own || !!o.rtl;
   const props = [
     o.style ? `<w:pStyle w:val="${o.style}"/>` : '',
     o.num ? `<w:numPr><w:ilvl w:val="${o.level || 0}"/><w:numId w:val="${o.num}"/></w:numPr>` : '',
-    rtl || o.rtl ? '<w:bidi/>' : '',
+    bidi ? '<w:bidi/>' : '',
   ].join('');
   const rs: Run[] = o.raw ? [{ text }] : runs(text);
-  return `<w:p>${props ? `<w:pPr>${props}</w:pPr>` : ''}${rs.map((r) => run(o.bold ? { ...r, b: true } : r, rtl, links)).join('')}</w:p>`;
+  // A code block stays as written. Inside an Arabic paragraph, a number in a run is isolated.
+  return `<w:p>${props ? `<w:pPr>${props}</w:pPr>` : ''}${rs.map((r) => run(o.bold ? { ...r, b: true } : r, own, bidi && !o.raw, links)).join('')}</w:p>`;
 }
 
-function run(r: Run, rtl: boolean, links: string[]): string {
-  const props = [r.link ? '<w:rStyle w:val="Hyperlink"/>' : '', r.b ? '<w:b/><w:bCs/>' : '', r.i ? '<w:i/><w:iCs/>' : '', r.code ? '<w:rFonts w:ascii="Menlo" w:hAnsi="Menlo" w:cs="Menlo"/><w:sz w:val="20"/>' : '', rtl || isArabicText(r.text) ? '<w:rtl/>' : ''].join('');
+function run(r: Run, paragraphArabic: boolean, isolate: boolean, links: string[]): string {
+  const text = isolate ? isolateRuns(r.text) : r.text;
+  // A run that is mostly Latin still reads right to left when the paragraph does and it holds Arabic
+  // letters, so the recipient line of a letter is not laid out left to right (issue 802).
+  const arabicLetter = /[\u0600-\u065F\u066A-\u06EF\u06FA-\u08FF\uFB50-\uFDFF\uFE70-\uFEFF]/.test(r.text);
+  const rtlRun = paragraphArabic || isArabicText(r.text) || (isolate && arabicLetter);
+  const props = [r.link ? '<w:rStyle w:val="Hyperlink"/>' : '', r.b ? '<w:b/><w:bCs/>' : '', r.i ? '<w:i/><w:iCs/>' : '', r.code ? '<w:rFonts w:ascii="Menlo" w:hAnsi="Menlo" w:cs="Menlo"/><w:sz w:val="20"/>' : '', rtlRun && !r.code ? `<w:rtl/><w:rFonts w:cs="${ARABIC_FONT}" w:hint="cs"/>` : rtlRun ? '<w:rtl/>' : ''].join('');
   // A line break inside a paragraph (two spaces or a backslash at the end of a Markdown line, or a code line).
-  const parts = r.text.split('\n');
+  const parts = text.split('\n');
   const inner = parts.map((t, i) => `${i ? '<w:br/>' : ''}<w:t xml:space="preserve">${esc(t)}</w:t>`).join('');
   const xml = `<w:r>${props ? `<w:rPr>${props}</w:rPr>` : ''}${inner}</w:r>`;
   if (!r.link || !SAFE_LINK.test(r.link)) return xml;
@@ -163,7 +176,7 @@ const heading = (id: string, name: string, size: number, before: number) =>
   `<w:style w:type="paragraph" w:styleId="${id}"><w:name w:val="${name}"/><w:basedOn w:val="Normal"/><w:next w:val="Normal"/><w:uiPriority w:val="9"/><w:qFormat/><w:pPr><w:keepNext/><w:spacing w:before="${before}" w:after="120"/><w:outlineLvl w:val="${Number(id.slice(-1)) - 1}"/></w:pPr><w:rPr><w:b/><w:bCs/><w:color w:val="1F2937"/><w:sz w:val="${size}"/><w:szCs w:val="${size}"/></w:rPr></w:style>`;
 
 const STYLES = `<?xml version="1.0" encoding="UTF-8" standalone="yes"?>
-<w:styles xmlns:w="${W}"><w:docDefaults><w:rPrDefault><w:rPr><w:rFonts w:ascii="Calibri" w:hAnsi="Calibri" w:eastAsia="Calibri" w:cs="Arial"/><w:sz w:val="22"/><w:szCs w:val="22"/><w:lang w:val="en-GB" w:bidi="ar-SA"/></w:rPr></w:rPrDefault><w:pPrDefault><w:pPr><w:spacing w:after="120" w:line="276" w:lineRule="auto"/></w:pPr></w:pPrDefault></w:docDefaults><w:style w:type="paragraph" w:default="1" w:styleId="Normal"><w:name w:val="Normal"/><w:qFormat/></w:style>${heading('Heading1', 'heading 1', 36, 360)}${heading('Heading2', 'heading 2', 28, 280)}${heading('Heading3', 'heading 3', 24, 240)}${heading('Heading4', 'heading 4', 22, 200)}<w:style w:type="paragraph" w:styleId="ListParagraph"><w:name w:val="List Paragraph"/><w:basedOn w:val="Normal"/><w:uiPriority w:val="34"/><w:qFormat/><w:pPr><w:spacing w:after="60"/><w:ind w:left="720"/><w:contextualSpacing/></w:pPr></w:style><w:style w:type="paragraph" w:styleId="Quote"><w:name w:val="Quote"/><w:basedOn w:val="Normal"/><w:next w:val="Normal"/><w:uiPriority w:val="29"/><w:qFormat/><w:pPr><w:pBdr><w:left w:val="single" w:sz="18" w:space="8" w:color="BFBFBF"/></w:pBdr><w:ind w:left="360"/></w:pPr><w:rPr><w:i/><w:iCs/><w:color w:val="404040"/></w:rPr></w:style><w:style w:type="paragraph" w:customStyle="1" w:styleId="Code"><w:name w:val="Code"/><w:basedOn w:val="Normal"/><w:pPr><w:shd w:val="clear" w:color="auto" w:fill="F4F4F4"/><w:spacing w:after="120" w:line="240" w:lineRule="auto"/></w:pPr><w:rPr><w:rFonts w:ascii="Menlo" w:hAnsi="Menlo" w:cs="Menlo"/><w:sz w:val="19"/><w:szCs w:val="19"/></w:rPr></w:style><w:style w:type="paragraph" w:customStyle="1" w:styleId="TableText"><w:name w:val="Table Text"/><w:basedOn w:val="Normal"/><w:pPr><w:spacing w:before="40" w:after="40" w:line="240" w:lineRule="auto"/></w:pPr></w:style><w:style w:type="character" w:styleId="Hyperlink"><w:name w:val="Hyperlink"/><w:uiPriority w:val="99"/><w:rPr><w:color w:val="0563C1"/><w:u w:val="single"/></w:rPr></w:style><w:style w:type="table" w:default="1" w:styleId="TableNormal"><w:name w:val="Normal Table"/><w:tblPr><w:tblInd w:w="0" w:type="dxa"/><w:tblCellMar><w:top w:w="0" w:type="dxa"/><w:left w:w="108" w:type="dxa"/><w:bottom w:w="0" w:type="dxa"/><w:right w:w="108" w:type="dxa"/></w:tblCellMar></w:tblPr></w:style><w:style w:type="table" w:styleId="TableGrid"><w:name w:val="Table Grid"/><w:basedOn w:val="TableNormal"/><w:uiPriority w:val="39"/><w:tblPr><w:tblBorders><w:top w:val="single" w:sz="4" w:space="0" w:color="BFBFBF"/><w:left w:val="single" w:sz="4" w:space="0" w:color="BFBFBF"/><w:bottom w:val="single" w:sz="4" w:space="0" w:color="BFBFBF"/><w:right w:val="single" w:sz="4" w:space="0" w:color="BFBFBF"/><w:insideH w:val="single" w:sz="4" w:space="0" w:color="BFBFBF"/><w:insideV w:val="single" w:sz="4" w:space="0" w:color="BFBFBF"/></w:tblBorders></w:tblPr></w:style></w:styles>`;
+<w:styles xmlns:w="${W}"><w:docDefaults><w:rPrDefault><w:rPr><w:rFonts w:ascii="Calibri" w:hAnsi="Calibri" w:eastAsia="Calibri" w:cs="Geeza Pro"/><w:sz w:val="22"/><w:szCs w:val="22"/><w:lang w:val="en-GB" w:bidi="ar-AE"/></w:rPr></w:rPrDefault><w:pPrDefault><w:pPr><w:spacing w:after="120" w:line="276" w:lineRule="auto"/></w:pPr></w:pPrDefault></w:docDefaults><w:style w:type="paragraph" w:default="1" w:styleId="Normal"><w:name w:val="Normal"/><w:qFormat/></w:style>${heading('Heading1', 'heading 1', 36, 360)}${heading('Heading2', 'heading 2', 28, 280)}${heading('Heading3', 'heading 3', 24, 240)}${heading('Heading4', 'heading 4', 22, 200)}<w:style w:type="paragraph" w:styleId="ListParagraph"><w:name w:val="List Paragraph"/><w:basedOn w:val="Normal"/><w:uiPriority w:val="34"/><w:qFormat/><w:pPr><w:spacing w:after="60"/><w:ind w:left="720"/><w:contextualSpacing/></w:pPr></w:style><w:style w:type="paragraph" w:styleId="Quote"><w:name w:val="Quote"/><w:basedOn w:val="Normal"/><w:next w:val="Normal"/><w:uiPriority w:val="29"/><w:qFormat/><w:pPr><w:pBdr><w:left w:val="single" w:sz="18" w:space="8" w:color="BFBFBF"/></w:pBdr><w:ind w:left="360"/></w:pPr><w:rPr><w:i/><w:iCs/><w:color w:val="404040"/></w:rPr></w:style><w:style w:type="paragraph" w:customStyle="1" w:styleId="Code"><w:name w:val="Code"/><w:basedOn w:val="Normal"/><w:pPr><w:shd w:val="clear" w:color="auto" w:fill="F4F4F4"/><w:spacing w:after="120" w:line="240" w:lineRule="auto"/></w:pPr><w:rPr><w:rFonts w:ascii="Menlo" w:hAnsi="Menlo" w:cs="Menlo"/><w:sz w:val="19"/><w:szCs w:val="19"/></w:rPr></w:style><w:style w:type="paragraph" w:customStyle="1" w:styleId="TableText"><w:name w:val="Table Text"/><w:basedOn w:val="Normal"/><w:pPr><w:spacing w:before="40" w:after="40" w:line="240" w:lineRule="auto"/></w:pPr></w:style><w:style w:type="character" w:styleId="Hyperlink"><w:name w:val="Hyperlink"/><w:uiPriority w:val="99"/><w:rPr><w:color w:val="0563C1"/><w:u w:val="single"/></w:rPr></w:style><w:style w:type="table" w:default="1" w:styleId="TableNormal"><w:name w:val="Normal Table"/><w:tblPr><w:tblInd w:w="0" w:type="dxa"/><w:tblCellMar><w:top w:w="0" w:type="dxa"/><w:left w:w="108" w:type="dxa"/><w:bottom w:w="0" w:type="dxa"/><w:right w:w="108" w:type="dxa"/></w:tblCellMar></w:tblPr></w:style><w:style w:type="table" w:styleId="TableGrid"><w:name w:val="Table Grid"/><w:basedOn w:val="TableNormal"/><w:uiPriority w:val="39"/><w:tblPr><w:tblBorders><w:top w:val="single" w:sz="4" w:space="0" w:color="BFBFBF"/><w:left w:val="single" w:sz="4" w:space="0" w:color="BFBFBF"/><w:bottom w:val="single" w:sz="4" w:space="0" w:color="BFBFBF"/><w:right w:val="single" w:sz="4" w:space="0" w:color="BFBFBF"/><w:insideH w:val="single" w:sz="4" w:space="0" w:color="BFBFBF"/><w:insideV w:val="single" w:sz="4" w:space="0" w:color="BFBFBF"/></w:tblBorders></w:tblPr></w:style></w:styles>`;
 
 /** The document's title: its first heading, else the file name. */
 export const titleOf = (markdown: string, fallback: string) => {

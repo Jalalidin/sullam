@@ -53,6 +53,7 @@ import { ProactiveError, approveFinding, discardFindingDraft, editFindingDraft, 
 import { getFinding } from '../proactive/store.ts';
 import type { OutboxRow } from './store.ts';
 import { nameKey, plainName } from '../invisible.ts';
+import { ChangeError, confirmedUninstall, dependentsOf, hasDependents, previewChange, publishChange, resumeUninstallHolds, rollbackChange, uninstallOffers, updateFromPack } from './change.ts';
 
 const PROTECTED = new Set(['core', 'industry']);
 
@@ -205,26 +206,86 @@ modulesRouter.get('/:id', (c) => {
   });
 });
 
-modulesRouter.post('/:id/install', requirePerm('modules.install'), (c) => {
+modulesRouter.post('/:id/install', requirePerm('modules.install'), async (c) => {
   const user = c.get('user');
+  const body = await c.req.json().catch(() => ({}));
   try {
     const r = install(c.req.param('id'), user, (m) => seedInstall(m, user.id));
-    return c.json({ module: summary(r.row, user), seeded: r.seeded, restored: r.restored });
+    if (body.resume) {
+      resumeUninstallHolds(r.row.id);
+      return c.json({ module: summary(r.row, user), seeded: r.seeded, restored: r.restored, resumed: true, resume: [] });
+    }
+    return c.json({ module: summary(r.row, user), seeded: r.seeded, restored: r.restored, resume: uninstallOffers(r.row.id) });
   } catch (e) {
     return fail(c, e);
   }
 });
 
-modulesRouter.post('/:id/uninstall', requirePerm('modules.install'), (c) => {
+modulesRouter.post('/:id/uninstall', requirePerm('modules.install'), async (c) => {
   const user = c.get('user');
+  const body = await c.req.json().catch(() => ({}));
   const row = getModule(c.req.param('id'));
   if (!row) return c.json({ error: 'No such app.' }, 404);
   if (PROTECTED.has(row.manifest.category)) return c.json({ error: 'Core apps from the client pack cannot be uninstalled here.' }, 400);
   try {
-    return c.json({ module: summary(uninstall(row.id, user), user) });
+    const deps = dependentsOf(row.id);
+    // A removal that other things use waits until the person confirms (issue 696).
+    if (hasDependents(deps) && !body.confirm) return c.json({ needsConfirm: true, dependents: deps }, 409);
+    const done = body.confirm ? confirmedUninstall(row.id, user) : uninstall(row.id, user);
+    return c.json({ module: summary(done, user) });
   } catch (e) {
     return fail(c, e);
   }
+});
+
+function changeFail(c: Context, e: unknown) {
+  if (e instanceof ChangeError) return c.json(e.body, e.status as any);
+  return fail(c, e);
+}
+
+modulesRouter.post('/:id/preview', requirePerm('modules.install'), async (c) => {
+  const body = await c.req.json().catch(() => ({}));
+  try {
+    return c.json(previewChange(c.req.param('id'), body.manifest, body.mappings || {}));
+  } catch (e) {
+    return changeFail(c, e);
+  }
+});
+
+modulesRouter.post('/:id/publish', requirePerm('modules.install'), async (c) => {
+  const user = c.get('user');
+  const body = await c.req.json().catch(() => ({}));
+  try {
+    return c.json(publishChange(c.req.param('id'), user, body.manifest, body.mappings || {}));
+  } catch (e) {
+    return changeFail(c, e);
+  }
+});
+
+modulesRouter.post('/:id/rollback', requirePerm('modules.install'), async (c) => {
+  const user = c.get('user');
+  const body = await c.req.json().catch(() => ({}));
+  try {
+    return c.json(rollbackChange(c.req.param('id'), user, { restore: body.restore === true }));
+  } catch (e) {
+    return changeFail(c, e);
+  }
+});
+
+modulesRouter.post('/:id/update-from-pack', requirePerm('modules.install'), async (c) => {
+  const user = c.get('user');
+  const body = await c.req.json().catch(() => ({}));
+  try {
+    return c.json(updateFromPack(c.req.param('id'), user, { apply: body.apply === true, mappings: body.mappings || {} }));
+  } catch (e) {
+    return changeFail(c, e);
+  }
+});
+
+modulesRouter.get('/:id/dependents', requirePerm('modules.install'), (c) => {
+  const row = getModule(c.req.param('id'));
+  if (!row) return c.json({ error: 'No such app.' }, 404);
+  return c.json({ dependents: dependentsOf(row.id) });
 });
 
 modulesRouter.get('/:m/:e/records', (c) => {

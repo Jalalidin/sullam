@@ -220,8 +220,19 @@ export function noteTap(jobId: string, ms: number) {
   S.updateJob(jobId, { usage: { ...job.usage, timing: { ...(job.usage.timing || {}), tap: Math.round(ms) } } });
 }
 
-/** Thrown when a person already has as many jobs working as the installation allows. */
-export class BusyError extends Error {}
+/** Thrown when a person already has as many jobs working as the installation allows, or the conversation is busy. */
+export class BusyError extends Error {
+  /** The same sentence in Arabic. The page picks by the reader's language, not by the account's. */
+  ar?: string;
+  /** A short code the page can act on, such as jobs-full. */
+  code?: string;
+  constructor(message: string, opts?: { ar?: string; code?: string }) {
+    super(message);
+    this.name = 'BusyError';
+    this.ar = opts?.ar;
+    this.code = opts?.code;
+  }
+}
 
 /** Jobs this person has working right now; a job waiting for someone's answer does not count. */
 export function activeJobsFor(userId: string) {

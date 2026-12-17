@@ -12,7 +12,9 @@ import { addGap } from './gaps.ts';
 import { getJob, threadClass } from '../agent/store.ts';
 import { highestClass } from '../agent/clearance.ts';
 import { isPersonal } from '../workspace.ts';
-import { docById, docTitle, docs, userMaySee, versionLabel } from './store.ts';
+import { TWIN_AR, TWIN_EN } from './retire.ts';
+import { definitionsFor } from './clauses.ts';
+import { chunksOf, docById, docTitle, docs, userMaySee, versionLabel } from './store.ts';
 
 // The library tools are offered once the library holds something this person may see.
 const hasDocs = (u: Parameters<typeof userMaySee>[0], kind?: string) => {
@@ -168,6 +170,8 @@ export function registerKnowledgeTools() {
       for (const h of pool) if (shownDocs.has(h.doc.id) && h.keywordRank && !relevant(h)) weaker.set(h.doc.id, (weaker.get(h.doc.id) || 0) + 1);
       for (const [id, c] of weaker)
         lines.push(`(Also in ${titleOf(id)}: ${last && shownDocs.has(last.doc.id) ? 'at least ' : ''}${plural(c, 'passage that matches', 'passages that match')} fewer of the question's words, not shown. Read it with read_source, doc_id "${id}", if the answer may be among them.)`);
+      // A twin left behind when the other language moved on (issue 483). The answer the model writes can say so.
+      if (r.hits.some((h) => h.doc.needs_match)) lines.push(`Note: ${TWIN_EN} ${TWIN_AR}`);
       const nd = docCount(r.hits);
       const summary = `Found ${plural(r.hits.length, 'passage', 'passages')} in ${plural(nd, 'document', 'documents')}${leftOut ? `; ${atLeast}${leftOut} more matched` : ''}`;
       return {
@@ -227,6 +231,14 @@ export function registerKnowledgeTools() {
         lines.push(`[${n}] ${p.label}${p.heading && !p.label.includes(p.heading) ? ` ${p.heading.replace(/^\d+(\.\d+)*\.?\s*/, '')}` : ''} — ${text}`);
       }
       const more = doc.passages.length - lines.length;
+      // A clause that uses a defined term also gives the model the definition (issue 452).
+      if (args?.section) {
+        const defs = definitionsFor(
+          chunksOf(doc.doc.id).map((c) => ({ label: c.label, heading: c.heading, text: c.text })),
+          shown.map((p) => p.text).join('\n'),
+        );
+        for (const line of defs) lines.push(line);
+      }
       const statusNote = doc.doc.status !== 'current' ? ` Note: this version is ${doc.doc.status} (valid ${doc.doc.validFrom || '…'} to ${doc.doc.validTo || '…'}).` : '';
       const head = `${doc.title}${doc.doc.version ? ` (${versionLabel(doc.doc.version)})` : ''}${statusNote}`;
       const where = args?.section ? `§${String(args.section).replace(/^§/, '')}` : 'whole document';

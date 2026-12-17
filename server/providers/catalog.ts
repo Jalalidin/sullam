@@ -22,6 +22,8 @@ export interface FieldSpec {
 export interface ProviderInfo {
   kind: ProviderKind;
   label: string;
+  /** The same label in Arabic, when the English label is Sullam's own words. */
+  label_ar?: string;
   blurb: Bi;
   icon: string;
   group: 'cloud' | 'network' | 'builtin';
@@ -76,7 +78,7 @@ const OLLAMA_NATIVE_TEMPLATE = `{
   "model": "{{model}}",
   "messages": {{messages}},
   "stream": true,
-  "options": { "num_predict": {{max_tokens}}, "temperature": {{temperature}} }
+  "options": { "num_predict": {{max_tokens}}, "temperature": {{temperature}}, "num_ctx": {{num_ctx}} }
 }`;
 
 const TGI_TEMPLATE = `{
@@ -95,6 +97,7 @@ export const PROVIDERS: ProviderInfo[] = [
   {
     kind: 'demo',
     label: 'Sullam Demo',
+    label_ar: 'عرض سُلّم',
     blurb: { en: 'Built-in offline model. Always available, runs on this server, no key.', ar: 'نموذج مدمج يعمل دون اتصال على هذا الخادم، متاح دائمًا ولا يحتاج مفتاحًا.' },
     icon: 'box',
     group: 'builtin',
@@ -384,8 +387,8 @@ export const PROVIDERS: ProviderInfo[] = [
         required: true,
         default: CUSTOM_TEMPLATE,
         hint: {
-          en: 'Placeholders: {{messages}} role and text list · {{turns}} the same without instructions · {{system}} · {{prompt}} one text transcript · {{last_user}} · {{model}} · {{max_tokens}} · {{temperature}}',
-          ar: 'العناصر النائبة: {{messages}} قائمة الأدوار والنصوص · {{turns}} القائمة نفسها دون التعليمات · {{system}} · {{prompt}} نص المحادثة كاملًا · {{last_user}} · {{model}} · {{max_tokens}} · {{temperature}}',
+          en: 'Placeholders: {{messages}} role and text list · {{turns}} the same without instructions · {{system}} · {{prompt}} one text transcript · {{last_user}} · {{model}} · {{max_tokens}} · {{temperature}} · {{num_ctx}} how many tokens this server keeps',
+          ar: 'العناصر النائبة: {{messages}} قائمة الأدوار والنصوص · {{turns}} القائمة نفسها دون التعليمات · {{system}} · {{prompt}} نص المحادثة كاملًا · {{last_user}} · {{model}} · {{max_tokens}} · {{temperature}} · {{num_ctx}} عدد الرموز التي يحتفظ بها هذا الخادم',
         },
       },
       {

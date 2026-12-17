@@ -186,8 +186,9 @@ export function registerCodeTools() {
       return `run_code can use ${parts.join(' and ')}. No packages can be installed and there is no internet inside it.`;
     },
     preview: (a) => {
-      const lang = (LANG_WORDS[a?.language as Lang] || ['code'])[0];
-      return a?.title ? `Run ${lang}: ${String(a.title).slice(0, 120)}` : `Run ${lang} code`;
+      const pair = LANG_WORDS[a?.language as Lang] || ['code', 'شيفرة'];
+      const title = a?.title ? String(a.title).slice(0, 120) : '';
+      return title ? { en: `Run ${pair[0]}: ${title}`, ar: `تشغيل ${pair[1]}: ${title}` } : { en: `Run ${pair[0]} code`, ar: `تشغيل شيفرة ${pair[1]}` };
     },
     handler: async (args, ctx) => {
       const lang = String(args.language || '').toLowerCase() as Lang;

@@ -6,19 +6,19 @@
 import { all, getSetting, setSetting } from '../db.ts';
 import { getRecord, setDeriver, updateRecord, type RecordRow } from '../records.ts';
 import { compiled, evaluate, heldParam, localToday, type Value } from './compute.ts';
+import { TIME_ZONE } from '../resident/when.ts';
 import { cmp, matches, type Cond } from './dashboard-def.ts';
 import { getEntity, NUMBER_TOKEN, numberFieldTokens, type EntityDef, type FieldDef, type Manifest, type RollupDef } from './manifest.ts';
 
 let manifests: () => Manifest[] = () => [];
 
-// Reference numbers are dated in the organisation's time zone, not the server's: a record made at 01:30 on
-// 1 January in Dubai is numbered in the new year on a server set to UTC (#743).
-const ZONE = 'Asia/Dubai';
+// Reference numbers use the office clock (issue 743). A record made at 01:30 on 1 January is numbered in
+// the new year when that clock is Asia/Dubai, even if the process clock is UTC.
 const YEAR_TOKENS = ['YYYY', 'YY', 'HYYYY'];
 
 function dayParts(d: Date): Record<string, string> {
-  const g = Object.fromEntries(new Intl.DateTimeFormat('en-CA', { timeZone: ZONE, year: 'numeric', month: '2-digit', day: '2-digit' }).formatToParts(d).map((p) => [p.type, p.value]));
-  const hijri = new Intl.DateTimeFormat('en-u-ca-islamic-umalqura-nu-latn', { timeZone: ZONE, year: 'numeric' }).formatToParts(d).find((p) => p.type === 'year')?.value || '';
+  const g = Object.fromEntries(new Intl.DateTimeFormat('en-CA', { timeZone: TIME_ZONE, year: 'numeric', month: '2-digit', day: '2-digit' }).formatToParts(d).map((p) => [p.type, p.value]));
+  const hijri = new Intl.DateTimeFormat('en-u-ca-islamic-umalqura-nu-latn', { timeZone: TIME_ZONE, year: 'numeric' }).formatToParts(d).find((p) => p.type === 'year')?.value || '';
   return { YYYY: g.year, YY: g.year.slice(2), MM: g.month, DD: g.day, HYYYY: hijri };
 }
 
@@ -26,7 +26,7 @@ function dayParts(d: Date): Record<string, string> {
 const fieldText = (v: unknown) => (v == null ? '' : String(v).trim().slice(0, 40));
 
 /**
- * "INV-{YYYY}-{seq:5}" → "INV-2026-00042". {YYYY}, {YY}, {MM} and {DD} are the day in Asia/Dubai, {HYYYY} its
+ * "INV-{YYYY}-{seq:5}" → "INV-2026-00042". {YYYY}, {YY}, {MM} and {DD} are the day on the office clock, {HYYYY} its
  * Umm al-Qura year, and {name} the value in `fields` (the record's own fields the pattern reads). Any other
  * {name} stays as written.
  */

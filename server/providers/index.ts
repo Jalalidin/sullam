@@ -111,6 +111,7 @@ function seedModels() {
     kind: 'demo',
     // Outside a demonstration it is named for what it is: a stand-in that only quotes sources.
     name: isDemo() ? 'Sullam Demo (offline)' : 'Built-in offline model (quotes sources only)',
+    name_ar: isDemo() ? 'عرض سُلّم (دون اتصال)' : 'النموذج المدمج دون اتصال (يقتبس من المصادر فقط)',
     residency: 'on-box',
     maxClass: 'secret',
     enabled: true,

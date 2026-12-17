@@ -44,15 +44,42 @@ function matches(rec: RecordRow, match: Record<string, any> = {}) {
 }
 
 // A check reads its whole list, a page at a time; past this many records (SULLAM_CHECK_MAX_RECORDS) it stops and
-// its run says it was cut short, with how many it read of how many (issue 394).
+// its run says it was cut short, with how many it read of how many (issue 394). A run for one changed record
+// reads that record (issue 393). A watch about the whole list (one finding for every match) still reads the list.
 const PAGE = 2000;
 const maxRecords = () => Number(process.env.SULLAM_CHECK_MAX_RECORDS) || 100_000;
 let cutShort: { read: number; of: number } | null = null;
+let listReads = 0;
+/** How many times a run has read a whole list since the process started. A run for one record does not add. */
+export function fullListReads() {
+  return listReads;
+}
+
+const PER_RECORD: ReadonlySet<Kind> = new Set(['deadline', 'missing_field', 'expiring', 'stale_review']);
+/** A watch about one record can be run for the records that changed. A watch about the whole list cannot. */
+export function readsOneRecord(kind: Kind) {
+  return PER_RECORD.has(kind);
+}
+let onlyRecords: string[] | null = null;
+let scopedOpened = 0;
 
 function rows(def: CheckDef, match: Record<string, any> = def.params.match || {}) {
   const { module, entity } = entityOf(def);
   if (!module || !entity) return [];
   const status = Array.isArray(match.status) ? match.status : match.status ? [match.status] : null;
+  if (onlyRecords) {
+    const out: RecordRow[] = [];
+    for (const id of onlyRecords) {
+      const rec = getRecord(id);
+      if (!rec || rec.module !== module || rec.entity !== entity) continue;
+      scopedOpened++;
+      if (status && !status.includes(rec.status || '')) continue;
+      if (!matches(rec, match)) continue;
+      out.push(rec);
+    }
+    return out;
+  }
+  listReads++;
   const max = maxRecords();
   const out: RecordRow[] = [];
   for (let offset = 0; offset < max; offset += PAGE) {
@@ -64,6 +91,14 @@ function rows(def: CheckDef, match: Record<string, any> = def.params.match || {}
   const of = countRecords(module, entity, status || undefined);
   if (of > max) cutShort = { read: Math.max(cutShort?.read || 0, max), of: Math.max(cutShort?.of || 0, of) };
   return out;
+}
+
+// A screen keeps 60 quiet reasons (the dry run and the last-run note). The rest are counted, not worded (issue 393).
+const QUIET_KEEP = 60;
+let quietTotal = 0;
+function takeQuiet(list: Quiet[], q: Quiet) {
+  quietTotal++;
+  if (list.length < QUIET_KEEP) list.push(q);
 }
 
 const refOf = (r: RecordRow) => String(r.data.ref || r.title);
@@ -197,14 +232,14 @@ const deadline: Evaluate = (def, today) => {
   for (const rec of list) {
     const ex = excepted(def, rec);
     if (ex) {
-      quiets.push(quiet(rec, ex.reason));
+      takeQuiet(quiets, quiet(rec, ex.reason));
       continue;
     }
     const asked = enteredStatusOn(rec, statuses);
     const due = addWorkingDays(asked, p.working_days);
     const left = workingDaysBetween(today, due);
     if (left > p.warn_within) {
-      quiets.push(quiet(rec, { en: `${n(left, 'working day')} left (until ${shortDate(due, 'en')})`, ar: `بقي ${wdaysAr(left)} (حتى ${shortDate(due, 'ar')})` }));
+      takeQuiet(quiets, quiet(rec, { en: `${n(left, 'working day')} left (until ${shortDate(due, 'en')})`, ar: `بقي ${wdaysAr(left)} (حتى ${shortDate(due, 'ar')})` }));
       continue;
     }
     const lapsed = left < 0;
@@ -251,7 +286,7 @@ const sla: Evaluate = (def, today) => {
     if (!isDate(from)) continue;
     const due = addWorkingDays(from, p.working_days);
     const left = workingDaysBetween(today, due);
-    if (left > 0) quiets.push(quiet(rec, { en: `Due on ${shortDate(due, 'en')}`, ar: `يُستحق في ${shortDate(due, 'ar')}` }));
+    if (left > 0) takeQuiet(quiets, quiet(rec, { en: `Due on ${shortDate(due, 'en')}`, ar: `يُستحق في ${shortDate(due, 'ar')}` }));
     else hits.push({ rec, due, left });
   }
   if (!hits.length) return { found: [], quiet: quiets, looked: list.length };
@@ -335,13 +370,13 @@ const missingField: Evaluate = (def, _today) => {
   for (const rec of list) {
     const ex = excepted(def, rec);
     if (ex) {
-      quiets.push(quiet(rec, ex.reason));
+      takeQuiet(quiets, quiet(rec, ex.reason));
       continue;
     }
     if (p.skip_if_contacted) {
       const c = contactedOn(def, rec);
       if (c) {
-        quiets.push(quiet(rec, c));
+        takeQuiet(quiets, quiet(rec, c));
         continue;
       }
     }
@@ -364,7 +399,7 @@ const missingField: Evaluate = (def, _today) => {
 
 const staleReview: Evaluate = (def, today) => {
   const p = def.params;
-  const reviews = St.listReviews("desk_id = ? AND status = 'pending'", def.desk);
+  const reviews = St.listReviews("desk_id = ? AND status = 'pending'", def.desk).filter((rv) => !onlyRecords || (!!rv.record_id && onlyRecords.includes(rv.record_id)));
   const found: Candidate[] = [];
   const quiets: Quiet[] = [];
   for (const rv of reviews) {
@@ -372,7 +407,7 @@ const staleReview: Evaluate = (def, today) => {
     const age = daysBetween(since, today);
     const ref = rv.ref || rv.record_id || rv.id;
     if (age < p.pending_days) {
-      quiets.push({ subject: ref, recordId: rv.record_id || undefined, reason: { en: `Waiting ${n(age, 'day')}; Sullam speaks up after ${p.pending_days}`, ar: `بانتظار منذ ${daysAr(age)}؛ ينبّه سُلّم بعد ${daysAr(p.pending_days)}` } });
+      takeQuiet(quiets, { subject: ref, recordId: rv.record_id || undefined, reason: { en: `Waiting ${n(age, 'day')}; Sullam speaks up after ${p.pending_days}`, ar: `بانتظار منذ ${daysAr(age)}؛ ينبّه سُلّم بعد ${daysAr(p.pending_days)}` } });
       continue;
     }
     const rec = rv.record_id ? getRecord(rv.record_id) : undefined;
@@ -424,16 +459,16 @@ const expiring: Evaluate = (def, today) => {
     if (!isDate(val)) continue;
     const ex = excepted(def, rec);
     if (ex) {
-      quiets.push(quiet(rec, ex.reason));
+      takeQuiet(quiets, quiet(rec, ex.reason));
       continue;
     }
     if (p.skip_if_review && St.pendingReviewFor(p.skip_if_review, rec.id)) {
-      quiets.push(quiet(rec, { en: 'A decision is already waiting for sign-off', ar: 'يوجد قرار بانتظار الاعتماد' }));
+      takeQuiet(quiets, quiet(rec, { en: 'A decision is already waiting for sign-off', ar: 'يوجد قرار بانتظار الاعتماد' }));
       continue;
     }
     const d = daysBetween(today, val);
     if (d > within) {
-      quiets.push(quiet(rec, { en: `${fl.en}: ${longDate(val, 'en')} (${relative(d, 'en')}); Sullam speaks up ${within >= 0 ? `${n(within, 'day')} before` : `${n(-within, 'day')} after`}`, ar: `${fl.ar}: ${longDate(val, 'ar')} (${relative(d, 'ar')})؛ ينبّه سُلّم ${within >= 0 ? `قبل ${daysAr(within)}` : `بعد ${daysAr(-within)}`}` }));
+      takeQuiet(quiets, quiet(rec, { en: `${fl.en}: ${longDate(val, 'en')} (${relative(d, 'en')}); Sullam speaks up ${within >= 0 ? `${n(within, 'day')} before` : `${n(-within, 'day')} after`}`, ar: `${fl.ar}: ${longDate(val, 'ar')} (${relative(d, 'ar')})؛ ينبّه سُلّم ${within >= 0 ? `قبل ${daysAr(within)}` : `بعد ${daysAr(-within)}`}` }));
       continue;
     }
     const v = recVars(rec, e, (l) => ({ field: fl[l], date_short: shortDate(val, l), date_long: longDate(val, l), relative: relative(d, l), days: d, days_abs: Math.abs(d) }));
@@ -525,7 +560,7 @@ const newItems: Evaluate = (def, today) => {
   const quiets: Quiet[] = [];
   const list = all.filter((r) => {
     if (p.skip_if_review && St.pendingReviewFor(p.skip_if_review, r.id)) {
-      quiets.push(quiet(r, { en: 'A reply is already drafted for review', ar: 'صيغ رد بانتظار المراجعة' }));
+      takeQuiet(quiets, quiet(r, { en: 'A reply is already drafted for review', ar: 'صيغ رد بانتظار المراجعة' }));
       return false;
     }
     return true;
@@ -544,7 +579,11 @@ const newItems: Evaluate = (def, today) => {
       .map(([k, c]) => `${e ? formatValue(getField(e, p.breakdown), k, l) : k} ${c}`)
       .join(l === 'ar' ? '، ' : ', ');
   const fl = fieldLabel(e, p.breakdown);
-  const hitRefs = hits.map(shortRef).join(l2sep('en'));
+  // The card shows eight rows. Name those, and how many more there are, rather than every match (issue 393).
+  const shownHits = hits.slice(0, 8);
+  const moreHits = hits.length - shownHits.length;
+  const hitRefs = (l: Lang) => shownHits.map(shortRef).join(l2sep(l)) + (moreHits ? (l === 'ar' ? `، و${moreHits} غيرها` : `, and ${moreHits} more`) : '');
+  const shown = [...shownHits, ...list.filter((r) => !isHit(r))].slice(0, 8);
   return {
     found: [
       {
@@ -555,10 +594,10 @@ const newItems: Evaluate = (def, today) => {
           ar: `${def.name.ar}: ${list.length}${hits.length ? ` · ${hits.length} ${hl.label.ar}` : ''}`,
         },
         why: {
-          en: `${p.breakdown ? `${fl.en}: ${bd('en')}.` : ''}${hits.length ? ` ${hits.length === 1 ? 'One is' : `${hits.length} are`} ${hl.label.en} (${hitRefs}).` : ''}`.trim(),
-          ar: `${p.breakdown ? `${fl.ar}: ${bd('ar')}.` : ''}${hits.length ? ` ${hits.length} منها ${hl.label.ar} (${hits.map(shortRef).join('، ')}).` : ''}`.trim(),
+          en: `${p.breakdown ? `${fl.en}: ${bd('en')}.` : ''}${hits.length ? ` ${hits.length === 1 ? 'One is' : `${hits.length} are`} ${hl.label.en} (${hitRefs('en')}).` : ''}`.trim(),
+          ar: `${p.breakdown ? `${fl.ar}: ${bd('ar')}.` : ''}${hits.length ? ` ${hits.length} منها ${hl.label.ar} (${hitRefs('ar')}).` : ''}`.trim(),
         },
-        evidence: [...list].sort((a, b) => Number(isHit(b)) - Number(isHit(a))).slice(0, 8).map((r) => chip(r, { en: shortRef(r), ar: shortRef(r) }, isHit(r))),
+        evidence: shown.map((r) => chip(r, { en: shortRef(r), ar: shortRef(r) }, isHit(r))),
         severity: def.severity,
         audience: audienceFor(def),
         action: def.action || null,
@@ -575,10 +614,21 @@ const l2sep = (l: Lang) => (l === 'ar' ? '، ' : ', ');
 
 export const EVALUATORS: Record<Kind, Evaluate> = { deadline, sla, missing_field: missingField, stale_review: staleReview, expiring, volume, new_items: newItems };
 
-export function evaluate(def: CheckDef, today = dubaiDate()): CheckResult {
+export function evaluate(def: CheckDef, today = dubaiDate(), scope?: { records?: string[] }): CheckResult {
   const fn = EVALUATORS[def.kind];
   if (!fn) throw new Error(`Unknown kind of check: ${def.kind}`);
   cutShort = null;
-  const result = fn(def, today);
-  return cutShort ? { ...result, cut: cutShort } : result;
+  quietTotal = 0;
+  scopedOpened = 0;
+  onlyRecords = scope?.records?.length && PER_RECORD.has(def.kind) ? scope.records : null;
+  try {
+    const result = fn(def, today);
+    // A named record that no longer matches was still looked at: the finding for it can clear.
+    const looked = onlyRecords ? Math.max(result.looked, scopedOpened) : result.looked;
+    const quietCount = quietTotal || result.quiet.length;
+    const out = { ...result, looked, quietCount };
+    return cutShort ? { ...out, cut: cutShort } : out;
+  } finally {
+    onlyRecords = null;
+  }
 }

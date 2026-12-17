@@ -244,6 +244,131 @@ function excelDate(serial: number, withTime: boolean) {
   return withTime && serial % 1 ? `${iso.slice(0, 10)} ${iso.slice(11, 16)}` : iso.slice(0, 10);
 }
 
+// Number formats Excel has built in, by id, for showing a number as the file shows it.
+const BUILTIN_FORMATS: Record<number, string> = { 1: '0', 2: '0.00', 3: '#,##0', 4: '#,##0.00', 9: '0%', 10: '0.00%', 14: 'dd/mm/yyyy', 15: 'd mmm yy', 16: 'd mmm', 17: 'mmm yy', 18: 'h:mm AM/PM', 19: 'h:mm:ss AM/PM', 20: 'h:mm', 21: 'h:mm:ss', 22: 'dd/mm/yyyy h:mm', 37: '#,##0;(#,##0)', 38: '#,##0;(#,##0)', 39: '#,##0.00;(#,##0.00)', 40: '#,##0.00;(#,##0.00)', 45: 'mm:ss', 47: 'mm:ss' };
+const MONTH_NAMES = ['January', 'February', 'March', 'April', 'May', 'June', 'July', 'August', 'September', 'October', 'November', 'December'];
+const DAY_NAMES = ['Sunday', 'Monday', 'Tuesday', 'Wednesday', 'Thursday', 'Friday', 'Saturday'];
+
+/**
+ * A number as its format shows it in Excel ("AED 45,000", "(1,200)", "15%", "15/12/2026", "15 Dec 2026 09:30"), for
+ * the preview table, so a person sees what the file shows. Covers currency and other text in quotes or [$AED],
+ * grouping, decimals, percent, a section for negatives and for zero, and day, month, year, hour, minute and second
+ * patterns. Null for anything else (elapsed time, fractions, scientific), which is then shown as the plain value.
+ */
+export function showNumber(value: number, id: number, code: string): string | null {
+  const full = decodeEntities(code || BUILTIN_FORMATS[id] || '');
+  if (!full || /^general$/i.test(full.trim())) return null;
+  // The sections, split at ; outside quotes: positive;negative;zero;text.
+  const sections: string[] = [];
+  let cur = '';
+  for (let i = 0; i < full.length; i++) {
+    const ch = full[i];
+    if (ch === '"') {
+      const end = full.indexOf('"', i + 1);
+      cur += full.slice(i, end < 0 ? full.length : end + 1);
+      i = end < 0 ? full.length : end;
+    } else if (ch === '\\') (cur += full.slice(i, i + 2)), i++;
+    else if (ch === ';') sections.push(cur), (cur = '');
+    else cur += ch;
+  }
+  sections.push(cur);
+  let section = sections[0];
+  let v = value;
+  let minus = value < 0;
+  if (value < 0 && sections.length > 1 && sections[1]) (section = sections[1]), (v = -value), (minus = false);
+  else if (value === 0 && sections.length > 2 && sections[2]) section = sections[2];
+  // Pieces: text to show as it is, or pattern letters to fill in. A section with day, month, year, hour or second
+  // letters outside quotes is a date; otherwise 0 # . , % are the number's pattern.
+  const isDate = /[dmyhs]/i.test(section.replace(/"[^"]*"|\[[^\]]*\]|\\./g, ''));
+  const parts: { lit: boolean; s: string }[] = [];
+  const push = (lit: boolean, t: string) => (parts.length && parts[parts.length - 1].lit === lit ? (parts[parts.length - 1].s += t) : parts.push({ lit, s: t }));
+  for (let i = 0; i < section.length; i++) {
+    const ch = section[i];
+    if (ch === '"') {
+      const end = section.indexOf('"', i + 1);
+      push(true, section.slice(i + 1, end < 0 ? section.length : end));
+      i = end < 0 ? section.length : end;
+    } else if (ch === '\\') push(true, section[++i] ?? '');
+    else if (ch === '_') push(true, ' '), i++;
+    else if (ch === '*') i++;
+    else if (ch === '[') {
+      const end = section.indexOf(']', i + 1);
+      const inner = section.slice(i + 1, end < 0 ? section.length : end);
+      if (/^[hms]+$/i.test(inner)) return null; // elapsed time
+      const money = /^\$([^-\]]*)/.exec(inner);
+      if (money && money[1]) push(true, money[1]);
+      i = end < 0 ? section.length : end;
+    } else if (ch === '@') return null;
+    else if (isDate && /^(AM\/PM|A\/P)/i.test(section.slice(i))) {
+      const t = /^(AM\/PM|A\/P)/i.exec(section.slice(i))![0];
+      push(false, t);
+      i += t.length - 1;
+    } else if (isDate ? /[dmyhs]/i.test(ch) : /[0#.,%]/.test(ch)) push(false, ch);
+    else if (!isDate && /[?Ee/]/.test(ch)) return null; // fractions and scientific
+    else push(true, ch);
+  }
+  if (isDate) {
+    const t = dateText(v, parts);
+    return t == null ? null : (minus ? '-' : '') + t;
+  }
+  const pattern = parts.filter((p) => !p.lit).map((p) => p.s).join('');
+  // A section of text only ("-" for zero) shows that text.
+  if (!pattern) return parts.map((p) => p.s).join('').trim() || null;
+  if (!/[0#]/.test(pattern)) return null;
+  const percent = pattern.includes('%');
+  const n = percent ? v * 100 : v;
+  const dot = pattern.indexOf('.');
+  const decimals = dot < 0 ? 0 : (pattern.slice(dot + 1).match(/[0#]/g) || []).length;
+  const intPattern = dot < 0 ? pattern : pattern.slice(0, dot);
+  const grouped = /[0#],[0#]/.test(intPattern);
+  let [int, frac = ''] = Math.abs(n).toFixed(decimals).split('.');
+  if (grouped) int = int.replace(/\B(?=(\d{3})+(?!\d))/g, ',');
+  if (int === '0' && !intPattern.includes('0')) int = '';
+  // The number takes the place of its pattern; text before and after stays where it was written. A minus goes in
+  // front of it all, as Excel shows it ("-AED 1,200"), and not for a value that rounds to nothing.
+  let out = '';
+  let placed = false;
+  for (const p of parts) {
+    if (p.lit) out += p.s;
+    else if (!placed) (out += int + (frac ? '.' + frac : '') + (percent ? '%' : '')), (placed = true);
+  }
+  out = out.trim();
+  return out ? (minus && /[1-9]/.test(int + frac) ? '-' : '') + out : null;
+}
+
+/** A serial date and time as a date pattern shows it: d dd ddd dddd, m mm mmm mmmm, yy yyyy, h hh, mm (minutes), ss, AM/PM. */
+function dateText(serial: number, parts: { lit: boolean; s: string }[]): string | null {
+  if (!(serial >= 0 && serial < 2958466)) return null;
+  const ms = Math.round((serial - 25569) * 86400) * 1000;
+  const d = new Date(ms);
+  if (Number.isNaN(d.getTime())) return null;
+  const pad = (n: number) => String(n).padStart(2, '0');
+  const tokens = parts.flatMap((p) => (p.lit ? [{ lit: true, s: p.s }] : (p.s.match(/AM\/PM|A\/P|y+|m+|d+|h+|s+|./gi) || []).map((s) => ({ lit: false, s }))));
+  const twelve = tokens.some((t) => !t.lit && /^(AM\/PM|A\/P)$/i.test(t.s));
+  const hours = d.getUTCHours();
+  let out = '';
+  tokens.forEach((t, i) => {
+    if (t.lit) return void (out += t.s);
+    const s = t.s.toLowerCase();
+    // m is minutes after an hour or before a second, a month otherwise.
+    const prev = tokens.slice(0, i).reverse().find((x) => !x.lit);
+    const next = tokens.slice(i + 1).find((x) => !x.lit);
+    const minutes = s[0] === 'm' && s.length <= 2 && ((prev && /^h/i.test(prev.s)) || (next && /^s/i.test(next.s)));
+    if (s.startsWith('y')) out += s.length <= 2 ? pad(d.getUTCFullYear() % 100) : String(d.getUTCFullYear());
+    else if (minutes) out += s.length === 2 ? pad(d.getUTCMinutes()) : String(d.getUTCMinutes());
+    else if (s.startsWith('m')) out += s.length === 1 ? String(d.getUTCMonth() + 1) : s.length === 2 ? pad(d.getUTCMonth() + 1) : s.length === 3 ? MONTH_NAMES[d.getUTCMonth()].slice(0, 3) : MONTH_NAMES[d.getUTCMonth()];
+    else if (s.startsWith('d')) out += s.length === 1 ? String(d.getUTCDate()) : s.length === 2 ? pad(d.getUTCDate()) : s.length === 3 ? DAY_NAMES[d.getUTCDay()].slice(0, 3) : DAY_NAMES[d.getUTCDay()];
+    else if (s.startsWith('h')) {
+      const h = twelve ? hours % 12 || 12 : hours;
+      out += s.length === 1 ? String(h) : pad(h);
+    } else if (s.startsWith('s')) out += pad(d.getUTCSeconds());
+    else if (s === 'am/pm') out += hours < 12 ? 'AM' : 'PM';
+    else if (s === 'a/p') out += hours < 12 ? 'A' : 'P';
+    else out += t.s;
+  });
+  return out;
+}
+
 /**
  * Hands each row of a worksheet to `each` as the part is unpacked, until `each` says it has enough, so a long
  * sheet is never held whole: only the rows not yet handed on, and never one row larger than the text limit.
@@ -312,6 +437,8 @@ export interface ReadOptions {
   countAll?: boolean;
   /** Collect the formulas, and keep a row whose only content is formulas nobody worked out. Values only otherwise, as imports want. */
   formulas?: boolean;
+  /** Each number as the file's format shows it ("AED 45,000", "15/12/2026"), for a person to look at (the preview table). Plain values otherwise, which is what the model, search and imports read. */
+  shown?: boolean;
 }
 
 export async function extractXlsx(buf: Buffer, maxRows = 5000): Promise<Sheet[]> {
@@ -325,8 +452,9 @@ export async function readWorkbook(buf: Buffer, opts: ReadOptions = {}): Promise
   const shared: string[] = [];
   const ss = await read(z, 'xl/sharedStrings.xml');
   if (ss) for (const si of ss.matchAll(/<si\b[^>]*>([\s\S]*?)<\/si>/g)) shared.push(decodeEntities([...si[1].matchAll(/<t\b[^>]*>([\s\S]*?)<\/t>/g)].map((t) => t[1]).join('')));
-  // Which cell styles are dates or times, so serial numbers can be shown as such.
+  // Which cell styles are dates or times, so serial numbers can be shown as such; and each style's format, for `shown`.
   const dateStyles = new Map<number, { kind: 'date' | 'time' | 'elapsed'; seconds: boolean }>();
+  const formatOf = new Map<number, { id: number; code: string }>();
   const styles = await read(z, 'xl/styles.xml');
   if (styles) {
     const custom = new Map<number, string>();
@@ -336,6 +464,7 @@ export async function readWorkbook(buf: Buffer, opts: ReadOptions = {}): Promise
       const id = Number(attr(m[0], 'numFmtId') || 0);
       const code = custom.get(id) || '';
       const kind = dateKind(id, code);
+      if (opts.shown && (id || code)) formatOf.set(i, { id, code });
       if (kind) dateStyles.set(i, { kind, seconds: [19, 21, 45, 46, 47].includes(id) || /(^|[^"\\])s/i.test(decodeEntities(code).replace(/"[^"]*"|\[[^\]]*\]/g, '')) });
     });
   }
@@ -418,7 +547,10 @@ export async function readWorkbook(buf: Buffer, opts: ReadOptions = {}): Promise
             val = decodeEntities(v);
             const n = Number(val);
             const dk = dateStyles.get(style);
-            if ((type === null || type === 'n') && val !== '' && dk && Number.isFinite(n) && n >= 0 && n < 2958466) val = dk.kind === 'date' ? (n > 0 ? excelDate(n, true) : val) : excelTime(n, dk.kind === 'elapsed', dk.seconds);
+            const fmt = formatOf.get(style);
+            const shown = fmt && (type === null || type === 'n') && val !== '' && Number.isFinite(n) ? showNumber(n, fmt.id, fmt.code) : null;
+            if (shown != null) val = shown;
+            else if ((type === null || type === 'n') && val !== '' && dk && Number.isFinite(n) && n >= 0 && n < 2958466) val = dk.kind === 'date' ? (n > 0 ? excelDate(n, true) : val) : excelTime(n, dk.kind === 'elapsed', dk.seconds);
             else if (Number.isFinite(n) && /\.\d{6,}/.test(val)) val = String(Math.round(n * 1e6) / 1e6);
           }
           while (row.length < i) row.push('');
@@ -679,6 +811,66 @@ export async function extractDocx(z: JSZip): Promise<string> {
   return tidy(out.join('\n\n'));
 }
 
+export interface DocxPara {
+  text: string;
+  /** Heading level from the paragraph style, or 0. */
+  level: number;
+  numId: string | null;
+  ilvl: number | null;
+}
+
+/**
+ * Paragraphs of a Word file and its numbering part, when it has one (issue 452).
+ * A file with no numbering part is not walked: the caller keeps today's reading.
+ */
+export async function docxParagraphs(z: JSZip): Promise<{ paras: DocxPara[]; numbering: string | null }> {
+  const main = [...(await rels(z, '_rels/.rels', '')).values()].find((r) => /\/officeDocument$/.test(r.type))?.target || 'word/document.xml';
+  const dir = main.replace(/[^/]*$/, '');
+  const docRels = await rels(z, `${dir}_rels/${main.slice(dir.length)}.rels`, dir);
+  const numberingPart = [...docRels.values()].find((r) => /\/numbering$/.test(r.type))?.target;
+  const numbering = numberingPart ? await read(z, numberingPart) : null;
+  if (!numbering || !/<w:num\b/.test(numbering)) return { paras: [], numbering: null };
+  const xml = await read(z, main);
+  if (xml == null) return { paras: [], numbering: null };
+  const stylesPart = [...docRels.values()].find((r) => /\/styles$/.test(r.type))?.target;
+  const levels = new Map<string, number>();
+  for (const m of ((stylesPart && (await read(z, stylesPart))) || '').matchAll(/<w:style\b[^>]*>[\s\S]*?<\/w:style>/g)) {
+    const id = attr(m[0].slice(0, m[0].indexOf('>') + 1), 'w:styleId');
+    const name = (attr(m[0].match(/<w:name\b[^>]*>/)?.[0] || '', 'w:val') || '').toLowerCase();
+    const level = name === 'title' ? 1 : Number(name.match(/^heading ([1-9])$/)?.[1]);
+    if (id && level) levels.set(id, Math.min(6, level));
+  }
+  const levelOf = (style: string | null) => (style ? levels.get(style) ?? (Number(style.match(/^heading([1-9])$/i)?.[1]) || 0) : 0);
+  const paras: DocxPara[] = [];
+  let row: string[] | null = null;
+  for (const m of xml.matchAll(/<w:p\b([^>]*?)(?:\/>|>([\s\S]*?)<\/w:p>)|<w:tr\b[^>]*>|<\/w:tr>/g)) {
+    if (m[0].startsWith('<w:tr')) {
+      row = [];
+      continue;
+    }
+    if (m[0] === '</w:tr>') {
+      if (row?.some(Boolean)) paras.push({ text: row.join(' | '), level: 0, numId: null, ilvl: null });
+      row = null;
+      continue;
+    }
+    const p = m[2] || '';
+    let text = '';
+    for (const r of p.matchAll(/<w:t(?:\s[^>]*)?>([^<]*)<\/w:t>|<w:tab\/>|<w:br\b[^>]*\/>/g)) text += r[1] != null ? r[1] : r[0].startsWith('<w:tab') ? '\t' : '\n';
+    text = decodeEntities(text).trim();
+    const numPr = p.match(/<w:numPr\b[^>]*>([\s\S]*?)<\/w:numPr>/)?.[1] || '';
+    const numId = attr(numPr.match(/<w:numId\b[^>]*\/?>/)?.[0] || '', 'w:val');
+    const ilvlRaw = attr(numPr.match(/<w:ilvl\b[^>]*\/?>/)?.[0] || '', 'w:val');
+    if (row) {
+      row.push(text);
+      continue;
+    }
+    if (!text && !numId) continue;
+    const level = levelOf(attr(p.match(/<w:pStyle\b[^>]*>/)?.[0] || '', 'w:val'));
+    paras.push({ text, level, numId, ilvl: ilvlRaw == null ? (numId ? 0 : null) : Number(ilvlRaw) });
+  }
+  return { paras, numbering };
+}
+
 // ---- RTF ------------------------------------------------------------------------------------
 
 /** Plain text from RTF: drops destinations ({\*...}, fonts, colours, pictures) and control words. */
@@ -911,7 +1103,14 @@ export interface Mail {
   to: string | null;
   cc: string | null;
   date: string | null;
-  body: string; // Markdown
+  /** Reply-To, when the message asks for answers at another address (issue 806). */
+  replyTo: string | null;
+  /** The message's own text, then what a forward, an invitation or an unread part added (issue 595). */
+  body: string;
+  /** The message's own text, without those notes. A reader that strips quoted forwards uses this. */
+  lead: string;
+  /** Forwards, invitations and the lines that say a part was not shown. Empty for an ordinary message. */
+  extra: string;
   attachments: string[];
   sensitivity?: string | null; // Outlook's Sensitivity header: Personal, Private or Company-Confidential
 }
@@ -958,42 +1157,221 @@ function splitPart(raw: string) {
 }
 const param = (v: string | undefined, name: string) => v?.match(new RegExp(`${name}\\*?=\\s*(?:"([^"]*)"|([^;\\s]+))`, 'i'))?.slice(1).find((x) => x != null) ?? null;
 
-export function extractEml(buf: Buffer): Mail {
+/** How far a message may nest before the rest is named and left unread (issue 595). */
+const MAX_DEPTH = 6;
+/** A forwarded message or an invitation larger than this is named and left unread. */
+const MAX_PART = 100_000;
+
+/** Header parameters, read one at a time, so a continued name (`filename*0*`) is not swallowed. */
+function headerParams(v: string | undefined): { name: string; value: string }[] {
+  if (!v) return [];
+  const out: { name: string; value: string }[] = [];
+  let i = v.indexOf(';');
+  if (i < 0) return out;
+  i += 1;
+  while (i < v.length) {
+    while (i < v.length && /[\s;]/.test(v[i])) i += 1;
+    if (i >= v.length) break;
+    const eq = v.indexOf('=', i);
+    if (eq < 0) break;
+    const name = v.slice(i, eq).trim();
+    i = eq + 1;
+    let value = '';
+    if (v[i] === '"') {
+      i += 1;
+      while (i < v.length && v[i] !== '"') {
+        if (v[i] === '\\' && i + 1 < v.length) {
+          value += v[i + 1];
+          i += 2;
+        } else {
+          value += v[i];
+          i += 1;
+        }
+      }
+      if (v[i] === '"') i += 1;
+    } else {
+      const start = i;
+      while (i < v.length && v[i] !== ';') i += 1;
+      value = v.slice(start, i).trim();
+    }
+    if (name) out.push({ name, value });
+  }
+  return out;
+}
+
+/** A header written as Latin-1 bytes of UTF-8, or as an encoded word, back into text. */
+function plainHeader(s: string): string {
+  const words = decodeWords(s);
+  if (words !== s) return words;
+  const bytes = Buffer.from(s, 'latin1');
+  const utf = bytes.toString('utf8');
+  if (!utf.includes('\uFFFD') && Buffer.from(utf, 'utf8').equals(bytes)) return utf;
+  return s;
+}
+
+/** RFC 2231: `utf-8''%D8%B9…`, percent-decoded after the charset marker. */
+function decode2231(joined: string): string {
+  const m = /^([^']*)'([^']*)'([\s\S]*)$/.exec(joined);
+  const charset = (m?.[1] || 'utf-8').trim() || 'utf-8';
+  const data = m ? m[3] : joined;
+  const bytes = Buffer.from(
+    data.replace(/%([0-9A-Fa-f]{2})/g, (_, h) => String.fromCharCode(parseInt(h, 16))),
+    'latin1',
+  );
+  return decodeBytes(bytes, charset);
+}
+
+/** One parameter, including a continued RFC 2231 value joined before it is decoded. */
+function joinedParam(v: string | undefined, want: string): string | null {
+  const base = want.toLowerCase();
+  const parts = headerParams(v)
+    .map((p) => {
+      const m = /^([A-Za-z0-9_-]+?)(?:\*(\d+))?(\*)?$/.exec(p.name);
+      if (!m || m[1].toLowerCase() !== base) return null;
+      return { index: m[2] != null ? Number(m[2]) : 0, encoded: !!m[3], value: p.value };
+    })
+    .filter((p): p is { index: number; encoded: boolean; value: string } => !!p)
+    .sort((a, b) => a.index - b.index);
+  if (!parts.length) return null;
+  const joined = parts.map((p) => p.value).join('');
+  return parts.some((p) => p.encoded) ? decode2231(joined) : plainHeader(joined);
+}
+
+/** The file name on a part: `filename` before `name`, decoded, not left as `UTF-8''%…`. */
+function fileNameOf(disp: string, ctype: string): string | null {
+  return joinedParam(disp, 'filename') || joinedParam(ctype, 'name');
+}
+
+function partBytes(part: { headers: Map<string, string>; body: string }): Buffer {
+  const enc = (part.headers.get('content-transfer-encoding') || '').toLowerCase();
+  if (enc === 'base64') return Buffer.from(part.body.replace(/\s+/g, ''), 'base64');
+  if (enc === 'quoted-printable') return qp(part.body);
+  return Buffer.from(part.body, 'latin1');
+}
+
+/** A calendar part as a short block. Times stay as written, with the zone in parentheses (issue 595). */
+function calendarBlock(text: string): string {
+  const src = text.replace(/\r?\n[ \t]/g, '');
+  const fields = new Map<string, string>();
+  const zones = new Map<string, string>();
+  let organiser = '';
+  for (const line of src.split(/\r?\n/)) {
+    const m = /^([A-Z0-9-]+)((?:;[^:]*)?):(.*)$/.exec(line);
+    if (!m || fields.has(m[1])) continue;
+    fields.set(m[1], m[3].trim());
+    const tz = /TZID=([^;:]+)/i.exec(m[2]);
+    if (tz) zones.set(m[1], tz[1]);
+    if (m[1] === 'ORGANIZER') organiser = /CN=([^;:]+)/i.exec(m[2])?.[1] || m[3].trim().replace(/^mailto:/i, '');
+  }
+  const when = (key: string) => {
+    const v = fields.get(key);
+    if (!v) return '';
+    const tz = zones.get(key);
+    return tz ? `${v} (${tz})` : v;
+  };
+  const rule = fields.get('RRULE') || '';
+  const freq = /FREQ=([^;]+)/i.exec(rule)?.[1];
+  const lines = ['Calendar invitation'];
+  if (fields.get('METHOD')) lines.push(`Method: ${fields.get('METHOD')}`);
+  if (fields.get('SUMMARY')) lines.push(`Title: ${fields.get('SUMMARY')}`);
+  const start = when('DTSTART');
+  const end = when('DTEND');
+  if (start) lines.push(`Starts: ${start}`);
+  if (end) lines.push(`Ends: ${end}`);
+  if (fields.get('LOCATION')) lines.push(`Place: ${fields.get('LOCATION')}`);
+  if (freq || rule) lines.push(`Repeats: ${freq ? freq.toLowerCase() : rule}`);
+  if (organiser) lines.push(`Organiser: ${organiser}`);
+  return lines.join('\n');
+}
+
+function forwardBlock(mail: Mail): string {
+  const lines = ['--- Forwarded message ---'];
+  if (mail.from) lines.push(`From: ${mail.from}`);
+  if (mail.subject) lines.push(`Subject: ${mail.subject}`);
+  if (mail.date) lines.push(`Date: ${mail.date}`);
+  if (mail.attachments.length) lines.push(`Attachments: ${mail.attachments.join(', ')}`);
+  lines.push('', mail.body);
+  return lines.join('\n');
+}
+
+export function extractEml(buf: Buffer, depth = 0): Mail {
   const raw = buf.toString('latin1');
   const top = splitPart(raw);
   if (!top.headers.has('from') && !top.headers.has('subject') && !top.headers.has('date')) throw new Error('This does not look like a saved email (.eml).');
   const texts: { type: string; text: string }[] = [];
   const attachments: string[] = [];
-  const walk = (part: { headers: Map<string, string>; body: string }, depth = 0) => {
+  const notes: string[] = [];
+  const walk = (part: { headers: Map<string, string>; body: string }, at = 0) => {
     const ctype = part.headers.get('content-type') || 'text/plain';
     const type = ctype.split(';')[0].trim().toLowerCase();
     const disp = part.headers.get('content-disposition') || '';
-    const fileName = param(disp, 'filename') || param(ctype, 'name');
-    if (type.startsWith('multipart/') && depth < 6) {
+    const fileName = fileNameOf(disp, ctype);
+    if (type.startsWith('multipart/')) {
+      if (at >= MAX_DEPTH) {
+        notes.push('Not shown: nested too deep.');
+        return;
+      }
       const boundary = param(ctype, 'boundary');
-      if (!boundary) return;
+      if (!boundary) {
+        notes.push('Not shown: a part had no boundary.');
+        return;
+      }
       const pieces = part.body.split(`--${boundary}`).slice(1);
       for (const p of pieces) {
         if (p.startsWith('--')) break;
-        walk(splitPart(p.replace(/^\r?\n/, '')), depth + 1);
+        walk(splitPart(p.replace(/^\r?\n/, '')), at + 1);
       }
       return;
     }
-    if (/attachment/i.test(disp) || (fileName && !type.startsWith('text/'))) {
-      if (fileName) attachments.push(decodeWords(fileName));
+    const bytes = () => partBytes(part);
+    const tooBig = (label: string) => {
+      if (bytes().length <= MAX_PART) return false;
+      notes.push(`Not shown: ${label} is too large.`);
+      return true;
+    };
+    if (type === 'message/rfc822' || /\.eml$/i.test(fileName || '')) {
+      if (fileName) attachments.push(fileName);
+      const label = fileName || 'a forwarded message';
+      if (tooBig(label)) return;
+      try {
+        notes.push(forwardBlock(extractEml(bytes(), at + 1)));
+      } catch {
+        notes.push(`Not shown: ${label} could not be read.`);
+      }
       return;
     }
-    if (type !== 'text/plain' && type !== 'text/html') return;
-    const enc = (part.headers.get('content-transfer-encoding') || '').toLowerCase();
-    const bytes = enc === 'base64' ? Buffer.from(part.body.replace(/\s+/g, ''), 'base64') : enc === 'quoted-printable' ? qp(part.body) : Buffer.from(part.body, 'latin1');
-    texts.push({ type, text: decodeBytes(bytes, param(ctype, 'charset')) });
+    if (type === 'text/calendar' || /\.ics$/i.test(fileName || '')) {
+      if (fileName) attachments.push(fileName);
+      const label = fileName || 'a calendar invitation';
+      if (tooBig(label)) return;
+      const text = decodeBytes(bytes(), joinedParam(ctype, 'charset') || param(ctype, 'charset'));
+      notes.push(calendarBlock(text));
+      return;
+    }
+    if (/winmail\.dat$/i.test(fileName || '') || type === 'application/ms-tnef' || type === 'application/vnd.ms-tnef') {
+      if (fileName) attachments.push(fileName);
+      notes.push(`Not shown: ${fileName || 'winmail.dat'} is an Outlook package Sullam cannot read.`);
+      return;
+    }
+    if (/attachment/i.test(disp) || (fileName && !type.startsWith('text/'))) {
+      if (fileName) attachments.push(fileName);
+      else notes.push('Not shown: an attachment had no name.');
+      return;
+    }
+    if (type !== 'text/plain' && type !== 'text/html') {
+      notes.push(`Not shown: ${fileName || type} is not a kind of text Sullam reads here.`);
+      return;
+    }
+    texts.push({ type, text: decodeBytes(bytes(), joinedParam(ctype, 'charset') || param(ctype, 'charset')) });
   };
-  walk(top);
+  walk(top, depth);
   const plain = texts.find((t) => t.type === 'text/plain');
   const html = texts.find((t) => t.type === 'text/html');
-  const body = plain ? tidy(plain.text) : html ? htmlToMarkdown(html.text).markdown : '';
+  const lead = plain ? tidy(plain.text) : html ? htmlToMarkdown(html.text).markdown : '';
+  const extra = notes.join('\n\n');
+  const body = [lead, extra].filter(Boolean).join('\n\n');
   const h = (k: string) => (top.headers.get(k) ? decodeWords(decodeBytes(Buffer.from(top.headers.get(k)!, 'latin1'))).trim() : null);
-  return { subject: h('subject'), from: h('from'), to: h('to'), cc: h('cc'), date: h('date'), body, attachments, sensitivity: h('sensitivity') };
+  return { subject: h('subject'), from: h('from'), to: h('to'), cc: h('cc'), replyTo: h('reply-to'), date: h('date'), body, lead, extra, attachments, sensitivity: h('sensitivity') };
 }
 
 // ---- SubRip subtitles (.srt) ------------------------------------------------------------------
