@@ -1,0 +1,14 @@
+/* The share sheet. */
+
+"Send to Sullam" = "Send to Sullam";
+"Cancel" = "Cancel";
+"Send" = "Send";
+"Add a note (optional)" = "Add a note (optional)";
+"Photos: %lld" = "Photos: %lld";
+"Files: %lld" = "Files: %lld";
+"Getting it ready…" = "Getting it ready…";
+"Nothing here Sullam can take." = "Nothing here Sullam can take.";
+"Too large to send: up to 25 MB at a time." = "Too large to send: up to 25 MB at a time.";
+"Photos and files need the App Group, which this copy of Sullam does not have. The text and the link are still sent." = "Photos and files need the App Group, which this copy of Sullam does not have. The text and the link are still sent.";
+"Sullam could not take this. Try again." = "Sullam could not take this. Try again.";
+"Opens in Sullam as a new chat. Nothing is sent until you send it there." = "Opens in Sullam as a new chat. Nothing is sent until you send it there.";

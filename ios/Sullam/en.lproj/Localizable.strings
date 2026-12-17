@@ -1,0 +1,24 @@
+/* The app's own words. The page's Arabic for the same sentences is in web/App.tsx and web/shell/Pair.tsx. */
+
+"Can't reach your Mac" = "Can't reach your Mac";
+"Sullam runs on your Mac. One of these is usually why:" = "Sullam runs on your Mac. One of these is usually why:";
+"Tailscale is off on this phone" = "Tailscale is off on this phone";
+"Your Mac is asleep or switched off" = "Your Mac is asleep or switched off";
+"Sullam is closed on your Mac" = "Sullam is closed on your Mac";
+"Try again" = "Try again";
+"Connect to another Mac" = "Connect to another Mac";
+"Connect to your Mac" = "Connect to your Mac";
+"On your Mac, open Sullam, then Settings, then Phone. Point the camera at the square there." = "On your Mac, open Sullam, then Settings, then Phone. Point the camera at the square there.";
+"Scan the square instead" = "Scan the square instead";
+"Type the address instead" = "Type the address instead";
+"Cancel" = "Cancel";
+"OK" = "OK";
+"Sullam stays on your Mac. This phone reaches it privately through Tailscale." = "Sullam stays on your Mac. This phone reaches it privately through Tailscale.";
+"Sullam can't use the camera. Allow it in Settings, or type the address." = "Sullam can't use the camera. Allow it in Settings, or type the address.";
+"Open Settings" = "Open Settings";
+"Address of your Mac" = "Address of your Mac";
+"Connect" = "Connect";
+"That is not an address Sullam can use. It starts with https://" = "That is not an address Sullam can use. It starts with https://";
+"Talk to Sullam" = "Talk to Sullam";
+"New chat with Sullam" = "New chat with Sullam";
+"New chat" = "New chat";

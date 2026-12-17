@@ -87,12 +87,12 @@ else {
   const { chromium } = await import('playwright-core');
   const browser = await chromium.launch({ executablePath: REAL, headless: true, timeout: 30_000 });
 
-  const open = async (lang: 'en' | 'ar', width: number, height: number, hash: string) => {
+  const open = async (lang: 'en' | 'ar', width: number, height: number, hash: string, init = '') => {
     const ctx = await browser.newContext({ viewport: { width, height } });
     const [name, ...rest] = (await login('u_aisha')).split('=');
     await ctx.addCookies([{ name, value: rest.join('='), url: origin }]);
     // A later choice in the account menu has to survive a reload, so this only sets the language when the page has none yet.
-    await ctx.addInitScript(`if (!localStorage.getItem('sullam.lang')) localStorage.setItem('sullam.lang', '${lang}'); window.__name = (f) => f;`);
+    await ctx.addInitScript(`if (!localStorage.getItem('sullam.lang')) localStorage.setItem('sullam.lang', '${lang}'); window.__name = (f) => f; ${init}`);
     const page = await ctx.newPage();
     await page.goto(`${origin}/#${hash}`, { waitUntil: 'load' });
     return page;
@@ -324,6 +324,60 @@ else {
     check('at 390 the main pages do not scroll sideways', enWide.length === 0, enWide);
     const arWide = await wideOf('ar');
     check('at 390 the main pages do not scroll sideways in Arabic', arWide.length === 0, arWide);
+
+    // ---- the iPhone app (docs/PHONE.md) -------------------------------------------------------------------
+    // Home's box rests at the bottom on a phone (quick chat). A stand-in for the app's bridge, put on the page
+    // before it loads as the app does, records what the page asks of it; events are sent as the app sends them.
+    const bridge = `window.__app = []; window.sullamPhone = { haptic: (k) => __app.push(['haptic', k]), setBadge: (n) => __app.push(['badge', n]), share: (i) => __app.push(['share', i]), openExternal: (u) => __app.push(['open', u]), call: (s) => __app.push(['call', s]), ready: () => __app.push(['ready']) };`;
+    const fromApp = (page: Page | any, detail: unknown) => page.evaluate((d: unknown) => window.dispatchEvent(new CustomEvent('sullam:native', { detail: d })), detail);
+    const asked = (page: any, what: string, value?: unknown) =>
+      page
+        .waitForFunction(([w, v]: [string, unknown]) => (window as any).__app.some((x: unknown[]) => x[0] === w && (v === undefined || x[1] === v)), [what, value] as const, { timeout: 10_000 })
+        .then(() => true)
+        .catch(() => false);
+    const app = await open('en', 390, 844, '/', bridge);
+    await app.waitForSelector('.home-dock textarea', { timeout: 15_000 }).catch(() => {});
+    await app.waitForSelector('.tabbar', { timeout: 15_000 }).catch(() => {});
+    const dock = await app.evaluate(() => {
+      const box = document.querySelector('.home-dock .ag-composer')?.getBoundingClientRect();
+      const bar = document.querySelector('.tabbar')?.getBoundingClientRect();
+      return { bottom: box?.bottom ?? null, barTop: bar?.top ?? null, height: innerHeight };
+    });
+    check(
+      "on a phone, Home's message box rests at the bottom, just above the tab bar",
+      dock.bottom !== null && dock.barTop !== null && dock.bottom <= dock.barTop + 1 && dock.bottom > dock.height - 220,
+      dock,
+    );
+    check('the page tells the iPhone app it is listening', await asked(app, 'ready'));
+    check("the iPhone app's icon gets the number of things that need the person", await asked(app, 'badge'));
+    await fromApp(app, { kind: 'open', path: '/activity' });
+    const opened = await app.waitForFunction(() => location.hash === '#/activity', null, { timeout: 10_000 }).then(() => true).catch(() => false);
+    check('the iPhone app can open a page of Sullam ("New chat" from Siri or the Action button)', opened);
+    await fromApp(app, { kind: 'open', path: '//elsewhere.example/x' });
+    await fromApp(app, { kind: 'open', path: 'javascript:alert(1)' });
+    await app.waitForTimeout(300);
+    check('…but never another site or a script', opened && (await app.evaluate(() => location.hash)) === '#/activity');
+    // Shared from Safari or Photos while another page is open: Home opens with it in the box, and nothing is sent.
+    await fromApp(app, { kind: 'share', text: 'Read this for me', url: 'https://example.com/report', files: [{ name: 'notes.txt', type: 'text/plain', data: Buffer.from('Quarterly notes').toString('base64') }] });
+    const shared = await app
+      .waitForFunction(
+        () => {
+          const ta = document.querySelector('.home-dock textarea') as HTMLTextAreaElement | null;
+          return location.hash === '#/' && !!ta && ta.value.includes('Read this for me') && ta.value.includes('https://example.com/report') && document.body.innerText.includes('notes.txt');
+        },
+        null,
+        { timeout: 10_000 },
+      )
+      .then(() => true)
+      .catch(() => false);
+    check("something shared from another app waits in Home's box with its file", shared, (await text(app)).slice(0, 400));
+    await app.waitForTimeout(500);
+    check('…and is not sent by itself', (await app.evaluate(() => location.hash)) === '#/');
+    // Talk from the Action button, the Lock Screen or Siri: the call starts without a tap, and the app is told
+    // so it can set the phone's audio up for talking.
+    await fromApp(app, { kind: 'talk' });
+    check('Talk from the iPhone app starts a call at once', await asked(app, 'call', 'start'));
+    await app.close();
 
     const arHome = await open('ar', 1280, 900, '/');
     await arHome.waitForSelector('textarea', { timeout: 15_000 });

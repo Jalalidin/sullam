@@ -11,7 +11,10 @@ There are two ways to have it on an iPhone. Both use everything below; they diff
 | What it is | Sullam added to the Home Screen from Safari | A small native app around the same pages |
 | What you need | Nothing but Safari | Xcode on the Mac and an Apple ID |
 | Stays installed | Yes | Seven days with a free Apple ID, a year with a paid developer account |
-| Status | In this version | Not written yet: it needs Xcode to build and check. See "The iPhone app" below |
+| Talk in one tap | From the app | Also from the Action button, the Lock Screen, Control Center and Siri |
+| Share into Sullam | No | From any app's share sheet: photos, files, links and text |
+| Notifications | Yes (Web Push) | Not yet: they need Apple's push service and a paid developer account |
+| Status | In this version | Written (`ios/`), built with Xcode: see "The iPhone app" below |
 
 ## What you need
 
@@ -132,16 +135,42 @@ routing and echo in Home Screen apps vary between iOS versions.
 
 ## The iPhone app
 
-The next step, not in this version. It will be a thin native frame around the same pages: a first
-screen that scans the QR code, a native "can't reach your Mac" screen, and a small bridge the pages
-already look for (`web/lib/phone.ts`: a tap you can feel, the number on the icon, the share sheet).
-The icon generator already writes its icon set once `ios/Sullam/Assets.xcassets` exists. It needs:
+A thin native frame around the same pages (`ios/`; how to build it is in `ios/README.md`). Everything
+above still holds: the app opens the Mac's Tailscale address, pairs with the same six-digit code and
+keeps the same credential. What the frame adds:
 
-- Xcode. macOS 15.5 runs Xcode 16.4 at most, which builds for iOS 18. A phone on a newer iOS needs a
-  newer Xcode, and that needs a newer macOS.
+- **A first screen that scans the square** on Settings → Phone, or takes the address typed in, and a
+  native "Can't reach your Mac" screen that tries again when the phone is back online or the app comes
+  to the front.
+- **Talk in one tap.** "Talk to Sullam" is an App Shortcut, so it can go on the Action button, in
+  Siri, Spotlight and Shortcuts with no setup, and a Control Center and Lock Screen control (iOS 18).
+  The call starts at once, without a second tap on the page, and the app sets the phone's audio up for
+  talking and keeps the screen awake while the call is on. "New chat with Sullam" opens Home with the
+  cursor in the box.
+- **Sullam in the share sheet.** Photos, files, a link or text from any app go to a new chat's box,
+  with a note if you add one. Nothing is sent until you send it there. Files need the app group the
+  app and its share extension both read; a personal team that refuses it still shares links and text.
+- **The number on the icon** and **a tap you can feel**, as the page asks for them.
+- Links to other sites open in Safari; the app stays on your Mac's address.
+
+**What it cannot do yet:** notifications. Web Push only reaches a page added to the Home Screen, and a
+native app needs Apple's push service, which needs a paid developer account and a key on the Mac. Keep
+the Home Screen app for notifications until then; both can be paired at once.
+
+**The bridge** between the frame and the pages is in `web/lib/phone.ts`. The app puts
+`window.sullamPhone` on the page before it loads (haptic, setBadge, share, openExternal, call, ready);
+the page answers `ready()` once it listens, and the app then sends what it was holding as a
+`sullam:native` event: `{kind: 'talk'}`, `{kind: 'open', path}` (a path inside the app, checked by
+`safeAppPath`), or `{kind: 'share', text, url, files}` (files as base64). A page has no way to reach the
+bridge, and on the Mac or in a browser nothing listens. `scripts/ui-check.mts` drives the page with a
+stand-in for the app.
+
+It needs:
+
+- Xcode from the App Store on the Mac (the current one; this Mac's macOS runs it).
 - Your Apple ID in Xcode (Settings → Accounts), and Developer Mode on the phone.
 - With a free Apple ID the app stops opening after seven days and is run again from Xcode. The Home
-  Screen app has no such limit, which is why it comes first.
+  Screen app has no such limit.
 
 ## Trying it without Tailscale
 
@@ -172,4 +201,5 @@ the desktop app (`FAKE_TS_MODE` picks the state).
 | Home Screen install | `web/public/manifest.json`, `web/public/sw.js`, `web/index.html` |
 | Phone layout | `web/styles/phone.css`, `web/lib/viewport.ts`, `web/ui/phone-sheet.tsx` |
 | Notifications: keys, encryption, subscriptions, the channel | `server/push/`, `web/lib/push.ts`, `web/public/sw.js` |
-| Checks | `scripts/phone-check.mts`, `scripts/phone-desktop-check.mts`, `scripts/push-check.mts` |
+| The iPhone app, and its bridge to the pages | `ios/`, `web/lib/phone.ts` (events handled in `web/shell/Shell.tsx`) |
+| Checks | `scripts/phone-check.mts`, `scripts/phone-desktop-check.mts`, `scripts/push-check.mts`, `scripts/ui-check.mts` (Home's box, the bridge) |

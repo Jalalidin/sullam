@@ -1,0 +1,4 @@
+// Copy this file to ios/Local.xcconfig (git-ignored) and fill in your own team.
+// Xcode shows it under Settings → Accounts → your Apple ID → Team (ten letters and digits).
+// A free Apple ID's "Personal Team" works; the app then has to be run again from Xcode every seven days.
+DEVELOPMENT_TEAM = ABCDE12345

@@ -233,8 +233,8 @@ The desktop app reuses every page; `web/styles/desktop.css` only changes the fra
   shows as a chip in the bar only while it is on. Answering only is not a switch in the box: in the
   desktop app it is the Chat tab at the top of the sidebar. The same box is used on Home,
   in a conversation and in the quick-ask window. Skill chips sit above
-  the text. Menus open **downwards on Home** (the box is near the top) and **upwards in a
-  conversation** (the box is at the bottom), and every dropdown measures the room left in the
+  the text. Menus open **downwards on Home** on a computer (the box is near the top) and **upwards in a
+  conversation** and on a phone's Home (the box is at the bottom), and every dropdown measures the room left in the
   window and scrolls instead of running off screen.
 - **Quick and Thinking.** The model menu starts with two rows: Quick (a bolt; "Answers at once", the
   small model's name) and Thinking (a brain; "Thinks first", the model and effort). With Quick on, the
@@ -251,7 +251,12 @@ The desktop app reuses every page; `web/styles/desktop.css` only changes the fra
   under them, then the settings, then one row per way of reaching the person. The approval card of a
   request that will lapse adds a quiet line with an hourglass: "Waits until Tue 14:30; not done if nobody
   answers by then"; once lapsed its head reads "Not done: nobody answered in time".
-- **Home on a phone.** A smaller greeting, then under the message box: "Needs you" (the cards
+- **Home on a phone is quick to ask from.** The suggestions (one row to swipe) and the message box rest at
+  the bottom, above the tab bar, where the thumb is and where a conversation's reply box is: the box is the
+  same one pill (+, the field, the microphone, Talk or Send) and opens into the full box when tapped. The
+  greeting sits a little above the middle of what is left; with lists under it, it sits at the top and the
+  lists scroll behind the box (`.home-dock`, `web/pages/home/home.css`).
+- **Home on a phone.** A smaller greeting, then under it: "Needs you" (the cards
   themselves, three at most, then "All"), "Your agents" (each agent's initials on its own tone, the
   name, what it is doing or what it last said; while it works a ring turns slowly around its face) and
   "Recent" (each chat's icon on a soft round tile, its state as a dot: ink for waiting on you, the live
@@ -434,7 +439,7 @@ app (the screen's own edges). How the phone reaches Sullam at all is in `docs/PH
   box, the keyboard and the home bar own the bottom edge. The menu keeps everything else, the chat
   history above all, which no tab bar can hold. Pages under it leave room for it at the end. The Agent
   page is one conversation, so its message box sits just above the bar and goes back down when the
-  keyboard is up and the bar hides.
+  keyboard is up and the bar hides; Home's box does the same.
 - **The menu (drawer).** Search is a pill at the top and New chat the ink pill under it; then the
   places, the projects, the chats with their Needs you, Working and Unread chips, and you and the
   bell in a soft card at the foot.

@@ -7,6 +7,10 @@ Every finished update gets a version number, an entry here, a `vX.Y.Z` git tag a
 
 ## [Unreleased]
 
+### Added
+- Sullam for iPhone: a small native app around the same pages (`ios/`, built with Xcode; `docs/PHONE.md`). "Talk to Sullam" starts a call at once from the Action button, the Lock Screen, Control Center or Siri, and photos, files, links and text can be sent to Sullam from any app's share sheet; they wait in a new chat's box until sent. Notifications stay with the Home Screen app for now.
+- On a phone, Home's message box rests at the bottom, above the tab bar, with the suggestions over it, as a conversation's reply box does. It is one tap from the thumb, and opens into the full box when tapped.
+
 ### Fixed
 - A local model server could silently cut Sullam's instructions. Ollama keeps 4,096 tokens on most machines, and Sullam assumed 16,000 (#861). Listing the models, or testing the connection, now reads how many tokens that server keeps, and only on that server. The Models page shows the number (4,096). A long chat is folded to fit. When the server keeps far fewer tokens than the request, each administrator is told once and later requests are shortened. The connection test says the context is cut when a long prompt loses its opening, and that it is ok when the model repeats it. The Ollama request sends that size.
 - When a long conversation did not fit the model, the summary of the earlier part was the first thing dropped (#795). The summary stays. Whole older messages go first, and the summary itself is shortened only after that. The note says which messages it covers. The person is told that earlier messages were left out. Folding continues until the backlog fits.

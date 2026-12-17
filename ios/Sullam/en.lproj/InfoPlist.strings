@@ -1,0 +1,5 @@
+/* The name under the icon and why the app asks for the camera and the microphone. */
+
+"CFBundleDisplayName" = "Sullam";
+"NSCameraUsageDescription" = "Sullam uses the camera only to scan the square on your Mac.";
+"NSMicrophoneUsageDescription" = "Sullam uses the microphone while you dictate or talk to it.";

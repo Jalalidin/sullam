@@ -16,6 +16,8 @@ import { CallButton } from '../voice/CallButton.tsx';
 import { useDock, closeDock, usePalette, setPalette, useSideOpen, setSideOpen, useSideCollapsed, toggleSide, setSideDrawer } from './panel.ts';
 import { desktop } from '../lib/desktop.ts';
 import { useNarrow } from '../lib/viewport.ts';
+import { listenToPhoneApp, offerShare, phoneApp, safeAppPath, sharedFiles } from '../lib/phone.ts';
+import { talk } from '../voice/start.ts';
 import { TabBar, TAB_PATHS } from './TabBar.tsx';
 import { ShortcutsHost, openShortcuts } from './Shortcuts.tsx';
 import { AiNotice } from './AiNotice.tsx';
@@ -126,6 +128,23 @@ export function Shell() {
   // Close the mobile drawer when the route changes.
   useEffect(() => setSideOpen(false), [route.path]);
 
+  // The iPhone app (ios/, docs/PHONE.md): Talk from the Action button, the Lock Screen, Control Center or
+  // Siri starts the call at once (the app lets sound start without a tap); a page it names opens; what was
+  // shared from another app waits in a new chat's box, and nothing is sent until the person sends it.
+  useEffect(
+    () =>
+      listenToPhoneApp((e) => {
+        if (e.kind === 'talk') talk();
+        else if (e.kind === 'open' && safeAppPath(e.path)) navigate(e.path);
+        else if (e.kind === 'share') {
+          const text = [e.text, e.url].filter((x): x is string => typeof x === 'string' && !!x.trim()).join('\n\n');
+          offerShare({ text, files: sharedFiles(e.files) });
+          navigate('/');
+        }
+      }),
+    [],
+  );
+
   // Emergency stop, branding, a new AI-use notice and role or clearance changes reach every open tab at once. A
   // first desk or a first installed app adds its link to the sidebar.
   useEvents(['global', `user:${me?.user?.id}`], (ev) => {
@@ -141,8 +160,9 @@ export function Shell() {
 
   // Desktop app: the Dock badge is what needs this person, and the window chrome follows the theme.
   useEffect(() => desktop?.setBadge(counts.needsYou || 0), [counts.needsYou]);
-  // The phone's Home Screen icon carries the same number.
+  // The phone's Home Screen icon carries the same number, and so does the iPhone app's (only there is phoneApp).
   useEffect(() => {
+    phoneApp?.setBadge?.(counts.needsYou || 0);
     if (me?.door !== 'phone') return;
     const nav = navigator as Navigator & { setAppBadge?: (n: number) => Promise<void>; clearAppBadge?: () => Promise<void> };
     void (counts.needsYou ? nav.setAppBadge?.(counts.needsYou) : nav.clearAppBadge?.())?.catch(() => {});
