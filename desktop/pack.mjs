@@ -74,6 +74,7 @@ const ignore = [
   /^\/docs($|\/)/,
   /^\/practice($|\/)/, // the practice system for trying connections: a developer aid, not part of the product
   /^\/web($|\/)/,
+  /^\/ios($|\/)/, // the iPhone app's source: it is built with Xcode, never loaded by the Mac app
   /^\/scripts\/(?!agents($|\/))/,
   /^\/Dockerfile$/,
   /^\/docker-compose\.yml$/,
