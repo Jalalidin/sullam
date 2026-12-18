@@ -141,7 +141,11 @@ async function readParts(file: string, buf: Buffer, u: User, cls: DataClass = de
     // Part labels ("Slide 3", "Columns") follow the file's language, not the reader's. OCR and
     // transcripts are cached by content, so the second pass does not read the file again.
     parsed = await parseFile(file, buf, { ...ctx, lang: 'en' }, { sniff: true });
-    const sample = parsed.chunks.slice(0, 40).map((c) => c.text).join('\n').slice(0, 20000);
+    // Generic headings come from the first (English) parse, so sample the file's own cells.
+    const tables: { rows: string[][] }[] = parsed.meta.sheets ?? [parsed.meta];
+    const sample = (parsed.headerlessTable
+      ? tables.slice(0, 40).flatMap((table) => table.rows.slice(0, 40)).slice(0, 40).map((row) => row.join(' ')).join('\n')
+      : parsed.chunks.slice(0, 40).map((c) => c.text).join('\n')).slice(0, 20000);
     if (sample.trim() ? isArabicText(sample) : u.locale === 'ar') parsed = await parseFile(file, buf, { ...ctx, lang: 'ar' }, { sniff: true });
   } catch (e) {
     throw new AttachError((e as Error).message, 415);

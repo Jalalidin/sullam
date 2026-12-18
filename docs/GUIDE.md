@@ -320,6 +320,11 @@ moment. Desk review sources and briefing rules open the same way. For images, th
 optional SigLIP 2 model allows search by description. See [KNOWLEDGE.md](KNOWLEDGE.md) for the model choices
 and how to grow this into a vector database.
 
+**Spreadsheets without headers.** When the opening rows clearly contain the same mix of text and
+values, the Library can keep the first record and use names such as Column 1 and Column 2.
+Grouped Excel headings and recognizable year, month and numbered headings keep their names.
+An explicit header helps when all cells are text or the opening row could be read either way.
+
 **Scans and recordings.** Files with no text of their own are read when they are added:
 
 - **Text recognition (OCR).** Scanned PDFs, photos of documents and screenshots are read by
