@@ -12,7 +12,7 @@ import crypto from 'node:crypto';
 import { all, get, run, tx, now, J } from '../db.ts';
 import type { DataClass } from '../config.ts';
 import { HASH_MODEL, hashEmbed, toBlob } from './embed.ts';
-import { indexText, plain, slug } from './text.ts';
+import { indexText, normalizeText, plain, slug } from './text.ts';
 import { docById, ensureCollection, invalidate, MD_KINDS, TABLE_KINDS, type DocRow, type Kind } from './store.ts';
 import { docxParagraphs, extractDocx, extractEml, extractOdt, extractPptx, extractRtf, formulaPattern, hiddenWordPart, htmlToMarkdown, looksLikeText, openZip, readWorkbook, type Sheet, srtToVtt, takeHiddenWord } from './formats.ts';
 import { articleOf, clauseIndex, numberedChunks, sectionLabel, type ClauseIndex } from './clauses.ts';
@@ -41,6 +41,7 @@ interface Parsed {
   kind: Kind;
   chunks: ChunkIn[];
   meta: Record<string, any>;
+  headerlessTable?: boolean;
 }
 
 const EXT_KIND: Record<string, Kind> = {
@@ -517,7 +518,7 @@ export function detectCsvDelimiter(src: string): string {
   let tied = false;
   for (const delim of [',', ';', '\t', '|']) {
     const rows = csvRows(sample, delim, 5, sample.length === src.length);
-    // The first row names the columns. This keeps decimal commas in the data from looking like separators.
+    // Match the first record's width so decimal commas in later records do not look like separators.
     const width = rows[0]?.length ?? 0;
     if (width < 2) continue;
     const matches = rows.filter((row) => row.length === width).length;
@@ -532,11 +533,61 @@ export function detectCsvDelimiter(src: string): string {
   return tied ? ',' : best;
 }
 
-function parseCsv(src: string, lang?: string | null, delim = detectCsvDelimiter(src)): { chunks: ChunkIn[]; meta: any } {
+const MONTHS_EN = ['January', 'February', 'March', 'April', 'May', 'June', 'July', 'August', 'September', 'October', 'November', 'December'];
+const MONTHS_AR = ['يناير', 'فبراير', 'مارس', 'أبريل', 'مايو', 'يونيو', 'يوليو', 'أغسطس', 'سبتمبر', 'أكتوبر', 'نوفمبر', 'ديسمبر'];
+const monthLabels = new Set([...MONTHS_EN, ...MONTHS_EN.map((month) => month.slice(0, 3)), ...MONTHS_AR, 'Sept'].map(normalizeText));
+
+function tableCellKind(value: string): 'text' | 'number' | 'date' | null {
+  const normal = normalizeText(value).trim();
+  if (/^\d{4}-\d{2}-\d{2}$/.test(normal)) {
+    const date = new Date(normal);
+    return !Number.isNaN(date.valueOf()) && date.toISOString().slice(0, 10) === normal ? 'date' : null;
+  }
+  const amount = normal.replace(/^\p{Sc}\s*|\s*\p{Sc}$/u, '');
+  if (/^[+−-]?(?:\d+(?:[.,٫]\d+)?|\d{1,3}(?:[,٬]\d{3})+(?:[.٫]\d+)?)$/.test(amount)) return 'number';
+  return /^\p{L}/u.test(normal) ? 'text' : null;
+}
+
+function hasNumberedHeadings(cells: string[]): boolean {
+  if (cells.length < 3) return false;
+  const start = Number(cells[0]);
+  return cells.every((cell, index) => /^\d+$/.test(cell) && Number.isSafeInteger(start + index) && Number(cell) === start + index);
+}
+
+/** Infer a headerless table only when three complete rows repeat a mixed type pattern. */
+function hasHeaderlessData(rows: string[][], start = 0): boolean {
+  const first = rows[start];
+  const second = rows[start + 1];
+  const third = rows[start + 2];
+  if (!first || !second || !third || first.length !== second.length || first.length !== third.length) return false;
+  const labels = first.map((cell) => normalizeText(cell).trim());
+  if (labels.some((label) => {
+    const month = label.replace(/(?:[ -]\d{4})$/, '').replace(/^\d{4}[ -]/, '');
+    return /^(?:19|20)\d{2}(?:[-/]\d{1,2})?$/.test(label) || monthLabels.has(month);
+  })) return false;
+
+  const kinds = first.map(tableCellKind);
+  const firstValue = kinds.findIndex((kind) => kind !== 'text');
+  // A heading such as District, 1, 2, 3 can have the same types as the data below it.
+  if (firstValue > 0 && hasNumberedHeadings(labels.slice(firstValue))) return false;
+  return kinds.includes('text') && (kinds.includes('number') || kinds.includes('date'))
+    && kinds.every((kind, i) => kind !== null && kind === tableCellKind(second[i]) && kind === tableCellKind(third[i]));
+}
+
+function genericTableColumns(width: number, lang?: string | null): string[] {
+  return Array.from({ length: width }, (_, i) => `${lang === 'ar' ? 'العمود' : 'Column'} ${i + 1}`);
+}
+
+function parseCsv(src: string, lang?: string | null, delim = detectCsvDelimiter(src)): Omit<Parsed, 'kind'> {
   const rows = parseCsvRows(src, delim);
-  const header = rows[0] || [];
-  const body = rows.slice(1);
-  return { chunks: tableChunks(header, body, lang), meta: { columns: header, rows: body.slice(0, 2000), totalRows: body.length } };
+  const headerless = hasHeaderlessData(rows);
+  const header = headerless ? genericTableColumns(rows.reduce((width, row) => Math.max(width, row.length), 0), lang) : rows[0] || [];
+  const body = headerless ? rows : rows.slice(1);
+  return {
+    chunks: tableChunks(header, body, lang, undefined, '', undefined, { headerless }),
+    meta: { columns: header, rows: body.slice(0, 2000), totalRows: body.length },
+    ...(headerless ? { headerlessTable: true } : {}),
+  };
 }
 
 // How much of a workbook is read: up to 20,000 rows of a sheet and 50,000 in all, with at least 1,000 for
@@ -617,7 +668,7 @@ function formulaNotes(s: Sheet, start: number, ar: boolean) {
 }
 
 /** Excel: the same row groups per sheet. Sections are "<sheet>:<from>-<to>" when there are several sheets. */
-async function parseXlsx(buf: Buffer, lang?: string | null): Promise<{ chunks: ChunkIn[]; meta: any }> {
+async function parseXlsx(buf: Buffer, lang?: string | null): Promise<Omit<Parsed, 'kind'>> {
   const book = await readWorkbook(buf, { countAll: true, formulas: true, maxRows: (before) => Math.min(SHEET_ROWS, Math.max(SHEET_FLOOR, BOOK_ROWS - before)) });
   const sheets = book.sheets;
   const many = sheets.length > 1;
@@ -627,15 +678,19 @@ async function parseXlsx(buf: Buffer, lang?: string | null): Promise<{ chunks: C
   let hiddenColumns = 0;
   let formulaCells = 0;
   let unworked = 0;
+  let headerlessTable = false;
   const meta = sheets.map((s, i) => {
     // The header is the first row with at least two filled cells (titles above a table are common).
     const hi = Math.max(0, s.rows.findIndex((r) => r.filter((c) => c.trim()).length >= 2));
     const above = s.rows.slice(0, hi).map((r) => r.filter(Boolean).join(' ')).filter(Boolean);
     const width = Math.max(...s.rows.map((r) => r.length));
     const head = headerOf(s, hi, width);
+    const headerless = head.rows === 1 && hasHeaderlessData(s.rows, hi);
+    headerlessTable ||= headerless;
+    const names = headerless ? genericTableColumns(width, lang) : head.names;
     // A column or row Excel hides is labelled wherever its values appear (#383).
-    const header = head.names.map((name, j) => (s.hiddenColumns?.has(j) ? `${name} (${ar ? 'عمود مخفي' : 'hidden column'})` : name));
-    const start = hi + head.rows;
+    const header = names.map((name, j) => (s.hiddenColumns?.has(j) ? `${name} (${ar ? 'عمود مخفي' : 'hidden column'})` : name));
+    const start = hi + (headerless ? 0 : head.rows);
     const body = s.rows.slice(start).map((r) => Array.from({ length: width }, (_, j) => r[j] ?? ''));
     const hiddenBody = new Map([...(s.hiddenRows || [])].filter(([at]) => at >= start).map(([at, n]) => [at - start, n] as [number, number]));
     hiddenRows += hiddenBody.size;
@@ -652,7 +707,7 @@ async function parseXlsx(buf: Buffer, lang?: string | null): Promise<{ chunks: C
     if (sheetUnworked)
       facts.push(ar ? `${sheetUnworked} من خلايا الصيغ بلا قيمة محفوظة في الملف (لم تُحسب).` : `${sheetUnworked} formula ${sheetUnworked === 1 ? 'cell has' : 'cells have'} no value saved in the file (not worked out).`);
     if (i === 0 && book.hiddenSheets.length) facts.push(`${ar ? 'أوراق مخفية لم تُقرأ' : book.hiddenSheets.length === 1 ? 'Hidden sheet, not read' : 'Hidden sheets, not read'}: ${book.hiddenSheets.join(ar ? '، ' : ', ')}.`);
-    chunks.push(...tableChunks(header, body, lang, many ? { name: s.name, n: i + 1 } : undefined, above.join(' · '), hiddenBody, { notes, total, facts }));
+    chunks.push(...tableChunks(header, body, lang, many ? { name: s.name, n: i + 1 } : undefined, above.join(' · '), hiddenBody, { notes, total, facts, headerless }));
     // The Library's table shows a formula nobody worked out instead of an empty cell.
     const shown = body.slice(0, 1000).map((r, b) => (s.uncalculated ? r.map((v, j) => (!v && s.uncalculated!.has(`${b + start}:${j}`) ? `=${s.formulas?.get(`${b + start}:${j}`) ?? ''}` : v)) : r));
     return { name: s.name, columns: header, rows: shown, totalRows: total, ...(s.cut ? { rowsRead: body.length } : {}) };
@@ -660,6 +715,7 @@ async function parseXlsx(buf: Buffer, lang?: string | null): Promise<{ chunks: C
   const hidden = { ...(hiddenRows ? { rows: hiddenRows } : {}), ...(hiddenColumns ? { columns: hiddenColumns } : {}) };
   return {
     chunks,
+    ...(headerlessTable ? { headerlessTable: true } : {}),
     meta: {
       sheets: meta,
       columns: meta[0].columns,
@@ -680,15 +736,13 @@ function tableChunks(
   sheet?: { name: string; n: number },
   caption = '',
   hiddenRows?: Map<number, number>,
-  more: { notes?: Map<number, Map<number, string>>; total?: number; facts?: string[] } = {},
+  more: { notes?: Map<number, Map<number, string>>; total?: number; facts?: string[]; headerless?: boolean } = {},
 ): ChunkIn[] {
   // Small tables get small groups so one row can win a search; big ones stay in blocks of 12.
   const per = body.length <= 30 ? 3 : body.length <= 120 ? 6 : 12;
   const out: ChunkIn[] = [];
   const humanise = (h: string) => h.replace(/[_-]+/g, ' ');
   // Month cells like 2026-03 also get their names, so "March" and "مارس" find the row.
-  const MONTHS_EN = ['January', 'February', 'March', 'April', 'May', 'June', 'July', 'August', 'September', 'October', 'November', 'December'];
-  const MONTHS_AR = ['يناير', 'فبراير', 'مارس', 'أبريل', 'مايو', 'يونيو', 'يوليو', 'أغسطس', 'سبتمبر', 'أكتوبر', 'نوفمبر', 'ديسمبر'];
   const cell = (v: string) => {
     const m = (v || '').trim().match(/^(\d{4})-(\d{2})(?:-(\d{2}))?$/);
     const i = m ? Number(m[2]) - 1 : -1;
@@ -696,6 +750,7 @@ function tableChunks(
   };
   const pre = sheet ? `${sheet.name} · ` : '';
   const cols = lang === 'ar' ? 'الأعمدة' : 'Columns';
+  const note = more.headerless ? (lang === 'ar' ? 'لم يُعثر على صف عناوين. ' : 'No header row found. ') : '';
   // Rows past the reading limit are counted and said, never passed off as the whole sheet (issue 222).
   const total = Math.max(more.total ?? body.length, body.length);
   const size =
@@ -708,7 +763,7 @@ function tableChunks(
     label: `${pre}${cols}`,
     heading: sheet?.name ?? null,
     section: sheet ? `${sheet.n}:cols` : null,
-    text: `${sheet ? `${sheet.name}. ` : ''}${caption ? `${caption}. ` : ''}${cols}: ${header.map(humanise).join(', ')} (${size})${more.facts?.length ? ` ${more.facts.join(' ')}` : ''}`,
+    text: `${sheet ? `${sheet.name}. ` : ''}${caption ? `${caption}. ` : ''}${note}${cols}: ${header.map(humanise).join(', ')} (${size})${more.facts?.length ? ` ${more.facts.join(' ')}` : ''}`,
   });
   // Blank cells are left out so wide sheets stay readable.
   for (let i = 0; i < body.length; i += per) {
@@ -975,12 +1030,10 @@ export async function parseFile(file: string, buf: Buffer, input: Pick<IngestInp
     return { kind, chunks: parsePptxSlides(slides, lang), meta: { slides: slides.length, ...(hiddenSlides ? { hidden: { slides: hiddenSlides } } : {}) } };
   }
   if (kind === 'csv') {
-    const r = parseCsv(decodeText(buf), lang, path.extname(file).toLowerCase() === '.tsv' ? '\t' : undefined);
-    return { kind, chunks: r.chunks, meta: r.meta };
+    return { kind, ...parseCsv(decodeText(buf), lang, path.extname(file).toLowerCase() === '.tsv' ? '\t' : undefined) };
   }
   if (kind === 'xlsx') {
-    const r = await parseXlsx(buf, lang);
-    return { kind, chunks: r.chunks, meta: r.meta };
+    return { kind, ...await parseXlsx(buf, lang) };
   }
   if (kind === 'vtt') {
     const src = decodeText(buf);

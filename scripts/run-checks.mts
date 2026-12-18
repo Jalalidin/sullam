@@ -160,6 +160,7 @@ const STEPS: Step[] = [
   check('mail-attachment-check'),
   check('server-ar-check'),
   check('create-check'),
+  check('table-header-check', { env: {} }),
   check('notice-check'),
   check('register-check'),
   check('incident-check'),

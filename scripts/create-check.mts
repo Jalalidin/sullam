@@ -278,6 +278,15 @@ let pageId = '';
   check('another person cannot open it', theirs.status === 404, theirs.status);
   const notSheet = await raw(ME, 'GET', `/api/attachments/${docId}/table`);
   check('a Word file is not offered as a table', notSheet.status === 415, notSheet.status);
+
+  const permit = new FormData();
+  permit.set('file', new Blob(['رسم,391\nنقل,526\nسوق,880'], { type: 'text/csv' }), 'fictional-fees.csv');
+  const uploaded = await app.fetch(new Request('http://x/api/attachments', { method: 'POST', headers: { cookie: cookies[ME] }, body: permit }));
+  const imported = await uploaded.json() as any;
+  const attachment = imported.attachment?.id ? await as(ME, 'GET', '/api/attachments/' + imported.attachment.id) : null;
+  check('headerless Arabic attachment labels follow the file language',
+    attachment?.parts[0]?.text.includes('لم يُعثر على صف عناوين')
+      && attachment?.parts[1]?.text.startsWith('العمود 1: رسم · العمود 2: 391'), attachment?.parts ?? imported);
 }
 {
   plan('next', ['read_attachment', { id: docId }]);
