@@ -403,7 +403,12 @@ The conversation follows the same idea:
   tables and code keep the column's width. "Worked for…" is a soft pill.
 - **Sources under an answer** are a row of outlined chips, one per site or document (at most three),
   then a soft pill with the count. A site shows its first letter in a small grey circle, never an
-  icon fetched from the site. Pointing at a numbered citation opens a small card above the text:
+  icon fetched from the site. Each chip ends with when that source was read, in grey: the time on the
+  day it was read ("09:15"), the day before that ("2 Dec"), the year too for another year; the whole
+  moment is in its tooltip. A page or file read into the conversation keeps the time its copy was
+  taken, so a second read from the copy does not make it look newer. The card on a numbered citation
+  and the list in the reader say "Read 09:15" too. An answer saved before times were kept shows none.
+  Pointing at a numbered citation opens a small card above the text:
   the site or kind of source, the title and the passage, at most four lines; none on a phone.
 - **Failures and the connection.** A failure is a sentence (`errorText`), shown where the thing
   failed (`LoadError`, `ErrorNote`) or as a red toast. Toasts close with ×, stay while pointed at,

@@ -141,6 +141,37 @@ else {
   await page.waitForTimeout(500);
   check('pressing the words of its button sends nothing to the address its form named', !posts.some((p) => /\/api\/admin\//.test(p)), posts);
 
+  // Under an answer, each source says when it was read (from Watch Duty): the time for today, the day before
+  // that; a source saved before times were kept says nothing.
+  const today = new Date();
+  today.setHours(9, 15, 0, 0);
+  const sourced = A.createThread(WHO, 'Licence fees');
+  A.addMessage({ threadId: sourced.id, role: 'user', content: 'What does a trade licence cost?' });
+  A.addMessage({
+    threadId: sourced.id,
+    role: 'assistant',
+    content: 'A trade licence costs 1,200 dirhams [1], renewed each year [2] under the handbook [3].',
+    citations: [
+      { n: 1, title: 'Licence fees', external: 'https://economy.example.ae/fees', snippet: 'The fee is 1,200 dirhams.', at: today.toISOString() },
+      { n: 2, title: 'Renewals', external: 'https://news.example.org/renewals', snippet: 'Renewed each year.', at: '2025-03-04T08:00:00Z' },
+      { n: 3, title: 'Staff handbook', docId: 'doc_missing', snippet: 'Fees follow the schedule.' },
+    ],
+  } as any);
+  const chips = async (lang: 'en' | 'ar') => {
+    const p = await ctx.newPage();
+    await p.addInitScript((l) => localStorage.setItem('sullam.lang', l), lang);
+    await p.goto(`${origin}/#/chat/${sourced.id}`, { waitUntil: 'load' });
+    await p.waitForSelector('.src-chip', { timeout: 20_000 }).catch(() => {});
+    const got = await p.evaluate(() => [...document.querySelectorAll('.src-chip')].map((c) => ({ label: c.querySelector('.ellipsis')?.textContent || '', time: c.querySelector('.src-time')?.textContent || '', title: c.getAttribute('title') || '' })));
+    await p.close();
+    return got;
+  };
+  const en = await chips('en');
+  check('each source under an answer says when it was read: the time for today', en[0]?.label === 'economy.example.ae' && en[0]?.time === '09:15' && /Read \d+ \w+ \d{4}, 09:15/.test(en[0]?.title), en);
+  check('… the day and the year for another year, and nothing for a source with no time', en[1]?.time === '4 Mar 2025' && en.length === 3 && en[2]?.time === '', en);
+  const ar = await chips('ar');
+  check('in Arabic the time keeps its digits and the date its words', ar[0]?.time === '09:15' && /^4 مارس 2025$/.test(ar[1]?.time || '') && /قُرئ/.test(ar[0]?.title || ''), ar);
+
   await browser.close();
   server.close();
 }

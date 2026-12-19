@@ -5,7 +5,7 @@
   "agent-chat-check": 27,
   "agent-check": 234,
   "agent-threads-check": 27,
-  "answer-look-check": 12,
+  "answer-look-check": 15,
   "assignee-decides-check": 12,
   "attention-check": 96,
   "backup-check": 57,
@@ -135,6 +135,6 @@
   "voice-check": 54,
   "voice-egress-check": 13,
   "voice-ready-check": 4,
-  "web-check": 75,
+  "web-check": 84,
   "workflow-outside-check": 12
 }

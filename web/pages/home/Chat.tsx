@@ -10,7 +10,7 @@ import { Link, navigate } from '../../lib/router.tsx';
 import { useSession } from '../../lib/session.tsx';
 import { KeptCommands } from './KeptCommands.tsx';
 import type { AttachmentBrief, Citation } from '../../lib/types.ts';
-import { sourceEntries } from '../../lib/sources.ts';
+import { readWhen, sourceEntries } from '../../lib/sources.ts';
 import { SelectionAsk, quoted } from '../../agent/SelectionAsk.tsx';
 import { openJob, useOpenJob, openDock, closeDock, useDock, setDockThread, releaseDockThread, setSideOpen, askKey, showAsksInChat } from '../../shell/panel.ts';
 import { useWorkMode } from '../../shell/workMode.ts';
@@ -1179,29 +1179,39 @@ function FollowUps({ m, onAsk }: { m: Message; onAsk: (q: string) => void }) {
 /**
  * The sources of an answer at a glance (stage 7B): up to three sites or documents, each opening the reader
  * at its first passage, and how many sources there are in all. Sites show their initial, not their icon.
+ * Each says when it was read, so a figure can be trusted at a glance (older answers have no time).
  */
 function SourceRow({ cites }: { cites: (Citation & { n: number })[] }) {
-  const { t, num } = useI18n();
+  const { t, num, date } = useI18n();
   const all = sourceEntries(cites);
   const shown = all.slice(0, 3);
   const rest = all.length - shown.length;
   const n = cites.length;
   return (
     <div className="src-row" role="group" aria-label={t('Sources', 'المصادر')}>
-      {shown.map((s) => (
-        <button key={s.key} type="button" className="src-chip" onClick={() => openCitations(cites, s.n)} title={s.count > 1 ? t(`${s.label}: ${s.count} passages`, `${s.label}: ${num(s.count)} مقاطع`) : s.label}>
-          {s.initial ? (
-            <span className="src-initial" dir="ltr" aria-hidden>
-              {s.initial}
+      {shown.map((s) => {
+        const when = readWhen(s.at, date);
+        const what = s.count > 1 ? t(`${s.label}: ${s.count} passages`, `${s.label}: ${num(s.count)} مقاطع`) : s.label;
+        return (
+          <button key={s.key} type="button" className="src-chip" onClick={() => openCitations(cites, s.n)} title={when ? t(`${what}. Read ${when.full}`, `${what}. قُرئ ${when.full}`) : what}>
+            {s.initial ? (
+              <span className="src-initial" dir="ltr" aria-hidden>
+                {s.initial}
+              </span>
+            ) : (
+              <Icon name={s.icon || 'file-text'} size={13} />
+            )}
+            <span className="ellipsis" dir={s.initial ? 'ltr' : 'auto'}>
+              {s.label}
             </span>
-          ) : (
-            <Icon name={s.icon || 'file-text'} size={13} />
-          )}
-          <span className="ellipsis" dir={s.initial ? 'ltr' : 'auto'}>
-            {s.label}
-          </span>
-        </button>
-      ))}
+            {when && (
+              <span className="src-time" dir="auto">
+                {when.short}
+              </span>
+            )}
+          </button>
+        );
+      })}
       <button type="button" className="src-all" onClick={() => openCitations(cites)} title={rest > 0 ? t(`and ${rest} more ${rest === 1 ? 'place' : 'places'}`, `ومواضع أخرى: ${num(rest)}`) : undefined}>
         {t(`${n} ${n === 1 ? 'source' : 'sources'}`, n === 1 ? 'مصدر واحد' : n === 2 ? 'مصدران' : n <= 10 ? `${num(n)} مصادر` : `${num(n)} مصدرًا`)}
       </button>

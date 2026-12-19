@@ -1188,7 +1188,9 @@ export function addCitation(jobId: string, c: Citation): number {
   const existing = get<any>('SELECT n FROM job_citations WHERE job_id = ? AND key = ?', jobId, key);
   if (existing) return existing.n;
   const n = (get<any>('SELECT MAX(n) AS n FROM job_citations WHERE job_id = ?', jobId)?.n ?? 0) + 1;
-  run('INSERT INTO job_citations (job_id, n, key, data_json) VALUES (?, ?, ?, ?)', jobId, n, key, J(c));
+  // When it was read goes with it, so an answer can say how fresh each source was. A page or file read into the
+  // conversation brings its own time, which a later read from the same copy keeps.
+  run('INSERT INTO job_citations (job_id, n, key, data_json) VALUES (?, ?, ?, ?)', jobId, n, key, J(c.at ? c : { ...c, at: now() }));
   return n;
 }
 export const listCitations = (jobId: string): (Citation & { n: number })[] =>
