@@ -4,7 +4,7 @@
 // away, with their first words; your agents; and, on a phone, your recent chats (the Mac has them in the
 // sidebar). Only your own things, each section only when it has something: a quiet day shows nothing here.
 // Two columns from 980px. It is a glance, not a feed: everything is elsewhere in the app too.
-import { Fragment, useEffect } from 'react';
+import { Fragment, useEffect, useState } from 'react';
 import { api, useApi, useEvents } from '../../lib/api.ts';
 import { useI18n } from '../../lib/i18n.tsx';
 import { Link, useRoute } from '../../lib/router.tsx';
@@ -12,6 +12,9 @@ import { scrollBehavior } from '../../lib/viewport.ts';
 import { useSession } from '../../lib/session.tsx';
 import { cx, Icon, RelTime, toastError } from '../../ui/index.tsx';
 import { ApprovalCard, QuestionCard } from '../../agent/parts.tsx';
+import { OneAtATime } from '../../agent/OneAtATime.tsx';
+import type { NeedItem } from '../../agent/needs.ts';
+import { useSummary } from '../../lib/summary.ts';
 import { AgentFace, agentHref, agentName, type AgentBrief } from '../../shell/Agents.tsx';
 import type { Approval, Question } from '../../agent/useJob.ts';
 
@@ -57,6 +60,8 @@ export function HomePhone({ wide = false, onContent }: { wide?: boolean; onConte
   const route = useRoute();
   const { me } = useSession();
   const page = useApi<Resident>('resident');
+  const summary = useSummary();
+  const [oneByOne, setOneByOne] = useState(false);
   const today = useApi<Today>('resident/today');
   const chats = useApi<{ threads: Chat[] }>(wide ? null : 'threads?limit=6&projects=none');
   useEvents(me?.user ? [`user:${me.user.id}`] : null, (ev) => {
@@ -74,6 +79,8 @@ export function HomePhone({ wide = false, onContent }: { wide?: boolean; onConte
     if (route.query.get('at') !== 'working-now') return;
     document.getElementById('working-now')?.scrollIntoView({ behavior: scrollBehavior(), block: 'start' });
   }, [route, td?.running.length]);
+  // Everything waiting on this person, not only the agent's: the sheet that goes through it one at a time.
+  const allNeeds = (summary.needsYou || []) as NeedItem[];
   const needs = d ? [...d.needs.approvals.map((a) => ({ kind: 'approval' as const, a })), ...d.needs.questions.map((q) => ({ kind: 'question' as const, q }))] : [];
   const agents = (d?.agents || []).filter((a) => a.status === 'on');
   const shownThreads = new Set([...(td?.running || []).map((j) => j.threadId), ...(td?.finished || []).map((f) => f.id)]);
@@ -95,7 +102,9 @@ export function HomePhone({ wide = false, onContent }: { wide?: boolean; onConte
     }
     onContent?.(has);
   }, [loaded, has, onContent]);
-  if (!loaded || !has) return null;
+  // The sheet outlives the section that opened it: answering the last card empties the section, and Home with it.
+  const sheet = oneByOne && <OneAtATime items={allNeeds} onClose={() => setOneByOne(false)} />;
+  if (!loaded || !has) return sheet || null;
 
   const time = (iso: string) => new Date(iso).toLocaleTimeString(lang === 'ar' ? 'ar-AE' : 'en-GB', { hour: '2-digit', minute: '2-digit' });
   // The Mac's lines come in English; the unread count and "Overdue" are said in the page's language.
@@ -120,11 +129,18 @@ export function HomePhone({ wide = false, onContent }: { wide?: boolean; onConte
           {t('Needs you', 'بانتظارك')}
           <span className="hp-count">{num(needs.length)}</span>
         </h2>
-        {needs.length > SHOWN_NEEDS && (
-          <Link to="/activity?tab=needs" className="hp-all">
-            {t(`All ${needs.length}`, `الكل ${needs.length}`)}
-          </Link>
-        )}
+        <span className="hp-head-acts">
+          {allNeeds.length > 1 && (
+            <button type="button" className="hp-all" onClick={() => setOneByOne(true)}>
+              {t('One at a time', 'واحدًا تلو الآخر')}
+            </button>
+          )}
+          {needs.length > SHOWN_NEEDS && (
+            <Link to="/activity?tab=needs" className="hp-all">
+              {t(`All ${needs.length}`, `الكل ${needs.length}`)}
+            </Link>
+          )}
+        </span>
       </div>
       {needs.slice(0, SHOWN_NEEDS).map((n) =>
         n.kind === 'approval' ? (
@@ -334,6 +350,7 @@ export function HomePhone({ wide = false, onContent }: { wide?: boolean; onConte
   }
   return (
     <div className="hp">
+      {sheet}
       {todaySec}
       {needsSec}
       {runningSec}

@@ -230,6 +230,40 @@ else {
     } else check('Done marks the card as done by the person', false, 'the button was not on the card');
     await hand.close();
 
+    // ---- Needs you, one at a time (Activity at a phone's width): answering moves on, Later keeps it -----------
+    const one = await ask('uione1', task('Note one'));
+    const two = await ask('uione2', task('Note two'));
+    const decided = (x: any) => x.approvals?.find((a: any) => a.status !== 'pending')?.status;
+    const ar = await open('ar', 390, 844, '/activity?tab=needs');
+    const arOffered = await seen(ar, 'واحدًا تلو الآخر', 15_000);
+    if (arOffered) await click(ar, 'واحدًا تلو الآخر');
+    const arSheet = arOffered && (await ar.waitForFunction(() => document.documentElement.dir === 'rtl' && /1 من \d/.test(document.querySelector('.modal')?.textContent || ''), { timeout: 10_000 }).then(() => true).catch(() => false));
+    check('in Arabic, Needs you offers one at a time and the sheet counts "1 من …", right to left', arSheet, arOffered ? await text(ar).catch(() => '') : 'no button');
+    await ar.close();
+    const stack = await open('en', 390, 844, '/activity?tab=needs');
+    const offeredStack = await seen(stack, 'One at a time', 15_000);
+    if (offeredStack) await click(stack, 'One at a time');
+    const firstShown = await seen(stack, '1 of ', 10_000);
+    const cards = await stack.evaluate(() => document.querySelectorAll('.modal .ag-card').length);
+    check('one at a time shows one card, and where it is in the line', offeredStack && firstShown && cards === 1, { offeredStack, firstShown, cards });
+    await stack.waitForFunction(() => [...document.querySelectorAll('.modal button')].some((b) => (b.textContent || '').includes('Approve')), undefined, { timeout: 10_000 }).catch(() => null);
+    await click(stack, 'Approve');
+    const firstDone = await k.until(async () => [decided(await k.as('u_aisha', 'GET', `/api/jobs/${one.jobId}`)), decided(await k.as('u_aisha', 'GET', `/api/jobs/${two.jobId}`))], (x: any[]) => x.includes('approved'), 'the first card approved').catch((e: Error) => e);
+    const movedOn = await seen(stack, '2 of ', 10_000);
+    check('Approve answers the card and the sheet moves on to the next', !(firstDone instanceof Error) && movedOn, firstDone instanceof Error ? firstDone.message : { decided: firstDone, movedOn });
+    const total = Number((/\d+ of (\d+)/.exec(await text(stack)) || [])[1] || 0);
+    // Later on each one left, to the end of the line: what was not answered stays waiting.
+    for (let i = 2; i <= total; i++) await click(stack, 'Later');
+    const endSaid = await seen(stack, 'still need', 10_000);
+    check('Later, past the last card, says what still needs you and keeps it waiting', endSaid && (await text(stack)).includes('Go through them again'), await text(stack).catch(() => ''));
+    await click(stack, 'Go through them again');
+    await stack.waitForFunction(() => [...document.querySelectorAll('.modal button')].some((b) => (b.textContent || '').includes('Decline')), undefined, { timeout: 10_000 }).catch(() => null);
+    await click(stack, 'Decline');
+    const bothDone = await k.until(async () => [decided(await k.as('u_aisha', 'GET', `/api/jobs/${one.jobId}`)), decided(await k.as('u_aisha', 'GET', `/api/jobs/${two.jobId}`))], (x: any[]) => x.includes('approved') && x.includes('rejected'), 'the second card declined').catch((e: Error) => e);
+    const allDone = total > 2 || (await seen(stack, 'Nothing else needs you', 10_000));
+    check('going through again reaches the one left; Decline answers it, and with none left the sheet says so', !(bothDone instanceof Error) && allDone, bothDone instanceof Error ? bothDone.message : { decided: bothDone, total, allDone });
+    await stack.close();
+
     // ---- a request that fails, and Retry --------------------------------------------------------------
     const failed = async (lang: 'en' | 'ar') => {
       const page = await open(lang, 1280, 900, '/projects');

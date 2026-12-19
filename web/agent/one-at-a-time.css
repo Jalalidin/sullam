@@ -1,0 +1,20 @@
+/* What needs you, one at a time (OneAtATime.tsx): one card in a sheet, Back and Later under it. The cards are the
+   conversation's own (.ag-card), which already come in with their short entrance. */
+.oat-count { margin-inline-start: var(--sp-2); font-size: var(--fs-small); font-weight: 450; color: var(--ink-3); font-variant-numeric: tabular-nums; }
+.oat-stage { display: flex; flex-direction: column; gap: var(--sp-2); min-height: 180px; touch-action: pan-y; outline: none; }
+.oat-from { display: flex; flex-wrap: wrap; align-items: center; gap: var(--sp-1) var(--sp-3); font-size: var(--fs-small); color: var(--ink-3); }
+.oat-link { margin-inline-start: auto; border: 0; padding: 0; background: none; color: var(--ink-2); font: inherit; font-weight: 550; cursor: pointer; text-decoration: underline; text-underline-offset: 3px; }
+.oat-done { display: flex; align-items: center; justify-content: center; gap: var(--sp-2); padding: var(--sp-6) var(--sp-4); color: var(--ink-2); font-weight: 550; }
+.oat-foot { display: flex; align-items: center; justify-content: space-between; gap: var(--sp-3); width: 100%; }
+.oat-dots { display: flex; align-items: center; gap: 6px; }
+.oat-dots i { width: 6px; height: 6px; border-radius: var(--r-pill); background: var(--line-2); transition: width 160ms var(--ease), background 160ms var(--ease); }
+.oat-dots i.done { background: var(--ink-4); }
+.oat-dots i.on { width: 16px; background: var(--ink); }
+.oat-end { display: flex; flex-direction: column; align-items: center; gap: var(--sp-2); padding: var(--sp-6) var(--sp-4) var(--sp-4); text-align: center; color: var(--ink); }
+.oat-end > svg { color: var(--ink-2); }
+.oat-end-acts { display: flex; flex-wrap: wrap; justify-content: center; gap: var(--sp-2); margin-top: var(--sp-3); }
+@media (prefers-reduced-motion: reduce) { .oat-dots i { transition: none; } }
+@media (max-width: 720px) {
+  .oat-foot .btn { min-height: 44px; }
+  .oat-end-acts { align-self: stretch; flex-direction: column; }
+}

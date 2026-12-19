@@ -1824,5 +1824,18 @@ const liveIn = async (threadId: string) => (await as(ME, 'GET', `/api/threads/${
   check('after the trim, old work holds none of them either', left(b.id).length === 0 && S.getJob(b.id)!.events_kept === 'outline', { left: left(b.id) });
 }
 
+// Needs you, one at a time (web/agent/needs.ts): answering moves on to the next one still waiting, after it and then
+// from the top; with none left there is nowhere to go.
+{
+  const { nextWaiting, needIcon } = await import('../web/agent/needs.ts');
+  const ids = ['a', 'b', 'c', 'd'];
+  check('one at a time: after an answer, the next one along', nextWaiting(ids, 0, new Set(['a'])) === 1);
+  check('… past ones already answered', nextWaiting(ids, 1, new Set(['a', 'b', 'c'])) === 3);
+  check('… and from the top for one left behind with Later', nextWaiting(ids, 3, new Set(['b', 'c', 'd'])) === 0);
+  check('… none when all are answered', nextWaiting(ids, 2, new Set(ids)) === null && nextWaiting([], 0, new Set()) === null);
+  check('… starting again from before the first finds the first still waiting', nextWaiting(ids, -1, new Set(['a'])) === 1);
+  check('each kind has its icon, an unknown one the bell', needIcon('approval') === 'shield-check' && needIcon('question') === 'message-circle-question' && needIcon('new-kind') === 'bell');
+}
+
 console.log(failures ? `\n${failures} check(s) failed` : '\nAll agent checks passed');
 process.exit(failures ? 1 : 0);
