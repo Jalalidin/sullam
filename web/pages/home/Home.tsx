@@ -2,7 +2,7 @@
 // is waiting for a person live on the Activity page; one quiet line here says when there is something.
 // In the desktop app's Chat tab, Home is only the new chat: none of the work, and no suggestion that starts some.
 import { useEffect, useRef, useState } from 'react';
-import { api, useApi } from '../../lib/api.ts';
+import { api, onPhone, useApi } from '../../lib/api.ts';
 import { useI18n } from '../../lib/i18n.tsx';
 import { Link, navigate, sendAsked, type Route } from '../../lib/router.tsx';
 import { useExamples, useSession } from '../../lib/session.tsx';
@@ -97,7 +97,9 @@ export function HomePage({ route }: { route: Route }) {
     const take = () => {
       const s = box.current && takeShare();
       if (!s) return;
-      if (s.text) box.current!.fill(s.text);
+      // Added to what is already in the box, like the files: sharing twice, or into a message being
+      // written, loses nothing, and each piece can be taken out again.
+      if (s.text) box.current!.add(s.text);
       if (s.files.length) box.current!.attach(s.files);
     };
     take();
@@ -354,18 +356,20 @@ function ModelSetup({ onConnected }: { onConnected: () => void }) {
     }
   };
 
+  // On the phone the tools are still the Mac's: "here" and "this computer" would point at the phone.
+  const mac = onPhone();
   if (ready.length || busy || failed.length)
     return (
       <div className="home-connect">
         <span className="home-connect-ico">{busy ? <Spinner /> : <Icon name="cpu" size={18} />}</span>
         <div className="home-connect-txt">
-          <b>{busy ? t('Asking each one for a first answer…', 'نطلب من كل أداة إجابة أولى…') : ready.length ? t('Use the AI you already have on this computer', 'استخدم الذكاء الاصطناعي الموجود على هذا الحاسوب') : t('Some tools could not answer', 'تعذّر على بعض الأدوات الإجابة')}</b>
+          <b>{busy ? t('Asking each one for a first answer…', 'نطلب من كل أداة إجابة أولى…') : ready.length ? (mac ? t('Use the AI you already have on your Mac', 'استخدم الذكاء الاصطناعي الموجود على الماك') : t('Use the AI you already have on this computer', 'استخدم الذكاء الاصطناعي الموجود على هذا الحاسوب')) : t('Some tools could not answer', 'تعذّر على بعض الأدوات الإجابة')}</b>
           {ready.length > 0 && (
             <span>
               <span className="home-connect-names">{list(ready.map((x) => x.name), lang)}</span>
               {t(
-                ` ${ready.length === 1 ? 'is' : 'are'} signed in here. Sullam runs ${ready.length === 1 ? 'it' : 'them'} for you with ${ready.length === 1 ? 'its' : 'their'} own sign-in, and never reads the sign-in files.`,
-                `: تسجيل الدخول موجود هنا. يشغّلها سُلّم لك بتسجيل دخولها نفسه ولا يقرأ ملفاته أبدًا.`,
+                ` ${ready.length === 1 ? 'is' : 'are'} signed in ${mac ? 'on your Mac' : 'here'}. Sullam runs ${ready.length === 1 ? 'it' : 'them'} for you with ${ready.length === 1 ? 'its' : 'their'} own sign-in, and never reads the sign-in files.`,
+                `: تسجيل الدخول موجود ${mac ? 'على الماك' : 'هنا'}. يشغّلها سُلّم لك بتسجيل دخولها نفسه ولا يقرأ ملفاته أبدًا.`,
               )}
             </span>
           )}

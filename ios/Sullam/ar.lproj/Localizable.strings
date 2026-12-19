@@ -5,6 +5,8 @@
 "Tailscale is off on this phone" = "Tailscale متوقف على هذا الهاتف";
 "Your Mac is asleep or switched off" = "الماك في وضع السكون أو مطفأ";
 "Sullam is closed on your Mac" = "سُلّم مغلق على الماك";
+"Connecting to your Mac…" = "جارٍ الاتصال بالماك…";
+"Trying…" = "نحاول من جديد…";
 "Try again" = "إعادة المحاولة";
 "Connect to another Mac" = "الاتصال بماك آخر";
 "Connect to your Mac" = "الاتصال بالماك";

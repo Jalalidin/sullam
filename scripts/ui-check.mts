@@ -87,8 +87,9 @@ else {
   const { chromium } = await import('playwright-core');
   const browser = await chromium.launch({ executablePath: REAL, headless: true, timeout: 30_000 });
 
-  const open = async (lang: 'en' | 'ar', width: number, height: number, hash: string, init = '') => {
-    const ctx = await browser.newContext({ viewport: { width, height } });
+  const open = async (lang: 'en' | 'ar', width: number, height: number, hash: string, init = '', touch = false) => {
+    // touch: a phone's screen, where web/lib/viewport.ts watches for the on-screen keyboard.
+    const ctx = await browser.newContext({ viewport: { width, height }, hasTouch: touch, isMobile: touch });
     const [name, ...rest] = (await login('u_aisha')).split('=');
     await ctx.addCookies([{ name, value: rest.join('='), url: origin }]);
     // A later choice in the account menu has to survive a reload, so this only sets the language when the page has none yet.
@@ -373,11 +374,62 @@ else {
     check("something shared from another app waits in Home's box with its file", shared, (await text(app)).slice(0, 400));
     await app.waitForTimeout(500);
     check('…and is not sent by itself', (await app.evaluate(() => location.hash)) === '#/');
+    // A second share is added to what is already there, like its files: the first note is not lost.
+    await fromApp(app, { kind: 'share', text: 'And this one too' });
+    const both = await app
+      .waitForFunction(
+        () => {
+          const v = (document.querySelector('.home-dock textarea') as HTMLTextAreaElement | null)?.value || '';
+          return v.includes('Read this for me') && v.includes('And this one too') && v.indexOf('Read this for me') < v.indexOf('And this one too');
+        },
+        null,
+        { timeout: 10_000 },
+      )
+      .then(() => true)
+      .catch(() => false);
+    check("a second share is added under the first in Home's box, which loses nothing", both, await app.evaluate(() => (document.querySelector('.home-dock textarea') as HTMLTextAreaElement | null)?.value));
     // Talk from the Action button, the Lock Screen or Siri: the call starts without a tap, and the app is told
     // so it can set the phone's audio up for talking.
     await fromApp(app, { kind: 'talk' });
     check('Talk from the iPhone app starts a call at once', await asked(app, 'call', 'start'));
     await app.close();
+
+    // A call that could not start says why in Home's box. On a phone the empty box rests as a pill one line
+    // high, which would squeeze the reason into a narrow column: while it shows, the box is the full one.
+    const failing = await open('en', 390, 844, '/', bridge);
+    await failing.waitForSelector('.home-dock .ag-composer.one', { timeout: 15_000 }).catch(() => {});
+    await failing.evaluate(() => window.dispatchEvent(new CustomEvent('sullam:native', { detail: { kind: 'talk' } })));
+    const problem = await failing
+      .waitForSelector('.home-dock .call-bar.problem', { timeout: 25_000 })
+      .then(() => true)
+      .catch(() => false);
+    if (problem) {
+      const box = await failing.evaluate(() => {
+        const c = document.querySelector('.home-dock .ag-composer');
+        const p = document.querySelector('.home-dock .call-problem-text')?.getBoundingClientRect();
+        return { pill: !!c?.classList.contains('one'), width: Math.round(p?.width || 0) };
+      });
+      check("a call's problem opens Home's box on a phone instead of squeezing into the pill", !box.pill && box.width > 200, box);
+    } else check("a call's problem opens Home's box on a phone instead of squeezing into the pill", false, 'the stand-in call did not end with a problem');
+    await failing.close();
+
+    // The on-screen keyboard. Safari keeps the page its full height under it; the iPhone app's web view is made
+    // shorter instead. Either way the tab bar goes while the keyboard is up, so it never sits on the box.
+    const typing = await open('en', 390, 844, '/', bridge, true);
+    await typing.waitForSelector('.tabbar', { timeout: 15_000 }).catch(() => {});
+    await typing.setViewportSize({ width: 390, height: 470 });
+    const kbUp = await typing
+      .waitForFunction(() => document.documentElement.classList.contains('kb-open') && getComputedStyle(document.querySelector('.tabbar')!).display === 'none', null, { timeout: 5_000 })
+      .then(() => true)
+      .catch(() => false);
+    check("in the iPhone app's web view, which the keyboard makes shorter, the tab bar steps aside for the keyboard", kbUp, await typing.evaluate(() => ({ ih: innerHeight, vv: visualViewport?.height, kb: document.documentElement.className })));
+    await typing.setViewportSize({ width: 390, height: 844 });
+    const kbDown = await typing
+      .waitForFunction(() => !document.documentElement.classList.contains('kb-open') && getComputedStyle(document.querySelector('.tabbar')!).display !== 'none', null, { timeout: 5_000 })
+      .then(() => true)
+      .catch(() => false);
+    check('…and comes back when the keyboard goes', kbDown);
+    await typing.close();
 
     const arHome = await open('ar', 1280, 900, '/');
     await arHome.waitForSelector('textarea', { timeout: 15_000 });

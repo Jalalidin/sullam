@@ -19,6 +19,8 @@ struct RootView: View {
                 WebViewHost(controller: model.web).ignoresSafeArea()
                 if model.unreachable {
                     UnreachableView().transition(.opacity)
+                } else if !model.loaded {
+                    LoadingView().transition(.opacity)
                 }
             }
             if model.connecting || model.mac == nil {
@@ -26,6 +28,7 @@ struct RootView: View {
             }
         }
         .animation(.easeOut(duration: 0.2), value: model.unreachable)
+        .animation(.easeOut(duration: 0.2), value: model.loaded)
         .animation(.easeOut(duration: 0.2), value: model.connecting)
     }
 }
@@ -67,6 +70,33 @@ struct SullamMark: View {
     }
 }
 
+// MARK: - Connecting to your Mac
+
+/// While the page loads: the mark, and after a moment the words, so a quick load shows no flash of text.
+struct LoadingView: View {
+    @State private var slow = false
+
+    var body: some View {
+        VStack(spacing: 22) {
+            SullamMark()
+            HStack(spacing: 10) {
+                ProgressView().tint(Color.white)
+                Text("Connecting to your Mac…").foregroundStyle(.secondary)
+            }
+            .opacity(slow ? 1 : 0)
+            .accessibilityHidden(!slow)
+        }
+        .frame(maxWidth: .infinity, maxHeight: .infinity)
+        .background(Color.sullamPaper.ignoresSafeArea())
+        .foregroundStyle(Color.white)
+        .environment(\.colorScheme, .dark)
+        .task {
+            try? await Task.sleep(for: .milliseconds(600))
+            withAnimation(.easeOut(duration: 0.2)) { slow = true }
+        }
+    }
+}
+
 // MARK: - Can't reach your Mac
 
 struct UnreachableView: View {
@@ -90,12 +120,20 @@ struct UnreachableView: View {
             Button {
                 model.retry()
             } label: {
-                Text("Try again")
-                    .font(.body.weight(.semibold))
-                    .frame(maxWidth: .infinity)
-                    .padding(.vertical, 14)
+                HStack(spacing: 10) {
+                    if model.retrying {
+                        ProgressView().tint(Color.black)
+                        Text("Trying…")
+                    } else {
+                        Text("Try again")
+                    }
+                }
+                .font(.body.weight(.semibold))
+                .frame(maxWidth: .infinity)
+                .padding(.vertical, 14)
             }
             .buttonStyle(.plain)
+            .disabled(model.retrying)
             .foregroundStyle(Color.black)
             .background(Capsule().fill(Color.white))
             Spacer()

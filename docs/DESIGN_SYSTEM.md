@@ -253,8 +253,10 @@ The desktop app reuses every page; `web/styles/desktop.css` only changes the fra
   answers by then"; once lapsed its head reads "Not done: nobody answered in time".
 - **Home on a phone is quick to ask from.** The suggestions (one row to swipe) and the message box rest at
   the bottom, above the tab bar, where the thumb is and where a conversation's reply box is: the box is the
-  same one pill (+, the field, the microphone, Talk or Send) and opens into the full box when tapped. The
-  greeting sits a little above the middle of what is left; with lists under it, it sits at the top and the
+  same one pill (+, the field, the microphone, Talk or Send) and opens into the full box when tapped. A
+  call's problem ("The call could not start…") shows in the full box, never squeezed into the pill. While
+  the keyboard is up the tab bar steps aside and the box sits on the keyboard, also in the iPhone app,
+  whose web view the keyboard makes shorter (`web/lib/viewport.ts`). The greeting sits a little above the middle of what is left; with lists under it, it sits at the top and the
   lists scroll behind the box (`.home-dock`, `web/pages/home/home.css`).
 - **Home on a phone.** A smaller greeting, then under it: "Needs you" (the cards
   themselves, three at most, then "All"), "Your agents" (each agent's initials on its own tone, the

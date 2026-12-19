@@ -12,6 +12,11 @@ final class AppModel: ObservableObject {
     @Published private(set) var connecting: Bool
     /// The last load of the page failed: the native "Can't reach your Mac" screen is showing.
     @Published var unreachable = false
+    /// The page has loaded since the app last asked for it. Until then the app shows its own
+    /// "Connecting to your Mac" instead of an empty screen (over Tailscale a load can take seconds).
+    @Published var loaded = false
+    /// "Try again" was pressed and that load has not finished or failed yet.
+    @Published var retrying = false
 
     let web: WebController
     private let monitor = NWPathMonitor()
@@ -58,6 +63,7 @@ final class AppModel: ObservableObject {
 
     func retry() {
         guard let mac else { return }
+        retrying = true
         web.load(mac)
     }
 

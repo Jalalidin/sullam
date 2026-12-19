@@ -5,7 +5,7 @@
 // until the page calls sullamPhone.ready() and delivered in order.
 import AVFoundation
 import UIKit
-import UserNotifications
+@preconcurrency import UserNotifications
 import WebKit
 
 @MainActor
@@ -65,6 +65,7 @@ final class WebController: NSObject {
     func load(_ origin: URL) {
         self.origin = origin
         pageReady = false
+        model?.loaded = false
         guard let start = URL(string: origin.absoluteString + "/") else { return }
         webView.load(URLRequest(url: start))
     }
@@ -128,6 +129,7 @@ final class WebController: NSObject {
     private func showUnreachable() {
         pageReady = false
         model?.unreachable = true
+        model?.retrying = false
     }
 
     /// The bridge the page finds on window before its own scripts run (web/lib/phone.ts, SullamPhone).
@@ -143,6 +145,11 @@ final class WebController: NSObject {
         call: function (state) { post({ op: 'call', state: state === 'start' ? 'start' : 'end' }); },
         ready: function () { post({ op: 'ready' }); }
       };
+      // The page has drawn (two frames after its document is read): the app's "Connecting" can go. The
+      // load as a whole may take longer, since a slow picture or request holds it back.
+      var shown = function () { requestAnimationFrame(function () { requestAnimationFrame(function () { post({ op: 'shown' }); }); }); };
+      if (document.readyState === 'loading') document.addEventListener('DOMContentLoaded', shown, { once: true });
+      else shown();
     })();
     """
 }
@@ -168,6 +175,10 @@ extension WebController: WKScriptMessageHandler {
             if let text = body["url"] as? String, let url = URL(string: text) { openOutside(url) }
         case "call":
             if body["state"] as? String == "start" { CallAudio.start() } else { CallAudio.end() }
+        case "shown":
+            model?.unreachable = false
+            model?.loaded = true
+            model?.retrying = false
         case "ready":
             pageReady = true
             flush()
@@ -262,6 +273,8 @@ extension WebController: WKNavigationDelegate {
     func webView(_ webView: WKWebView, didFinish navigation: WKNavigation!) {
         guard webView === self.webView else { return }
         model?.unreachable = false
+        model?.loaded = true
+        model?.retrying = false
     }
 
     func webView(_ webView: WKWebView, didFailProvisionalNavigation navigation: WKNavigation!, withError error: Error) {

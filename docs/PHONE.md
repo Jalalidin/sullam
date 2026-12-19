@@ -141,14 +141,16 @@ keeps the same credential. What the frame adds:
 
 - **A first screen that scans the square** on Settings → Phone, or takes the address typed in, and a
   native "Can't reach your Mac" screen that tries again when the phone is back online or the app comes
-  to the front.
+  to the front ("Trying…" while it does). While the page loads, the app shows the Sullam mark and
+  "Connecting to your Mac…" rather than an empty screen, until the page has drawn.
 - **Talk in one tap.** "Talk to Sullam" is an App Shortcut, so it can go on the Action button, in
   Siri, Spotlight and Shortcuts with no setup, and a Control Center and Lock Screen control (iOS 18).
   The call starts at once, without a second tap on the page, and the app sets the phone's audio up for
   talking and keeps the screen awake while the call is on. "New chat with Sullam" opens Home with the
   cursor in the box.
 - **Sullam in the share sheet.** Photos, files, a link or text from any app go to a new chat's box,
-  with a note if you add one. Nothing is sent until you send it there. Files need the app group the
+  with a note if you add one. Nothing is sent until you send it there. A second share is added to what
+  is already in the box, so nothing typed or shared before is lost. Files need the app group the
   app and its share extension both read; a personal team that refuses it still shares links and text.
 - **The number on the icon** and **a tap you can feel**, as the page asks for them.
 - Links to other sites open in Safari; the app stays on your Mac's address.
