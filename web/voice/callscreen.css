@@ -19,16 +19,25 @@
 .call-top-space { width: 40px; flex: none; }
 .call-stage { display: grid; place-items: center; margin-top: clamp(12px, 7vh, 64px); transition: margin 200ms var(--ease); }
 .call-screen.typing .call-stage { margin-top: 4px; }
-/* Two lines, always: words arriving never push the controls about. */
+/* Both sides of the talk: one quiet line of what the other side said last, then two lines of what is being said
+   now. The heights are fixed, so words arriving never push the controls about. */
+.call-captions { width: min(520px, calc(100% - 40px)); margin-top: 26px; display: flex; flex-direction: column; align-items: center; gap: var(--sp-1); }
+.call-caption-before {
+  width: 100%; height: 1.45em; font-size: var(--fs-small); line-height: 1.45; text-align: center; color: var(--ink-3);
+  white-space: nowrap; overflow: hidden; text-overflow: ellipsis;
+}
+.call-caption-before b { font-weight: 600; color: var(--ink-2); }
 .call-caption {
-  width: min(520px, calc(100% - 40px)); height: calc(2 * 1.4em); margin-top: 26px;
+  width: 100%; height: calc(2 * 1.4em);
   font-size: var(--fs-title); line-height: 1.4; text-align: center; color: var(--ink);
   display: -webkit-box; -webkit-line-clamp: 2; -webkit-box-orient: vertical; overflow: hidden;
   transition: color 160ms var(--ease);
 }
 .call-caption.you { color: var(--ink-2); }
 .call-caption.state { color: var(--ink-3); }
-.call-screen.typing .call-caption { margin-top: 12px; font-size: var(--fs-read); }
+.call-screen.typing .call-captions { margin-top: 12px; }
+.call-screen.typing .call-caption { font-size: var(--fs-read); }
+.call-screen.typing .call-caption-before { display: none; }
 .call-note { margin-top: 6px; font-size: var(--fs-small); color: var(--ink-3); text-align: center; padding-inline: 20px; }
 .call-interrupt { height: 44px; margin-top: 8px; display: grid; place-items: center; }
 .call-work { min-height: 44px; display: grid; place-items: center; padding-inline: 20px; max-width: 100%; }

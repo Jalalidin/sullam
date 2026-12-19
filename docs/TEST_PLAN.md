@@ -78,7 +78,7 @@ A test passes when the stated result is seen and the console shows no new error.
 | V13 | Call bar | Inside the message box on Home and in a chat; floats on pages without a box; one bar only; Mute, End | P |
 | V14 | Arabic asked, no Arabic system voice installed | The answer stays on screen with one line saying why; the settings card says how to add a voice | P, S |
 | V15 | Talk from the quick-ask window and from the menu-bar icon | The main window opens and the call starts | P |
-| V16 | The presence's motion: follower timing, spring settling, frequency bands, the speech gate, breathing that never repeats, blinks, every call state's pose | All pass | `scripts/presence-check.mts` |
+| V16 | The presence's motion: follower timing, spring settling, frequency bands, the speech gate, breathing that never repeats, blinks, every call state's pose; which sound and tap each moment of a call gives, and which words stay above the live captions | All pass | `scripts/presence-check.mts` |
 | V17 | Call sizes: full screen, beside, bar; the chevron, Esc, a swipe, the phone button and a tap on the presence | Each steps as written in DESIGN_SYSTEM §12; the size is remembered; only the red button ends the call | B at 375 px and on the Mac |
 | V18 | The three looks, chosen in the call and in Settings → General | Each switches at once mid-call; with no call they move to the recorded conversation; Ember falls back to Ladder without WebGL | B |
 | V19 | Type during a call | The typed words are answered aloud; the work chip names the step and turns into "Needs you" when approval waits | B |
@@ -89,6 +89,8 @@ A test passes when the stated result is seen and the console shows no new error.
 | V24 | Talk over a long answer | The voice drops at once and stops after a couple of words; the conversation keeps only what was heard; saying back words Sullam used a minute ago is not taken for its own voice | B |
 | V25 | Settings → General → Voice for this computer | Download with progress and Stop; a failed download says why and offers Try again; Loona and Bria each play a sample; on the phone the engine and the download say to use the Mac | B, S (a real download into a scratch folder) |
 | V26 | No talker (no Claude plan, or the conversation holds more than it may receive) | Each turn goes to the agent and its answer is read as it streams | B, S |
+| V27 | A call followed without looking: the line up, the first words heard, needs you, mute and unmute, the end, a refused microphone; then the same with the switch in Settings → Voice off | Each moment has its own short sound and, in the iPhone app, its tap; none while Sullam speaks; with the switch off, none at all; a refused microphone lets the screen sleep again | B with the stand-in service (sounds), D (taps) |
+| V28 | Captions on the full screen through three turns | Your last words stay above Sullam's answer while it speaks, and its last words above yours while you speak; nothing said later sits above (a quick "On it." after your question); nothing above on the first turn; only the two lines while typing | B at 375 px, English and Arabic |
 
 ### Tasks
 

@@ -470,6 +470,17 @@ app (the screen's own edges). How the phone reaches Sullam at all is in `docs/PH
   box. The chevron, Esc or a swipe makes it smaller (down on the full screen, up on the strip); the
   phone button in the top bar or a tap on the presence brings it back. Only the red button ends it.
   An empty message box shows a black **Talk** pill where Send would be.
+- **A call can be followed without looking.** Each moment has a short, quiet sound, and in the iPhone
+  app a tap (`web/voice/cues.ts`): the line is up, Sullam starts hearing you (once a turn, the softest
+  of all), something needs you (a firmer tap), mute and unmute (two notes falling, then rising), the
+  end (the opening pair, falling) and a call that failed (lower, with a warning tap). Sullam speaking
+  has none: its voice is the cue. One switch in Settings → Voice turns them all off on that device.
+- **Captions show both sides.** On the full screen, one quiet line of what the other side said last
+  ("You …" or the name) sits above the two lines of what is being said now, so a missed sentence can
+  be read back. It only ever holds what was said before those lines (Sullam's "On it." never sits
+  over the question it answered); between turns it holds whatever was said last. While typing, only
+  the two lines stay. Neither is a live region: a screen reader hears
+  the moment ("In the call", "Needs you", "Muted"), not every word.
 
 ## 13. Research behind it
 

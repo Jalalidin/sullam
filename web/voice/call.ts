@@ -5,8 +5,9 @@ import { useSyncExternalStore } from 'react';
 import { api, hub, type BusEvent } from '../lib/api.ts';
 import { navigate } from '../lib/router.tsx';
 import { onPhone } from '../lib/api.ts';
-import type { CallAudio } from './audio.ts';
+import { cue, type CallAudio } from './audio.ts';
 import { MicError, openMic, type Mic } from './capture.ts';
+import { cuesFor, type Cue } from './cues.ts';
 import { Player } from './player.ts';
 import { startLive } from './providers/gemini.ts';
 import { startLocal } from './providers/local.ts';
@@ -162,7 +163,8 @@ function watch(jobId: string, on: JobEvents) {
   });
 }
 
-function teardown() {
+/** Ends the call's machinery. `ending` is the cue to give first, while the call still has its sound. */
+function teardown(ending?: Cue) {
   gen += 1;
   const last = engine?.stop();
   engine = null;
@@ -170,6 +172,7 @@ function teardown() {
   mic = null;
   player?.close();
   player = null;
+  if (ending) cue(audio, ending);
   audio?.release();
   audio = null;
   if (beat) window.clearInterval(beat);
@@ -208,7 +211,7 @@ function begin(s: Session, my: number, opts: { aliasId: string | null; lang: 'en
     watch,
     fail: (problem, detail = '') => {
       if (my !== gen) return;
-      teardown();
+      teardown('problem');
       set({ ...IDLE, problem: ruleIsStale() ? 'reload' : problem, detail });
     },
     fallBack: (note) => {
@@ -242,17 +245,12 @@ function begin(s: Session, my: number, opts: { aliasId: string | null; lang: 'en
   }, 30_000);
 }
 
-/** A tick when the line is up, a soft double tick when work needs the person: once each. */
-let lastHeard = { status: 'idle' as CallStatus, waiting: null as CallState['waiting'] };
-subsSound();
-function subsSound() {
-  const fn = () => {
-    if (audio && lastHeard.status === 'connecting' && state.status !== 'connecting' && state.status !== 'idle') audio.earcon('ready');
-    if (audio && !lastHeard.waiting && state.waiting) audio.earcon('notice');
-    lastHeard = { status: state.status, waiting: state.waiting };
-  };
-  subs.add(fn);
-}
+/** The cues of the call's moments (cues.ts): the line is up, Sullam heard you, work needs you, muted. */
+let lastSeen: CallState = IDLE;
+subs.add(() => {
+  for (const k of cuesFor(lastSeen, state)) cue(audio, k);
+  lastSeen = state;
+});
 
 export const call = {
   get: () => state,
@@ -292,7 +290,7 @@ export const call = {
       // Nothing but silence from the start: macOS is blocking the microphone without saying so, or it is muted.
       onSilent: () => {
         if (my !== gen || state.muted || state.paused) return;
-        teardown();
+        teardown('problem');
         set({ ...IDLE, problem: 'mic-silent' });
       },
     });
@@ -311,12 +309,14 @@ export const call = {
       if (callId) void api('voice/end', { body: { callId } }).catch(() => {});
       const e = m.reason;
       const kind = e instanceof MicError ? e.kind : 'failed';
+      // The sound made in the tap is let go too: the screen may sleep again and the iPhone app's call ends.
+      teardown('problem');
       return set({ ...IDLE, problem: `mic-${kind}` as CallProblem });
     }
     if (s.status === 'rejected') {
       const e = s.reason;
       const reason = (e as any)?.data?.reason;
-      teardown();
+      teardown('problem');
       return set({ ...IDLE, problem: reason === 'none' || reason === 'no-local' || reason === 'held' ? reason : (e as any)?.status === 409 ? 'off' : 'failed', detail: errorText(e) });
     }
     player = new Player(audio?.ctx);
@@ -329,7 +329,7 @@ export const call = {
 
   end() {
     if (state.status === 'idle') return;
-    teardown();
+    teardown('end');
     set(IDLE);
   },
   /** Clear the message a failed call left behind. */
