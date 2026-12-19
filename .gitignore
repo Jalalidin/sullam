@@ -26,3 +26,8 @@ desktop/bin/
 
 # Coverage reports (npm run coverage)
 coverage/
+
+# The iPhone app's Xcode project is generated from ios/project.yml (xcodegen); the signing team is personal.
+ios/*.xcodeproj/
+ios/build/
+ios/Local.xcconfig

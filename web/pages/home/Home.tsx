@@ -1,19 +1,20 @@
 // Home is a new chat: Sullam's greeting, one composer and a few suggestions. What is running and what
 // is waiting for a person live on the Activity page; one quiet line here says when there is something.
 // In the desktop app's Chat tab, Home is only the new chat: none of the work, and no suggestion that starts some.
-import { useEffect, useState } from 'react';
-import { api, useApi } from '../../lib/api.ts';
+import { useEffect, useRef, useState } from 'react';
+import { api, onPhone, useApi } from '../../lib/api.ts';
 import { useI18n } from '../../lib/i18n.tsx';
 import { Link, navigate, sendAsked, type Route } from '../../lib/router.tsx';
 import { useExamples, useSession } from '../../lib/session.tsx';
 import { useSummary, refreshSummary } from '../../lib/summary.ts';
 import { pushState, turnOn, type PushState } from '../../lib/push.ts';
 import { useNarrow } from '../../lib/viewport.ts';
+import { SHARE_IN_EVENT, takeShare } from '../../lib/phone.ts';
 import { HomePhone, hadGlance } from './HomePhone.tsx';
 import { GetStartedMine } from './GetStarted.tsx';
 import { openJob } from '../../shell/panel.ts';
 import { cx, Icon, Seg, Spinner, toast, toastError } from '../../ui/index.tsx';
-import { Composer, PICK_FILES_EVENT, type ThreadMode } from '../../agent/Composer.tsx';
+import { Composer, PICK_FILES_EVENT, type ComposerHandle, type ThreadMode } from '../../agent/Composer.tsx';
 import { TALK_EVENT } from '../../voice/call.ts';
 import { talk as startTalk } from '../../voice/start.ts';
 import { Orb } from '../../shell/Presence.tsx';
@@ -39,7 +40,7 @@ interface DeskBrief {
 
 /** Puts the cursor in the new-chat box. */
 function focusNewChat() {
-  document.querySelector<HTMLTextAreaElement>('.home-hero .ag-composer textarea')?.focus();
+  document.querySelector<HTMLTextAreaElement>('.home .ag-composer textarea')?.focus();
 }
 
 export function HomePage({ route }: { route: Route }) {
@@ -89,6 +90,23 @@ export function HomePage({ route }: { route: Route }) {
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [talk]);
 
+  // Shared into Sullam from another app (the iPhone app's share sheet): it waits in this box with its files,
+  // and is sent only when the person sends it. Taken when Home opens, or at once if Home is already open.
+  const box = useRef<ComposerHandle>(null);
+  useEffect(() => {
+    const take = () => {
+      const s = box.current && takeShare();
+      if (!s) return;
+      // Added to what is already in the box, like the files: sharing twice, or into a message being
+      // written, loses nothing, and each piece can be taken out again.
+      if (s.text) box.current!.add(s.text);
+      if (s.files.length) box.current!.attach(s.files);
+    };
+    take();
+    window.addEventListener(SHARE_IN_EVENT, take);
+    return () => window.removeEventListener(SHARE_IN_EVENT, take);
+  }, []);
+
   const runStarter = async (s: Starter & { desk?: DeskBrief }) => {
     if (s.href) return navigate(s.href.replace(/^#/, ''));
     // Inside the tap: a phone only lets a call's sound start there (voice/audio.ts).
@@ -128,8 +146,55 @@ export function HomePage({ route }: { route: Route }) {
     .sort((a, b) => b.uses - a.uses)
     .slice(0, Math.max(0, room - pills.length));
 
+  // The box, and the suggestions under it. On a phone both sit at the bottom, where the thumb is and where a
+  // conversation's reply box is: the suggestions as one row over the box, the box resting as one pill, above
+  // the tab bar (quick chat). The greeting and the lists scroll above them.
+  const composer = (
+    <Composer
+      key={`${prompt || 'home'}:${modelRound}`}
+      control={box}
+      compact={narrow}
+      mode={chat ? 'chat' : mode}
+      placeholder={
+        !chat && mode === 'work'
+          ? narrow
+            ? t('What should Sullam do?', 'ماذا تريد من سُلّم أن يفعل؟')
+            : t('What should Sullam do? It can use your files, apps and commands, and asks before changing anything.', 'ماذا تريد من سُلّم أن يفعل؟ يمكنه استخدام ملفاتك وتطبيقاتك والأوامر، ويستأذنك قبل أي تغيير.')
+          : undefined
+      }
+      autoFocus={!!prompt}
+      initial={prompt || undefined}
+      initialSkill={route.query.get('skill')}
+      autoSend={autoSend}
+      onSent={(r) => {
+        // Drop the prompt from history so going back does not fill the box again.
+        if (prompt) navigate('/', { replace: true });
+        navigate(`/chat/${r.threadId}`);
+      }}
+    />
+  );
+  const pillRow = (
+    <div className="home-pills stagger">
+      {pills.map((s, i) => (
+        <button key={`s${i}`} className={cx('home-pill', (s.run || s.href) && 'live')} onClick={() => runStarter(s)} title={s.desk ? tx(s.desk.name) : undefined}>
+          <Icon name={s.href ? 'stamp' : s.run ? 'play' : s.action === 'call' ? 'audio-lines' : s.action === 'file' ? 'paperclip' : 'sparkle'} size={14} />
+          <span className="ellipsis" dir="auto">
+            {tx(s.text)}
+          </span>
+        </button>
+      ))}
+      {topSkills.map((s) => (
+        <button key={s.id} className="home-pill skill" onClick={() => navigate(`/?skill=${s.id}&focus=1`)} title={tx(s.description)}>
+          <Icon name={s.icon} size={14} />
+          <b dir="ltr">/{s.slug}</b>
+          <span className="ellipsis">{tx(s.name)}</span>
+        </button>
+      ))}
+    </div>
+  );
+
   return (
-    <div className={cx('page home', glance && !chat && 'has-glance')}>
+    <div className={cx('page home', glance && !chat && 'has-glance', narrow && 'docked')}>
       <section className={cx('home-hero', modelRound > 0 && 'settled')}>
         <h1 className="home-hello">
           <Orb state={chat ? 'watching' : runCount ? 'working' : needCount ? 'waiting' : 'watching'} size={44} className="home-orb" />
@@ -164,42 +229,19 @@ export function HomePage({ route }: { route: Route }) {
             onChange={setMode}
           />
         )}
-        <Composer
-          key={`${prompt || 'home'}:${modelRound}`}
-          mode={chat ? 'chat' : mode}
-          placeholder={!chat && mode === 'work' ? t('What should Sullam do? It can use your files, apps and commands, and asks before changing anything.', 'ماذا تريد من سُلّم أن يفعل؟ يمكنه استخدام ملفاتك وتطبيقاتك والأوامر، ويستأذنك قبل أي تغيير.') : undefined}
-          autoFocus={!!prompt}
-          initial={prompt || undefined}
-          initialSkill={route.query.get('skill')}
-          autoSend={autoSend}
-          onSent={(r) => {
-            // Drop the prompt from history so going back does not fill the box again.
-            if (prompt) navigate('/', { replace: true });
-            navigate(`/chat/${r.threadId}`);
-          }}
-        />
-        <div className="home-pills stagger">
-          {pills.map((s, i) => (
-            <button key={`s${i}`} className={cx('home-pill', (s.run || s.href) && 'live')} onClick={() => runStarter(s)} title={s.desk ? tx(s.desk.name) : undefined}>
-              <Icon name={s.href ? 'stamp' : s.run ? 'play' : s.action === 'call' ? 'audio-lines' : s.action === 'file' ? 'paperclip' : 'sparkle'} size={14} />
-              <span className="ellipsis" dir="auto">
-                {tx(s.text)}
-              </span>
-            </button>
-          ))}
-          {topSkills.map((s) => (
-            <button key={s.id} className="home-pill skill" onClick={() => navigate(`/?skill=${s.id}&focus=1`)} title={tx(s.description)}>
-              <Icon name={s.icon} size={14} />
-              <b dir="ltr">/{s.slug}</b>
-              <span className="ellipsis">{tx(s.name)}</span>
-            </button>
-          ))}
-        </div>
+        {!narrow && composer}
+        {!narrow && pillRow}
         <ModelSetup onConnected={() => setModelRound((n) => n + 1)} />
         <GetStartedMine />
         <PushAsk />
       </section>
       {!chat && <HomePhone wide={!narrow} onContent={setGlance} />}
+      {narrow && (
+        <div className="home-dock">
+          {pillRow}
+          {composer}
+        </div>
+      )}
     </div>
   );
 }
@@ -314,18 +356,20 @@ function ModelSetup({ onConnected }: { onConnected: () => void }) {
     }
   };
 
+  // On the phone the tools are still the Mac's: "here" and "this computer" would point at the phone.
+  const mac = onPhone();
   if (ready.length || busy || failed.length)
     return (
       <div className="home-connect">
         <span className="home-connect-ico">{busy ? <Spinner /> : <Icon name="cpu" size={18} />}</span>
         <div className="home-connect-txt">
-          <b>{busy ? t('Asking each one for a first answer…', 'نطلب من كل أداة إجابة أولى…') : ready.length ? t('Use the AI you already have on this computer', 'استخدم الذكاء الاصطناعي الموجود على هذا الحاسوب') : t('Some tools could not answer', 'تعذّر على بعض الأدوات الإجابة')}</b>
+          <b>{busy ? t('Asking each one for a first answer…', 'نطلب من كل أداة إجابة أولى…') : ready.length ? (mac ? t('Use the AI you already have on your Mac', 'استخدم الذكاء الاصطناعي الموجود على الماك') : t('Use the AI you already have on this computer', 'استخدم الذكاء الاصطناعي الموجود على هذا الحاسوب')) : t('Some tools could not answer', 'تعذّر على بعض الأدوات الإجابة')}</b>
           {ready.length > 0 && (
             <span>
               <span className="home-connect-names">{list(ready.map((x) => x.name), lang)}</span>
               {t(
-                ` ${ready.length === 1 ? 'is' : 'are'} signed in here. Sullam runs ${ready.length === 1 ? 'it' : 'them'} for you with ${ready.length === 1 ? 'its' : 'their'} own sign-in, and never reads the sign-in files.`,
-                `: تسجيل الدخول موجود هنا. يشغّلها سُلّم لك بتسجيل دخولها نفسه ولا يقرأ ملفاته أبدًا.`,
+                ` ${ready.length === 1 ? 'is' : 'are'} signed in ${mac ? 'on your Mac' : 'here'}. Sullam runs ${ready.length === 1 ? 'it' : 'them'} for you with ${ready.length === 1 ? 'its' : 'their'} own sign-in, and never reads the sign-in files.`,
+                `: تسجيل الدخول موجود ${mac ? 'على الماك' : 'هنا'}. يشغّلها سُلّم لك بتسجيل دخولها نفسه ولا يقرأ ملفاته أبدًا.`,
               )}
             </span>
           )}

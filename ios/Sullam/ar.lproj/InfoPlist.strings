@@ -1,0 +1,5 @@
+/* The name under the icon and why the app asks for the camera and the microphone. */
+
+"CFBundleDisplayName" = "سُلّم";
+"NSCameraUsageDescription" = "يستخدم سُلّم الكاميرا فقط لمسح المربع على الماك.";
+"NSMicrophoneUsageDescription" = "يستخدم سُلّم الميكروفون أثناء الإملاء أو التحدث معه.";

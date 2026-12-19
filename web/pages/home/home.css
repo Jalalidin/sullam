@@ -287,6 +287,19 @@ button.chat-work-line:hover { background: var(--fill-2); color: var(--ink-2); }
   :root[lang="ar"] .home-hello { font-size: var(--fs-title); }
   .home-orb { zoom: 0.8; }
 }
+/* Home on a phone is quick to ask from (Home.tsx): the suggestions and the box rest at the bottom, where the
+   thumb is and where a conversation's reply box is, above the tab bar. The greeting sits a little above the
+   middle of what is left, or at the top when the lists are under it; they scroll behind the box. */
+@media (max-width: 720px) {
+  .home.docked { justify-content: flex-start; padding-bottom: 0; }
+  .home.docked.has-glance { padding-top: 18px; }
+  .home.docked:not(.has-glance) > .home-hero { margin-block: auto; }
+  .home-dock { position: sticky; bottom: 0; z-index: 4; display: flex; flex-direction: column; gap: 10px; margin: auto -14px 0; padding: 14px 14px calc(12px + var(--safe-b)); background: linear-gradient(to bottom, transparent, var(--paper) 14px); }
+  .home-dock > .home-pills { margin-top: 0; }
+}
+.app.with-tabs .page.home.docked { padding-bottom: 0; }
+/* The tab bar floats over the dock's foot; while the keyboard is up the bar hides and the box sits on the keyboard. */
+html:not(.kb-open) .app.with-tabs .home-dock { padding-bottom: calc(80px + var(--safe-b)); }
 /* The top of a long conversation's page (Chat.tsx EarlierMessages). */
 .chat-earlier { display: flex; justify-content: center; padding: 8px 0 18px; }
 /* Questions to ask next, under the newest answer (Chat.tsx FollowUps): quiet lines, each a click to send. */

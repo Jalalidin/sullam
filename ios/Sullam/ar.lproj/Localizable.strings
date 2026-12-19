@@ -1,0 +1,26 @@
+/* The app's own words. The page's Arabic for the same sentences is in web/App.tsx and web/shell/Pair.tsx. */
+
+"Can't reach your Mac" = "تعذّر الوصول إلى الماك";
+"Sullam runs on your Mac. One of these is usually why:" = "يعمل سُلّم على الماك. السبب عادةً أحد هذه:";
+"Tailscale is off on this phone" = "Tailscale متوقف على هذا الهاتف";
+"Your Mac is asleep or switched off" = "الماك في وضع السكون أو مطفأ";
+"Sullam is closed on your Mac" = "سُلّم مغلق على الماك";
+"Connecting to your Mac…" = "جارٍ الاتصال بالماك…";
+"Trying…" = "نحاول من جديد…";
+"Try again" = "إعادة المحاولة";
+"Connect to another Mac" = "الاتصال بماك آخر";
+"Connect to your Mac" = "الاتصال بالماك";
+"On your Mac, open Sullam, then Settings, then Phone. Point the camera at the square there." = "على الماك، افتحوا سُلّم ثم الإعدادات ثم الهاتف، ووجّهوا الكاميرا نحو المربع هناك.";
+"Scan the square instead" = "امسحوا المربع بدلًا من ذلك";
+"Type the address instead" = "اكتبوا العنوان بدلًا من ذلك";
+"Cancel" = "إلغاء";
+"OK" = "حسنًا";
+"Sullam stays on your Mac. This phone reaches it privately through Tailscale." = "يبقى سُلّم على الماك. يصل إليه هذا الهاتف بشكل خاص عبر Tailscale.";
+"Sullam can't use the camera. Allow it in Settings, or type the address." = "لا يستطيع سُلّم استخدام الكاميرا. اسمحوا بها في الإعدادات، أو اكتبوا العنوان.";
+"Open Settings" = "فتح الإعدادات";
+"Address of your Mac" = "عنوان الماك";
+"Connect" = "اتصال";
+"That is not an address Sullam can use. It starts with https://" = "هذا ليس عنوانًا يستطيع سُلّم استخدامه. يبدأ بـ https://";
+"Talk to Sullam" = "تحدّث مع سُلّم";
+"New chat with Sullam" = "محادثة جديدة مع سُلّم";
+"New chat" = "محادثة جديدة";

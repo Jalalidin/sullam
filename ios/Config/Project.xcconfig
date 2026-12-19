@@ -1,0 +1,5 @@
+// Build settings shared by the three targets. The signing team is personal, so it is not kept here:
+// copy ios/Local.xcconfig.example to ios/Local.xcconfig (git-ignored) and put your team in it.
+DEVELOPMENT_TEAM =
+
+#include? "../Local.xcconfig"

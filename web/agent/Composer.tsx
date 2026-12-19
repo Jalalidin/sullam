@@ -128,6 +128,11 @@ export interface ComposerHandle {
   resend: (prompt: string, skillIds?: string[], opts?: SendOpts) => Promise<boolean>;
   /** Puts `text` in the box and the cursor after it, replacing what was typed. */
   fill: (text: string) => void;
+  /** Adds `text` under what is typed, after a blank line (something shared from another app), and puts the
+   *  cursor after it. What is typed stays; the same text twice is not added again. */
+  add: (text: string) => void;
+  /** Adds files to the message, as if they were chosen with the + button (something shared from another app). */
+  attach: (files: File[]) => void;
 }
 
 /** Fired with { text } to type a request into the main message box and open its file picker. */
@@ -600,6 +605,20 @@ export function Composer({
         el.setSelectionRange(value.length, value.length);
       });
     },
+    add: (value) => {
+      const more = value.trim();
+      if (!more) return;
+      const now = ref.current?.value ?? text;
+      const next = !now.trim() ? more : now.trimEnd().endsWith(more) ? now : `${now.trimEnd()}\n\n${more}`;
+      setText(next);
+      requestAnimationFrame(() => {
+        const el = ref.current;
+        if (!el) return;
+        el.focus();
+        el.setSelectionRange(next.length, next.length);
+      });
+    },
+    attach: (files) => void attach(files),
   }));
 
   const stop = async () => {
@@ -847,13 +866,17 @@ export function Composer({
                 narrow && compact
                 ? t('Reply…', 'ردّ…')
                 : t('Reply, or ask for the next step…', 'ردّ أو اطلب الخطوة التالية…')
-              : t('Ask anything. Type / for skills, @ to mention', 'اسأل عن أي شيء. اكتب / للمهارات و@ للإشارة');
-  // The compact box sits at the foot of a conversation, so its menus open upwards; the Home box
-  // sits near the top of the page, so they open downwards and never run off the screen.
+              : // Home's box on a phone rests as the same narrow pill (Home.tsx).
+                narrow && compact
+                ? t('Ask anything', 'اسأل عن أي شيء')
+                : t('Ask anything. Type / for skills, @ to mention', 'اسأل عن أي شيء. اكتب / للمهارات و@ للإشارة');
+  // The compact box sits at the foot of a conversation (and of Home on a phone), so its menus open upwards;
+  // Home's box on a computer sits near the top of the page, so they open downwards and never run off the screen.
   const popUp = !!compact;
   // On a phone the reply box rests as one pill (+, the field, the microphone, Talk or Send) while it is
-  // empty and nothing is chosen for it; tapping into the field opens the full box (agent.css).
-  const one = narrow && !!compact && !text && !calling && !skills.length && !tray.items.length && !linkHint && !held.length && !queue?.length && !web && !(canBg && bg) && !chatOnly && !(fixedDesk === undefined && desk) && voice.state !== 'recording' && !dict.active;
+  // empty and nothing is chosen for it; tapping into the field opens the full box (agent.css). A call that
+  // could not start shows its reason in the box (CallBar), which needs the full box's width.
+  const one = narrow && !!compact && !text && !calling && !(canTalk && !inQuick && inCall.problem) && !skills.length && !tray.items.length && !linkHint && !held.length && !queue?.length && !web && !(canBg && bg) && !chatOnly && !(fixedDesk === undefined && desk) && voice.state !== 'recording' && !dict.active;
   return (
     <div className={cx('ag-composer', compact && 'compact', one && 'one', chatOnly && 'ask', drag && 'dragging', voice.state === 'recording' && 'recording', dict.active && 'dictating')}>
       {canTalk && !inQuick && <CallBar />}

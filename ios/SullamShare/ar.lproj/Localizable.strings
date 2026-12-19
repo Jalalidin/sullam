@@ -1,0 +1,14 @@
+/* The share sheet. */
+
+"Send to Sullam" = "إرسال إلى سُلّم";
+"Cancel" = "إلغاء";
+"Send" = "إرسال";
+"Add a note (optional)" = "أضيفوا ملاحظة (اختياري)";
+"Photos: %lld" = "الصور: %lld";
+"Files: %lld" = "الملفات: %lld";
+"Getting it ready…" = "جارٍ التجهيز…";
+"Nothing here Sullam can take." = "لا شيء هنا يستطيع سُلّم أخذه.";
+"Too large to send: up to 25 MB at a time." = "أكبر من المسموح: حتى 25 ميغابايت في كل مرة.";
+"Photos and files need the App Group, which this copy of Sullam does not have. The text and the link are still sent." = "تحتاج الصور والملفات إلى مجموعة التطبيقات، وهذه النسخة من سُلّم لا تملكها. يُرسل النص والرابط مع ذلك.";
+"Sullam could not take this. Try again." = "تعذّر على سُلّم أخذ هذا. حاولوا مرة أخرى.";
+"Opens in Sullam as a new chat. Nothing is sent until you send it there." = "يُفتح في سُلّم كمحادثة جديدة. لا يُرسل شيء حتى ترسلوه هناك.";

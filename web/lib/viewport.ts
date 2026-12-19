@@ -12,11 +12,21 @@ export function watchViewport() {
   if (!vv || !window.matchMedia?.('(pointer: coarse)').matches) return;
   const root = document.documentElement;
   let frame = 0;
+  // The page's height with no keyboard: the tallest seen at this width. Safari keeps the page this tall
+  // while the keyboard is up, but a web view inside an app (the iPhone app, ios/) is made shorter with it,
+  // so the page's own height cannot tell. Turning the phone changes the width and starts again.
+  let full = 0;
+  let width = 0;
   const apply = () => {
     frame = 0;
+    if (window.innerWidth !== width) {
+      width = window.innerWidth;
+      full = 0;
+    }
+    full = Math.max(full, window.innerHeight);
     root.style.setProperty('--vvh', `${Math.round(vv.height)}px`);
     // A keyboard takes a third of the screen or more; a browser's own bars coming and going do not.
-    root.classList.toggle('kb-open', window.innerHeight - vv.height > 120);
+    root.classList.toggle('kb-open', full - vv.height > 120);
     // iOS scrolls the page to bring the field into view. The app already fits what is visible, so put it back.
     if (window.scrollY || vv.offsetTop) window.scrollTo(0, 0);
   };
