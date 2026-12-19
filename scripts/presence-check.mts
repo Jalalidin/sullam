@@ -1,9 +1,12 @@
 // The motion maths behind Sullam's presence in a call (web/voice/dsp.ts): followers rise and fall in the
 // times they promise, springs settle without the overshoot that looks nervous, frequency bands land
 // where a voice puts them, the idle breath never repeats, blinks keep a natural rhythm, and every call
-// state maps to the right pose. No page and no audio device needed.
+// state maps to the right pose. Also what a call sounds and feels like from moment to moment (cues.ts) and
+// which words the captions keep above the live ones (captions.ts). No page and no audio device needed.
 // Usage: node --import tsx scripts/presence-check.mts
 import { BAND_HZ, FOLLOW, SPRINGS, bandEdges, bands, blinkGap, breath, follower, gate, level, noise1, poseOf, rng, spring } from '../web/voice/dsp.ts';
+import { captionSource, earlierLine } from '../web/voice/captions.ts';
+import { CUE_TAP, cuesFor, type Cue } from '../web/voice/cues.ts';
 
 let failed = 0;
 const check = (name: string, ok: boolean, detail?: unknown) => {
@@ -144,6 +147,52 @@ const cases: [string, string][] = [
   [P('speaking', { paused: true }), 'paused'],
 ];
 check('every call state maps to its pose', cases.every(([a, b]) => a === b), cases.filter(([a, b]) => a !== b));
+
+// ---- cues: one sound (and one tap in the iPhone app) per moment, never twice, none while idle -----------------
+{
+  type M = Parameters<typeof cuesFor>[0];
+  const m = (status: M['status'], more: Partial<M> = {}): M => ({ status, heard: '', waiting: null, muted: false, ...more });
+  const cues: [string, Cue[], Cue[]][] = [
+    ['the line comes up', cuesFor(m('connecting'), m('listening')), ['ready']],
+    ['starting a call (from idle)', cuesFor(m('idle'), m('connecting')), []],
+    ['ending a call (to idle) is cued where the sound is let go', cuesFor(m('speaking', { muted: true }), m('idle')), []],
+    ['the first words heard', cuesFor(m('listening'), m('listening', { heard: 'Move the' })), ['heard']],
+    ['more words of the same turn', cuesFor(m('listening', { heard: 'Move the' }), m('listening', { heard: 'Move the review' })), []],
+    ['heard and thinking at once (the voice on the Mac)', cuesFor(m('listening'), m('thinking', { heard: 'Move the review' })), ['heard']],
+    ['Sullam starts speaking: its voice is the cue', cuesFor(m('thinking', { heard: 'x' }), m('speaking', { heard: 'x' })), []],
+    ['work needs you', cuesFor(m('speaking'), m('speaking', { waiting: 'approval' })), ['notice']],
+    ['still waiting is not cued again', cuesFor(m('listening', { waiting: 'approval' }), m('listening', { waiting: 'approval' })), []],
+    ['muted, then unmuted', [...cuesFor(m('listening'), m('listening', { muted: true })), ...cuesFor(m('listening', { muted: true }), m('listening'))], ['mute', 'unmute']],
+  ];
+  for (const [name, got, want] of cues) check(`cue: ${name}`, got.join() === want.join(), { got, want });
+  check('cue taps: needs you is firmer, a failed call warns, the rest are light', CUE_TAP.notice === 'success' && CUE_TAP.problem === 'warning' && (['connecting', 'ready', 'heard', 'mute', 'unmute', 'end'] as Cue[]).every((k) => CUE_TAP[k] === 'light'));
+}
+
+// ---- captions: the line above the live words is the other side's --------------------------------------------
+{
+  const words = { you: 'Move the finance review to Thursday.', sullam: 'Done. Shall I tell the team?' };
+  const youFirst = { ...words, youN: 1, sullamN: 2 };
+  const sullamFirst = { ...words, youN: 2, sullamN: 1 };
+  const lines: [string, ReturnType<typeof earlierLine>, string | null][] = [
+    ['while Sullam speaks, your words are above', earlierLine('sullam', youFirst), 'you'],
+    ['while you speak, Sullam\'s last words are above', earlierLine('you', sullamFirst), 'sullam'],
+    ['nothing said after the live words is put above them ("On it." over your question)', earlierLine('you', youFirst), null],
+    ['between turns, after you spoke: your words', earlierLine('state', sullamFirst), 'you'],
+    ['between turns, after Sullam spoke: its words', earlierLine('state', youFirst), 'sullam'],
+    ['the first turn: nothing above yet', earlierLine('you', { you: 'Hello', sullam: '', youN: 1, sullamN: 0 }), null],
+  ];
+  for (const [name, got, want] of lines) check(`captions: ${name}`, (got?.who ?? null) === want, got);
+  const w = { said: 'On it.', heard: 'What is in my budget file?' };
+  const sources: [string, string, string][] = [
+    ['Sullam speaking: its words', captionSource('speaking', w, youFirst, false, 'heard'), 'said'],
+    ['a moment of listening after Sullam spoke keeps its words', captionSource('listening', { ...w, said: '' }, youFirst, false, 'said'), 'said'],
+    ['a moment of listening while it works keeps your words', captionSource('listening', w, youFirst, false, 'heard'), 'heard'],
+    ['listening that holds after Sullam spoke: "Listening", its words above', captionSource('listening', w, youFirst, true, 'said'), 'state'],
+    ['you speaking: your words', captionSource('listening', w, sullamFirst, true, 'state'), 'heard'],
+    ['while Sullam works on your words they stay', captionSource('thinking', w, youFirst, true, 'said'), 'heard'],
+  ];
+  for (const [name, got, want] of sources) check(`captions: ${name}`, got === want, got);
+}
 
 console.log(failed ? `\n${failed} check(s) failed` : '\nAll presence checks passed');
 process.exit(failed ? 1 : 0);

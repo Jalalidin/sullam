@@ -1,5 +1,6 @@
-// The call, bigger than a bar. Full screen: who you are talking to, the presence, two lines of what is
-// being said, the work going on behind the call, and four controls. Beside: the presence and the words
+// The call, bigger than a bar. Full screen: who you are talking to, the presence, what is being said
+// (two lines) under one line of what the other side said last, the work going on behind the call, and
+// four controls. Beside: the presence and the words
 // in a strip, with the conversation still in view. Both step down a size with the chevron, Esc, or a
 // swipe (down from the top of the full screen; up on the phone's strip); the presence itself
 // interrupts Sullam when tapped while it speaks.
@@ -8,10 +9,12 @@ import { onPhone, useApi } from '../lib/api.ts';
 import { openPage } from '../lib/desktop.ts';
 import { useI18n } from '../lib/i18n.tsx';
 import { useNarrow } from '../lib/viewport.ts';
-import { cx, Icon, Modal } from '../ui/index.tsx';
+import { cx, Icon, Modal, Switch } from '../ui/index.tsx';
 import { call, useCall, type CallState } from './call.ts';
 import { CallAsk } from './CallAsk.tsx';
 import { callMoment, Clock, tail } from './CallBar.tsx';
+import { captionSource, earlierLine, type CaptionSource, type LastWords } from './captions.ts';
+import { setCuesOn, useCuesOn } from './cues.ts';
 import { useLook } from './look.ts';
 import { askingText } from './mic-help.ts';
 import { LookPicker } from './LookPicker.tsx';
@@ -22,15 +25,41 @@ import './callscreen.css';
 const engineName = (s: CallState, t: (en: string, ar: string) => string) =>
   s.engine === 'xai' ? 'Grok' : s.engine === 'gemini' ? 'Gemini' : s.engine === 'local' ? (onPhone() ? t('On your Mac', 'على الماك') : t('On this computer', 'على هذا الحاسوب')) : '';
 
-/** The two caption lines: what Sullam is saying, else what was heard, else the moment in words. */
-function caption(s: CallState, t: (en: string, ar: string) => string): { text: string; who: 'sullam' | 'you' | 'state' } {
+/** The two caption lines: what Sullam is saying, else what was heard, else the moment in words (captionSource picks). */
+function caption(s: CallState, t: (en: string, ar: string) => string, last: LastWords, source: CaptionSource): { text: string; who: 'sullam' | 'you' | 'state' } {
   if (s.status === 'connecting') return { text: s.asking ? askingText(t) : t('Connecting…', 'جارٍ الاتصال…'), who: 'state' };
   if (s.paused) return { text: t('Paused while Sullam is in the background', 'متوقّف مؤقتًا بينما سُلّم في الخلفية'), who: 'state' };
-  if (s.status === 'speaking' && s.said) return { text: tail(s.said, 120), who: 'sullam' };
-  if (s.heard) return { text: tail(s.heard, 120), who: 'you' };
+  if (source === 'said') return { text: tail(s.said || last.sullam, 120), who: 'sullam' };
+  if (source === 'heard') return { text: tail(s.heard, 120), who: 'you' };
   if (s.muted) return { text: t('Muted. Sullam cannot hear you.', 'مكتوم. لا يسمعك سُلّم.'), who: 'state' };
   if (s.status === 'thinking') return { text: t('Thinking…', 'يفكّر…'), who: 'state' };
   return { text: t('Listening', 'يستمع'), who: 'state' };
+}
+
+/** What each side said last, and which came later. The voices clear their words between turns, so they are kept
+ *  here for the call. */
+function useLastWords(s: CallState): LastWords {
+  const last = useRef({ you: '', sullam: '', youN: 0, sullamN: 0, n: 0, since: 0, heard: '', said: '' });
+  const l = last.current;
+  if (l.since !== s.startedAt) Object.assign(l, { you: '', sullam: '', youN: 0, sullamN: 0, n: 0, since: s.startedAt, heard: '', said: '' });
+  // Counted on each change, so the same words said again in a later turn still count as newer.
+  if (s.heard.trim() && s.heard !== l.heard) Object.assign(l, { you: s.heard, youN: ++l.n });
+  if (s.said.trim() && s.said !== l.said) Object.assign(l, { sullam: s.said, sullamN: ++l.n });
+  l.heard = s.heard;
+  l.said = s.said;
+  return l;
+}
+
+/** Whether `on` has held for `ms`. */
+function useSettled(on: boolean, ms: number) {
+  const [settled, setSettled] = useState(false);
+  useEffect(() => {
+    setSettled(false);
+    if (!on) return;
+    const id = window.setTimeout(() => setSettled(true), ms);
+    return () => window.clearTimeout(id);
+  }, [on, ms]);
+  return on && settled;
 }
 
 /** A vertical swipe on the call: down from the top of the full screen makes it smaller; on the phone's
@@ -134,7 +163,13 @@ export function CallScreen({ view }: { view: Exclude<CallView, 'bar'> }) {
     e.preventDefault();
     if (call.say(text)) setText('');
   };
-  const cap = caption(s, t);
+  const last = useLastWords(s);
+  const settled = useSettled(s.status === 'listening', 1000);
+  const shown = useRef<CaptionSource>('state');
+  const source = captionSource(s.status, s, last, settled, shown.current);
+  shown.current = source;
+  const cap = caption(s, t, last, source);
+  const before = s.status === 'connecting' || s.paused ? null : earlierLine(cap.who, last);
   const engine = engineName(s, t);
   const free = s.engine === 'gemini' && /review/i.test(s.note || '');
   const presence = (
@@ -218,8 +253,18 @@ export function CallScreen({ view }: { view: Exclude<CallView, 'bar'> }) {
       <span className="sr-only" role="status">
         {callMoment(s, t)}
       </span>
-      <div className={cx('call-caption', cap.who)} role="region" aria-label={t('Captions', 'الترجمة النصية')} dir="auto">
-        {cap.text}
+      <div className="call-captions" role="region" aria-label={t('Captions', 'الترجمة النصية')}>
+        {/* The label in the page's direction, the words in their own: an English line on an Arabic screen keeps its "?" at the end. */}
+        <div className={cx('call-caption-before', !before && 'empty')}>
+          {before && (
+            <>
+              <b>{before.who === 'you' ? t('You', 'أنت') : <bdi>{s.name}</bdi>}</b> <bdi>{tail(before.text, 90)}</bdi>
+            </>
+          )}
+        </div>
+        <div className={cx('call-caption', cap.who)} dir="auto">
+          {cap.text}
+        </div>
       </div>
       {free && <div className="call-note">{t('Google may review this call (free Gemini key).', 'قد تراجع Google هذه المكالمة (مفتاح Gemini مجاني).')}</div>}
       {s.fellBack && !free && (
@@ -308,6 +353,30 @@ export function LookCard() {
         </div>
       </div>
       <LookPicker size={88} />
+    </section>
+  );
+}
+
+/** Settings: the call's sounds, and its taps in the iPhone app (cues.ts), on or off for this device. */
+export function CuesCard() {
+  const { t } = useI18n();
+  const on = useCuesOn();
+  const cfg = useApi<{ enabled: boolean }>('voice');
+  if (cfg.data?.enabled === false) return null;
+  return (
+    <section className="card set-card">
+      <div className="set-row">
+        <div className="set-txt">
+          <b>{t('Sounds and vibration during a call', 'الأصوات والاهتزاز أثناء المكالمة')}</b>
+          <span>
+            {t(
+              'A short, quiet sound, and a tap in the iPhone app, when the call connects, when Sullam starts hearing you, when something needs you, when you mute and when the call ends. Kept on this device.',
+              'صوت قصير هادئ، واهتزاز في تطبيق iPhone، عند اتصال المكالمة، وحين يبدأ سُلّم بسماعك، وحين يحتاجك أمر، وعند كتم الصوت، وعند انتهاء المكالمة. يُحفظ على هذا الجهاز.',
+            )}
+          </span>
+        </div>
+        <Switch on={on} onChange={setCuesOn} label={t('Sounds and vibration during a call', 'الأصوات والاهتزاز أثناء المكالمة')} />
+      </div>
     </section>
   );
 }

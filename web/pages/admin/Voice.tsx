@@ -7,7 +7,7 @@ import { api, onPhone, useApi } from '../../lib/api.ts';
 import { Link } from '../../lib/router.tsx';
 import { Icon, Switch, toastError } from '../../ui/index.tsx';
 import { Head } from './shared.tsx';
-import { LookCard } from '../../voice/CallScreen.tsx';
+import { CuesCard, LookCard } from '../../voice/CallScreen.tsx';
 
 export function Voice() {
   // One copy for both cards, so the ways to call follow the download too.
@@ -18,6 +18,7 @@ export function Voice() {
       <VoiceCard voice={voice} />
       <WaysCard v={voice.data} />
       <LookCard />
+      <CuesCard />
     </div>
   );
 }
