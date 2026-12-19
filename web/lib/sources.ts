@@ -47,14 +47,29 @@ export function sourceOf(c: Citation): SourceLook {
   return { key: `doc:${c.docId || c.title}`, label: c.title, icon: 'library-big', kind: 'library' };
 }
 
-/** The sources of an answer as entries, in the order first cited, each with the number to open it at. */
-export function sourceEntries(cites: Citation[]): (SourceLook & { n: number; count: number })[] {
-  const out = new Map<string, SourceLook & { n: number; count: number }>();
+/** The sources of an answer as entries, in the order first cited, each with the number to open it at and
+ *  when it was first read. */
+export function sourceEntries(cites: Citation[]): (SourceLook & { n: number; count: number; at?: string })[] {
+  const out = new Map<string, SourceLook & { n: number; count: number; at?: string }>();
   cites.forEach((c, i) => {
     const s = sourceOf(c);
     const had = out.get(s.key);
-    if (had) had.count++;
-    else out.set(s.key, { ...s, n: c.n ?? i + 1, count: 1 });
+    if (had) {
+      had.count++;
+      if (c.at && (!had.at || Date.parse(c.at) < Date.parse(had.at))) had.at = c.at;
+    } else out.set(s.key, { ...s, n: c.n ?? i + 1, count: 1, ...(c.at ? { at: c.at } : {}) });
   });
   return [...out.values()];
+}
+
+/** When a source was read, as short as it can be said (from Watch Duty, where every update says how old it is):
+ *  the time on the day it was read, the day before that, the year too for another year. `full` is for a tooltip.
+ *  `date` is the page's own formatter (useI18n), so Arabic gets its words and digits. */
+export function readWhen(at: string | undefined, date: (iso: string, opts: Intl.DateTimeFormatOptions) => string, now = new Date()): { short: string; full: string } | null {
+  const d = at ? new Date(at) : null;
+  if (!d || Number.isNaN(d.getTime())) return null;
+  const time: Intl.DateTimeFormatOptions = { hour: '2-digit', minute: '2-digit', hourCycle: 'h23' };
+  const day: Intl.DateTimeFormatOptions = d.getFullYear() === now.getFullYear() ? { day: 'numeric', month: 'short' } : { day: 'numeric', month: 'short', year: 'numeric' };
+  const short = d.toDateString() === now.toDateString() ? date(at!, time) : date(at!, day);
+  return { short, full: date(at!, { day: 'numeric', month: 'short', year: 'numeric', ...time }) };
 }

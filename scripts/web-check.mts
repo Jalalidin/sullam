@@ -315,6 +315,14 @@ let threadId = '';
   check('the conversation lists the page among its sources, not its attachments', !files.attachments.length && files.sources.some((s: any) => s.external === PAGE), files);
   const led = all<any>("SELECT * FROM ledger WHERE action = 'web.page_read'");
   check('reading the page is in the ledger as Sullam', led.length === 1 && led[0].actor_type === 'agent', led);
+  // When each source was read goes with it (from Watch Duty): a search result when it was found, a page part when
+  // its copy was taken, and the answer keeps both.
+  const fresh = (iso?: string) => !!iso && Math.abs(Date.parse(iso) - Date.now()) < 5 * 60_000;
+  check('a search result says when it was found', fresh(web[0]?.at), web[0]);
+  check('a page part says when its copy was taken', !!part && part.at === att[0]?.created_at, { part: part?.at, copy: att[0]?.created_at });
+  const shownThread = await as(ME, 'GET', `/api/threads/${threadId}`);
+  const answer = [...(shownThread.messages || [])].reverse().find((m: any) => m.role === 'assistant' && m.citations?.length);
+  check('the answer keeps when each of its sources was read', !!answer && answer.citations.every((x: any) => fresh(x.at)), answer?.citations?.map((x: any) => x.at));
 }
 
 // 4. The same page again in the same conversation is read from the copy.
@@ -323,6 +331,9 @@ let threadId = '';
   const c = await chat('[W:again] read it again', { threadId });
   const d = await waitEnd(c.jobId);
   check('a page read within the hour is not fetched again', d.job.status === 'done' && pageHits === before, { before, after: pageHits });
+  const copy = all<any>('SELECT created_at FROM attachments WHERE thread_id = ?', threadId)[0]?.created_at;
+  const again = (d.citations || d.job.citations || []).filter((x: any) => x.attachmentId);
+  check('… and its parts keep the time the copy was taken, not the time of the second read', again.length > 0 && again.every((x: any) => x.at === copy), { copy, again: again.map((x: any) => x.at) });
 }
 
 // 5. Addresses inside the network are refused.
@@ -521,6 +532,21 @@ let threadId = '';
   check('one entry per site, in the order first cited, opened at its first passage', rows.map((r) => `${r.label}@${r.n}x${r.count}`).join(' ') === 'en.wikipedia.org@1x2 khaleejtimes.com@2x1 Staff handbook@4x1 notes.md@5x1 Parking permit@6x1', rows);
   check('a site is shown by its own initial', siteInitial('en.wikipedia.org') === 'W' && siteInitial('moe.gov.ae') === 'M' && siteInitial('bbc.co.uk') === 'B' && rows[1].initial === 'K');
   check('a document, a file on this computer or an earlier chat by the icon for its kind', rows[2].icon === 'library-big' && rows[3].icon === 'folder' && rows[4].icon === 'messages-square' && !rows[2].initial);
+
+  // When each was read: the first time for a site cited twice; none for an answer saved before times were kept.
+  const { readWhen } = await import('../web/lib/sources.ts');
+  const timed = sourceEntries([
+    { n: 1, title: 'Fees', external: 'https://moe.gov.ae/fees', at: '2026-12-18T10:42:00' },
+    { n: 2, title: 'Fees, 2026', external: 'https://moe.gov.ae/fees-2026', at: '2026-12-18T09:15:00' },
+    { n: 3, title: 'Handbook', docId: 'doc_1' },
+  ]);
+  check('a site cited twice says when it was first read; an older source says nothing', timed[0].at === '2026-12-18T09:15:00' && timed[1].at === undefined, timed);
+  const fmt = (lang: string) => (iso: string, o: Intl.DateTimeFormatOptions) => new Intl.DateTimeFormat(lang, o).format(new Date(iso));
+  const now = new Date('2026-12-18T16:00:00');
+  check('read today: the time', readWhen('2026-12-18T09:15:00', fmt('en-GB'), now)?.short === '09:15', readWhen('2026-12-18T09:15:00', fmt('en-GB'), now));
+  check('read on another day: the day; in another year, the year too', readWhen('2026-12-02T09:15:00', fmt('en-GB'), now)?.short === '2 Dec' && readWhen('2025-12-02T09:15:00', fmt('en-GB'), now)?.short === '2 Dec 2025');
+  check('the whole moment for the tooltip, and Arabic with its own words and Latin digits', readWhen('2026-12-02T09:15:00', fmt('en-GB'), now)?.full === '2 Dec 2026, 09:15' && /^2 ديسمبر$/.test(readWhen('2026-12-02T09:15:00', fmt('ar-AE-u-nu-latn'), now)?.short || ''), [readWhen('2026-12-02T09:15:00', fmt('en-GB'), now)?.full, readWhen('2026-12-02T09:15:00', fmt('ar-AE-u-nu-latn'), now)?.short]);
+  check('no time, or one that is not a date, says nothing', readWhen(undefined, fmt('en-GB'), now) === null && readWhen('soon', fmt('en-GB'), now) === null);
 }
 
 // 13. Search words leave Sullam too. After a conversation read outside text, words that came from what else Sullam

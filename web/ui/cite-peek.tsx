@@ -4,7 +4,7 @@
 import { useEffect, useId, useLayoutEffect, useRef, useState, type FocusEvent, type PointerEvent } from 'react';
 import { createPortal } from 'react-dom';
 import { useI18n } from '../lib/i18n.tsx';
-import { sourceOf } from '../lib/sources.ts';
+import { readWhen, sourceOf } from '../lib/sources.ts';
 import type { Citation } from '../lib/types.ts';
 import { ICONS } from './icon-set.ts';
 
@@ -65,7 +65,8 @@ export function useCitePeek(cites: Citation[] | undefined) {
 }
 
 function Peek({ c, n, anchor, onEnter, onLeave }: { c: Citation; n: number; anchor: HTMLElement; onEnter: () => void; onLeave: () => void }) {
-  const { t } = useI18n();
+  const { t, date } = useI18n();
+  const when = readWhen(c.at, date);
   const id = useId();
   const box = useRef<HTMLDivElement>(null);
   const [pos, setPos] = useState<{ top: number; left: number } | null>(null);
@@ -116,6 +117,7 @@ function Peek({ c, n, anchor, onEnter, onLeave }: { c: Citation; n: number; anch
         <span className="grow ellipsis" dir={s.kind === 'web' ? 'ltr' : 'auto'}>
           {s.kind === 'web' ? s.label : KIND[s.kind]}
         </span>
+        {when && <span className="cite-peek-when">{t(`Read ${when.short}`, `قُرئ ${when.short}`)}</span>}
         <span className="cite-peek-n" dir="ltr">
           {n}
         </span>

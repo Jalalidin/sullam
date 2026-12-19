@@ -105,6 +105,7 @@
 [dir="rtl"] .src-chip { padding: 0 5px 0 10px; }
 .src-chip > svg { flex: none; margin-inline-start: 4px; color: var(--ink-3); }
 .src-all { padding: 0 11px; border-color: transparent; background: var(--fill); }
+.src-time { flex: none; color: var(--ink-3); font-variant-numeric: tabular-nums; }
 .src-chip:hover, .src-all:hover { background: var(--fill-2); border-color: var(--line-2); color: var(--ink); }
 .src-initial { display: inline-grid; place-items: center; flex: none; width: 19px; height: 19px; border-radius: 50%; background: var(--fill-2); color: var(--ink-2); font-size: var(--fs-micro); font-weight: 700; line-height: 1; }
 .chat-model { display: inline-flex; gap: 4px; align-items: center; }

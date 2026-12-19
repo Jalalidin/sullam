@@ -51,6 +51,7 @@ export interface Citation {
   part?: number; // which part of that attachment
   external?: string; // the web page an attached link came from
   local?: string; // the file in a shared folder it was read from, as "Folder/path/file.ext"
+  at?: string; // when this copy was read: the page fetched, the file added, the passage found (ISO)
 }
 
 export interface ToolResult {

@@ -83,6 +83,8 @@ export interface Citation {
   notice?: { en: string; ar: string };
   /** The version that replaced this one, when the reader may open it. No title, so a hidden document stays hidden. */
   replacedBy?: { id: string; version?: string | null; href: string };
+  /** When this copy was read: the page fetched, the file added, the passage found. Older answers have none. */
+  at?: string;
 }
 
 /** Something attached to a message (server/attachments/service.ts attachmentBrief). */

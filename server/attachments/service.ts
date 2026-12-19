@@ -744,6 +744,8 @@ export function citationFor(a: A.AttachmentRow, p: ReadPart): Citation {
     classification: a.classification,
     external: a.final_url || undefined,
     ...(a.meta?.localShown ? { local: String(a.meta.localShown) } : {}),
+    // The copy's own time: a page read again within the hour comes from the same copy (server/web/tools.ts).
+    at: a.created_at,
   };
 }
 

@@ -5,6 +5,7 @@ import { useEffect, useMemo, useRef, useState } from 'react';
 import { useApi } from '../lib/api.ts';
 import { canReveal, revealShared } from '../lib/folders.ts';
 import { useI18n } from '../lib/i18n.tsx';
+import { readWhen } from '../lib/sources.ts';
 import { navigate } from '../lib/router.tsx';
 import { scrollBehavior } from '../lib/viewport.ts';
 import type { Citation } from '../lib/types.ts';
@@ -424,13 +425,14 @@ function RecordSource({ c, id }: { c: Cite; id: string }) {
 
 // ---- the list ---------------------------------------------------------------------------------------
 export function CitationList({ citations, focus, onRead }: { citations: Cite[]; focus?: number; onRead?: (n: number) => void }) {
-  const { t, tx } = useI18n();
+  const { t, tx, date } = useI18n();
   const read = onRead || ((n: number) => openCitations(citations, n));
   if (!citations.length) return <div className="muted small">{t('No sources were used.', 'لم تُستخدم أي مصادر.')}</div>;
   return (
     <ol className="ag-cites">
       {citations.map((c) => {
         const can = readable(c);
+        const when = readWhen(c.at, date);
         return (
           <li
             key={c.n}
@@ -473,6 +475,7 @@ export function CitationList({ citations, focus, onRead }: { citations: Cite[]; 
                   t('Document', 'مستند')
                 )}
                 {c.locator && <span className="mono">· {c.locator}</span>}
+                {when && <span title={when.full}>· {t(`read ${when.short}`, `قُرئ ${when.short}`)}</span>}
               </div>
               {c.notice && <p className="small">{tx(c.notice)}</p>}
               {c.snippet && !c.withdrawn && <blockquote className="ag-snippet">{c.snippet}</blockquote>}
