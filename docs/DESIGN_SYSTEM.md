@@ -252,12 +252,20 @@ The desktop app reuses every page; `web/styles/desktop.css` only changes the fra
   request that will lapse adds a quiet line with an hourglass: "Waits until Tue 14:30; not done if nobody
   answers by then"; once lapsed its head reads "Not done: nobody answered in time".
 - **Home on a phone.** A smaller greeting, then under the message box: "Needs you" (the cards
-  themselves, three at most, then "All"), "Your agents" (each agent's initials on its own tone, the
+  themselves, three at most, then "One at a time" and "All"), "Your agents" (each agent's initials on its own tone, the
   name, what it is doing or what it last said; while it works a ring turns slowly around its face) and
   "Recent" (each chat's icon on a soft round tile, its state as a dot: ink for waiting on you, the live
   dot while working, a grey dot for an unread answer, and a bolder title when unread). Section titles
   carry their counts. Each section is one filled card with rounded corners; rows are 62 px high and
   the line between them starts after the icon.
+- **One at a time.** With more than one thing waiting, Needs you on Activity and on Home on a phone
+  offers "One at a time": a sheet with one card, "2 of 5" by the title, dots for where it is and what
+  is done, and Back and Later at its foot (`web/agent/OneAtATime.tsx`). An approval or a question is
+  the conversation's own card, answered there; anything answered on its own page (a review, a
+  sign-off, a lesson) is a card with Open. Answering moves to the next one still waiting; Later leaves
+  it in Needs you. The arrow keys and a sideways swipe move too, onwards being leftwards in Arabic. The
+  sheet keeps the list it opened with, so nothing moves while the person reads, and something answered
+  elsewhere meanwhile says so. At the end it says what still waits, or "Nothing else needs you".
 - **A message that waits.** A grey line above the box's bar, one per message. Sent while Sullam works:
   a clock and "Sullam reads this at its next step" (it joins the work), "After your answer above" (the
   work waits for an approval or a question), or "Sends when Sullam finishes" (files, a skill or other

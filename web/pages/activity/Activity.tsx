@@ -8,6 +8,8 @@ import type { Rung } from '../../lib/types.ts';
 import { openJob, useOpenJob } from '../../shell/panel.ts';
 import { cx, Icon, Avatar, Badge, RungBadge, RelTime, Elapsed, Empty, Loading, LoadError, PageHead, Tabs, Stat, CountUp, Cls } from '../../ui/index.tsx';
 import { StatusIcon, JobStatusBadge } from '../../agent/parts.tsx';
+import { OneAtATime } from '../../agent/OneAtATime.tsx';
+import { needIcon } from '../../agent/needs.ts';
 import type { JobBrief } from '../../agent/useJob.ts';
 import { Briefing } from '../home/Briefing.tsx';
 import { localDay } from '../../lib/local-day.ts';
@@ -32,6 +34,7 @@ export function ActivityPage({ route }: { route: Route }) {
   const jobParam = route.query.get('job');
   const openId = useOpenJob();
   const [origin, setOrigin] = useState('all');
+  const [oneByOne, setOneByOne] = useState(false);
   const [desk, setDesk] = useState('');
   const running = useApi<{ jobs: Job[] }>('jobs?scope=running');
   const history = useApi<{ jobs: Job[] }>('jobs?scope=history&limit=150');
@@ -151,6 +154,12 @@ export function ActivityPage({ route }: { route: Route }) {
             { id: 'history', label: t('History', 'السجل السابق') },
           ]}
         />
+        {tab === 'needs' && needs.length > 1 && (
+          <button type="button" className="btn act-one" onClick={() => setOneByOne(true)}>
+            <Icon name="layers" size={15} />
+            {t('One at a time', 'واحدًا تلو الآخر')}
+          </button>
+        )}
         {tab !== 'needs' && (
           <div className="row act-filters">
             <select className="select" value={origin} onChange={(e) => setOrigin(e.target.value)} aria-label={t('Started by', 'بدأ من')}>
@@ -187,13 +196,14 @@ export function ActivityPage({ route }: { route: Route }) {
           </div>
         ))}
 
+      {oneByOne && <OneAtATime items={needs} onClose={() => setOneByOne(false)} />}
       {tab === 'needs' &&
         (needs.length ? (
           <div className="act-list stagger">
             {needs.map((n: any) => (
               <Link key={n.id} to={n.href.replace(/^#/, '')} className="act-row need">
                 <span className="act-ico attention">
-                  <Icon name={({ approval: 'shield-check', signoff: 'stamp', proactive: 'radar', question: 'message-circle-question', review: 'file-pen-line', lesson: 'graduation-cap', rung: 'chevrons-up', gap: 'circle-help' } as any)[n.kind] || 'bell'} size={15} />
+                  <Icon name={needIcon(n.kind)} size={15} />
                 </span>
                 <span className="act-main">
                   <span className="act-title" dir="auto">

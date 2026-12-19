@@ -265,6 +265,7 @@ A test passes when the stated result is seen and the console shows no new error.
 | M14 | Home on a phone | What needs you with Approve and Decline, the agents with what each is doing, recent chats with their state | B at 375 |
 | M15 | Type while Sullam answers; send with the Mac out of reach | The line "Sullam reads this at its next step" (or "Sends when Sullam finishes" with a file) with Stop and send now and a cross; it joins the work, or goes when the answer ends. Out of reach: kept and sent when the Mac answers | B at 375 (the first); B with the server stopped (the second) |
 | M16 | A phone number in an answer | Tap-to-call link; amounts, years, references and order numbers stay plain | B, pattern tried on samples |
+| M17 | Needs you, one at a time, at 390, English and Arabic | One card with "1 of 2" ("1 من 2" right to left); Approve answers it and moves on; Later past the last says what still waits; going through again reaches it; Decline answers it | S: `ui-check.mts`, `agent-check.mts`; B at 390 |
 | C28 | The list's marks and filters | A new answer is unread until the chat is opened (a peek does not count); the list is told once | S: `chats-check.mts` |
 | V1 | Shapes and buttons everywhere | Buttons, tabs and choices are pills; the everyday button a soft fill; cards without outlines; normal-case group labels; contrast holds in 8 brands and both themes | S: `check-colors.mts`; B at 1280 and 375 |
 | V2 | A menu on a phone | Comes up from the bottom over a dimmed page; a tap outside closes it; an item still works (Rename) | B at 375 |

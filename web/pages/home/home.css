@@ -253,6 +253,8 @@ button.chat-work-line:hover { background: var(--fill-2); color: var(--ink-2); }
 .hp-head h2 { display: inline-flex; align-items: center; gap: 8px; margin: 0; font-size: var(--fs-read); font-weight: 650; color: var(--ink); }
 .hp-count { min-width: 22px; height: 22px; padding: 0 7px; border-radius: var(--r-pill); background: var(--fill-2); color: var(--ink-2); font-size: var(--fs-small); font-weight: 600; line-height: 22px; text-align: center; }
 .hp-all { font-size: var(--fs-body); font-weight: 550; color: var(--ink-2); }
+button.hp-all { border: 0; padding: 0; background: none; font-family: inherit; cursor: pointer; }
+.hp-head-acts { display: inline-flex; align-items: center; gap: var(--sp-4); }
 .hp-need { display: flex; flex-direction: column; gap: 6px; }
 .hp-from { padding-inline: 4px; font-size: var(--fs-small); color: var(--ink-3); }
 /* One filled card per section; the rows inside are divided by a line that starts after the icon. */
